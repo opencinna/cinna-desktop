@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `bd078b4d7edb4bd4`.
+Your current kit is version `ddded4981e6dbcf3`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,44 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.29.0 — readers accept `CINNA_CREDENTIALS_URL` (desktop Credentials Lock)
+
+Additive. Every 1.x folder stays valid; no manifest key, schema or folder role
+changes. Cinna Desktop can lock an agent's credentials so that its folder keeps no
+credential files: instead of `CINNA_CREDENTIALS_PATH` it sets
+`CINNA_CREDENTIALS_URL`, `CINNA_CREDENTIALS_TOKEN` and `CINNA_CREDENTIALS_SCRATCH`,
+and the reader asks the app for the credentials when a script needs them.
+
+### Changed
+
+- **`templates/agent/scripts/cinna_credentials.py`** (`HELPER_VERSION` 1.23.0 →
+  1.29.0) — with `CINNA_CREDENTIALS_URL` set, the credential array comes from
+  `POST {URL}` (bearer `CINNA_CREDENTIALS_TOKEN`, body `{}`, never through a proxy,
+  120 s timeout) and is used exactly like `credentials.json`. No credential array
+  file is read and `CINNA_CREDENTIALS_PATH` is ignored; a slot the answer covers is
+  never filled from the environment or `credentials/.env`, which still fill a slot
+  it does not cover. A `200` answer is cached per
+  process for at most 5 s. `423`, and a refused connection (Cinna is not running),
+  raise the new `CredentialLocked`, a subclass of `CredentialError`, so existing
+  `except CredentialError` still catches it. `401` (the agent does not hold its
+  folder right now) and `403` (a refused Host or Origin) raise `CredentialError`, as
+  does any other status. The reader decides on the status; a refusal's
+  `detail.message` only adds to the error text. Nothing but a `200` is cached. A
+  locked read raises from `get_credential` and `has_credential` even without
+  `required`. New
+  `service_account_file_path(slot)`: unlocked, the key file under `credentials/`;
+  locked, the inline `service_account_file` written to
+  `$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json` (directory `0700`, file `0600`) and
+  removed at exit, and without `CINNA_CREDENTIALS_SCRATCH` it raises. Without
+  `CINNA_CREDENTIALS_URL` nothing changes.
+
+### Hosts
+
+A host that locks credentials must refuse to lock a folder whose
+`scripts/cinna_credentials.py` reports a `HELPER_VERSION` older than 1.29.0, and ask
+for the helper to be updated first: an older helper reads no broker and would find
+nothing. The cloud never sets these variables.
 
 ## Google Tasks credential type
 
