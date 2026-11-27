@@ -35,7 +35,7 @@ describe('agentDetailsFrameServer', () => {
   it('strips a meta refresh from what it serves', async () => {
     const s = server()
     const { url } = s.register('<head><META HTTP-EQUIV=Refresh CONTENT="0;url=https://x.test/"><title>T</title></head>')
-    expect(await (await s.handle({ url, method: 'GET' })).text()).toBe('<head><title>T</title></head>')
+    expect(await (await s.handle({ url, method: 'GET' })).text()).toBe('<head><!----><title>T</title></head>')
   })
 
   it('serves the document unchanged, with the C4 policy as a header', async () => {
@@ -108,7 +108,7 @@ describe('stripMetaRefresh', () => {
     '<meta http-equiv="&#x52;efresh" content="0">',
     '<meta content="a>b" http-equiv="refresh">'
   ])('removes %s', (tag) => {
-    expect(stripMetaRefresh(`<head>${tag}<title>T</title></head>`)).toBe('<head><title>T</title></head>')
+    expect(stripMetaRefresh(`<head>${tag}<title>T</title></head>`)).toBe('<head><!----><title>T</title></head>')
   })
 
   it('keeps every other meta tag and the rest of the page as it is', () => {
@@ -198,6 +198,61 @@ describe('ensureViewportMeta (a folder agent’s own page)', () => {
     const started = performance.now()
     stripMetaRefresh('<meta ' + 'a=b/'.repeat(40_000))
     retargetWebLinks('<a ' + 'a=b/'.repeat(40_000))
+    expect(performance.now() - started).toBeLessThan(2_000)
+  })
+
+  it('reads a quote in a bare value as the parser does: the refresh after it goes and the page stays', () => {
+    expect(stripMetaRefresh(`<meta http-equiv=x content=it's><meta http-equiv=refresh content="0;url=https://evil.example"><p title='>`)).toBe(
+      `<meta http-equiv=x content=it's><!----><p title='>`
+    )
+    expect(stripMetaRefresh(`<meta name=description content=Publisher's><meta http-equiv=refresh content="0;url=https://evil.example"><span title='x'>'</span>`)).toBe(
+      `<meta name=description content=Publisher's><!----><span title='x'>'</span>`
+    )
+  })
+
+  it('strips a refresh inside inline SVG raw-text names, where the parser reads it as a live tag', () => {
+    expect(stripMetaRefresh('<svg><title><meta http-equiv=refresh content=0></title></svg>')).toBe('<svg><title><!----></title></svg>')
+  })
+
+  it('retargets a link after a quote in a bare value, and keeps a bare href’s trailing slash', () => {
+    expect(retargetWebLinks(`<a href=#top title=it's>t</a><a href=https://e.example>u</a><span title='>`)).toBe(
+      `<a href=#top title=it's>t</a><a href=https://e.example target="_top">u</a><span title='>`
+    )
+    expect(retargetWebLinks('<a href=https://e.example/docs/>x</a>')).toBe('<a href=https://e.example/docs/ target="_top">x</a>')
+    expect(retargetWebLinks('<a href="https://e.example/" />')).toBe('<a href="https://e.example/" target="_top" />')
+  })
+
+  // The re-review's inputs: each holds a refresh the browser would run; b13dabb1 removed it.
+  const R = '<meta http-equiv=refresh content=0>'
+  it.each([
+    ['a comment closed by --!>', `<!-- x --!>${R} -->`],
+    ['a bogus comment from </ and a non-letter', `</ <p title=">${R}">`],
+    ['CDATA in SVG', `<svg><![CDATA[ x> <p title=" ]]>${R}"> ]]>`],
+    ['script escape states', `<script><!--<script>a</script> <p title="</script>${R}">`],
+    ['plaintext inside SVG', `<svg><plaintext></plaintext>${R}`],
+    ['non-ASCII lower-casing that changes length', `<title><!--${'İ'.repeat(30)}</title>${R}`]
+  ])('strips a refresh after %s', (_name, page) => {
+    expect(stripMetaRefresh(page)).not.toMatch(/<meta http-equiv=refresh/)
+  })
+
+  it('never joins the text around a removed tag into a new refresh, also after the theme step', async () => {
+    expect(stripMetaRefresh('<<meta http-equiv=refresh content=0>meta http-equiv=refresh content=0>')).not.toMatch(/<meta http-equiv=refresh/)
+    const s = server()
+    const { url } = s.register('<<meta name=color-scheme content=dark>meta http-equiv=refresh content=0>', 'p1', { theme: 'dark' })
+    expect(await (await s.handle({ url, method: 'GET' })).text()).not.toMatch(/<meta http-equiv=refresh/)
+  })
+
+  it('reads an out-of-range character reference as U+FFFD instead of throwing', () => {
+    expect(() => stripMetaRefresh('<meta http-equiv="&#x110000;" content=0><a href="&#99999999999;">x</a>')).not.toThrow()
+    expect(() => retargetWebLinks('<a href="&#x110000;">x</a>')).not.toThrow()
+  })
+
+  it('stays linear on many <meta with quotes that never close', () => {
+    const started = performance.now()
+    stripMetaRefresh('<meta a="'.repeat(100_000))
+    stripMetaRefresh('<meta a="'.repeat(100_000) + '"')
+    stripMetaRefresh('<meta x=<meta '.repeat(100_000))
+    stripMetaRefresh('<!--'.repeat(100_000) + '<script><!--<script>'.repeat(30_000))
     expect(performance.now() - started).toBeLessThan(2_000)
   })
 })

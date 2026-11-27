@@ -14,9 +14,12 @@
  * 4. Every `<meta name="color-scheme">` goes; one naming the effective scheme
  *    goes in directly after the CSP meta (first in `<head>` without one).
  *
- * Nothing else changes: text, comments, `<script>`/`<textarea>`/`<title>`/`<xmp>`
- * contents, everything after `<plaintext>` and every other attribute stay as written.
+ * Tags are found by `scanStartTags` (the browser's tokenizer rules). Nothing
+ * else changes: text, comments, raw-text contents other than `<style>`'s,
+ * everything after `<plaintext>` and every other attribute stay as written.
  */
+
+import { applyEdits, attributeValue, scanStartTags, type HtmlAttribute, type HtmlEdit, type HtmlStartTag } from './htmlStartTags'
 
 export type DetailsColorScheme = 'light' | 'dark'
 
@@ -27,37 +30,6 @@ const DARK_CAPABLE = /prefers-color-scheme|color-scheme|light-dark\(/i
 const SCHEME_QUERY = /\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi
 /** `color-scheme: <value>`, not `prefers-color-scheme` or a custom `--…-color-scheme`. */
 const SCHEME_DECLARATION = /(^|[^-\w])(color-scheme\s*:\s*)([^;}{"'!<]*?)(\s*)(?=[;}"'!<]|$)/gi
-
-/**
- * A start tag's attribute text, unambiguous so a tag that never closes fails
- * in linear time: each character is a quoted run or one character that is
- * not a quote, `<` or `>`. (A pattern where `/` is both a separator and part
- * of a bare value backtracks exponentially: `<p a=b/a=b/…` with no `>`.) The
- * `<` stop also ends a failed attempt at the next tag instead of the end of
- * the page.
- */
-export const TAG_ATTRIBUTES = String.raw`(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'"<>])*`
-/**
- * The same, but a bare `<` is an attribute character, as the HTML parser reads
- * it: for the security belts (`stripMetaRefresh`, `retargetWebLinks`), which
- * must not miss a tag over it. Still never exponential; a run of unclosed tags
- * costs what it did before.
- */
-export const TAG_ATTRIBUTES_ANY = String.raw`(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'">])*`
-const ATTRIBUTE = /([^\s"'>/=]+)(?:(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g
-/**
- * Comments, raw-text elements whose contents are not markup, `<style>` blocks,
- * and any other start tag. `<noscript>` is markup here: the frame runs no
- * script, so its contents render. Everything after `<plaintext>` is text.
- */
-const TOKEN = new RegExp(
-  String.raw`<!--[\s\S]*?(?:-->|$)` +
-    String.raw`|<plaintext(?=[\s/>])[\s\S]*$` +
-    String.raw`|<(script|textarea|title|xmp)(?=[\s/>])[^>]*>[\s\S]*?(?:<\/\1\s*>|$)` +
-    String.raw`|<style(${TAG_ATTRIBUTES})>([\s\S]*?)(<\/style\s*>|$)` +
-    String.raw`|<([a-zA-Z][^\s/<>"']*)(${TAG_ATTRIBUTES})>`,
-  'gi'
-)
 
 /** Whether the page has any dark support (C6 step 1). */
 export function isDarkCapable(html: string): boolean {
@@ -79,48 +51,37 @@ function rewriteDeclarations(text: string, effective: DetailsColorScheme): strin
   )
 }
 
-function decodeAttribute(value: string): string {
-  return value
-    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#([0-9]+);?/g, (_m, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
+/** A rewritten attribute value, quoted when a bare one now holds spaces (`(min-width: 0px)`). */
+function attributeEdit(attribute: HtmlAttribute, next: string): HtmlEdit {
+  if (attribute.quote !== '' || !/[\s"'=<>`]/.test(next)) return { start: attribute.valueStart, end: attribute.valueEnd, text: next }
+  return { start: attribute.valueStart, end: attribute.valueEnd, text: `"${next}"` }
 }
 
-function attributeValue(attributes: string, name: string): string | null {
-  for (const match of attributes.matchAll(ATTRIBUTE)) {
-    if (match[1].toLowerCase() === name) return decodeAttribute(match[3] ?? match[4] ?? match[5] ?? '')
+/** The `media` and `style` values of one tag rewritten; every other byte stays. */
+function attributeEdits(tag: HtmlStartTag, effective: DetailsColorScheme): HtmlEdit[] {
+  const edits: HtmlEdit[] = []
+  for (const attribute of tag.attributes) {
+    if (attribute.value === null || (attribute.name !== 'media' && attribute.name !== 'style')) continue
+    const next = attribute.name === 'media' ? rewriteQueries(attribute.value, effective) : rewriteDeclarations(attribute.value, effective)
+    if (next !== attribute.value) edits.push(attributeEdit(attribute, next))
   }
-  return null
+  return edits
 }
 
-/** The `media` and `style` attribute values rewritten; every other attribute byte for byte. */
-function rewriteAttributes(attributes: string, effective: DetailsColorScheme): string {
-  return attributes.replace(ATTRIBUTE, (whole, rawName: string, eq: string | undefined, dq?: string, sq?: string, bare?: string) => {
-    const name = rawName.toLowerCase()
-    if (eq === undefined || (name !== 'media' && name !== 'style')) return whole
-    const quote = dq !== undefined ? '"' : sq !== undefined ? "'" : ''
-    const value = dq ?? sq ?? bare ?? ''
-    const next = name === 'media' ? rewriteQueries(value, effective) : rewriteDeclarations(value, effective)
-    if (next === value) return whole
-    // A bare value that now holds spaces (`(min-width: 0px)`) needs quotes to stay one attribute.
-    const q = quote === '' && /[\s"'=<>`]/.test(next) ? '"' : quote
-    return `${rawName}${eq}${q}${next}${q}`
-  })
-}
-
-const isColorSchemeMeta = (attributes: string): boolean => attributeValue(attributes, 'name')?.trim().toLowerCase() === 'color-scheme'
-const isCspMeta = (attributes: string): boolean =>
-  attributeValue(attributes, 'http-equiv')?.trim().toLowerCase() === 'content-security-policy'
+const isColorSchemeMeta = (tag: HtmlStartTag): boolean => attributeValue(tag, 'name')?.trim().toLowerCase() === 'color-scheme'
+const isCspMeta = (tag: HtmlStartTag): boolean => attributeValue(tag, 'http-equiv')?.trim().toLowerCase() === 'content-security-policy'
 
 /**
  * `tag` as the first child of `<head>`: a `<head>` is made after `<html …>`,
  * else after a leading doctype, else at the start (C4's viewport placement).
+ * Only real start tags count, not text inside a comment or a script.
  */
-export function insertAtHeadStart(html: string, tag: string): string {
-  const head = /<head(?=[\s/>])[^>]*>/i.exec(html)
-  if (head) return html.slice(0, head.index + head[0].length) + tag + html.slice(head.index + head[0].length)
+export function insertAtHeadStart(html: string, tag: string, tags: HtmlStartTag[] = scanStartTags(html)): string {
+  const head = tags.find((t) => t.name === 'head')
+  if (head) return html.slice(0, head.end) + tag + html.slice(head.end)
   const insert = `<head>${tag}</head>`
-  const root = /<html(?=[\s/>])[^>]*>/i.exec(html)
-  if (root) return html.slice(0, root.index + root[0].length) + insert + html.slice(root.index + root[0].length)
+  const root = tags.find((t) => t.name === 'html')
+  if (root) return html.slice(0, root.end) + insert + html.slice(root.end)
   const prolog = /^(?:﻿)?\s*(?:<!doctype[^>]*>)?/i.exec(html)
   const at = prolog ? prolog[0].length : 0
   return html.slice(0, at) + insert + html.slice(at)
@@ -134,34 +95,27 @@ export function colorSchemeMeta(scheme: DetailsColorScheme): string {
 export function applyDetailsTheme(html: string, theme: DetailsColorScheme): { html: string; colorScheme: DetailsColorScheme } {
   const effective = effectiveColorScheme(html, theme)
   const meta = colorSchemeMeta(effective)
+  const tags = scanStartTags(html)
+  const edits: HtmlEdit[] = []
   let placed = false
-  const out = html.replace(
-    TOKEN,
-    (
-      whole: string,
-      _raw: string | undefined,
-      styleAttributes: string | undefined,
-      styleBody: string | undefined,
-      styleClose: string | undefined,
-      tagName: string | undefined,
-      tagAttributes: string | undefined
-    ) => {
-      if (styleBody !== undefined) {
-        const body = rewriteDeclarations(rewriteQueries(styleBody, effective), effective)
-        return `<style${rewriteAttributes(styleAttributes ?? '', effective)}>${body}${styleClose ?? ''}`
+  for (const tag of tags) {
+    if (tag.name === 'meta') {
+      if (isColorSchemeMeta(tag)) {
+        edits.push({ start: tag.start, end: tag.end, text: '' })
+        continue
       }
-      if (tagName === undefined) return whole
-      const attributes = tagAttributes ?? ''
-      if (tagName.toLowerCase() === 'meta') {
-        if (isColorSchemeMeta(attributes)) return ''
-        if (!placed && isCspMeta(attributes)) {
-          placed = true
-          return whole + meta
-        }
+      if (!placed && isCspMeta(tag)) {
+        placed = true
+        edits.push({ start: tag.end, end: tag.end, text: meta })
       }
-      const rewritten = rewriteAttributes(attributes, effective)
-      return rewritten === attributes ? whole : `<${tagName}${rewritten}>`
     }
-  )
+    edits.push(...attributeEdits(tag, effective))
+    if (tag.name === 'style' && tag.body) {
+      const body = html.slice(tag.body.start, tag.body.end)
+      const next = rewriteDeclarations(rewriteQueries(body, effective), effective)
+      if (next !== body) edits.push({ start: tag.body.start, end: tag.body.end, text: next })
+    }
+  }
+  const out = applyEdits(html, edits)
   return { html: placed ? out : insertAtHeadStart(out, meta), colorScheme: effective }
 }

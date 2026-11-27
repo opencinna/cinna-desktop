@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { AGENT_DETAILS_CSP, AGENT_DETAILS_FRAME_HOST_PREFIX } from '../../../shared/agentDetails'
 import { HTML_PREVIEW_SCHEME } from './htmlPreviewServer'
-import { applyDetailsTheme, insertAtHeadStart, TAG_ATTRIBUTES_ANY, type DetailsColorScheme } from './agentDetailsTheme'
+import { applyDetailsTheme, insertAtHeadStart, type DetailsColorScheme } from './agentDetailsTheme'
+import { applyEdits, asciiLower, attributeValue, readStartTagAt, scanStartTags, type HtmlEdit, type HtmlStartTag } from './htmlStartTags'
 
 /** Open details frames at once; the oldest is dropped past it. */
 export const MAX_AGENT_DETAILS_FRAME_TOKENS = 16
@@ -34,38 +35,63 @@ function status(code: number, text: string): Response {
 
 const notFound = (): Response => status(404, 'Not found')
 
-/** One `<meta …>` start tag, attributes quoted or not (linear even when it never closes, see `TAG_ATTRIBUTES_ANY`). */
-const META_TAG = new RegExp(String.raw`<meta${TAG_ATTRIBUTES_ANY}>`, 'gi')
-const ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g
+const isRefresh = (tag: HtmlStartTag): boolean => tag.name === 'meta' && attributeValue(tag, 'http-equiv')?.trim().toLowerCase() === 'refresh'
 
-/** An attribute value as the parser reads it: character references decoded, for the ones a page could hide `refresh` behind. */
-function decodeAttribute(value: string): string {
-  return value
-    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#([0-9]+);?/g, (_m, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
-}
-
-function isRefreshMeta(tag: string): boolean {
-  const attributes = tag.replace(/^<meta/i, '').replace(/>$/, '')
-  for (const match of attributes.matchAll(ATTRIBUTE)) {
-    if (match[1].toLowerCase() !== 'http-equiv') continue
-    const value = decodeAttribute(match[2] ?? match[3] ?? match[4] ?? '')
-    return value.trim().toLowerCase() === 'refresh'
+/**
+ * Every literal `<meta` read as a tag on its own, twice: up to the next
+ * `<meta` (a tag whose value holds another `<meta` fails there), and
+ * unbounded but never overlapping (a read that succeeds is skipped past; the
+ * first that runs into the end of the page ends this read). Both stay linear.
+ */
+function contextFreeMetaTags(html: string): HtmlStartTag[] {
+  const lower = asciiLower(html)
+  const starts: number[] = []
+  for (let at = lower.indexOf('<meta'); at >= 0; at = lower.indexOf('<meta', at + 5)) {
+    const next = html[at + 5]
+    if (next === undefined || /[\s/>]/.test(next)) starts.push(at)
   }
-  return false
+  const tags: HtmlStartTag[] = []
+  let covered = 0
+  let unbounded = true
+  starts.forEach((start, k) => {
+    const bounded = readStartTagAt(html, start, starts[k + 1] ?? html.length)
+    if (bounded) tags.push(bounded)
+    if (!unbounded || start < covered) return
+    const whole = readStartTagAt(html, start)
+    if (!whole) unbounded = false
+    else {
+      tags.push(whole)
+      covered = whole.end
+    }
+  })
+  return tags
 }
 
 /**
  * The page without its `<meta http-equiv="refresh">` tags (any case, quoting
- * or attribute order). Belt and braces beside the navigation guard: a page
- * shown here must never send the window, or the browser, anywhere on its own.
+ * or attribute order; the first `http-equiv` counts, as for the parser).
+ * Belt and braces beside the sandbox (no automatic features) and the
+ * navigation guard: a page shown here must never send the window, or the
+ * browser, anywhere on its own. Three passes, and what any of them finds
+ * goes: the tokenizer scan with raw-text elements as the HTML parser reads
+ * them, the same with their contents as markup (`<svg><title><meta …>` is a
+ * live meta), and every literal `<meta` read on its own ({@link contextFreeMetaTags}),
+ * for any context the scan gets wrong. A removed tag becomes `<!---->`, so the text either side
+ * cannot join into a new one (`<<meta …>meta http-equiv=refresh …>`).
  */
 export function stripMetaRefresh(html: string): string {
-  return html.replace(META_TAG, (tag) => (isRefreshMeta(tag) ? '' : tag))
+  const spans = new Map<number, number>()
+  const found = [...scanStartTags(html), ...scanStartTags(html, { rawText: false }), ...contextFreeMetaTags(html)]
+  for (const tag of found) if (isRefresh(tag)) spans.set(tag.start, Math.max(spans.get(tag.start) ?? 0, tag.end))
+  // Where the passes disagree about a span, the overlapping ones go together.
+  const edits: HtmlEdit[] = []
+  for (const [start, end] of [...spans].sort((a, b) => a[0] - b[0])) {
+    const last = edits[edits.length - 1]
+    if (last && start < last.end) last.end = Math.max(last.end, end)
+    else edits.push({ start, end, text: '<!---->' })
+  }
+  return applyEdits(html, edits)
 }
-
-/** One `<a …>` or `<area …>` start tag, matched like {@link META_TAG}; the trailing whitespace and `/` apart. */
-const LINK_TAG = new RegExp(String.raw`<(a|area)(${TAG_ATTRIBUTES_ANY}?)([\s/]*)>`, 'gi')
 
 /**
  * Every `https:` link sent to `target="_top"`, its own target replaced. The
@@ -77,31 +103,19 @@ const LINK_TAG = new RegExp(String.raw`<(a|area)(${TAG_ATTRIBUTES_ANY}?)([\s/]*)
  * goes dead: the enforcement is the sandbox and the guard, not this.
  */
 export function retargetWebLinks(html: string): string {
-  return html.replace(LINK_TAG, (tag, name: string, attributes: string, tail: string) => {
-    let href: string | null = null
-    const kept: string[] = []
-    for (const match of attributes.matchAll(ATTRIBUTE)) {
-      const attr = match[1].toLowerCase()
-      if (attr === 'href' && href === null) href = decodeAttribute(match[2] ?? match[3] ?? match[4] ?? '')
-      if (attr === 'target') continue
-      kept.push(match[0])
-    }
-    if (href === null || !/^\s*https:/i.test(href)) return tag
-    return `<${name}${kept.map((a) => ` ${a}`).join('')} target="_top"${tail.includes('/') ? ' /' : ''}>`
-  })
+  const edits: HtmlEdit[] = []
+  for (const tag of scanStartTags(html)) {
+    if (tag.name !== 'a' && tag.name !== 'area') continue
+    const href = attributeValue(tag, 'href')
+    if (href === null || !/^\s*https:/i.test(href)) continue
+    const kept = tag.attributes.filter((a) => a.name !== 'target').map((a) => ` ${html.slice(a.start, a.end)}`)
+    edits.push({ start: tag.start, end: tag.end, text: `<${tag.rawName}${kept.join('')} target="_top"${tag.selfClosing ? ' /' : ''}>` })
+  }
+  return applyEdits(html, edits)
 }
 
 /** C4's viewport tag, word for word. */
 export const AGENT_DETAILS_VIEWPORT_META = '<meta name="viewport" content="width=device-width, initial-scale=1">'
-
-function isViewportMeta(tag: string): boolean {
-  const attributes = tag.replace(/^<meta/i, '').replace(/>$/, '')
-  for (const match of attributes.matchAll(ATTRIBUTE)) {
-    if (match[1].toLowerCase() !== 'name') continue
-    return decodeAttribute(match[2] ?? match[3] ?? match[4] ?? '').trim().toLowerCase() === 'viewport'
-  }
-  return false
-}
 
 /**
  * C4's viewport rule for a page core never normalised (a folder agent's own
@@ -110,8 +124,9 @@ function isViewportMeta(tag: string): boolean {
  * when the page has no viewport tag. Nothing else changes.
  */
 export function ensureViewportMeta(html: string): string {
-  for (const tag of html.match(META_TAG) ?? []) if (isViewportMeta(tag)) return html
-  return insertAtHeadStart(html, AGENT_DETAILS_VIEWPORT_META)
+  const tags = scanStartTags(html)
+  if (tags.some((tag) => tag.name === 'meta' && attributeValue(tag, 'name')?.trim().toLowerCase() === 'viewport')) return html
+  return insertAtHeadStart(html, AGENT_DETAILS_VIEWPORT_META, tags)
 }
 
 /**
@@ -151,7 +166,11 @@ export function createAgentDetailsFrameServer(deps: AgentDetailsFrameServerDeps)
       let page = retargetWebLinks(stripMetaRefresh(html))
       if (options.addViewport) page = ensureViewportMeta(page)
       let colorScheme: DetailsColorScheme = 'light'
-      if (options.theme) ({ html: page, colorScheme } = applyDetailsTheme(page, options.theme))
+      if (options.theme) {
+        ;({ html: page, colorScheme } = applyDetailsTheme(page, options.theme))
+        // Removing a color-scheme meta can join the text either side into a refresh tag: strip again.
+        page = stripMetaRefresh(page)
+      }
       entries.set(token, { html: Buffer.from(page, 'utf8'), userId })
       while (entries.size > maxTokens) {
         const oldest = entries.keys().next().value

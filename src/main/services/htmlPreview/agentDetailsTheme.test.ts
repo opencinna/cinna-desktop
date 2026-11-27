@@ -161,6 +161,11 @@ describe('applyDetailsTheme edges', () => {
     )
   })
 
+  it('finds a <style> after a quote in a bare value', () => {
+    const html = `<head></head><p title=it's><style>@media (prefers-color-scheme: dark){a{}}</style><i title='>`
+    expect(applyDetailsTheme(html, 'light').html).toBe(`<head>${meta('light')}</head><p title=it's><style>@media ${FALSE}{a{}}</style><i title='>`)
+  })
+
   it('stays linear on tags that never close (no catastrophic backtracking in main)', () => {
     const pages = ['<p ' + 'a=b/'.repeat(40_000), '<style '.repeat(40_000), 'x <b '.repeat(40_000), '<p a=b'.repeat(40_000), '<p a="x'.repeat(40_000)]
     const started = performance.now()
