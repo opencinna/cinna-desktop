@@ -112,9 +112,48 @@ describe('applyDetailsTheme over the C6 fixtures', () => {
       })
     }
   })
+
+  describe('E: a comment, a string and a comment-adjacent declaration', () => {
+    const input = fixture('E-edge-cases')
+    for (const theme of ['light', 'dark'] as const) {
+      it(`theme=${theme}`, () => {
+        const result = applyDetailsTheme(input, theme)
+        expect(result.colorScheme).toBe(theme)
+        expect(result.html).toBe(edit(input, withMeta(input, theme), [':root{/*both*/color-scheme:light dark}', `:root{/*both*/color-scheme:${theme}}`]))
+        expect(result.html).toContain('body { /* color-scheme: light dark */ color: red; }\n.card { padding: 4px; }')
+        expect(result.html).toContain('p::before { content: "color-scheme: light dark"; }')
+        expectHeadOrder(result.html, theme)
+      })
+    }
+  })
+
+  describe('F: scheme words only in body text and an href', () => {
+    const input = fixture('F-not-dark-capable')
+    for (const theme of ['light', 'dark'] as const) {
+      it(`theme=${theme} stays light`, () => {
+        const result = applyDetailsTheme(input, theme)
+        expect(result.colorScheme).toBe('light')
+        expect(result.html).toBe(edit(input, withMeta(input, 'light')))
+        expectHeadOrder(result.html, 'light')
+      })
+    }
+  })
 })
 
 describe('applyDetailsTheme edges', () => {
+  it('never rewrites a declaration inside a comment, which would leave it open and swallow the stylesheet', () => {
+    const html = '<head></head><style>body { /* color-scheme: light dark */ color: red; } .card{padding:0} x{color-scheme : light  dark;}</style>'
+    expect(applyDetailsTheme(html, 'dark').html).toBe(
+      `<head>${meta('dark')}</head><style>body { /* color-scheme: light dark */ color: red; } .card{padding:0} x{color-scheme : dark;}</style>`
+    )
+  })
+
+  it('reads a scheme word in a style or media attribute as dark support', () => {
+    expect(effectiveColorScheme('<div style="background: light-dark(#fff, #000)">x</div>', 'dark')).toBe('dark')
+    expect(effectiveColorScheme('<link rel=stylesheet media="(prefers-color-scheme: dark)">', 'dark')).toBe('dark')
+    expect(effectiveColorScheme('<a href="https://x/color-scheme" title="light-dark(">x</a><!-- prefers-color-scheme -->', 'dark')).toBe('light')
+  })
+
   it('reads the dark-capable test case-insensitively over the whole document', () => {
     expect(effectiveColorScheme('<p>no styles</p>', 'dark')).toBe('light')
     expect(effectiveColorScheme('<style>a{color:LIGHT-DARK(red, blue)}</style>', 'dark')).toBe('dark')
@@ -142,11 +181,11 @@ describe('applyDetailsTheme edges', () => {
     )
   })
 
-  it('touches no text, comment, title or other attribute that names the query', () => {
+  it('counts no scheme word outside styles: text, a comment, a title or another attribute leave the page light', () => {
     const html =
       '<head><title>(prefers-color-scheme: dark)</title></head><!-- <style>@media (prefers-color-scheme: dark){}</style> -->' +
       '<p data-x="(prefers-color-scheme: dark)">color-scheme: light dark</p>'
-    expect(applyDetailsTheme(html, 'dark').html).toBe(html.replace('<head>', `<head>${meta('dark')}`))
+    expect(applyDetailsTheme(html, 'dark')).toEqual({ html: html.replace('<head>', `<head>${meta('light')}`), colorScheme: 'light' })
   })
 
   it('removes every color-scheme meta and, without a CSP meta, puts its own first in <head>', () => {

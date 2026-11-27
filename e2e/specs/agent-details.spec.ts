@@ -69,6 +69,27 @@ async function servedColorScheme(page: Page, name: string): Promise<string[]> {
   return frame.evaluate(() => Array.from(document.querySelectorAll('meta[name="color-scheme"]'), (m) => m.getAttribute('content') ?? ''))
 }
 
+/**
+ * The colour main's window paints at a CSS point (`capturePage` reads the
+ * composited window, frames included), as `[r, g, b]`.
+ */
+async function pixelAt(cinna: CinnaApp, x: number, y: number): Promise<number[]> {
+  return cinna.electronApp.evaluate(({ BrowserWindow }, at) => {
+    const main = BrowserWindow.getAllWindows().find((w) => /\/index\.html$/.test(w.webContents.getURL().split(/[?#]/)[0]))
+    if (!main) throw new Error('no main window')
+    return main.webContents.capturePage({ x: Math.round(at.x), y: Math.round(at.y), width: 2, height: 2 }).then((image) => {
+      const bgra = image.toBitmap()
+      return [bgra[2], bgra[1], bgra[0]]
+    })
+  }, { x, y })
+}
+
+/** `--color-bg` as `[r, g, b]` (a `#rrggbb` token). */
+async function colorBg(page: Page): Promise<number[]> {
+  const hex = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim())
+  return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
+}
+
 /** Where screenshots for hands-on review go (outside the repo). */
 const SHOTS = process.env.CINNA_E2E_SHOTS_DIR
 const FRAME_SANDBOX = 'allow-top-navigation-by-user-activation'
@@ -270,6 +291,13 @@ test.describe('a folder agent’s own Details file', () => {
       const frame = await detailsFrame(page, 'Theme Desk A')
       expect(await frame.evaluate(() => getComputedStyle(document.querySelector('.card')!).backgroundColor)).toBe('rgb(29, 29, 29)')
       expect(await frame.evaluate(() => getComputedStyle(document.body).color)).toBe('rgb(238, 238, 238)')
+      // C6 step 5: A has no background of its own, so the frame shows --color-bg, not Chromium's dark canvas.
+      await expect(iframeOf('Theme Desk A')).toHaveCSS('color-scheme', 'dark')
+      const box = (await iframeOf('Theme Desk A').boundingBox())!
+      const expected = await colorBg(page)
+      const offBy = async (): Promise<number> =>
+        Math.max(...(await pixelAt(cinna, box.x + box.width / 2, box.y + box.height - 40)).map((v, i) => Math.abs(v - expected[i])))
+      await expect.poll(offBy, { message: `the dark frame shows --color-bg ${expected}` }).toBeLessThanOrEqual(2)
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'agent-details-A-dark.png') })
     })
 

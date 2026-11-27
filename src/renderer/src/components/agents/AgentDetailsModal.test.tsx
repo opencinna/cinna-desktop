@@ -167,6 +167,7 @@ describe('AgentDetailsModal', () => {
     openFrame.mockResolvedValueOnce({ ok: true, token: 'det-d', url: 'cinna-preview://det-d/', colorScheme: 'dark' })
     modal()
     await waitFor(() => expect(document.querySelector('iframe')?.className).toContain('bg-[var(--color-bg)]'))
+    expect(document.querySelector('iframe')?.style.colorScheme).toBe('dark')
     expect(openFrame).toHaveBeenCalledWith(TARGET, 'dark')
     expect(document.querySelector('iframe')?.className).not.toContain('--color-html-page')
   })

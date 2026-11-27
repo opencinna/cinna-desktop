@@ -4,8 +4,9 @@
  * `prefers-color-scheme` reports. A pure text transform, the same algorithm
  * core web and mobile run over the same fixtures.
  *
- * 1. A page that names neither `prefers-color-scheme`, `color-scheme` nor
- *    `light-dark(` is not dark-capable and stays light (`effective = light`).
+ * 1. A page whose styles (style contents, `style`/`media` values) name neither
+ *    `prefers-color-scheme`, `color-scheme` nor `light-dark(`, and that has no
+ *    `<meta name="color-scheme">`, is not dark-capable and stays light (`effective = light`).
  * 2. In `<style>` contents and `media` attribute values, each
  *    `(prefers-color-scheme: X)` becomes `(min-width: 0px)` when X is the
  *    effective scheme and `(max-width: 0px)` otherwise.
@@ -26,19 +27,36 @@ export type DetailsColorScheme = 'light' | 'dark'
 const ALWAYS = '(min-width: 0px)'
 const NEVER = '(max-width: 0px)'
 
-const DARK_CAPABLE = /prefers-color-scheme|color-scheme|light-dark\(/i
 const SCHEME_QUERY = /\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi
-/** `color-scheme: <value>`, not `prefers-color-scheme` or a custom `--…-color-scheme`. */
-const SCHEME_DECLARATION = /(^|[^-\w])(color-scheme\s*:\s*)([^;}{"'!<]*?)(\s*)(?=[;}"'!<]|$)/gi
+/**
+ * A `color-scheme` declaration (C6 step 3, amended 2026-11-27, core's reference
+ * pattern): after the start, `{`, `;`, whitespace or the end of a comment; a value
+ * of keywords only, then `!`, `;`, `}` or the end. So text inside a comment or a
+ * CSS string is never a declaration (`/* color-scheme: light dark *\/` stays
+ * closed, `content: "color-scheme: light dark"` stays as written).
+ */
+const SCHEME_DECLARATION = /(^|[{;\s]|\*\/)(color-scheme)(\s*:\s*)([a-z-]+(?:\s+[a-z-]+)*)(?=\s*(?:!|;|}|$))/gi
 
-/** Whether the page has any dark support (C6 step 1). */
-export function isDarkCapable(html: string): boolean {
-  return DARK_CAPABLE.test(html)
+const NAMES_A_SCHEME = /prefers-color-scheme|color-scheme|light-dark\(/i
+
+/**
+ * Whether the page has any dark support (C6 step 1, amended 2026-11-27): a
+ * scheme word in a `<style>`'s contents or a `style` / `media` value, or a
+ * `<meta name="color-scheme">`. Body text, `href`s and comments outside a
+ * style do not count.
+ */
+export function isDarkCapable(html: string, tags: HtmlStartTag[] = scanStartTags(html)): boolean {
+  return tags.some(
+    (tag) =>
+      (tag.name === 'meta' && isColorSchemeMeta(tag)) ||
+      (tag.name === 'style' && tag.body !== undefined && NAMES_A_SCHEME.test(html.slice(tag.body.start, tag.body.end))) ||
+      tag.attributes.some((a) => (a.name === 'style' || a.name === 'media') && a.value !== null && NAMES_A_SCHEME.test(a.value))
+  )
 }
 
 /** The scheme the page is shown in: the app's, unless the page has no dark support. */
-export function effectiveColorScheme(html: string, theme: DetailsColorScheme): DetailsColorScheme {
-  return isDarkCapable(html) ? theme : 'light'
+export function effectiveColorScheme(html: string, theme: DetailsColorScheme, tags: HtmlStartTag[] = scanStartTags(html)): DetailsColorScheme {
+  return isDarkCapable(html, tags) ? theme : 'light'
 }
 
 function rewriteQueries(text: string, effective: DetailsColorScheme): string {
@@ -46,9 +64,10 @@ function rewriteQueries(text: string, effective: DetailsColorScheme): string {
 }
 
 function rewriteDeclarations(text: string, effective: DetailsColorScheme): string {
-  return text.replace(SCHEME_DECLARATION, (match, before: string, property: string, value: string, trailing: string) =>
-    /\blight\b/i.test(value) && /\bdark\b/i.test(value) ? `${before}${property}${effective}${trailing}` : match
-  )
+  return text.replace(SCHEME_DECLARATION, (match, before: string, property: string, separator: string, value: string) => {
+    const words = value.toLowerCase().split(/\s+/)
+    return words.includes('light') && words.includes('dark') ? `${before}${property}${separator}${effective}` : match
+  })
 }
 
 /** A rewritten attribute value, quoted when a bare one now holds spaces (`(min-width: 0px)`). */
@@ -93,9 +112,9 @@ export function colorSchemeMeta(scheme: DetailsColorScheme): string {
 
 /** The page for `theme`, and the scheme it ended up in (which paints the frame's background). */
 export function applyDetailsTheme(html: string, theme: DetailsColorScheme): { html: string; colorScheme: DetailsColorScheme } {
-  const effective = effectiveColorScheme(html, theme)
-  const meta = colorSchemeMeta(effective)
   const tags = scanStartTags(html)
+  const effective = effectiveColorScheme(html, theme, tags)
+  const meta = colorSchemeMeta(effective)
   const edits: HtmlEdit[] = []
   let placed = false
   for (const tag of tags) {

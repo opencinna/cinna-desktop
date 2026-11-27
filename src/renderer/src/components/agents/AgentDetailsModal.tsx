@@ -246,7 +246,9 @@ type FrameState =
 
 /**
  * What the frame element paints under the page (C6 step 5): the white page
- * surface for a light page, the app's dark background for a dark one.
+ * surface for a light page, the app's dark background for a dark one. The
+ * element also carries `color-scheme: <scheme>`, so Chromium paints no opaque
+ * canvas of its own over it.
  */
 export const DETAILS_FRAME_BACKGROUND: Record<AgentDetailsTheme, string> = {
   light: 'bg-[var(--color-html-page)]',
@@ -367,6 +369,8 @@ function DetailsFrame({ target, title }: { target: AgentDetailsTarget; title: st
           inert={pending || undefined}
           referrerPolicy="no-referrer"
           data-color-scheme={frame.colorScheme}
+          // C6 step 5: without it Chromium paints the frame's own canvas (#121212 for a dark page) over the background.
+          style={{ colorScheme: frame.colorScheme }}
           data-pending={pending || undefined}
           onLoad={pending ? () => markLoaded(frame.url) : undefined}
           // Every frame is absolutely placed from mount to removal: promotion only removes the old sibling, and a
