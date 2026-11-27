@@ -12,6 +12,8 @@ const required: Record<string, string[]> = {
   email_smtp: ['host', 'port', 'username', 'password', 'from_email'], odoo: ['url', 'database_name', 'login', 'api_token'],
   google_service_account: ['type', 'project_id', 'private_key', 'client_email']
 }
+/** The fields a local record of `type` keeps (`validateLocal` drops the rest); empty for a type with no local record. */
+export function localCredentialFields(type: string): readonly string[] { return Object.hasOwn(fields, type) ? fields[type] : [] }
 export function validateLocal(input: ServiceCredentialInput): Record<string, unknown> {
   if (!LOCAL_CREDENTIAL_TYPES.includes(input.type) || !input.name?.trim() || input.name.length > 255) throw new Error('Enter a name and supported credential type.')
   const values = input.values ?? {}

@@ -1,6 +1,8 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type {
+  CredentialsEnvImportPlanResult,
+  CredentialsEnvImportResult,
   CredentialsLockAfterMs,
   CredentialsLockErrorCode,
   CredentialsLockResult,
@@ -62,14 +64,18 @@ export function useCredentialsLockWatch(): void {
 }
 
 /** The sentence for a refused call, beside the control that made it. */
-export function credentialsLockResultText(result: Extract<CredentialsLockResult, { ok: false }>): string {
+export function credentialsLockResultText(result: { ok: false; code: CredentialsLockErrorCode; message?: string }): string {
   const byCode: Partial<Record<CredentialsLockErrorCode, string>> = {
     denied: 'Not changed: you did not confirm.',
     vault_agent: 'This agent is in a vault: its credentials are already inside it.',
     helper_outdated: 'Update the credential helper first: this one cannot read locked credentials.',
     not_found: 'This agent could not be found.',
     not_enabled: 'Credentials Lock is off for this agent.',
-    invalid_input: 'That is not a setting this app knows.'
+    invalid_input: 'That is not a setting this app knows.',
+    env_changed: 'credentials/.env changed since this was opened. Nothing was imported.',
+    nothing_to_import: 'credentials/.env holds nothing a credential of this agent can take.',
+    turn_in_progress: 'This agent is running. Nothing was imported; try again when the turn ends.',
+    import_failed: 'Nothing was imported.'
   }
   // `denied` is the user's answer, said as one; main's own sentence wins for the rest.
   if (result.code === 'denied') return byCode.denied!
@@ -112,4 +118,32 @@ export function useLockCredentialsNow() {
 /** Raises the prompt (or joins the one up: `prompt_open`). */
 export function useUnlockCredentials() {
   return useLockMutation((api, agentId: string) => api.unlock(agentId), (agentId) => agentId)
+}
+
+/** What Import… would move out of `credentials/.env`: read when the user clicks it, so the confirm opens filled. */
+export function usePlanEnvImport() {
+  return useMutation<CredentialsEnvImportPlanResult, Error, string>({
+    mutationFn: async (agentId) => {
+      const api = lockApi()
+      if (!api) throw new Error('Credentials Lock is not part of this build.')
+      return api.envImportPlan(agentId)
+    }
+  })
+}
+
+/** Import… confirmed: the values become encrypted local credentials, refused if the file changed since the plan (`token`) was read. */
+export function useImportEnv() {
+  const queryClient = useQueryClient()
+  return useMutation<CredentialsEnvImportResult, Error, { agentId: string; token: string }>({
+    mutationFn: async ({ agentId, token }) => {
+      const api = lockApi()
+      if (!api) throw new Error('Credentials Lock is not part of this build.')
+      return api.envImport(agentId, token)
+    },
+    onSettled: (_data, _error, vars) => {
+      void queryClient.invalidateQueries({ queryKey: credentialsLockKey(vars.agentId) })
+      // The new records and their attachments: the Credentials tab and Settings lists.
+      void queryClient.invalidateQueries({ queryKey: ['service-credentials'] })
+    }
+  })
 }

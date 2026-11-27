@@ -5,7 +5,9 @@ import type { LocalAgentDto } from '../../../../../../shared/localAgents'
 import {
   CREDENTIALS_LOCK_AFTER_MS,
   DEFAULT_CREDENTIALS_LOCK_AFTER_MS,
+  type CredentialsEnvImportPlanDto,
   type CredentialsLockAfterMs,
+  type CredentialsLockErrorCode,
   type CredentialsLockMethod,
   type CredentialsLockResult,
   type CredentialsLockStatusDto
@@ -15,7 +17,9 @@ import {
   credentialsLockErrorText,
   credentialsLockResultText,
   useCredentialsLockStatus,
+  useImportEnv,
   useLockCredentialsNow,
+  usePlanEnvImport,
   useSetCredentialsLock
 } from '../../../../hooks/useCredentialsLock'
 import {
@@ -30,6 +34,8 @@ import {
 } from '../../../settings/SettingsLayout'
 import { UpdateCredentialHelperButton } from '../UpdateCredentialHelperButton'
 import { lockAfterLabel } from './vaultText'
+import { ENV_IMPORT_CHANGED, EnvImportDialog } from './EnvImportDialog'
+import { StableLabel } from '../../../chat/ComposerNoticePanel'
 
 /** How an unlock is confirmed on this machine, in words (plan §3.1, §4.2). */
 export const CREDENTIALS_LOCK_METHOD_TEXT: Record<CredentialsLockMethod, string> = {
@@ -46,8 +52,16 @@ export const CREDENTIALS_LOCK_TEXT = {
   scheduled: 'Scheduled runs will wait for you to unlock',
   helperOutdated: 'Update the credential helper first',
   helperOutdatedDetail: 'This agent’s helper is too old to read locked credentials.',
-  approval: 'Waiting for your confirmation…'
+  approval: 'Waiting for your confirmation…',
+  envImport: 'Import…',
+  envReading: 'Reading…',
+  envDetail: 'Scripts read them from the file without asking you.'
 } as const
+
+/** The `.env` row's sentence (plan §3.1): how many values the lock does not cover. */
+export function envOutsideText(count: number): string {
+  return `credentials/.env still holds ${count === 1 ? '1 value' : `${count} values`} outside the lock`
+}
 
 /** Ticks once a second while `active`, for the countdown. */
 function useNow(active: boolean): number {
@@ -62,7 +76,7 @@ function useNow(active: boolean): number {
 }
 
 /** A refusal (data) or a thrown call, as the sentence beside the control. */
-function failureText(result: CredentialsLockResult | undefined, error: Error | null): string | null {
+function failureText(result: CredentialsLockResult | { ok: true } | { ok: false; code: CredentialsLockErrorCode; message?: string } | undefined, error: Error | null): string | null {
   if (error) return credentialsLockErrorText(error)
   if (result && !result.ok) return credentialsLockResultText(result)
   return null
@@ -102,6 +116,11 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
   const lockNow = useLockCredentialsNow()
   const hasSchedules = useHasSchedules(agent)
   const [helperError, setHelperError] = useState<string | null>(null)
+  // Import… reads the plan first, so the confirm opens filled; the section owns both mutations (rule 5).
+  const planEnv = usePlanEnvImport()
+  const importEnv = useImportEnv()
+  const [importPlan, setImportPlan] = useState<CredentialsEnvImportPlanDto | null>(null)
+  const [importNotice, setImportNotice] = useState<string | null>(null)
   if (agent.vault) return null
 
   const enabled = status?.enabled ?? false
@@ -111,8 +130,13 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
   // A helper_outdated refusal is the helper row's to say, with its button: not said twice.
   const refusedForHelper = switchBlocked && !!set.data && !set.data.ok && set.data.code === 'helper_outdated'
   // Each action clears the others' answers first, so at most one of these is set.
-  const failure = (refusedForHelper ? null : failureText(set.data, set.error)) ?? failureText(lockNow.data, lockNow.error) ?? helperError
-  const clear = (): void => { set.reset(); lockNow.reset(); setHelperError(null) }
+  const failure = (refusedForHelper ? null : failureText(set.data, set.error)) ?? failureText(lockNow.data, lockNow.error) ??
+    failureText(planEnv.data, planEnv.error) ?? helperError
+  const clear = (): void => { set.reset(); lockNow.reset(); planEnv.reset(); setHelperError(null) }
+  const envCount = status?.envValues?.count ?? 0
+  // Values no declared slot can take: still said, but nothing to offer (neutral, no Import…).
+  const envImportable = status?.envValues?.importable ?? false
+  const importFailure = failureText(importEnv.data, importEnv.error)
   const switchId = `credentials-lock-${agent.id}`
 
   return (
@@ -171,12 +195,60 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
                 set.mutate({ agentId: agent.id, lockAfterMs })
               }}
             />
-            {/* D3: the `.env` row ("credentials/.env still holds N values outside the lock", Import…) goes here. */}
+            {/* Only while the file holds values: the one thing here that needs the user (rule 2). */}
+            {envCount > 0 && (
+              <SettingsRow>
+                <SettingsStatusRow
+                  tone={envImportable ? 'warning' : 'neutral'}
+                  label={<span data-credentials-lock-env>{envOutsideText(envCount)}</span>}
+                  detail={CREDENTIALS_LOCK_TEXT.envDetail}
+                  action={envImportable ? (
+                    <SettingsButton
+                      onClick={() => {
+                        clear()
+                        planEnv.mutateAsync(agent.id).then((result) => { if (result.ok) { importEnv.reset(); setImportNotice(null); setImportPlan(result.plan) } }, () => {})
+                      }}
+                      disabled={planEnv.isPending}
+                      aria-busy={planEnv.isPending || undefined}
+                    >
+                      <StableLabel label={CREDENTIALS_LOCK_TEXT.envImport} pending={planEnv.isPending} pendingLabel={CREDENTIALS_LOCK_TEXT.envReading} />
+                    </SettingsButton>
+                  ) : undefined}
+                />
+              </SettingsRow>
+            )}
           </>
         )}
       </SettingsRows>
       {/* Last in the section: it appears after the user acted and moves nothing above it (rules 1, 12). */}
       {failure && <p role="alert" className="text-[13px] text-[var(--color-danger)]">{failure}</p>}
+      {importPlan && (
+        <EnvImportDialog
+          agentName={agent.name || agent.id}
+          plan={importPlan}
+          // Also while a changed file is read again: nothing to dismiss mid-way.
+          pending={importEnv.isPending || planEnv.isPending}
+          error={importFailure}
+          notice={importNotice}
+          onCancel={() => { if (!importEnv.isPending && !planEnv.isPending) setImportPlan(null) }}
+          onConfirm={() => {
+            setImportNotice(null)
+            importEnv.mutateAsync({ agentId: agent.id, token: importPlan.token })
+              .then(async (result) => {
+                // Closes on success only; a refusal stays beside the button (rule 6).
+                if (result.ok) { setImportPlan(null); return }
+                if (result.code !== 'env_changed') return
+                // The file changed under the dialog: read it again in place, and say so.
+                const again = await planEnv.mutateAsync(agent.id)
+                if (!again.ok) return
+                importEnv.reset()
+                setImportPlan(again.plan)
+                setImportNotice(ENV_IMPORT_CHANGED)
+              })
+              .catch(() => {})
+          }}
+        />
+      )}
     </SettingsSection>
   )
 }

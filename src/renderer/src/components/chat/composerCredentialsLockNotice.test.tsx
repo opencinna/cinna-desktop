@@ -27,7 +27,7 @@ const credentialsLock = {
 }
 
 const LOCKED: CredentialsLockStatusDto = {
-  enabled: true, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false
+  enabled: true, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, envValues: { count: 0, importable: false }
 }
 const WAITING: CredentialsLockStatusDto = { ...LOCKED, pending: { credentialNames: ['Gmail (work)'], since: 1000 } }
 

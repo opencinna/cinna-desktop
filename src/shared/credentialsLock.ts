@@ -37,6 +37,13 @@ export interface CredentialsLockStatusDto {
   pending: { credentialNames: string[]; since: number } | null
   /** A kit agent whose credential helper predates the broker (< 1.29.0): it cannot run locked. */
   helperOutdated: boolean
+  /**
+   * A kit agent's `credentials/.env`, which the user writes and the lock does not cover:
+   * how many names it assigns a non-empty value (the last assignment of a name decides,
+   * as the kit reader reads it). 0 with the lock off, for a bare agent, or with no file.
+   * `importable`: at least one declared slot can be imported from them (Import… is offered).
+   */
+  envValues: { count: number; importable: boolean }
 }
 
 export type CredentialsLockErrorCode =
@@ -47,8 +54,49 @@ export type CredentialsLockErrorCode =
   | 'invalid_input'
   | 'not_enabled'
   | 'prompt_open'
+  | 'env_changed'
+  | 'nothing_to_import'
+  | 'turn_in_progress'
+  | 'import_failed'
 
 export type CredentialsLockResult = { ok: true } | { ok: false; code: CredentialsLockErrorCode; message?: string }
+
+/** Why a name in `.env` stays in the file. */
+export type CredentialsEnvUnmappedReason =
+  /** Under no declared slot's prefix. */
+  | 'no_slot'
+  /** Its slot's type has no local record (an OAuth type, say). */
+  | 'unsupported_type'
+  /**
+   * Its slot reads a name under its prefix that its type cannot keep (`unknownFields`), so the
+   * slot is not imported: the kit would stop reading those names once a record covers it.
+   */
+  | 'unknown_field'
+  /** Its slot's values would make an incomplete record, which delivers nothing. */
+  | 'incomplete'
+  /** Its slot already has a credential attached in Cinna: no second record is made. */
+  | 'already_attached'
+
+/** What Import… would do: never a value, only names. */
+export interface CredentialsEnvImportPlanDto {
+  /** Each becomes one encrypted local credential attached to the agent. */
+  slots: { name: string; type: string; envNames: string[] }[]
+  /** Names that stay in the file with their values. */
+  unmapped: { name: string; reason: CredentialsEnvUnmappedReason; slot?: string; unknownFields?: string[] }[]
+  /**
+   * Handed back to import: main keeps, behind it, the file's stamp when this plan was read,
+   * so the import refuses a file that changed since the dialog showed it.
+   */
+  token: string
+}
+
+export type CredentialsEnvImportPlanResult =
+  | { ok: true; plan: CredentialsEnvImportPlanDto }
+  | { ok: false; code: CredentialsLockErrorCode; message?: string }
+
+export type CredentialsEnvImportResult =
+  | { ok: true; imported: number }
+  | { ok: false; code: CredentialsLockErrorCode; message?: string }
 
 /** Pushed (`{ agentId }`) on every change of an agent's lock state or pending reads. */
 export const CREDENTIALS_LOCK_CHANGED = 'credentials-lock:changed'

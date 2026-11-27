@@ -1,9 +1,15 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createElement } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LocalAgentDto } from '../../../../../../shared/localAgents'
-import type { CredentialsLockChangedEvent, CredentialsLockResult, CredentialsLockStatusDto } from '../../../../../../shared/credentialsLock'
+import type {
+  CredentialsEnvImportPlanResult,
+  CredentialsEnvImportResult,
+  CredentialsLockChangedEvent,
+  CredentialsLockResult,
+  CredentialsLockStatusDto
+} from '../../../../../../shared/credentialsLock'
 import { CredentialsLockSection } from './CredentialsLockSection'
 import { useCredentialsLockWatch } from '../../../../hooks/useCredentialsLock'
 
@@ -18,11 +24,15 @@ let status: CredentialsLockStatusDto
 let setResult: CredentialsLockResult
 let schedules: Array<{ name: string; binding: { enabled: boolean } | null }>
 let changed: ((event: CredentialsLockChangedEvent) => void) | null
+let planResult: CredentialsEnvImportPlanResult
+let importAnswer: () => Promise<CredentialsEnvImportResult>
 const credentialsLock = {
   status: vi.fn(async () => status),
   set: vi.fn(async (): Promise<CredentialsLockResult> => setResult),
   lockNow: vi.fn(async (): Promise<CredentialsLockResult> => ({ ok: true })),
   unlock: vi.fn(async (): Promise<CredentialsLockResult> => ({ ok: true })),
+  envImportPlan: vi.fn(async (): Promise<CredentialsEnvImportPlanResult> => planResult),
+  envImport: vi.fn((): Promise<CredentialsEnvImportResult> => importAnswer()),
   onChanged: vi.fn((cb: (event: CredentialsLockChangedEvent) => void) => {
     changed = cb
     return () => { changed = null }
@@ -35,7 +45,17 @@ const serviceCredentials = {
 const localSchedules = { list: vi.fn(async () => schedules) }
 
 const OFF: CredentialsLockStatusDto = {
-  enabled: false, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false
+  enabled: false, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, envValues: { count: 0, importable: false }
+}
+
+const TOKEN = 'plan-token-1'
+const PLAN = {
+  slots: [
+    { name: 'Vendor API', type: 'api_token', envNames: ['VENDOR_API_API_TOKEN'] },
+    { name: 'Work mail', type: 'email_imap', envNames: ['MAIL_HOST', 'MAIL_PASSWORD'] }
+  ],
+  unmapped: [{ name: 'STRAY', reason: 'no_slot' as const }, { name: 'GH_TOKEN', reason: 'already_attached' as const }],
+  token: TOKEN
 }
 
 beforeEach(() => {
@@ -43,6 +63,8 @@ beforeEach(() => {
   setResult = { ok: true }
   schedules = []
   changed = null
+  planResult = { ok: true, plan: PLAN }
+  importAnswer = async () => ({ ok: true, imported: 2 })
   ;(window as unknown as { api: unknown }).api = { credentialsLock, serviceCredentials, localSchedules }
   vi.clearAllMocks()
 })
@@ -219,5 +241,145 @@ describe('CredentialsLockSection', () => {
     await screen.findByText('Locked')
     await waitFor(() => expect(localSchedules.list).toHaveBeenCalledTimes(3))
     expect(screen.queryByText('Scheduled runs will wait for you to unlock')).toBeNull()
+  })
+
+  describe('.env import', () => {
+    const ON = (count: number, importable = true): CredentialsLockStatusDto => ({ ...OFF, enabled: true, envValues: { count, importable } })
+    const row = (): HTMLElement | null => document.querySelector('[data-credentials-lock-env]')
+    const dialog = (): HTMLElement => screen.getByRole('dialog', { name: 'Import credentials/.env' })
+    async function openDialog(): Promise<void> {
+      renderSection()
+      await screen.findByText('credentials/.env still holds 3 values outside the lock')
+      fireEvent.click(screen.getByRole('button', { name: 'Import…' }))
+      await screen.findByRole('dialog', { name: 'Import credentials/.env' })
+    }
+
+    it('shows the row only with the lock on and values in the file', async () => {
+      status = { ...OFF, envValues: { count: 3, importable: true } }
+      renderSection()
+      await waitFor(() => expect(lockSwitch().disabled).toBe(false))
+      expect(row()).toBeNull()
+      cleanup()
+      status = ON(0)
+      renderSection()
+      await screen.findByText('Locked')
+      expect(row()).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Import…' })).toBeNull()
+      cleanup()
+      status = ON(1)
+      renderSection()
+      expect(await screen.findByText('credentials/.env still holds 1 value outside the lock')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Import…' })).toBeTruthy()
+    })
+
+    it('Import… opens the confirm with what moves, what stays and what the file keeps', async () => {
+      status = ON(3)
+      await openDialog()
+      expect(credentialsLock.envImportPlan).toHaveBeenCalledWith('folder:alpha')
+      const d = dialog()
+      const moving = within(d).getByRole('list', { name: 'Credentials to import' })
+      expect(within(moving).getByText('Vendor API')).toBeTruthy()
+      expect(within(moving).getByText('API token')).toBeTruthy()
+      expect(within(moving).getByText('Email · IMAP')).toBeTruthy()
+      expect(within(moving).getByText('MAIL_PASSWORD')).toBeTruthy()
+      const staying = within(d).getByRole('list', { name: 'Staying in credentials/.env' })
+      expect(within(staying).getByText('STRAY')).toBeTruthy()
+      expect(within(staying).getByText(/no declared credential uses it/)).toBeTruthy()
+      expect(within(staying).getByText(/its credential is already attached in Cinna/)).toBeTruthy()
+      expect(within(d).getByText('The file keeps each imported name as a comment; the values leave it.')).toBeTruthy()
+      expect(within(d).getByRole('button', { name: 'Import 2 credentials' })).toBeTruthy()
+    })
+
+    it('Cancel closes it and the row stays; nothing is imported', async () => {
+      status = ON(3)
+      await openDialog()
+      fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(row()).toBeTruthy()
+      expect(credentialsLock.envImport).not.toHaveBeenCalled()
+    })
+
+    it('confirm: undismissable while it runs, closes on success with the plan token handed back', async () => {
+      status = ON(3)
+      let finish: (value: CredentialsEnvImportResult) => void = () => {}
+      importAnswer = () => new Promise((resolve) => { finish = resolve })
+      await openDialog()
+      fireEvent.click(within(dialog()).getByRole('button', { name: 'Import 2 credentials' }))
+      const busy = await within(dialog()).findByRole('button', { name: 'Importing…' })
+      expect((busy as HTMLButtonElement).disabled).toBe(true)
+      expect((within(dialog()).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(dialog()).toBeTruthy()
+      expect(credentialsLock.envImport).toHaveBeenCalledWith('folder:alpha', TOKEN)
+      status = ON(1, false)
+      await act(async () => { finish({ ok: true, imported: 2 }) })
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(await screen.findByText('credentials/.env still holds 1 value outside the lock')).toBeTruthy()
+      // Nothing importable left: the row is neutral and offers no Import….
+      expect(screen.queryByRole('button', { name: 'Import…' })).toBeNull()
+    })
+
+    it('the file changed under the dialog: the list is read again in place, and said so', async () => {
+      status = ON(3)
+      importAnswer = async () => ({ ok: false, code: 'env_changed' })
+      await openDialog()
+      planResult = { ok: true, plan: { ...PLAN, slots: [PLAN.slots[0]], token: 'plan-token-2' } }
+      fireEvent.click(within(dialog()).getByRole('button', { name: 'Import 2 credentials' }))
+      expect(await within(dialog()).findByText('The file changed; this list is up to date now.')).toBeTruthy()
+      expect(within(dialog()).queryByRole('alert')).toBeNull()
+      expect(credentialsLock.envImportPlan).toHaveBeenCalledTimes(2)
+      importAnswer = async () => ({ ok: true, imported: 1 })
+      fireEvent.click(within(dialog()).getByRole('button', { name: 'Import 1 credential' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(credentialsLock.envImport).toHaveBeenLastCalledWith('folder:alpha', 'plan-token-2')
+    })
+
+    it('values nothing can take: a neutral row with no Import…', async () => {
+      status = ON(2, false)
+      renderSection()
+      expect(await screen.findByText('credentials/.env still holds 2 values outside the lock')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Import…' })).toBeNull()
+    })
+
+    it('Import… says it is reading while the plan loads, at one width', async () => {
+      status = ON(3)
+      let give: (value: CredentialsEnvImportPlanResult) => void = () => {}
+      credentialsLock.envImportPlan.mockImplementationOnce(() => new Promise((resolve) => { give = resolve }))
+      renderSection()
+      fireEvent.click(await screen.findByRole('button', { name: 'Import…' }))
+      expect(await screen.findByRole('button', { name: 'Reading…' })).toBeTruthy()
+      await act(async () => { give({ ok: true, plan: PLAN }) })
+      expect(await screen.findByRole('dialog', { name: 'Import credentials/.env' })).toBeTruthy()
+    })
+
+    it('a refusal is said beside the button and closes nothing', async () => {
+      status = ON(3)
+      importAnswer = async () => ({ ok: false, code: 'turn_in_progress' })
+      await openDialog()
+      fireEvent.click(within(dialog()).getByRole('button', { name: 'Import 2 credentials' }))
+      expect(await within(dialog()).findByText(/This agent is running\. Nothing was imported/)).toBeTruthy()
+      expect(dialog()).toBeTruthy()
+      expect((within(dialog()).getByRole('button', { name: 'Import 2 credentials' }) as HTMLButtonElement).disabled).toBe(false)
+    })
+
+    it('a plan that cannot import anything says so and offers no import', async () => {
+      status = ON(3)
+      planResult = { ok: true, plan: { slots: [], unmapped: [{ name: 'GMAIL_TOKEN', reason: 'unsupported_type' }], token: TOKEN } }
+      await openDialog()
+      expect(within(dialog()).getByText(/nothing can be imported/)).toBeTruthy()
+      expect(within(dialog()).getAllByRole('button').map((b) => b.textContent)).toEqual(['Close'])
+      fireEvent.click(within(dialog()).getByRole('button', { name: 'Close' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    it('a refused plan is said in the section, and no dialog opens', async () => {
+      status = ON(3)
+      planResult = { ok: false, code: 'not_enabled' }
+      renderSection()
+      fireEvent.click(await screen.findByRole('button', { name: 'Import…' }))
+      expect(await screen.findByRole('alert')).toBeTruthy()
+      expect(screen.getByRole('alert').textContent).toBe('Credentials Lock is off for this agent.')
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
   })
 })

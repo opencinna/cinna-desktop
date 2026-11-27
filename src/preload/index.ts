@@ -110,6 +110,8 @@ import { LOCAL_DEV_STATE_CHANNEL, type LocalDevState, type ManagedLocalDevCli } 
 import type { CinnaCliUpdate } from '../shared/cinnaCli'
 import {
   CREDENTIALS_LOCK_CHANGED,
+  type CredentialsEnvImportPlanResult,
+  type CredentialsEnvImportResult,
   type CredentialsLockAfterMs,
   type CredentialsLockChangedEvent,
   type CredentialsLockResult,
@@ -589,6 +591,11 @@ const api = {
     lockNow: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:lock-now', agentId),
     /** Prompts: unlocks for the window and answers any read waiting for it. */
     unlock: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:unlock', agentId),
+    /** What Import… would move out of credentials/.env (names only), with the file's stamp. */
+    envImportPlan: (agentId: string): Promise<CredentialsEnvImportPlanResult> => ipcRenderer.invoke('credentials-lock:env-import-plan', agentId),
+    /** Moves credentials/.env's values into encrypted local credentials; refused if the file changed since the plan `token` was read. */
+    envImport: (agentId: string, token: string): Promise<CredentialsEnvImportResult> =>
+      ipcRenderer.invoke('credentials-lock:env-import', agentId, token),
     /** Dismiss the Inbox's "credentials stayed locked during a scheduled run" item. */
     dismissInbox: (id: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:dismiss-inbox', id),
     onChanged: (cb: (event: CredentialsLockChangedEvent) => void): (() => void) => {

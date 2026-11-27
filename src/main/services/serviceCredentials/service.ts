@@ -998,10 +998,11 @@ function slotState(slot: LocalAgentCredentialState): CredentialSetupSlot['state'
 /**
  * Replace one group's attachments with `refsOf(current)`, computed under the agent's lock so an
  * append never drops a reference written in between. One state write and one materialization.
- * `queue: false` refuses (`turn_in_progress`) instead of waiting for a running turn. A ref that
+ * `queue: false` refuses (`turn_in_progress`) instead of waiting for a running turn. `'held'`: the caller
+ * already holds the agent's exclusive hold (the `.env` import). A ref that
  * survives keeps its entry as it was (its `auto` mark with it); `autoOf` marks a newly added one.
  */
-async function writeAttachments(id: string, group: string, refsOf: (before: ServiceCredentialAttachmentRef[]) => string[], queue = true,
+async function writeAttachments(id: string, group: string, refsOf: (before: ServiceCredentialAttachmentRef[]) => string[], queue: boolean | 'held' = true,
   autoOf: (ref: string) => ServiceCredentialAttachmentRef['auto'] = () => undefined): Promise<ServiceCredentialAttachmentDto[]> {
   const a = agent(id)
   const valid = (refs: unknown): refs is string[] => Array.isArray(refs) && !refs.some(r => typeof r !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(r))
@@ -1014,7 +1015,7 @@ async function writeAttachments(id: string, group: string, refsOf: (before: Serv
   if (inert && (!/^[a-f0-9]{16}$/.test(group) || refsOf(current()).some(ref => !(state(a).accounts[group] ?? []).some(v => v.ref === ref)))) throw new Error('Sign in to that account to change its credentials.')
   const g = guard(account ? [account] : [])
   const locked = <T,>(fn: () => Promise<T>): Promise<T> =>
-    queue ? turnLock.withQueuedLock(id, 'credentials', new AbortController().signal, fn) : turnLock.withLock(id, 'credentials', fn)
+    queue === 'held' ? fn() : queue ? turnLock.withQueuedLock(id, 'credentials', new AbortController().signal, fn) : turnLock.withLock(id, 'credentials', fn)
   await locked(async () => {
     check(g)
     const s = state(a), before = group === 'local' ? s.local : s.accounts[group] ?? []
@@ -1601,6 +1602,42 @@ export const serviceCredentialService = {
   },
   async setAttachments(id: string, group: string, refs: string[]): Promise<ServiceCredentialAttachmentDto[]> {
     return writeAttachments(id, group, () => refs)
+  },
+  /**
+   * Credentials Lock `.env` import (L8), under one exclusive hold of the agent (refused,
+   * `turn_in_progress`, while a turn runs): `prepare` reads what to import, each record is
+   * saved as the Credentials tab saves one (validated, encrypted), they are attached to the
+   * agent's local group, and `commit` (the file rewrite) runs last. On any failure the
+   * attachments are put back if they changed, then the new records are removed (kept, and
+   * logged, if putting them back failed), and the original error is thrown. Answers how many
+   * records were made.
+   */
+  async importLocalRecords(id: string, prepare: () => { inputs: ServiceCredentialInput[]; commit: () => void }): Promise<number> {
+    secure()
+    return turnLock.withLock(id, 'credentials', async () => {
+      const { inputs, commit } = prepare()
+      const before = state(agent(id)).local.map(v => v.ref)
+      const made: string[] = []
+      // Undo what was made, never masking the error that caused it: a record is deleted only
+      // once nothing points at it, so a failed detach keeps the records (and logs, no values).
+      const rollback = async (): Promise<void> => {
+        if (state(agent(id)).local.some(v => made.includes(v.ref))) {
+          try { await writeAttachments(id, 'local', () => before, 'held') } catch (error) {
+            logger.warn('env import rollback: detaching the new records failed; they are kept', { agentId: id, records: made.length, error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+        }
+        for (const ref of made) {
+          try { this.remove(ref) } catch (error) { logger.warn('env import rollback: removing a new record failed', { agentId: id, error: error instanceof Error ? error.message : String(error) }) }
+        }
+      }
+      try {
+        for (const input of inputs) made.push((await this.save(input)).id)
+        await writeAttachments(id, 'local', current => [...current.map(v => v.ref), ...made], 'held')
+        commit()
+      } catch (error) { await rollback(); throw error }
+      return made.length
+    })
   },
   /** Add one record to an agent's group, keeping what is there (the Finish setup dialog's Use this). */
   async attach(id: string, group: string, ref: string): Promise<ServiceCredentialAttachmentDto[]> {

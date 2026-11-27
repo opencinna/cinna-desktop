@@ -3,11 +3,11 @@ import { userActivation } from '../auth/activation'
 import { getProfileScopeUserId, getSettingsScopeUserId } from '../auth/scope'
 import { credentialsLockApi } from '../services/credentialsLock/credentialsLockApi'
 import { scheduledLockMisses } from '../services/credentialsLock/scheduledLockMisses'
-import type { CredentialsLockResult, CredentialsLockStatusDto } from '../../shared/credentialsLock'
+import type { CredentialsEnvImportPlanResult, CredentialsEnvImportResult, CredentialsLockResult, CredentialsLockStatusDto } from '../../shared/credentialsLock'
 
 /**
  * Credentials Lock: transport only. Status, the setting (which prompts for a looser
- * one), Lock now, Unlock (which prompts), and Dismiss for the Inbox's item about a
+ * one), Lock now, Unlock (which prompts), the `.env` import's plan and run, and Dismiss for the Inbox's item about a
  * scheduled run that could not unlock. Every failure is data with a code.
  * Changes are pushed on `credentials-lock:changed` with `{ agentId }`.
  */
@@ -30,6 +30,17 @@ export function registerCredentialsLockHandlers(): void {
   ipcHandle('credentials-lock:unlock', (_event, agentId: string): Promise<CredentialsLockResult> => {
     userActivation.requireActivated()
     return credentialsLockApi.unlock(getSettingsScopeUserId(), agentId)
+  })
+
+  /** What Import… would move out of `credentials/.env`, with the file's stamp to hand back. */
+  ipcHandle('credentials-lock:env-import-plan', (_event, agentId: string): CredentialsEnvImportPlanResult => {
+    userActivation.requireActivated()
+    return credentialsLockApi.envImportPlan(getSettingsScopeUserId(), agentId)
+  })
+
+  ipcHandle('credentials-lock:env-import', (_event, agentId: string, token: unknown): Promise<CredentialsEnvImportResult> => {
+    userActivation.requireActivated()
+    return credentialsLockApi.envImport(getSettingsScopeUserId(), agentId, token)
   })
 
   /** Dismiss an Inbox item for a scheduled run that could not unlock (profile scope, like the Inbox). */

@@ -827,7 +827,7 @@ describe('LocalAgentsList — Credentials Lock', () => {
   type Status = { enabled: boolean; state: 'locked' | 'unlocked' }
   let lockStatus: Status
   const credentialsLock = {
-    status: vi.fn(async () => ({ lockAfterMs: 300_000, until: null, method: 'system', pending: null, helperOutdated: false, ...lockStatus })),
+    status: vi.fn(async () => ({ lockAfterMs: 300_000, until: null, method: 'system', pending: null, helperOutdated: false, envValues: { count: 0, importable: false }, ...lockStatus })),
     lockNow: vi.fn(async (): Promise<unknown> => ({ ok: true })),
     onChanged: vi.fn(() => () => {})
   }

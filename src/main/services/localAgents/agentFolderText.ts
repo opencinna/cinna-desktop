@@ -27,20 +27,32 @@ export const ENV_FILE = 'credentials/.env'
  */
 export function parseEnvKeysText(text: string): Set<string> {
   const filled = new Map<string, boolean>()
-  // `_parse_env_file`, step for step: Python's `splitlines` and `strip`, not JS's.
   for (const raw of pySplitLines(text)) {
-    let line = pyStrip(raw)
-    if (line === '' || line.startsWith('#') || !line.includes('=')) continue
-    if (line.startsWith('export ')) line = pyStrip(line.slice('export '.length))
-    const at = line.indexOf('=')
-    const key = pyStrip(line.slice(0, at))
-    let value = pyStrip(line.slice(at + 1))
-    if (value.length >= 2 && value[0] === value[value.length - 1] && (value[0] === '"' || value[0] === "'")) {
-      value = value.slice(1, -1)
-    }
-    if (key) filled.set(key, value !== '')
+    const assignment = parseEnvLine(raw)
+    if (assignment) filled.set(assignment.key, assignment.value !== '')
   }
   return new Set([...filled].filter(([, isFilled]) => isFilled).map(([key]) => key))
+}
+
+/**
+ * One line of `credentials/.env` as `_parse_env_file` reads it, step for step
+ * (Python's `strip`, not JS's): blank lines, `#` comments and lines with no
+ * `=` are null; an `export ` prefix is dropped; the value is stripped and one
+ * pair of matching quotes removed. The value is returned for the one caller
+ * that moves it into an encrypted record (Credentials Lock's `.env` import);
+ * it is never logged.
+ */
+export function parseEnvLine(raw: string): { key: string; value: string } | null {
+  let line = pyStrip(raw)
+  if (line === '' || line.startsWith('#') || !line.includes('=')) return null
+  if (line.startsWith('export ')) line = pyStrip(line.slice('export '.length))
+  const at = line.indexOf('=')
+  const key = pyStrip(line.slice(0, at))
+  let value = pyStrip(line.slice(at + 1))
+  if (value.length >= 2 && value[0] === value[value.length - 1] && (value[0] === '"' || value[0] === "'")) {
+    value = value.slice(1, -1)
+  }
+  return key ? { key, value } : null
 }
 
 /**

@@ -50,6 +50,21 @@ export function pySplitLines(text: string): string[] {
 }
 
 /**
+ * `text.splitlines(keepends=True)`: the same lines as {@link pySplitLines},
+ * each with the break that ended it, so joining them gives `text` back exactly.
+ */
+export function pySplitLinesKeepEnds(text: string): { line: string; end: string }[] {
+  const parts = text.split(/(\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029])/)
+  const out: { line: string; end: string }[] = []
+  for (let i = 0; i < parts.length; i += 2) {
+    const end = parts[i + 1] ?? ''
+    if (parts[i] === '' && end === '') continue
+    out.push({ line: parts[i], end })
+  }
+  return out
+}
+
+/**
  * Why a value cannot be written, or null when it can. Never echoes the value.
  * Emptiness is judged as the kit reader strips. Beyond the line breakers,
  * U+001F is refused: the reader strips it like a space while JS keeps it, and
