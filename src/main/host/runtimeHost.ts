@@ -33,6 +33,17 @@ export interface RuntimeHost {
     /** `bytes` scaled to fit `maxSide`×`maxSide`, re-encoded; null when the host cannot decode them. */
     thumbnail(bytes: Buffer, maxSide: number): { bytes: Buffer; mimeType: string } | null
   }
+  /**
+   * Optional user-presence check (Credentials Lock). `prompt` resolves true only when the
+   * user confirmed; a refusal, cancel or failure resolves false and never rejects. A host
+   * without it (the plain-Node hub) can never unlock a locked agent's credentials.
+   * `holdMs`: a test host's shorter broker hold; absent means the 90 s default.
+   */
+  presence?: {
+    readonly method: 'system' | 'in-app'
+    prompt(reason: string): Promise<boolean>
+    readonly holdMs?: number
+  }
   shell: {
     openExternal(url: string): Promise<void>
     openPath(path: string): Promise<string>

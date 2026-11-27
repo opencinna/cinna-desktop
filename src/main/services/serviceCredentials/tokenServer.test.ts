@@ -43,7 +43,7 @@ describe('credential token endpoint', () => {
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ access_token: 'ya29.fixture-token', token_type: 'Bearer', expires_at: 2000, refreshed: true })
     expect(res.headers['cache-control']).toBe('no-store')
-    expect(issue).toHaveBeenCalledWith({ agentId: 'agent-a', credentialId: 'cred-1', minTtl: 1800, knownExpiresAt: 1700000000 })
+    expect(issue).toHaveBeenCalledWith({ agentId: 'agent-a', credentialId: 'cred-1', minTtl: 1800, knownExpiresAt: 1700000000, signal: expect.any(AbortSignal) })
     // `localhost:<port>` names the same listener.
     expect((await call(port, { host: `localhost:${port}`, headers: { authorization: `Bearer ${bearer}` } })).status).toBe(200)
   })

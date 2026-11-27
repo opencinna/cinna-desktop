@@ -48,6 +48,7 @@ import { registerAddonHandlers } from './addons.ipc'
 import { registerSkillPublishHandlers } from './skillPublish.ipc'
 import { registerBrandThemeHandlers } from './brandTheme.ipc'
 import { registerVaultHandlers } from './vault.ipc'
+import { registerCredentialsLockHandlers } from './credentials_lock.ipc'
 import { registerGithubHandlers } from './github.ipc'
 
 export function registerAllIpcHandlers(): void {
@@ -103,6 +104,8 @@ export function registerAllIpcHandlers(): void {
   registerServiceCredentialHandlers()
   // Agent Vault: availability, state, unlock/lock and the gated settings.
   registerVaultHandlers()
+  // Credentials Lock: status, the setting, Lock now and Unlock.
+  registerCredentialsLockHandlers()
   // GitHub (OpenCinna) sign-in for the active profile, and the composer's GitHub rows.
   registerGithubHandlers()
   registerAgentFileHandlers()

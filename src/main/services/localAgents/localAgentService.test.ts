@@ -82,6 +82,16 @@ vi.mock('../../logger/logger', () => ({
   createLogger: () => ({ debug: () => {}, info: () => {}, warn: () => {}, error: () => {} })
 }))
 vi.mock('../../index', () => ({ getMainWindow: () => null }))
+/** Credentials Lock: what turning it on or off queued (the materialization itself is the service's test). */
+const lockChanged = vi.hoisted(() => vi.fn<(id: string) => void>())
+vi.mock('../serviceCredentials/service', () => ({ serviceCredentialService: { credentialsLockChanged: lockChanged } }))
+/** Credentials Lock presence: answered by the test, every reason recorded. */
+const presence = vi.hoisted(() => ({ answer: true, reasons: [] as string[] }))
+vi.mock('../credentialsLock/credentialsLockService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../credentialsLock/credentialsLockService')>()
+  return { ...actual, credentialsLockService: { ...actual.credentialsLockService,
+    confirm: async (_agentId: string, reason: string) => { presence.reasons.push(reason); return presence.answer } } }
+})
 vi.mock('../../db/client', () => ({
   getDb: () => {
     if (!holder.current) throw new Error('test database not initialised')
@@ -2914,5 +2924,70 @@ describe('renameKitAgent', () => {
     expect(existsSync(manifestPath(renamedDir()))).toBe(true)
     expect(agentRepo.getOwned(USER, agentId)?.localPath).toBe(renamedDir())
     expect(turnLock.isLocked(agentId)).toBe(false)
+  })
+})
+
+describe('setCredentialsLock', () => {
+  let data: string
+  beforeEach(() => {
+    data = mkdtempSync(join(tmpdir(), 'cinna-credlock-'))
+    userData.path = data
+    presence.answer = true; presence.reasons = []; lockChanged.mockReset()
+  })
+  afterEach(() => { userData.path = ''; rmSync(data, { recursive: true, force: true }) })
+  const setting = () => desktopStateService.read(agentDir, 'kit').credentialsLock
+
+  it('turns on without a prompt, kept under userData and never in the folder', async () => {
+    expect(await localAgentService.setCredentialsLock(USER, agentId, { lockAfterMs: 300_000 })).toEqual({ ok: true })
+    expect(presence.reasons).toEqual([])
+    expect(setting()).toEqual({ lockAfterMs: 300_000 })
+    expect(lockChanged).toHaveBeenCalledWith(agentId)
+    // The folder's own state file never names the lock: the agent cannot turn it off by editing it.
+    const folderState = join(agentDir, 'app-data', 'desktop.json')
+    if (existsSync(folderState)) expect(readFileSync(folderState, 'utf8')).not.toContain('credentialsLock')
+    writeFileSync(folderState, JSON.stringify({ credentialsLock: null }))
+    expect(setting()).toEqual({ lockAfterMs: 300_000 })
+  })
+
+  it('asks before a longer window or turning off, and a refusal changes nothing', async () => {
+    await localAgentService.setCredentialsLock(USER, agentId, { lockAfterMs: 30_000 })
+    lockChanged.mockReset()
+    // Shorter or equal: stricter, no prompt.
+    expect(await localAgentService.setCredentialsLock(USER, agentId, { lockAfterMs: 30_000 })).toEqual({ ok: true })
+    expect(presence.reasons).toEqual([])
+    presence.answer = false
+    expect(await localAgentService.setCredentialsLock(USER, agentId, { lockAfterMs: 300_000 })).toEqual({ ok: false, code: 'denied' })
+    expect(await localAgentService.setCredentialsLock(USER, agentId, { lockAfterMs: 0 })).toEqual({ ok: false, code: 'denied' })
+    expect(await localAgentService.setCredentialsLock(USER, agentId, null)).toEqual({ ok: false, code: 'denied' })
+    expect(setting()).toEqual({ lockAfterMs: 30_000 })
+    expect(presence.reasons).toEqual([
+      "Keep Alpha's credentials unlocked longer", "Keep Alpha's credentials unlocked longer", 'Turn off Credentials Lock for Alpha'
+    ])
+    expect(lockChanged).not.toHaveBeenCalled()
+    presence.answer = true
+    // Until Cinna quits counts as the longest: 0 → 5 min is shorter, no prompt.
+    expect(await localAgentService.setCredentialsLock(USER, agentId, { lockAfterMs: 0 })).toEqual({ ok: true })
+    presence.reasons = []
+    expect(await localAgentService.setCredentialsLock(USER, agentId, { lockAfterMs: 300_000 })).toEqual({ ok: true })
+    expect(presence.reasons).toEqual([])
+    expect(await localAgentService.setCredentialsLock(USER, agentId, null)).toEqual({ ok: true })
+    expect(setting()).toBeNull()
+    expect(lockChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses an unknown value, an outdated kit helper, and a vault agent, as data', async () => {
+    expect(await localAgentService.setCredentialsLock(USER, agentId, { lockAfterMs: 60_000 })).toMatchObject({ ok: false, code: 'invalid_input' })
+    expect(await localAgentService.setCredentialsLock(USER, agentId, 'on')).toMatchObject({ ok: false, code: 'invalid_input' })
+    const helper = join(agentDir, 'scripts', 'cinna_credentials.py')
+    writeFileSync(helper, readFileSync(helper, 'utf8').replace(/^HELPER_VERSION = .*$/m, 'HELPER_VERSION = "1.23.0"'))
+    expect(await localAgentService.setCredentialsLock(USER, agentId, { lockAfterMs: 300_000 })).toMatchObject({ ok: false, code: 'helper_outdated' })
+    expect(setting()).toBeNull()
+    expect(await localAgentService.setCredentialsLock(USER, 'folder:nope', { lockAfterMs: 300_000 })).toMatchObject({ ok: false, code: 'not_found' })
+    const { refreshVaultAgents } = await import('../../vault/isVaultAgent')
+    agentRepo.markVault(USER, agentId, { vaultId: 'v-1', engine: 'claude', kind: 'kit', model: null, approval: null, hostCopyPath: agentDir, hostRootId: null } as never)
+    refreshVaultAgents()
+    try {
+      expect(await localAgentService.setCredentialsLock(USER, agentId, { lockAfterMs: 300_000 })).toMatchObject({ ok: false, code: 'vault_agent' })
+    } finally { holder.current?.close(); holder.current = createTestDatabase(); refreshVaultAgents() }
   })
 })

@@ -27,6 +27,25 @@ desktop agent. The differences:
   process still running after its turn released the agent).
 - The fixes in the messages point at the agent's Credentials tab in Cinna
   Desktop instead of the platform's credential settings.
+- Credentials Lock: when Desktop sets ``CINNA_CREDENTIALS_URL`` (non-empty after
+  ``strip()``), the credentials are read from that loopback broker instead and
+  no file is read (``CINNA_CREDENTIALS_PATH`` is ignored). Same request, same
+  answers and same message texts as the kit's ``scripts/cinna_credentials.py``
+  (contract 1.29.0): ``POST {}`` with the bearer ``CINNA_CREDENTIALS_TOKEN``
+  (unredirected, never through a proxy, 120 s timeout). The status alone decides
+  what is raised: 423 or a refused connection raise :class:`CredentialLocked`,
+  401/403 and any other status raise :class:`CredentialError` (both are
+  :class:`CredentialMissing`). Only a 200 is cached, per process, for at most
+  5 s, keyed by URL and bearer; :meth:`_Credentials.access_token` reads the
+  broker afresh and drops the cache once the token endpoint answered. In this
+  mode a read that fails raises from every lookup (``all``, ``get``,
+  ``by_slot``…) instead of answering as if nothing were linked.
+- :meth:`_Credentials.service_account_file_path` gives a key file's path: the
+  file Desktop wrote, or, locked, the broker's inline key written now to
+  ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json`` (``0700`` / ``0600``) and
+  removed at exit by the process that wrote it. Unlike the kit reader, it never
+  makes the scratch directory itself (Desktop makes it at unlock and removes it
+  at lock): with it gone this raises :class:`CredentialLocked`.
 
 Slots
 -----
@@ -42,9 +61,13 @@ stdlib ``urllib``.
 """
 from __future__ import annotations
 
+import atexit
+import http.client
 import json
 import logging
 import os
+import re
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -141,6 +164,194 @@ class CredentialMissing(Exception):
             "to this agent. Fix: open the agent's Credentials tab and link a "
             f"credential whose service URI (slot) is '{self.slot}'."
         )
+
+
+class CredentialError(CredentialMissing):
+    """Cinna Desktop's credential broker did not answer with credentials
+    (``reason``: ``not_held``, ``broker_error`` or ``no_key_file``). ``str(exc)``
+    is the kit reader's text for the same answer: relay it verbatim."""
+
+    def __init__(self, slot: str | None, reason: str, message: str):
+        super().__init__(slot or "", reason)
+        self.args = (slot, reason, message)
+        self.message = message
+
+    def __str__(self) -> str:
+        return self.message
+
+
+class CredentialLocked(CredentialError):
+    """Cinna Desktop did not release the credentials: the user declined, did
+    not unlock in time, or Cinna is not running. A :class:`CredentialMissing`,
+    so ``except CredentialMissing`` catches it too."""
+
+    def __init__(self, slot: str | None, message: str, reason: str = "credential_locked"):
+        super().__init__(slot, reason, message)
+        self.args = (slot, message, reason)
+
+
+# --------------------------------------------------------------------------- #
+# Credentials Lock: the desktop loopback broker (kit contract 1.29.0)          #
+# --------------------------------------------------------------------------- #
+
+BROKER_URL_ENV = "CINNA_CREDENTIALS_URL"
+BROKER_TOKEN_ENV = "CINNA_CREDENTIALS_TOKEN"
+SCRATCH_ENV = "CINNA_CREDENTIALS_SCRATCH"
+_BROKER_TIMEOUT_SECONDS = 120
+_BROKER_CACHE_SECONDS = 5.0
+#: Never through http_proxy / https_proxy: the broker is on loopback.
+_BROKER_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+#: (url, token) -> (monotonic expiry, entries). Only 200 answers are cached.
+_broker_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
+#: scratch path -> pid that wrote it; a forked child never removes its parent's.
+_scratch_files: dict[Path, int] = {}
+_scratch_cleanup_registered = False
+_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _broker_url() -> str | None:
+    url = os.environ.get(BROKER_URL_ENV, "").strip()
+    return url or None
+
+
+def _locked_message(label: str | None, why: str) -> str:
+    subject = f"credential {label!r}" if label else "credentials"
+    return f"{subject} locked: {why}."
+
+
+def _broker_detail(body: bytes) -> str:
+    """The refusal's ``detail.message`` (or ``detail.code``, or a plain-string
+    ``detail``) for the error text; empty when the body says nothing usable."""
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return ""
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail.get("code")
+    return detail.strip() if isinstance(detail, str) else ""
+
+
+def _broker_entries(url: str, label: str | None = None, *, fresh: bool = False) -> list[dict]:
+    """The broker's ``credentials`` array, cached per process for at most 5 s
+    (``fresh``: ask the broker whatever the cache holds)."""
+    token = os.environ.get(BROKER_TOKEN_ENV, "").strip()
+    if not token:
+        raise CredentialError(label, "broker_error", f"{BROKER_URL_ENV} is set but {BROKER_TOKEN_ENV} is not.")
+    if urlsplit(url).scheme.lower() not in ("http", "https"):
+        raise CredentialError(label, "broker_error", f"{BROKER_URL_ENV} must be an http(s) URL.")
+    key = (url, token)
+    cached = _broker_cache.get(key)
+    if not fresh and cached is not None and cached[0] > time.monotonic():
+        return list(cached[1])
+    _broker_cache.pop(key, None)
+    request = urllib.request.Request(
+        url, data=b"{}", method="POST", headers={"Content-Type": "application/json"}
+    )
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        with _BROKER_OPENER.open(request, timeout=_BROKER_TIMEOUT_SECONDS) as resp:
+            body = resp.read()
+    except urllib.error.HTTPError as err:
+        try:
+            said = _broker_detail(err.read() or b"")
+        except (OSError, http.client.HTTPException):
+            said = ""
+        finally:
+            err.close()
+        suffix = f" ({said})" if said else ""
+        if err.code == 423:
+            raise CredentialLocked(label, _locked_message(
+                label, "the user declined or did not unlock Cinna in time" + suffix)) from None
+        if err.code in (401, 403):
+            raise CredentialError(
+                label, "not_held",
+                "this agent does not hold its folder in Cinna right now, so its "
+                f"credentials are not served (HTTP {err.code}){suffix}.",
+            ) from None
+        raise CredentialError(label, "broker_error", f"the credential broker answered HTTP {err.code}{suffix}.") from None
+    except (urllib.error.URLError, OSError) as err:
+        reason = getattr(err, "reason", err)
+        if isinstance(reason, ConnectionRefusedError) or isinstance(err, ConnectionRefusedError):
+            raise CredentialLocked(label, _locked_message(label, "Cinna is not running")) from None
+        raise CredentialError(label, "broker_error", f"the credential broker could not be reached ({reason}).") from None
+    except http.client.HTTPException as err:
+        raise CredentialError(
+            label, "broker_error", f"the credential broker's answer was cut off ({type(err).__name__})."
+        ) from None
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        data = None
+    entries = data.get("credentials") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise CredentialError(label, "broker_error", "the credential broker sent an answer without a credentials array.")
+    entries = [e for e in entries if isinstance(e, dict)]
+    _broker_cache[key] = (time.monotonic() + _BROKER_CACHE_SECONDS, entries)
+    return list(entries)
+
+
+def _remove_scratch_files() -> None:
+    me = os.getpid()
+    for path, owner in list(_scratch_files.items()):
+        if owner != me:
+            continue  # written by the parent before a fork
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        _scratch_files.pop(path, None)
+        try:
+            path.parent.rmdir()  # only when empty
+        except OSError:
+            pass
+
+
+def _write_scratch_file(label: str | None, entry_id: str, content: dict) -> Path:
+    """Write ``content`` to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json``
+    (directory ``0700``, file ``0600``), removed again at exit.
+
+    The scratch directory itself is Desktop's: made at unlock, removed at lock.
+    When it is gone the agent is locked, so this raises :class:`CredentialLocked`
+    rather than make it again (a deliberate difference from the kit reader)."""
+    global _scratch_cleanup_registered
+    root = os.environ.get(SCRATCH_ENV, "").strip()
+    if not root:
+        raise CredentialError(
+            label, "no_key_file",
+            f"{SCRATCH_ENV} is not set, so no key file can be written for a locked "
+            f"agent. Update Cinna Desktop.",
+        )
+    if not _SAFE_ID.match(entry_id) or ".." in entry_id:
+        raise CredentialError(label, "broker_error", "the credential broker sent an entry id that is not a safe file name.")
+    if not Path(root).is_dir():
+        raise CredentialLocked(label, _locked_message(label, "Cinna locked them again before the key file was written"))
+    directory = Path(root) / str(os.getpid())
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+    except FileNotFoundError:
+        # Removed between the check and the mkdir: locked meanwhile.
+        raise CredentialLocked(label, _locked_message(label, "Cinna locked them again before the key file was written")) from None
+    os.chmod(directory, 0o700)
+    target = directory / f"{entry_id}.json"
+    if not _scratch_cleanup_registered:
+        atexit.register(_remove_scratch_files)
+        _scratch_cleanup_registered = True
+    _scratch_files[target] = os.getpid()
+    # mkstemp creates the file 0600 with a unique name, so threads never collide.
+    fd, temp_name = tempfile.mkstemp(dir=directory, prefix=f".{entry_id}.", suffix=".tmp")
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(content, handle)
+    except BaseException:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise
+    os.replace(temp, target)
+    return target
 
 
 _REFRESH_ERROR_MESSAGES = {
@@ -315,8 +526,14 @@ def _get_agent_api_session_class() -> type:
 class _Credentials:
     """Typed accessor over credentials.json. Reads the file fresh on each call."""
 
-    def _load(self) -> list[dict]:
-        """Read + parse credentials.json. Returns [] when missing/unreadable."""
+    def _load(self, label: str | None = None, *, fresh: bool = False) -> list[dict]:
+        """Read + parse credentials.json. Returns [] when missing/unreadable.
+
+        Locked (``CINNA_CREDENTIALS_URL`` set): the broker's array instead, and
+        no file is read; a broker failure raises (see the module note)."""
+        url = _broker_url()
+        if url:
+            return _broker_entries(url, label, fresh=fresh)
         path = _credentials_path()
         try:
             if path is None or not path.is_file():
@@ -340,7 +557,11 @@ class _Credentials:
 
     def get(self, credential_id: str) -> dict | None:
         """Return the credential whose ``id`` (or ``name``) matches, or None."""
-        for cred in self._load():
+        return self._get_in(self._load(str(credential_id)), credential_id)
+
+    @staticmethod
+    def _get_in(entries: list[dict], credential_id: str) -> dict | None:
+        for cred in entries:
             if str(cred.get("id")) == str(credential_id) or cred.get("name") == credential_id:
                 return cred
         return None
@@ -358,7 +579,8 @@ class _Credentials:
         """
         cid = str(credential_id)
         min_ttl = max(0, min(int(min_ttl), _MAX_MIN_TTL_SECONDS))
-        entry = self.get(cid)
+        # Locked: always the broker's current answer, never a cached one.
+        entry = self._get_in(self._load(cid, fresh=True), cid)
         if entry is None:
             raise CredentialRefreshError("credential_not_linked", cid)
         data = entry.get("credential_data") or {}
@@ -383,13 +605,16 @@ class _Credentials:
         )
         try:
             try:
-                return self._fetch_access_token(real_id, min_ttl, known_expires_at)
+                token = self._fetch_access_token(real_id, min_ttl, known_expires_at)
             except CredentialRefreshError as e:
                 if e.code != "refresh_in_progress":
                     raise
                 # Another refresh is running right now: one short retry.
                 time.sleep(_IN_PROGRESS_RETRY_DELAY_SECONDS)
-                return self._fetch_access_token(real_id, min_ttl, known_expires_at)
+                token = self._fetch_access_token(real_id, min_ttl, known_expires_at)
+            # A renewed token must never be shadowed by a cached older answer.
+            _broker_cache.clear()
+            return token
         except CredentialRefreshError as e:
             # Deliberately departs from Core's env helper: on Desktop a 401 also
             # means no turn holds the agent now (a child outliving its turn).
@@ -442,6 +667,10 @@ class _Credentials:
             ) as response:
                 body = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
+            if e.code == 423:
+                # Credentials Lock: the user did not unlock this agent (the status decides).
+                raise CredentialLocked(credential_id, _locked_message(
+                    credential_id, "the user declined or did not unlock Cinna in time")) from None
             if e.code in (401, 403):
                 raise CredentialRefreshError("unauthorized", credential_id) from None
             code = _error_code(e)
@@ -455,6 +684,47 @@ class _Credentials:
         if not token:
             raise _PlatformUnavailable("response had no access token")
         return token
+
+    def service_account_file_path(self, slot: str) -> str:
+        """
+        A path to the service-account key file of the credential in ``slot``
+        (or with that ``id`` / ``name``), for a library that needs a file.
+
+        Unlocked, the file Desktop wrote beside the credentials. Locked
+        (``CINNA_CREDENTIALS_URL`` set), the broker's inline key is written now
+        to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json`` and removed at exit;
+        without ``CINNA_CREDENTIALS_SCRATCH`` this raises rather than write
+        anywhere else. Prefer a library call that takes the key as a dict.
+
+        Raises :class:`CredentialMissing` like :meth:`require_slot`, or
+        :class:`CredentialError` when the credential has no key file.
+        """
+        entries = self._load(slot)
+        entry = self._find_slot(entries, slot)
+        if entry is None:
+            entry = self._get_in(entries, slot)
+        if entry is None:
+            raise CredentialMissing(slot, "not_linked")
+        if entry.get("is_placeholder") is True:
+            raise CredentialMissing(slot, "not_configured")
+        if entry.get("unavailable_reason"):
+            raise CredentialMissing(slot, str(entry["unavailable_reason"]), entry.get("key_status"))
+        missing = CredentialError(slot, "no_key_file", f"credential {slot!r} has no service account key file.")
+        if _broker_url():
+            content = entry.get("service_account_file")
+            if not isinstance(content, dict):
+                raise missing
+            return str(_write_scratch_file(slot, str(entry.get("id") or ""), content))
+        data = entry.get("credential_data")
+        named = data.get("file_path") if isinstance(data, dict) else None
+        source = _credentials_path()
+        if not isinstance(named, str) or not named or source is None:
+            raise missing
+        # A kit agent's entry names its file relative to the agent folder, a bare one's absolutely.
+        path = Path(named) if Path(named).is_absolute() else (source.parent.parent / named)
+        if not path.resolve().is_file():
+            raise CredentialError(slot, "no_key_file", f"credential {slot!r}: its key file {named!r} is missing.")
+        return str(path.resolve())
 
     def by_type(self, credential_type: str) -> dict | None:
         """Return the first credential of the given ``type``, or None."""
@@ -474,7 +744,7 @@ class _Credentials:
         (``unavailable_reason``) one and over any remaining placeholder.
         Synthetic entries never match.
         """
-        return self._find_slot(self._load(), slot)
+        return self._find_slot(self._load(slot), slot)
 
     def require_slot(self, slot: str) -> dict:
         """
@@ -484,7 +754,7 @@ class _Credentials:
         (``key_revoked`` / ``key_expired`` / ``key_paused``, with
         ``.key_status``) for an issued key synced without its token.
         """
-        return self._require_slot_in(self._load(), slot)
+        return self._require_slot_in(self._load(slot), slot)
 
     def agent_api_session(self, slot: str) -> Any:
         """
@@ -497,7 +767,7 @@ class _Credentials:
         Raises :class:`CredentialMissing` like :meth:`require_slot`, and
         ``ValueError`` when the slot holds a credential of another type.
         """
-        entries = self._load()
+        entries = self._load(slot)
         entry = self._require_slot_in(entries, slot)
         if entry.get("type") != _AGENT_API_TYPE:
             raise ValueError(

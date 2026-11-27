@@ -6,6 +6,8 @@ import { installCommandCredentialPreparation } from '../services/localAgents/com
  * Node spike exercises the same boot without importing any desktop transport.
  */
 import { serviceCredentialService } from '../services/serviceCredentials/service'
+import { credentialsLockService } from '../services/credentialsLock/credentialsLockService'
+import { runtimeHost } from '../host/runtimeHost'
 import { stopPeriodicSync } from '../agents/remote-sync'
 import { libraryService } from '../services/libraryService'
 import { stopAccountConfigPeriodicSync } from '../services/account-config-sync'
@@ -136,6 +138,10 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
   })
   // Its loopback routes ride the credential token endpoint (same listener, bearer and held rule).
   for (const [path, handle] of Object.entries(githubLoopbackRoutes(githubAuthService))) serviceCredentialService.registerTokenRoute(path, handle)
+  // Credentials Lock: a locked agent's scripts read its credentials from this broker route (same
+  // listener, bearer and held rule), and quitting locks every agent and removes its scratch files.
+  serviceCredentialService.registerTokenRoute('/credentials/all', serviceCredentialService.brokerRoute)
+  runtimeHost.onShutdown(() => credentialsLockService.lockAll('quit'))
   // The managed gh (G5): a completed sign-in starts its background install when the user's PATH
   // has no gh of its own; a gh wrapper call that found no gh starts it outright (the wrapper's PATH
   // is the authority) and is told whether an install is running, so it says "still installing"

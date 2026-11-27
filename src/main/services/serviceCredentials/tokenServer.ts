@@ -19,14 +19,16 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 
-export interface CredentialTokenRequest { agentId: string; credentialId: string; minTtl: number; knownExpiresAt: number | null }
+/** `signal` aborts when the client goes away before the answer (a held request is then dropped). */
+export interface CredentialTokenRequest { agentId: string; credentialId: string; minTtl: number; knownExpiresAt: number | null; signal?: AbortSignal }
 /** What to answer: the status and JSON body as they go out, and Core's `Retry-After` when it sent one. */
 export interface CredentialTokenAnswer { status: number; body: unknown; retryAfter?: string | null }
 /**
  * A registered route: the agent the bearer belongs to (held now) and the request's JSON object
- * (`{}` for an empty body). Same checks as the token route before it is called.
+ * (`{}` for an empty body). Same checks as the token route before it is called. `signal` aborts
+ * when the client goes away before the answer.
  */
-export type TokenServerRoute = (agentId: string, body: Record<string, unknown>) => Promise<{ status: number; body: unknown }>
+export type TokenServerRoute = (agentId: string, body: Record<string, unknown>, signal?: AbortSignal) => Promise<{ status: number; body: unknown }>
 export interface CredentialTokenHandler {
   /** Whether the agent may get a token right now (a turn, command or scheduled run holds it). */
   live(agentId: string): boolean
@@ -113,15 +115,19 @@ export function createCredentialTokenServer(handler: CredentialTokenHandler, onL
     }
     const text = await readBody(request)
     if (text === null) { refuse(refusal(413, 'invalid_request', 'Request body too large.')); return }
+    // A client that closes before the answer: a held request (Credentials Lock) is dropped.
+    const gone = new AbortController()
+    response.once('close', () => { if (!response.writableFinished) gone.abort() })
+    const answer = (result: CredentialTokenAnswer): void => { if (!gone.signal.aborted) send(response, result) }
     if (extra) {
       const json = parseObject(text)
       if (!json) { send(response, refusal(422, 'invalid_request', 'Expected a JSON object.')); return }
-      send(response, await extra(agentId, json))
+      answer(await extra(agentId, json, gone.signal))
       return
     }
     const body = parseTokenBody(text)
     if (!body) { send(response, refusal(422, 'invalid_request', 'Expected {"min_ttl": <seconds>, "known_expires_at": <epoch seconds | null>}.')); return }
-    send(response, await handler.issue({ agentId, credentialId: match![1], ...body }))
+    answer(await handler.issue({ agentId, credentialId: match![1], ...body, signal: gone.signal }))
   }
 
   return {

@@ -77,6 +77,55 @@ export function renderFiles(directory: string, kind: LocalAgentKind, bundles: Se
   return files
 }
 /**
+ * Credentials Lock: what the broker serves, as {@link renderFiles} would write it but
+ * kept in memory — the one `credentials.json` array (same entries, same synthetic
+ * identity), each service-account key inlined as the entry's `service_account_file`
+ * instead of a file the entry names. Pure: no filesystem access.
+ */
+export function renderBrokerFiles(bundles: ServiceCredentialBundle[], synthetic: ServiceCredentialEntry[]): Map<string, string> {
+  const files = new Map<string, string>()
+  const entries: (ServiceCredentialEntry & { service_account_file?: Record<string, unknown> })[] = []
+  for (const bundle of bundles) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(bundle.id)) throw new Error('Invalid credential identity.')
+    const entry: ServiceCredentialEntry & { service_account_file?: Record<string, unknown> } = structuredClone(bundle.entry)
+    if (bundle.service_account_file) {
+      // No file exists to name: the key travels inline, and a reader writes it to scratch on demand.
+      delete entry.credential_data.file_path
+      entry.service_account_file = structuredClone(bundle.service_account_file)
+    }
+    entries.push(entry)
+  }
+  if (entries.length) files.set('credentials.json', JSON.stringify([...entries, ...synthetic]))
+  return files
+}
+/**
+ * Credentials Lock: delete every file a generation of this agent owns — the kit's
+ * `credentials/credentials.json` and side files, or a bare agent's whole
+ * `agent-credentials/<key>/` — and its inventory, writing nothing and creating no
+ * directory. Only inventory-owned names are deleted, as in {@link writeCredentials};
+ * authored files stay. Throws when an owned path was replaced by a link.
+ */
+export function removeCredentials(agentDir: string, kind: LocalAgentKind): void {
+  const root = join(runtimeHost.getPath('userData'), 'agent-credentials')
+  const store = join(root, agentCredentialKey(agentDir)), inventoryPath = join(store, 'inventory.json')
+  if (!existsSync(store)) return
+  if (lstatSync(store).isSymbolicLink() || !lstatSync(store).isDirectory()) throw new Error('Credential storage must be a real directory.')
+  if (existsSync(inventoryPath)) {
+    if (lstatSync(inventoryPath).isSymbolicLink()) throw new Error('Generated file inventory was replaced by a link.')
+    const old = JSON.parse(readFileSync(inventoryPath, 'utf8')) as Inventory
+    const directory = generatedDir(agentDir, kind, store)
+    for (const name of Array.isArray(old.files) ? old.files : []) {
+      if (!OWNED_NAME.test(name)) throw new Error('Invalid generated file inventory.')
+      const path = join(directory, name)
+      if (name.includes('/') && existsSync(dirname(path)) && lstatSync(dirname(path)).isSymbolicLink()) throw new Error('Generated credential folder was replaced by a link.')
+      if (existsSync(path)) { if (lstatSync(path).isSymbolicLink()) throw new Error('Generated credential file was replaced by a link.'); unlinkSync(path) }
+      if (name.includes('/') && existsSync(dirname(path)) && !readdirSync(dirname(path)).length) rmdirSync(dirname(path))
+    }
+    unlinkSync(inventoryPath)
+  }
+  if (!readdirSync(store).length) rmdirSync(store)
+}
+/**
  * The generation currently on disk (inventory-owned files and their bytes) next to
  * the one these bundles would produce. Null when the inventory is missing or any
  * owned file is unreadable — the caller then treats the change as not comparable.

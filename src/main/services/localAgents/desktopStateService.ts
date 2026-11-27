@@ -28,6 +28,7 @@ import { coerceRunsOnChoice, isClaudeApproval, type ClaudeApproval, type RunsOnC
 import type { HandoverSetting } from '../../../shared/handovers'
 import type { LocalAgentDesktopSummary, LocalAgentKind } from '../../../shared/localAgents'
 import type { LocalPermissionGrant } from '../../../shared/localAgentRequests'
+import { DEFAULT_CREDENTIALS_LOCK_AFTER_MS, isCredentialsLockAfterMs, type CredentialsLockSetting } from '../../../shared/credentialsLock'
 import { LocalAgentError } from '../../errors'
 import { createLogger } from '../../logger/logger'
 
@@ -195,6 +196,13 @@ export interface DesktopState {
   delegations?: HandoverSetting | null
   cloudDelegations?: HandoverSetting | null
   /**
+   * Credentials Lock (`shared/credentialsLock.ts`): present means on. Kept with the
+   * delegation permissions under `userData`, never in the folder's own state file:
+   * anything that can write the folder (the agent itself, a `git pull`) must not be
+   * able to turn the lock off by editing a file beside it. Null (or absent) is off.
+   */
+  credentialsLock?: CredentialsLockSetting | null
+  /**
    * The contract's per-machine link to a shared remote (`layout.json` →
    * `shared_remote.local_state`, 1.8.0): written when this machine shares or
    * gets the agent, snake_case because the contract names the fields. Kept
@@ -323,8 +331,20 @@ function coerce(raw: unknown): DesktopState {
     cloudDelegations: raw.cloudDelegations === 'auto' || raw.cloudDelegations === 'ask' ? raw.cloudDelegations : null,
     shared_remote: coerceSharedRemote(raw.shared_remote),
     adoption: coerceAdoption(raw.adoption),
-    teamChangesDeclinedHead: asString(raw.teamChangesDeclinedHead)
+    teamChangesDeclinedHead: asString(raw.teamChangesDeclinedHead),
+    credentialsLock: coerceCredentialsLock(raw.credentialsLock)
   }
+}
+
+/**
+ * Strict, and failing safe: a record with a known window is that window; a record
+ * with anything else (a newer build's value, a hand edit) still reads as **on**, with
+ * the default window, since a malformed lock must never read as no lock. Anything
+ * that is not a record is off.
+ */
+function coerceCredentialsLock(raw: unknown): CredentialsLockSetting | null {
+  if (!isRecord(raw)) return null
+  return { lockAfterMs: isCredentialsLockAfterMs(raw.lockAfterMs) ? raw.lockAfterMs : DEFAULT_CREDENTIALS_LOCK_AFTER_MS }
 }
 
 /**
@@ -543,15 +563,29 @@ export const desktopStateService = {
     const state = readState(path)
     // Incoming kit content cannot grant local execution or cloud spending.
     const permissions = readState(`${desktopStatePath(agentDir, 'bare')}.delegations`)
-    return { ...state, delegations: permissions.delegations ?? null, cloudDelegations: permissions.cloudDelegations ?? null }
+    return { ...state, delegations: permissions.delegations ?? null, cloudDelegations: permissions.cloudDelegations ?? null,
+      credentialsLock: permissions.credentialsLock ?? null }
+  },
+
+  /**
+   * Credentials Lock: write only the `userData` sidecar's lock (null: off), leaving the
+   * folder's own state file alone, so it never races a turn writing its sessions there.
+   */
+  setCredentialsLock(agentDir: string, lock: CredentialsLockSetting | null): void {
+    const sidecar = `${desktopStatePath(agentDir, 'bare')}.delegations`
+    const current = readState(sidecar)
+    writeAtomically(sidecar, `${JSON.stringify({ delegations: current.delegations ?? null, cloudDelegations: current.cloudDelegations ?? null, ...(lock ? { credentialsLock: lock } : {}) })}\n`)
   },
 
   /** Replace the state wholesale. Creates the containing directory if needed. */
   write(agentDir: string, kind: LocalAgentKind, state: DesktopState): void {
-    const { delegations, cloudDelegations, ...folderState } = state
+    const { delegations, cloudDelegations, credentialsLock, ...folderState } = state
     writeAtomically(desktopStatePath(agentDir, kind), `${JSON.stringify(folderState, null, 2)}\n`)
-    if (delegations !== undefined || cloudDelegations !== undefined) {
-      writeAtomically(`${desktopStatePath(agentDir, 'bare')}.delegations`, `${JSON.stringify({ delegations, cloudDelegations })}\n`)
+    if (delegations !== undefined || cloudDelegations !== undefined || credentialsLock !== undefined) {
+      const sidecar = `${desktopStatePath(agentDir, 'bare')}.delegations`
+      // A state that does not name the lock keeps the one on disk: only a deliberate null turns it off.
+      const lock = credentialsLock !== undefined ? credentialsLock : readState(sidecar).credentialsLock ?? null
+      writeAtomically(sidecar, `${JSON.stringify({ delegations, cloudDelegations, ...(lock ? { credentialsLock: lock } : {}) })}\n`)
     }
     logger.debug('desktop state written', {
       sessions: Object.keys(state.sessions).length,

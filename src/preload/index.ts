@@ -108,6 +108,13 @@ import type { FinderQuickActionResult, FinderQuickActionStatus } from '../shared
 import { NOTIFICATION_OPEN_CHAT_CHANNEL, type NotificationOpenChat } from '../shared/desktopNotifications'
 import { LOCAL_DEV_STATE_CHANNEL, type LocalDevState, type ManagedLocalDevCli } from '../shared/localDevState'
 import type { CinnaCliUpdate } from '../shared/cinnaCli'
+import {
+  CREDENTIALS_LOCK_CHANGED,
+  type CredentialsLockAfterMs,
+  type CredentialsLockChangedEvent,
+  type CredentialsLockResult,
+  type CredentialsLockStatusDto
+} from '../shared/credentialsLock'
 import { GITHUB_CHANGED, type GithubDeviceFlowDto, type GithubResult, type GithubStatusDto, type GithubUrlTarget } from '../shared/github'
 import {
   VAULT_MOVE_PROGRESS_CHANNEL,
@@ -569,6 +576,25 @@ export interface McpProviderData {
 }
 
 const api = {
+  /**
+   * Credentials Lock for a folder agent: no credential file on disk, scripts read from
+   * Cinna's broker, and the first read in each unlock window needs the user's presence.
+   * Failures are data with a code (`denied` = the user did not confirm).
+   */
+  credentialsLock: {
+    status: (agentId: string): Promise<CredentialsLockStatusDto> => ipcRenderer.invoke('credentials-lock:status', agentId),
+    /** On, or a new window; null turns it off. Off and a longer window prompt first. */
+    set: (agentId: string, value: { lockAfterMs: CredentialsLockAfterMs } | null): Promise<CredentialsLockResult> =>
+      ipcRenderer.invoke('credentials-lock:set', agentId, value),
+    lockNow: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:lock-now', agentId),
+    /** Prompts: unlocks for the window and answers any read waiting for it. */
+    unlock: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:unlock', agentId),
+    onChanged: (cb: (event: CredentialsLockChangedEvent) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: CredentialsLockChangedEvent): void => cb(payload)
+      ipcRenderer.on(CREDENTIALS_LOCK_CHANGED, listener)
+      return () => { ipcRenderer.removeListener(CREDENTIALS_LOCK_CHANGED, listener) }
+    }
+  },
   /**
    * Agent Vault. Every call answers a `VaultResult` (failures as data with a
    * code; `denied` = the helper's prompt was cancelled), except

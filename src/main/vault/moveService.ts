@@ -87,6 +87,8 @@ import { VaultError, refuseBadLogin, vaultService } from './vaultService'
 
 import { ensureGuestImage } from './guestImage'
 import { vaultCredentials } from './vaultCredentials'
+import { desktopStateService } from '../services/localAgents/desktopStateService'
+import { credentialsLockService } from '../services/credentialsLock/credentialsLockService'
 import { MANIFEST_FILE } from '../../shared/kit/manifest'
 
 const logger = createLogger('vault-move')
@@ -840,6 +842,10 @@ async function runMoveIn(userId: string, agentId: string, moveId: string, check:
     }
     marked = true
     refreshVaultAgents()
+    // Credentials Lock and Vault exclude each other: the lock setting goes with the move
+    // (its credentials went in through the vault's own path above), and moving out leaves it off.
+    try { desktopStateService.setCredentialsLock(folder, null) } catch (error) { logger.warn('the Credentials Lock setting was not cleared', { agentId, error: String(error) }) }
+    credentialsLockService.forget(agentId)
     markRootDirty(located.dto.rootId)
     agentChanged(located.dto.rootId, agentId)
     await vaultService.adoptUnlocked(vaultId)

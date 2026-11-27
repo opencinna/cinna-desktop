@@ -123,7 +123,7 @@ import { ensureAgentPluginWrappers } from '../../services/agentPluginWrappers'
 import { cachedPlugins } from '../../services/pluginSkills'
 import { addonPolicies } from '../../services/addonDirectory/policy'
 import { pinnedSkillAutoFetch } from '../../services/pinnedSkillAutoFetch'
-import { engineCredentialEnv } from '../../services/skillRuntime'
+import { credentialKeySuffix, engineCredentialEnv } from '../../services/skillRuntime'
 import { githubIdentityKeySuffix } from '../../shell/githubGitConfig'
 import type { AgentDriver, ParkedAsk, RespondOutcome, ReadinessOptions } from './driver'
 import { isVaultAgent } from '../../vault/isVaultAgent'
@@ -1368,7 +1368,7 @@ export const acpDriver = createAcpDriver({
     // serves only turns held for the profile it was launched for (sign-in and sign-out rewrite the
     // file, not the key).
     const identity = githubIdentityKeySuffix(env, prepared.githubEndpoint?.identityProfile)
-    return { ...plan, credentialPrompt: prepared.prompt, spec: { ...plan.spec, env, key: `${plan.spec.key}:credentials:${prepared.generation}${identity}` } }
+    return { ...plan, credentialPrompt: prepared.prompt, spec: { ...plan.spec, env, key: `${plan.spec.key}${credentialKeySuffix(prepared)}${identity}` } }
   },
   recordModelCatalog: (userId, launcher, metadata) => {
     if (isAgentEngine(launcher)) recordRuntimeModelCatalog(userId, launcher, metadata)

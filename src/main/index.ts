@@ -11,6 +11,8 @@ import { installEventPublisher } from './host/events'
 import { installAgentDetailsLocalFiles } from './services/agentDetails/agentDetails'
 import { agentFileService } from './host/desktop/agentFiles'
 import { createDesktopHost, desktopEventPublisher } from './host/desktop/runtimeHost'
+import { installCredentialsLockSystemEvents } from './host/desktop/credentialsLockHost'
+import { credentialsLockService } from './services/credentialsLock/credentialsLockService'
 import { installDesktopVaultBackend } from './host/desktop/vault/installVaultBackend'
 import { vaultService } from './vault/vaultService'
 import { installExtraCaCertificates } from './host/desktop/extraCaCertificates'
@@ -522,6 +524,8 @@ function startup(): void {
   // The vault backend core will use: VZ helper, the E2E fake, or none (with why).
   installDesktopVaultBackend()
   initializeHubCore()
+  // Credentials Lock: screen lock, sleep, user switch and logout lock every agent's credentials.
+  installCredentialsLockSystemEvents((why) => credentialsLockService.lockAll(why))
   // OS notifications for a turn of the user's that stops while Cinna is in the
   // background: a desktop listener on core's turn notices.
   notificationService.install()

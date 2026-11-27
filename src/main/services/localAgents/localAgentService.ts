@@ -100,6 +100,8 @@ import { coerceRunsOnChoice, isClaudeApproval, isEngineLoginId, type LocalAgentR
 import { allowsAuto, type HandoverIgnoreCheck } from '../../../shared/handovers'
 import { handoverGit } from '../handoverGit'
 import { desktopStatePath, desktopStateService, emptyDesktopState } from './desktopStateService'
+import { credentialsLockService, credentialsScratchDir } from '../credentialsLock/credentialsLockService'
+import { credentialsLockWindowRank, isCredentialsLockAfterMs, type CredentialsLockAfterMs, type CredentialsLockResult } from '../../../shared/credentialsLock'
 import { isVaultAgent } from '../../vault/isVaultAgent'
 import { vaultRefOf, vaultService } from '../../vault/vaultService'
 import { hasHostCopy } from '../../vault/hostCopy'
@@ -2463,6 +2465,61 @@ export const localAgentService = {
     scannerService.markRootDirty(root.id)
     const dto = this.scanFolder(root, agentDir)
     return this.overlayEnabled(userId, [dto])[0]
+  },
+
+  /**
+   * Credentials Lock for one folder agent (`shared/credentialsLock.ts`): `{ lockAfterMs }`
+   * turns it on or sets its window, null turns it off.
+   *
+   * Turning it on takes no prompt: it makes the agent stricter. Turning it off, or a
+   * longer window (Until Cinna quits counts as the longest), asks for the user's presence
+   * first. Refused for a vault agent (its credentials are inside the VM) and, when turning
+   * it on, for a kit agent whose credential helper needs an update (an older helper
+   * cannot read the broker, below 1.29.0). Codes come back as data, never thrown: a thrown code does not
+   * reach the renderer.
+   *
+   * Kept in the `userData` sidecar beside the delegation permissions (never in the
+   * folder), so no turn lock is taken. Turning it on or off queues a materialization —
+   * the files go, or come back, once the agent is free — and the next turn or command
+   * gets the other env; the pool key carries `:broker` (`credentialKeySuffix`), so a warm
+   * engine respawns once. Locking and unlocking change neither.
+   */
+  async setCredentialsLock(userId: string, agentId: string, value: unknown): Promise<CredentialsLockResult> {
+    if (value !== null && !(typeof value === 'object' && value !== null && isCredentialsLockAfterMs((value as { lockAfterMs?: unknown }).lockAfterMs))) {
+      return { ok: false, code: 'invalid_input', message: 'That is not a Credentials Lock setting this app knows.' }
+    }
+    if (isVaultAgent(agentId)) return { ok: false, code: 'vault_agent', message: 'A vault agent’s credentials are already inside its vault.' }
+    let agentDir: string, name: string
+    try {
+      const located = this.locate(userId, agentId)
+      agentDir = located.agentDir
+      name = this.get(userId, agentId).name || agentId
+    } catch (error) {
+      if (error instanceof LocalAgentError && error.code === 'vault_agent') return { ok: false, code: 'vault_agent', message: error.message }
+      return { ok: false, code: 'not_found', message: error instanceof Error ? error.message : String(error) }
+    }
+    const next = value === null ? null : { lockAfterMs: (value as { lockAfterMs: CredentialsLockAfterMs }).lockAfterMs }
+    const current = desktopStateService.read(agentDir, 'bare').credentialsLock ?? null
+    if (next && !current) {
+      const { credentialHelper } = await import('../serviceCredentials/helper')
+      if (credentialHelper.predatesBroker(agentId)) {
+        return { ok: false, code: 'helper_outdated', message: 'Update credential helper first: this agent’s helper cannot read locked credentials.' }
+      }
+    }
+    if (current?.lockAfterMs === next?.lockAfterMs && !!current === !!next) return { ok: true }
+    const loosening = current !== null && (next === null || credentialsLockWindowRank(next.lockAfterMs) > credentialsLockWindowRank(current.lockAfterMs))
+    if (loosening) {
+      const reason = next === null ? `Turn off Credentials Lock for ${name}` : `Keep ${name}'s credentials unlocked longer`
+      if (!await credentialsLockService.confirm(agentId, reason)) return { ok: false, code: 'denied' }
+    }
+    desktopStateService.setCredentialsLock(agentDir, next)
+    const { serviceCredentialService } = await import('../serviceCredentials/service')
+    if (!!current !== !!next) serviceCredentialService.credentialsLockChanged(agentId)
+    else if (next && credentialsLockService.isUnlocked(agentId)) {
+      // A new window counts from now; an unlocked agent keeps its unlock.
+      credentialsLockService.touch(agentId, { name, lockAfterMs: next.lockAfterMs, scratch: credentialsScratchDir(agentDir) })
+    }
+    return { ok: true }
   },
 
   /**

@@ -119,10 +119,16 @@ export function withSkillRuntime(env: Record<string, string>, dir: string): Reco
  * gives git the OpenCinna noreply identity where it has none of its own (`githubGitConfig.ts`),
  * when that file exists (the prepare wrote it, {@link prepareGithubGitConfig}). Never over a
  * `GIT_CONFIG_GLOBAL` the user set; ours goes without the endpoint.
+ *
+ * Credentials Lock (`broker`): `CINNA_CREDENTIALS_URL` (the full `POST /credentials/all` URL),
+ * `CINNA_CREDENTIALS_TOKEN` (the same per-agent bearer) and `CINNA_CREDENTIALS_SCRATCH` (the
+ * agent's scratch directory for key files), and never `CINNA_CREDENTIALS_PATH`; inherited values
+ * of all three are dropped first. Locking and unlocking never change them, so a pooled engine
+ * is not respawned; turning the setting on or off does, once, through {@link credentialKeySuffix}.
  */
 export function engineCredentialEnv(
   base: Record<string, string>,
-  prepared: { path?: string; skillRuntime: boolean; tokenEndpoint?: { url: string; token: string }; githubEndpoint?: GithubEndpoint },
+  prepared: { path?: string; skillRuntime: boolean; tokenEndpoint?: { url: string; token: string }; githubEndpoint?: GithubEndpoint; broker?: CredentialBroker },
   runtimeDir: () => string | null = ensureSkillRuntime,
   ghWrapper: () => string | null = ghWrapperPath,
   gitConfig: (userId: string) => string | null = githubGitConfigFor
@@ -131,10 +137,16 @@ export function engineCredentialEnv(
   delete env.CINNA_CREDENTIALS_PATH
   delete env.CINNA_CREDENTIALS_TOKEN_URL
   delete env.CINNA_CREDENTIALS_TOKEN
+  delete env.CINNA_CREDENTIALS_URL
+  delete env.CINNA_CREDENTIALS_SCRATCH
   delete env[GH_ENDPOINT_URL_ENV]
   delete env[GH_ENDPOINT_BEARER_ENV]
   delete env.CINNA_GITHUB_AUTH
-  if (prepared.path) env.CINNA_CREDENTIALS_PATH = prepared.path
+  if (prepared.broker) {
+    env.CINNA_CREDENTIALS_URL = prepared.broker.url
+    env.CINNA_CREDENTIALS_TOKEN = prepared.broker.token
+    env.CINNA_CREDENTIALS_SCRATCH = prepared.broker.scratch
+  } else if (prepared.path) env.CINNA_CREDENTIALS_PATH = prepared.path
   if (prepared.tokenEndpoint) { env.CINNA_CREDENTIALS_TOKEN_URL = prepared.tokenEndpoint.url; env.CINNA_CREDENTIALS_TOKEN = prepared.tokenEndpoint.token }
   if (prepared.githubEndpoint) { env[GH_ENDPOINT_URL_ENV] = prepared.githubEndpoint.url; env[GH_ENDPOINT_BEARER_ENV] = prepared.githubEndpoint.token }
   const dir = prepared.skillRuntime ? runtimeDir() : null
@@ -143,6 +155,19 @@ export function engineCredentialEnv(
   const withIdentity = withGithubGitConfig(withRuntime, profile ? gitConfig(profile) : null)
   return githubCredentialHelperFor(withIdentity, prepared.githubEndpoint ? ghWrapper() : null)
 }
+
+/**
+ * The credential part of an engine's pool key: the generation (the session fingerprint, the
+ * same locked or not), and `:broker` while Credentials Lock is on. Turning the lock on or off
+ * changes the env (path versus broker URL), so it must change the key and respawn a warm
+ * engine once; locking and unlocking change neither.
+ */
+export function credentialKeySuffix(prepared: { generation: string; broker?: CredentialBroker }): string {
+  return `:credentials:${prepared.generation}${prepared.broker ? ':broker' : ''}`
+}
+
+/** A locked agent's credential broker: the full `/credentials/all` URL, its bearer and scratch directory. */
+export interface CredentialBroker { url: string; token: string; scratch: string }
 
 /**
  * A kit agent's GitHub endpoint: the loopback `/github` base, the agent's bearer, and the profile

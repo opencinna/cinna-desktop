@@ -6,6 +6,7 @@ import { localAgentService } from '../localAgents/localAgentService'
 import { turnLock } from '../localAgents/turnLock'
 import { compareVersionStrings } from '../../../shared/kit/contractVersion'
 import { atomicSecret } from './files'
+import { CREDENTIALS_LOCK_MIN_HELPER_VERSION } from '../../../shared/credentialsLock'
 
 const HELPER_PATH = 'scripts/cinna_credentials.py'
 const versionOf = (content: string): string | null => /^HELPER_VERSION\s*=\s*["']([^"']+)["']/m.exec(content)?.[1] ?? null
@@ -16,15 +17,39 @@ function bundledVersion(): string | null {
   return bundled
 }
 
+/** A kit agent's helper on disk, or null (not a kit agent, or no helper). */
+function kitHelperPath(id: string): string | null {
+  const a = localAgentService.get('__default__', id)
+  if (a.kind !== 'kit') return null
+  const path = join(a.path, HELPER_PATH)
+  return existsSync(path) ? path : null
+}
+
 export const credentialHelper = {
   status(id: string) {
-    const a = localAgentService.get('__default__', id)
-    if (a.kind !== 'kit') return null
-    const path = join(a.path, HELPER_PATH)
-    if (!existsSync(path)) return null
+    const path = kitHelperPath(id)
+    if (!path) return null
     // Older than the bundled reader, or too old to carry a version at all.
     const version = versionOf(readFileSync(path, 'utf8'))
     return { needsUpdate: version === null || compareVersionStrings(version, bundledVersion()) < 0, stamp: readStamp(path) }
+  },
+  /**
+   * The `HELPER_VERSION` of a kit agent's helper on disk: undefined when the agent is
+   * not a kit agent or has no helper, null when the file states no version.
+   */
+  version(id: string): string | null | undefined {
+    const path = kitHelperPath(id)
+    return path ? versionOf(readFileSync(path, 'utf8')) : undefined
+  },
+  /**
+   * Credentials Lock: a kit helper on disk whose `HELPER_VERSION` is missing or older than the
+   * first broker-aware one (1.29.0). Such a folder cannot run locked: it would read no
+   * credentials, or fall back to `.env`.
+   */
+  predatesBroker(id: string): boolean {
+    const version = this.version(id)
+    if (version === undefined) return false
+    return version === null || compareVersionStrings(version, CREDENTIALS_LOCK_MIN_HELPER_VERSION) < 0
   },
   async update(id: string, stamp: ManifestStamp): Promise<void> {
     await turnLock.withLock(id, 'credential-helper', () => {
