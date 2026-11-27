@@ -29,6 +29,7 @@ import { useTrayIcon } from './hooks/useTrayIcon'
 import { useNotificationOpenChat } from './hooks/useNotificationOpenChat'
 import { useLocalAgentWatch } from './hooks/useLocalAgents'
 import { useVaultWatch } from './hooks/useVault'
+import { useCredentialsLockWatch } from './hooks/useCredentialsLock'
 import { useDashboardsWatch } from './hooks/useDashboards'
 import { useAppSettingsWatch } from './hooks/useAppSettings'
 import { useSharingWatch } from './hooks/useSharing'
@@ -144,6 +145,8 @@ function Shell(): React.JSX.Element {
   useLocalAgentWatch()
   // Agent Vault state pushes: the Security tab, the sidebar lock and the composer's Unlock row.
   useVaultWatch()
+  // Credentials Lock pushes: the Security tab, the sidebar's open-lock badge, the menus and the composer's Unlock row.
+  useCredentialsLockWatch()
   // Tile data that main recomputed, and components that changed with their agent's folder.
   useDashboardsWatch()
   // App settings saved by someone other than this window (Notes and Dashboards

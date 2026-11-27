@@ -435,7 +435,7 @@ describe('scheduled shell commands', () => {
     const receipt = await settled(binding.id)
     expect(receipt).toMatchObject({ status: 'completed', resultKind: 'quiet_ok', commandOutcome: outcome, taskId: null, chatId: null, runId: null, finishedAt: outcome.finishedAt })
     // The schedule's profile rides along: recorded with the hold for the GitHub loopback.
-    expect(state.runScheduled).toHaveBeenCalledExactlyOnceWith(USER, AGENT, definition.command, expect.any(AbortSignal), undefined, USER)
+    expect(state.runScheduled).toHaveBeenCalledExactlyOnceWith(USER, AGENT, definition.command, expect.any(AbortSignal), undefined, USER, expect.any(String))
     expect(driverRun).not.toHaveBeenCalled()
     expect(taskRepo.list(USER)).toEqual([])
     expect(jobsRepo.list(USER)).toEqual([])
@@ -502,6 +502,74 @@ describe('scheduled shell commands', () => {
     expect(state.runScheduled).toHaveBeenCalledTimes(1)
     expect(driverRun).not.toHaveBeenCalled()
     expect(localScheduleRepo.get(USER, binding.id)?.nextDueAt).toBe(BASE + 120000)
+  })
+
+  describe('when its agent’s credentials stayed locked (Credentials Lock)', () => {
+    afterEach(async () => {
+      const { scheduledLockMisses } = await import('./credentialsLock/scheduledLockMisses')
+      const { turnLock } = await import('./localAgents/turnLock')
+      scheduledLockMisses.reset(); turnLock.releaseAll()
+    })
+    /**
+     * The command reads the broker under its own schedule hold (its occurrence id) and is
+     * answered `locked`; `alsoHeld` is another hold on the agent at that moment.
+     */
+    async function runRefused(outcome: ScheduleCommandOutcome, alsoHeld?: { owner: string; origin: { userId: string; chatless?: 'schedule'; runId?: string } }) {
+      const { scheduledLockMisses } = await import('./credentialsLock/scheduledLockMisses')
+      const { turnLock } = await import('./localAgents/turnLock')
+      state.runScheduled.mockImplementation(async (_user, _agent, _command, _signal, _timeout, profile: string, runId: string) => {
+        const hold = turnLock.acquireShared(AGENT, 'command', { userId: profile, chatless: 'schedule', runId })
+        const other = alsoHeld ? turnLock.acquireShared(AGENT, alsoHeld.owner, alsoHeld.origin) : null
+        try { scheduledLockMisses.record(AGENT, 'Verifier', ['Gmail (work)'], 'timeout', BASE + 60500) } finally { other?.release(); hold.release() }
+        return outcome
+      })
+      return scheduledLockMisses
+    }
+    const failed = () => commandOutcome({ stdout: '', stderr: 'CredentialLocked', exitCode: 1 })
+
+    it('fails the occurrence with the reason, skips the follow-up and raises one Inbox item', async () => {
+      const outcome = failed()
+      const misses = await runRefused(outcome)
+      const binding = enable()
+      check()
+      await vi.waitFor(() => expect(localScheduleRepo.latest(USER, binding.id)?.status).toBe('failed'))
+      const receipt = localScheduleRepo.latest(USER, binding.id)!
+      expect(receipt).toMatchObject({ resultKind: 'execution_error', commandOutcome: outcome,
+        reason: 'The command failed while Verifier’s credentials stayed locked: nobody confirmed the unlock within 90 s.' })
+      expect(state.runScheduled.mock.calls[0][6]).toBe(receipt.id)
+      expect(driverRun).not.toHaveBeenCalled()
+      expect(taskRepo.list(USER)).toEqual([])
+      expect(misses.list(USER)).toEqual([expect.objectContaining({ kind: 'credentials_locked', agentId: AGENT, agentName: 'Verifier',
+        scheduleName: 'Daily check', credentialNames: ['Gmail (work)'], reason: 'timeout' })])
+      // Taken: nothing is left for a later run.
+      expect(misses.take(receipt.id)).toBeNull()
+    })
+
+    it('a run that coped with the refusal and succeeded raises nothing', async () => {
+      const misses = await runRefused(commandOutcome())
+      const binding = enable()
+      check()
+      await settled(binding.id)
+      const receipt = localScheduleRepo.latest(USER, binding.id)!
+      expect(receipt).toMatchObject({ status: 'completed', resultKind: 'quiet_ok' })
+      expect(misses.list(USER)).toEqual([])
+      expect(misses.take(receipt.id)).toBeNull()
+    })
+
+    it.each([
+      ['a chat turn', { owner: 'turn', origin: { userId: USER } }],
+      ['another scheduled run', { owner: 'command', origin: { userId: USER, chatless: 'schedule' as const, runId: 'another-occurrence' } }]
+    ])('blames nobody when %s held the agent too: the failure takes its ordinary path', async (_label, alsoHeld) => {
+      const misses = await runRefused(failed(), alsoHeld)
+      const binding = enable()
+      check()
+      await settled(binding.id)
+      check()
+      expect(localScheduleRepo.latest(USER, binding.id)).toMatchObject({ resultKind: 'agent_started', reason: null })
+      expect(driverRun).toHaveBeenCalledTimes(1)
+      expect(misses.list(USER)).toEqual([])
+      expect(misses.take('another-occurrence')).toBeNull()
+    })
   })
 
   describe('when uv could not start', () => {

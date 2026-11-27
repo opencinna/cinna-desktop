@@ -1005,6 +1005,16 @@ describe('remote inbox', () => {
     expect(adapter.answerAsk).not.toHaveBeenCalled()
   })
 
+  it('lists a scheduled run during which the credentials stayed locked, for its profile only', async () => {
+    const { scheduledLockMisses } = await import('./credentialsLock/scheduledLockMisses')
+    try {
+      const item = scheduledLockMisses.raise(USER, { agentId: 'folder:ledger', scheduleName: 'Daily',
+        miss: { agentName: 'Ledger', credentialNames: ['Gmail'], reason: 'refused', at: 1000 } })
+      expect((await inboxService.list(USER)).credentialsLocked).toEqual([item])
+      expect((await inboxService.list('someone-else')).credentialsLocked).toEqual([])
+    } finally { scheduledLockMisses.reset() }
+  })
+
   it('names a failed or unavailable service instead of losing the list to it', async () => {
     // This used to reject, which is the bug the snapshot exists to fix: one
     // service being unreachable is not the list failing, and the reason is
@@ -1012,11 +1022,11 @@ describe('remote inbox', () => {
     const { adapter } = remote()
     vi.mocked(adapter.listOpenAsks).mockRejectedValue(new Error('offline'))
     expect(await inboxService.list(USER)).toEqual({
-      entries: [], unreadable: [{ adapter: 'service', reason: 'offline' }], dispatch: [], updates: [], disconnected: [], github: []
+      entries: [], unreadable: [{ adapter: 'service', reason: 'offline' }], dispatch: [], updates: [], disconnected: [], github: [], credentialsLocked: []
     })
     adapter.availability = async () => ({ ready: false, reason: 'Sign in again.' })
     expect(await inboxService.list(USER)).toEqual({
-      entries: [], unreadable: [{ adapter: 'service', reason: 'Sign in again.' }], dispatch: [], updates: [], disconnected: [], github: []
+      entries: [], unreadable: [{ adapter: 'service', reason: 'Sign in again.' }], dispatch: [], updates: [], disconnected: [], github: [], credentialsLocked: []
     })
   })
 

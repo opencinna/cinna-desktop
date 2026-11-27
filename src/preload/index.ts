@@ -589,6 +589,8 @@ const api = {
     lockNow: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:lock-now', agentId),
     /** Prompts: unlocks for the window and answers any read waiting for it. */
     unlock: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:unlock', agentId),
+    /** Dismiss the Inbox's "credentials stayed locked during a scheduled run" item. */
+    dismissInbox: (id: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:dismiss-inbox', id),
     onChanged: (cb: (event: CredentialsLockChangedEvent) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, payload: CredentialsLockChangedEvent): void => cb(payload)
       ipcRenderer.on(CREDENTIALS_LOCK_CHANGED, listener)

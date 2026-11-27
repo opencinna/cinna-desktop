@@ -11,6 +11,7 @@ import type { LocalAgentDto } from '../../../../../../shared/localAgents'
  */
 
 vi.mock('./AgentVaultSection', () => ({ AgentVaultSection: () => createElement('div', null, 'vault-section') }))
+vi.mock('./CredentialsLockSection', () => ({ CredentialsLockSection: () => createElement('div', null, 'credentials-lock-section') }))
 vi.mock('../PermissionsCard', () => ({
   PermissionsCard: (props: Record<string, unknown>) =>
     createElement('div', { 'data-props': Object.keys(props).sort().join(',') }, 'permissions-card')
@@ -41,5 +42,12 @@ describe('SecurityTab — Permissions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'About permissions' }))
     expect(screen.getByText(/What this agent may do without asking you/)).toBeTruthy()
     expect(screen.queryByText(OFF)).toBeNull()
+  })
+
+  it('puts Credentials Lock below Agent Vault and above Permissions', () => {
+    const { container } = render(createElement(SecurityTab, { agent: agent() }))
+    const text = container.textContent ?? ''
+    expect(text.indexOf('vault-section')).toBeLessThan(text.indexOf('credentials-lock-section'))
+    expect(text.indexOf('credentials-lock-section')).toBeLessThan(text.indexOf('Permissions'))
   })
 })

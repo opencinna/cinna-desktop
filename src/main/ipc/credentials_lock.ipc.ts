@@ -1,12 +1,14 @@
 import { ipcHandle } from './_wrap'
 import { userActivation } from '../auth/activation'
-import { getSettingsScopeUserId } from '../auth/scope'
+import { getProfileScopeUserId, getSettingsScopeUserId } from '../auth/scope'
 import { credentialsLockApi } from '../services/credentialsLock/credentialsLockApi'
+import { scheduledLockMisses } from '../services/credentialsLock/scheduledLockMisses'
 import type { CredentialsLockResult, CredentialsLockStatusDto } from '../../shared/credentialsLock'
 
 /**
  * Credentials Lock: transport only. Status, the setting (which prompts for a looser
- * one), Lock now and Unlock (which prompts). Every failure is data with a code.
+ * one), Lock now, Unlock (which prompts), and Dismiss for the Inbox's item about a
+ * scheduled run that could not unlock. Every failure is data with a code.
  * Changes are pushed on `credentials-lock:changed` with `{ agentId }`.
  */
 export function registerCredentialsLockHandlers(): void {
@@ -28,5 +30,11 @@ export function registerCredentialsLockHandlers(): void {
   ipcHandle('credentials-lock:unlock', (_event, agentId: string): Promise<CredentialsLockResult> => {
     userActivation.requireActivated()
     return credentialsLockApi.unlock(getSettingsScopeUserId(), agentId)
+  })
+
+  /** Dismiss an Inbox item for a scheduled run that could not unlock (profile scope, like the Inbox). */
+  ipcHandle('credentials-lock:dismiss-inbox', (_event, id: unknown): CredentialsLockResult => {
+    userActivation.requireActivated()
+    return scheduledLockMisses.dismiss(getProfileScopeUserId(), id) ? { ok: true } : { ok: false, code: 'not_found' }
   })
 }

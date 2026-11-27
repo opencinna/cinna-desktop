@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { Plus, Unlink } from 'lucide-react'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
@@ -8,6 +8,7 @@ import { useUsers } from '../../../hooks/useAuth'
 import { accountFailureSentence, accountFailureTitle, unavailableAccountLabel, unavailableAccountName, unavailableAccountReference, UnavailableAccountButton, useUnavailableAccountActions } from '../../chat/composerAccountNotices'
 import { unwrapIpcError } from '../../../utils/ipcError'
 import { CredentialAttachModal } from './CredentialAttachModal'
+import { UpdateCredentialHelperButton, useCredentialHelperStatus } from './UpdateCredentialHelperButton'
 import { credentialTypeName, credentialTypeTitle } from '../../settings/LocalCredentialForm'
 import { CredentialsCard, useOpenCredentialsFile } from './ReadOnlyCards'
 import { VaultDetailsGate } from './security/VaultLockedCard'
@@ -24,7 +25,7 @@ function attachmentName(a: ServiceCredentialAttachmentDto): string {
 export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
   const attached = useCredentialAttachments(agent.id)
   const env = useOpenCredentialsFile(agent.id)
-  const helper = useQuery({ queryKey: ['credential-helper', agent.id], queryFn: async () => credentialResult(await window.api.serviceCredentials.helper(agent.id)), enabled: agent.kind === 'kit' })
+  const helper = useCredentialHelperStatus(agent.id, agent.kind === 'kit')
   const [picking, setPicking] = useState(false), [pending, setPending] = useState(false), [error, setError] = useState('')
   const queryClient = useQueryClient()
   // The accounts its credentials come from that cannot supply them now: each such group is headed by
@@ -150,11 +151,8 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
     </section>)}
     </SettingsSection>
     {(error || attached.error) && <p role="alert" className="text-[var(--color-danger)]">{error || unwrapIpcError(attached.error)}</p>}
-    {helper.data?.needsUpdate && <div className="space-y-1"><SettingsButton disabled={pending || !helper.data.stamp} onClick={async () => {
-      if (!helper.data?.stamp) return
-      setPending(true); setError('')
-      try { credentialResult(await window.api.serviceCredentials.updateHelper(agent.id, helper.data.stamp)); await helper.refetch() } catch (e) { setError(unwrapIpcError(e)) } finally { setPending(false) }
-    }}>Update credential helper</SettingsButton><p className="text-[var(--color-text-muted)]">Replaces the older kit reader with support for attached credentials and Agent API keys.</p></div>}
+    {helper.data?.needsUpdate && <div className="space-y-1"><UpdateCredentialHelperButton agentId={agent.id} disabled={pending}
+      onStart={() => { setPending(true); setError('') }} onFinish={(failure) => { if (failure) setError(failure); setPending(false) }} /><p className="text-[var(--color-text-muted)]">Replaces the older kit reader with support for attached credentials and Agent API keys.</p></div>}
     <CredentialAttachModal open={picking} agentId={agent.id} onClose={() => setPicking(false)} onAttach={attach} />
     {switchPrompt}
   </div>

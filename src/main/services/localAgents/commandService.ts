@@ -425,10 +425,11 @@ export const commandService = {
 
   /**
    * Run the captured reviewed command; never re-resolve an edited catalog here.
-   * `profileUserId` owns the schedule: recorded with the hold (a run no chat shows).
+   * `profileUserId` owns the schedule: recorded with the hold (a run no chat shows), with
+   * `runId`, the occurrence, so a Credentials Lock refusal under it is attributed to this run.
    */
   async runScheduled(userId: string, agentId: string, resolvedCommand: string, signal?: AbortSignal,
-    timeoutMs = COMMAND_TIMEOUT_MS, profileUserId?: string): Promise<ScheduleCommandOutcome> {
+    timeoutMs = COMMAND_TIMEOUT_MS, profileUserId?: string, runId?: string): Promise<ScheduleCommandOutcome> {
     const startedAt = Date.now()
     // Set by the lock body itself, never inferred from an error message: a run
     // aborted while still queued for the turn lock never started.
@@ -439,7 +440,7 @@ export const commandService = {
       // A schedule waits behind a chat turn, editor save or another command on
       // this agent rather than failing its occurrence; the signal ends the wait.
       const { output: _output, ...outcome } = await executeForAgent(agentId, agentDir, resolvedCommand, signal, timeoutMs,
-        signal ?? new AbortController().signal, () => { started = true }, { userId: profileUserId ?? null, chatless: 'schedule' })
+        signal ?? new AbortController().signal, () => { started = true }, { userId: profileUserId ?? null, chatless: 'schedule', ...(runId ? { runId } : {}) })
       return { ...outcome, started }
     } catch (error) {
       const { redactCredentialText } = await import('../../security/serviceCredentialRedaction')

@@ -25,6 +25,8 @@ import type { LocalScheduleSaveInput, LocalScheduleDeleteInput, LocalScheduleEdi
 import type { TaskScript } from '../../shared/taskScript'
 import { taskRunsHere } from '../../shared/tasks'
 import { notifyScheduleRunCompleted } from './localScheduleEvents'
+import { scheduledLockMisses } from './credentialsLock/scheduledLockMisses'
+import { credentialsLockMissText } from '../../shared/inbox'
 import { isVaultAgent, refuseVaultAgent } from '../vault/isVaultAgent'
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
@@ -397,7 +399,7 @@ async function executeScheduledCommand(scope: RunScope, binding: AgentScheduleBi
     if (!current() || tracked.controller.signal.aborted) throw new Error('The active profile changed before command launch.')
     localScheduleRepo.updateOccurrence(scope.profileUserId, receipt.id, { status: 'dispatched', startedAt: Date.now() })
     const outcome = await commandService.runScheduled(scope.settingsUserId, binding.definition.agentId, binding.definition.resolvedCommand!, tracked.controller.signal,
-      undefined, scope.profileUserId)
+      undefined, scope.profileUserId, receipt.id)
     if (outcome.started === false && (outcome.aborted || tracked.interrupted || !current())) {
       // Stopped while queued for the agent's turn lock: nothing ran, so there is
       // no uncertain outcome to review.
@@ -405,6 +407,9 @@ async function executeScheduledCommand(scope: RunScope, binding: AgentScheduleBi
         reason: 'Stopped before the command started; it will not be replayed.', finishedAt: outcome.finishedAt })
       return
     }
+    // Credentials Lock: a broker read refused while this run alone held the agent (its own id).
+    // Taken now, whatever follows.
+    const lockMiss = scheduledLockMisses.take(receipt.id)
     // This write deliberately commits before preparing a task. A crash between
     // the two leaves inspectable output and uncertainty, never a fresh command.
     localScheduleRepo.updateOccurrence(scope.profileUserId, receipt.id, { commandOutcome: outcome, startedAt: outcome.startedAt })
@@ -415,6 +420,16 @@ async function executeScheduledCommand(scope: RunScope, binding: AgentScheduleBi
     }
     if (outcome.exitCode === null && !outcome.timedOut && !outcome.spawnError) {
       localScheduleRepo.updateOccurrence(scope.profileUserId, receipt.id, { status: 'interrupted', reason: 'The command ended without an exit code. Its outcome is uncertain and it will not be replayed; review it in the history.', finishedAt: outcome.finishedAt })
+      return
+    }
+    // The command failed after one of its own reads was refused: the user is told in the
+    // Inbox, and the agent is not asked to inspect it (it would ask for the same locked
+    // credentials). Only with this run's own record; a run that coped with the refusal
+    // and succeeded goes on as any other.
+    if (lockMiss && (outcome.timedOut || (outcome.exitCode !== null && outcome.exitCode !== 0))) {
+      localScheduleRepo.updateOccurrence(scope.profileUserId, receipt.id, { status: 'failed', resultKind: 'execution_error',
+        reason: `The command failed while ${binding.definition.agentName}’s credentials stayed locked: ${credentialsLockMissText(lockMiss.reason)}`, finishedAt: outcome.finishedAt })
+      scheduledLockMisses.raise(scope.profileUserId, { agentId: binding.definition.agentId, scheduleName: binding.definition.name, miss: lockMiss })
       return
     }
     if (outcome.timedOut || outcome.spawnError) {

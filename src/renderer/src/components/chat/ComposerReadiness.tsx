@@ -17,6 +17,7 @@ import { credentialTypeName } from '../settings/LocalCredentialForm'
 import { isGoogleOAuthType, type CredentialSetupDto, type SlotOAuthAction } from '../../../../shared/serviceCredentials'
 import { useCredentialSetup } from '../../hooks/useServiceCredentials'
 import { useAccountNotices } from './composerAccountNotices'
+import { useCredentialsLockNotice } from './composerCredentialsLockNotice'
 import { useAgentAiCredentialIssue, type AiCredentialIssue } from '../../hooks/useAgentAiCredential'
 import { useUIStore } from '../../stores/ui.store'
 import { skillsLackingCredentials, useSkillCredentialPromptStore } from '../../stores/skillCredentialPrompt.store'
@@ -801,6 +802,8 @@ export interface NoticeRowParts {
   aiCredential: ComposerNotice | null
   /** The file and the app disagree about the runtime; absent in callers that predate it. */
   runtimeConflict?: ComposerNotice | null
+  /** A locked agent's script is waiting for the user to unlock its credentials; absent in callers that predate it. */
+  credentialsLock?: ComposerNotice | null
   staleModel: ComposerNotice | null
   findings: ComposerNotice | null
 }
@@ -829,6 +832,8 @@ export function assembleNoticeRows(parts: NoticeRowParts): ComposerNotice[] {
     : null
   const rows = [
     replacedBy || heldOnly ? null : readinessItem,
+    // A read held right now: the one row here that a script is waiting on.
+    parts.credentialsLock ?? null,
     credentials,
     ...accounts.rows,
     parts.skillCredentials,
@@ -844,7 +849,7 @@ export function assembleNoticeRows(parts: NoticeRowParts): ComposerNotice[] {
 
 /**
  * Every row of the composer's notice panel, in one order: the driver's
- * readiness answer, the folder's missing credentials, one row per account its
+ * readiness answer, a locked agent's read waiting for the user to unlock, the folder's missing credentials, one row per account its
  * credentials come from that cannot supply them now, what a just added or
  * updated skill still lacks, its AI credential, a
  * declared model its CLI runtime no longer offers, its findings. A row the folder states itself replaces the readiness row that
@@ -866,6 +871,7 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   // A Switch to <name> carries what is typed in this composer to the profile switched to.
   const accounts = useAccountNotices(folder, draftKey)
   const staleModel = useStaleModelNotice(folder)
+  const credentialsLock = useCredentialsLockNotice(folder)
   const { data: providers } = useProviders()
   const prompted = useSkillCredentialPromptStore((s) => (folderId ? s.prompts[folderId] : undefined))
   useDropSettledPrompts(folder, prompted)
@@ -901,6 +907,7 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
     skillCredentials,
     aiCredential: aiCredentialNotice(folder, aiIssue, providers?.length === 0),
     runtimeConflict,
+    credentialsLock,
     staleModel,
     findings
   })

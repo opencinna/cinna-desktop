@@ -14,9 +14,11 @@ import { DispatchGateCard, DispatchPausedCard } from './InboxDispatchCards'
 import { UpdateAvailableCard } from './InboxUpdateCard'
 import { SkillDisconnectedCard } from './InboxDisconnectedCard'
 import { GithubNeedCard } from './InboxGithubCard'
+import { CredentialsLockedCard } from './InboxCredentialsLockCard'
 import { ASK_NO_LONGER_WAITING, disconnectedKey } from '../../../../shared/inbox'
 import { describeQuestionAnswers } from '../../../../shared/localAgentRequests'
 import type {
+  CredentialsLockedInboxItem,
   GithubNeedInboxItem,
   InboxAnswerCode,
   InboxEntry,
@@ -30,14 +32,16 @@ import type {
  * One row of the list: an ask, one of the task dispatcher's cards (an
  * approval of outside content, a paused queue), an agent with an update
  * available, a catalog skill that is disconnected, or a GitHub need a run
- * with no chat hit. All kinds share the order and the retention.
+ * with no chat hit, or a scheduled run whose credentials stayed locked. All
+ * kinds share the order and the retention.
  */
 type InboxRowItem =
-  | { key: string; at: Date; ask: InboxEntry; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch: TaskDispatchInboxItem; update?: undefined; disconnected?: undefined; github?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update: UpdateAvailableInboxItem; disconnected?: undefined; github?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected: SkillDisconnectedInboxItem; github?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github: GithubNeedInboxItem }
+  | { key: string; at: Date; ask: InboxEntry; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch: TaskDispatchInboxItem; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update: UpdateAvailableInboxItem; disconnected?: undefined; github?: undefined; locked?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected: SkillDisconnectedInboxItem; github?: undefined; locked?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github: GithubNeedInboxItem; locked?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked: CredentialsLockedInboxItem }
 
 function dispatchKey(item: TaskDispatchInboxItem): string {
   return item.kind === 'dispatch_gate' ? `gate:${item.gateId}` : `paused:${item.agentId}:${item.pausedAt.getTime()}`
@@ -48,7 +52,8 @@ function rowsOf(
   dispatch: readonly TaskDispatchInboxItem[],
   updates: readonly UpdateAvailableInboxItem[] = [],
   disconnected: readonly SkillDisconnectedInboxItem[] = [],
-  github: readonly GithubNeedInboxItem[] = []
+  github: readonly GithubNeedInboxItem[] = [],
+  locked: readonly CredentialsLockedInboxItem[] = []
 ): InboxRowItem[] {
   return [
     ...entries.map((ask): InboxRowItem => ({ key: ask.requestId, at: ask.createdAt, ask })),
@@ -72,7 +77,9 @@ function rowsOf(
       disconnected: item
     })),
     // One card per need, as main dedupes them: one for the sign-in, one per owner for an install.
-    ...github.map((item): InboxRowItem => ({ key: `github:${item.need.key}`, at: new Date(0), github: item }))
+    ...github.map((item): InboxRowItem => ({ key: `github:${item.need.key}`, at: new Date(0), github: item })),
+    // One card per failed run main recorded (the newest per agent and schedule).
+    ...locked.map((item): InboxRowItem => ({ key: `credentials-locked:${item.id}`, at: new Date(item.at), locked: item }))
   ]
 }
 
@@ -165,7 +172,7 @@ export function InboxView(): React.JSX.Element {
   const entries = useMemo(() => {
     const byId = new Map<string, InboxRowItem>()
     for (const row of retained) byId.set(row.key, row)
-    for (const row of rowsOf(data?.entries ?? [], data?.dispatch ?? [], data?.updates ?? [], data?.disconnected ?? [], data?.github ?? [])) {
+    for (const row of rowsOf(data?.entries ?? [], data?.dispatch ?? [], data?.updates ?? [], data?.disconnected ?? [], data?.github ?? [], data?.credentialsLocked ?? [])) {
       byId.set(row.key, row)
     }
     const known = new Set(order.current)
@@ -291,6 +298,8 @@ export function InboxView(): React.JSX.Element {
                 <SkillDisconnectedCard key={row.key} item={row.disconnected} onActed={() => retain(row)} />
               ) : row.github ? (
                 <GithubNeedCard key={row.key} item={row.github} onActed={() => retain(row)} />
+              ) : row.locked ? (
+                <CredentialsLockedCard key={row.key} item={row.locked} onActed={() => retain(row)} />
               ) : row.dispatch.kind === 'dispatch_gate' ? (
                 <DispatchGateCard
                   key={row.key}

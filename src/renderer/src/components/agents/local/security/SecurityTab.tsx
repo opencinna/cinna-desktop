@@ -3,11 +3,13 @@ import type { LocalAgentDto } from '../../../../../../shared/localAgents'
 import { SettingsInfoTip, SettingsSection } from '../../../settings/SettingsLayout'
 import { PermissionsCard } from '../PermissionsCard'
 import { AgentVaultSection } from './AgentVaultSection'
+import { CredentialsLockSection } from './CredentialsLockSection'
 import { MoveToVaultDialog } from './MoveToVaultDialog'
 
 /**
  * The agent page's Security tab (D9, once Permissions): **Agent Vault** first,
- * then the permissions this agent runs under. Titled sections like the tabs
+ * then **Credentials Lock** (outside a vault), then the permissions this agent
+ * runs under. Titled sections like the tabs
  * beside it (ux_rules rule 12).
  *
  * Move to vault… is owned here rather than by the section's card, so the
@@ -19,6 +21,8 @@ export function SecurityTab({ agent }: { agent: LocalAgentDto }): React.JSX.Elem
   return (
     <div className="space-y-6">
       <AgentVaultSection agent={agent} onMove={() => setMoving(true)} />
+      {/* Not for a vault agent (it renders nothing then): its credentials are already inside the vault. */}
+      <CredentialsLockSection agent={agent} />
       <SettingsSection
         title="Permissions"
         info={

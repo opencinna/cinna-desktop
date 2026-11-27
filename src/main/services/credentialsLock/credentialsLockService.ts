@@ -22,6 +22,9 @@
  * every held request. Quitting, screen lock, sleep and user switch lock every agent
  * ({@link lockAll}, wired by the hub and the desktop host).
  *
+ * A held read answered `locked` while a scheduled run holds the agent is recorded in
+ * `scheduledLockMisses`, so the run's failure can say why in the Inbox.
+ *
  * Core module: no Electron. Presence is the host's optional `runtimeHost.presence`.
  */
 import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
@@ -31,6 +34,8 @@ import { publishEvent } from '../../host/events'
 import { turnLock } from '../localAgents/turnLock'
 import { agentCredentialKey } from '../serviceCredentials/files'
 import { createLogger } from '../../logger/logger'
+import { scheduledLockMisses } from './scheduledLockMisses'
+import type { CredentialsLockMissReason } from '../../../shared/inbox'
 import { CREDENTIALS_LOCK_CHANGED, type CredentialsLockMethod, type CredentialsLockStatusDto } from '../../../shared/credentialsLock'
 
 const logger = createLogger('credentials-lock')
@@ -41,7 +46,9 @@ export const CREDENTIALS_LOCK_HOLD_MS = 90_000
 /** What the caller knows of the agent at the time: its name, window and scratch directory. */
 export interface CredentialsLockAgent { name: string; lockAfterMs: number; scratch: string }
 
-interface Waiter { names: string[]; settle(unlocked: boolean): void }
+/** Why a held read was answered `locked`; absent when nothing refused it (the client left, a reset). */
+type LockedWhy = CredentialsLockMissReason
+interface Waiter { names: string[]; settle(unlocked: boolean, why?: LockedWhy): void }
 interface AgentState {
   unlocked: boolean
   /** Epoch ms the window ends; null while locked or with Until Cinna quits (0). */
@@ -153,10 +160,10 @@ function unlockState(agentId: string, s: AgentState): void {
   logger.info('Credentials unlocked', { agentId })
 }
 
-function settleWaiters(s: AgentState, unlocked: boolean): void {
+function settleWaiters(s: AgentState, unlocked: boolean, why?: LockedWhy): void {
   const waiters = [...s.waiters]
   s.waiters.clear(); s.pendingSince = null
-  for (const waiter of waiters) waiter.settle(unlocked)
+  for (const waiter of waiters) waiter.settle(unlocked, why)
 }
 
 function lockState(agentId: string, s: AgentState, why: string): void {
@@ -165,7 +172,7 @@ function lockState(agentId: string, s: AgentState, why: string): void {
   clearTimer(s)
   removeScratch(s.scratch)
   const held = s.waiters.size
-  settleWaiters(s, false)
+  settleWaiters(s, false, 'locked')
   if (was || held) logger.info('Credentials locked', { agentId, why })
   for (const listener of lockedListeners) {
     try { listener(agentId) } catch (error) { logger.warn('A lock listener failed', { error: error instanceof Error ? error.message : String(error) }) }
@@ -209,7 +216,7 @@ function raise(agentId: string, s: AgentState, names: string[]): Promise<boolean
       settleWaiters(s, true)
     } else {
       logger.info('Credentials stay locked: the user did not confirm', { agentId })
-      settleWaiters(s, false)
+      settleWaiters(s, false, 'refused')
     }
     changed(agentId)
     return approved
@@ -238,17 +245,19 @@ export const credentialsLockService = {
       let done = false
       const waiter: Waiter = {
         names,
-        settle(unlocked) {
+        settle(unlocked, why) {
           if (done) return
           done = true
           clearTimeout(timer)
           signal?.removeEventListener('abort', abort)
           s.waiters.delete(waiter)
           if (!s.waiters.size) s.pendingSince = null
+          // A scheduled run's refused read: its completion turns a failure into an Inbox item.
+          if (!unlocked && why) scheduledLockMisses.record(agentId, s.name, names, why)
           resolve(unlocked)
         }
       }
-      const timer = setTimeout(() => { waiter.settle(false); changed(agentId) }, holdMs())
+      const timer = setTimeout(() => { waiter.settle(false, 'timeout'); changed(agentId) }, holdMs())
       timer.unref?.()
       const abort = (): void => { waiter.settle(false); changed(agentId) }
       signal?.addEventListener('abort', abort, { once: true })

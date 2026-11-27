@@ -25,6 +25,7 @@ import { getProfileScopeUserId, getSettingsScopeUserId } from '../auth/scope'
 import { libraryService } from './libraryService'
 import { cloudUpdateItems } from './cloudUpdateNotices'
 import { createLogger } from '../logger/logger'
+import { scheduledLockMisses } from './credentialsLock/scheduledLockMisses'
 import type { RequestResolution } from '../../shared/localAgentRequests'
 import type { RunEvent, RunState } from '../../shared/runEvents'
 import { ASK_NO_LONGER_WAITING, disconnectedKey } from '../../shared/inbox'
@@ -723,7 +724,8 @@ export const inboxService = {
       dispatch,
       updates,
       disconnected: await disconnectedPending,
-      github: await githubPending
+      github: await githubPending,
+      credentialsLocked: scheduledLockMisses.list(userId)
     }
   },
 

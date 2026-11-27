@@ -4,6 +4,7 @@ import { CONTEXT_MENU_ITEM, ContextMenu, useContextMenuAction } from '../ui/Cont
 import { hasAgentPage, useOpenAgentPage } from '../../hooks/useOpenAgentPage'
 import { useLocalAgents, useOpenAgentPath, useOpenAgentUploads } from '../../hooks/useLocalAgents'
 import { useVaultLock, useVaultStatus } from '../../hooks/useVault'
+import { credentialsLockResultText, useCredentialsUnlocked, useLockCredentialsNow } from '../../hooks/useCredentialsLock'
 
 /**
  * The width range of a chip under the composer (agent and MCP chips alike).
@@ -242,6 +243,9 @@ function AgentChipContextMenu({
   const vaultState = vaultStatus?.state ?? folder?.vault?.state ?? null
   const canLock = isVault && vaultState === 'unlocked'
   const lock = useVaultLock()
+  // Credentials Lock: a folder agent whose credentials are unlocked right now can be locked from here.
+  const credentialsUnlocked = useCredentialsUnlocked(isFolder ? agent.id : null)
+  const lockCredentials = useLockCredentialsNow()
   return (
     <ContextMenu x={x} y={y} anchor={anchor} label={`Agent ${agent.name}`} error={error} onClose={onClose}>
       {menu.address && (
@@ -289,6 +293,18 @@ function AgentChipContextMenu({
           onClick={() => void run(() => openAgentUploads.mutateAsync(agent.id), 'Could not open the uploads folder.')}>
           <Paperclip size={12} aria-hidden="true" />Open Uploads
         </button>
+      )}
+      {isFolder && credentialsUnlocked && (
+        <>
+          <div role="separator" className="my-1 border-t border-[var(--color-border)]" />
+          <button type="button" role="menuitem" className={CONTEXT_MENU_ITEM} disabled={busy}
+            onClick={() => void run(async () => {
+              const result = await lockCredentials.mutateAsync(agent.id)
+              if (!result.ok) throw new Error(credentialsLockResultText(result))
+            }, 'Could not lock the credentials.')}>
+            <Lock size={12} aria-hidden="true" />Lock Credentials Now
+          </button>
+        </>
       )}
       {canLock && (
         <>

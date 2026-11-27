@@ -57,6 +57,11 @@ export interface HoldOrigin {
   userId?: string | null
   /** A kit command or a scheduled run no chat shows; absent for a chat's turn or `/run:`. */
   chatless?: 'command' | 'schedule'
+  /**
+   * A scheduled run's own id (its occurrence), so what happens under this hold — a
+   * Credentials Lock refusal (`scheduledLockMisses`) — is attributed to that run only.
+   */
+  runId?: string
 }
 
 interface HeldLock {

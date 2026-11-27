@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { MessageSquare, Plus } from 'lucide-react'
+import { LockOpen, MessageSquare, Plus } from 'lucide-react'
 import { SafeIcon } from '../../ui/SafeIcon'
 import { useUIStore } from '../../../stores/ui.store'
 import { useAgentsHomeStore } from '../../../stores/agentsHome.store'
@@ -35,6 +35,7 @@ import { DeleteVaultDialog, MoveOutVaultDialog } from './security/LeaveVaultDial
 import { VaultTerminalDialog } from './security/VaultTerminalDialog'
 import { VaultError, useVaultDestroy, useVaultLock, useVaultMoveOut, useVaultStatus, useVaultUnlock, vaultErrorText } from '../../../hooks/useVault'
 import { useToastStore } from '../../../stores/toast.store'
+import { useCredentialsUnlocked } from '../../../hooks/useCredentialsLock'
 import { openAgentTab } from '../../../utils/agentNavigation'
 
 /** A row's right-click: where it opened and on which agent. */
@@ -143,6 +144,7 @@ function AgentRow({ agent, color, menuOpen, onMenu }: {
   // either; validation findings alone do not stop a chat. The agent page
   // explains its readiness.
   const canChat = !folderReadinessBlocksTurn(agent)
+  const credentialsUnlocked = useCredentialsUnlocked(agent.vault ? null : agent.id)
 
   const openPage = (): void => {
     setAgentPageMode('chat')
@@ -184,6 +186,13 @@ function AgentRow({ agent, color, menuOpen, onMenu }: {
         {agent.vault && (
           <span role="img" aria-label="In a vault" title="In a vault" className="mt-0.5 shrink-0 text-[var(--color-text-muted)]">
             <SafeIcon size={11} aria-hidden="true" />
+          </span>
+        )}
+        {/* Credentials Lock: nothing at rest (locked is normal), an open lock while the window runs. */}
+        {credentialsUnlocked && (
+          <span role="img" aria-label="Credentials unlocked" title="Credentials unlocked" data-credentials-unlocked
+            className="mt-0.5 shrink-0 text-[var(--color-text-muted)]">
+            <LockOpen size={11} aria-hidden="true" />
           </span>
         )}
       </button>

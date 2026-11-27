@@ -822,3 +822,67 @@ describe('LocalAgentsList — a vault agent’s right-click menu', () => {
     await act(async () => finish({ ok: true, data: { ...statusOf(), state: 'unlocked' } }))
   })
 })
+
+describe('LocalAgentsList — Credentials Lock', () => {
+  type Status = { enabled: boolean; state: 'locked' | 'unlocked' }
+  let lockStatus: Status
+  const credentialsLock = {
+    status: vi.fn(async () => ({ lockAfterMs: 300_000, until: null, method: 'system', pending: null, helperOutdated: false, ...lockStatus })),
+    lockNow: vi.fn(async (): Promise<unknown> => ({ ok: true })),
+    onChanged: vi.fn(() => () => {})
+  }
+  beforeEach(() => {
+    vi.clearAllMocks()
+    AGENTS = [{ ...AGENT, kind: 'kit', identity: 'manifest' } as LocalAgentDto]
+    externalAgents = []
+    showAgentSidebarSections = true
+    shareStatuses = []
+    useAuthStore.setState({ currentUser: null })
+    ;(window as unknown as { api: unknown }).api = { credentialsLock }
+  })
+
+  it('shows no lock at rest, and neither badge nor menu item while locked', async () => {
+    lockStatus = { enabled: true, state: 'locked' }
+    renderList()
+    await waitFor(() => expect(credentialsLock.status).toHaveBeenCalledWith('folder:alpha'))
+    expect(document.querySelector('[data-credentials-unlocked]')).toBeNull()
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Alpha' }))
+    expect(screen.queryByRole('menuitem', { name: 'Lock credentials now' })).toBeNull()
+  })
+
+  it('while unlocked: an open-lock badge on the row, and Lock credentials now in its menu', async () => {
+    lockStatus = { enabled: true, state: 'unlocked' }
+    renderList()
+    expect(await screen.findByRole('img', { name: 'Credentials unlocked' })).toBeTruthy()
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^Alpha/ }))
+    const menu = screen.getByRole('menu', { name: 'Agent Alpha' })
+    expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent)).toEqual([
+      'Reveal folder',
+      'Open uploads folder',
+      'Open terminal here',
+      'Lock credentials now',
+      'Rename agent…',
+      'Delete agent…'
+    ])
+    lockStatus = { enabled: true, state: 'locked' }
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Lock credentials now' }))
+    })
+    expect(credentialsLock.lockNow).toHaveBeenCalledWith('folder:alpha')
+    expect(screen.queryByRole('menu')).toBeNull()
+    await waitFor(() => expect(document.querySelector('[data-credentials-unlocked]')).toBeNull())
+  })
+
+  it('keeps the menu open with the reason when the lock is refused', async () => {
+    lockStatus = { enabled: true, state: 'unlocked' }
+    credentialsLock.lockNow.mockResolvedValueOnce({ ok: false, code: 'not_enabled' })
+    renderList()
+    await screen.findByRole('img', { name: 'Credentials unlocked' })
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^Alpha/ }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Lock credentials now' }))
+    })
+    expect(await screen.findByText(/Credentials Lock is off for this agent\./)).toBeTruthy()
+    expect(screen.getByRole('menu')).toBeTruthy()
+  })
+})

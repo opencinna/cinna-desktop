@@ -138,6 +138,47 @@ export interface InboxSnapshot {
    * composer) clears it. Optional for the same reason as `dispatch`.
    */
   github?: GithubNeedInboxItem[]
+  /**
+   * Scheduled runs that failed because their agent's credentials stayed locked
+   * (Credentials Lock): a broker read was refused, missed its hold, or the agent
+   * locked while it waited, with nobody watching. Kept in main's memory until
+   * dismissed (`credentials-lock:dismiss-inbox`). Optional for the same reason as
+   * `dispatch`.
+   */
+  credentialsLocked?: CredentialsLockedInboxItem[]
+}
+
+/** Why a locked agent's read was answered `locked` (423). */
+export type CredentialsLockMissReason = 'refused' | 'timeout' | 'locked'
+
+/**
+ * "<Agent>'s credentials stayed locked during a scheduled run": a scheduled
+ * command one of whose broker reads was answered `locked`, and which then failed.
+ */
+export interface CredentialsLockedInboxItem {
+  kind: 'credentials_locked'
+  /** Stable for the life of the item: the card's key and Dismiss's address. */
+  id: string
+  agentId: string
+  agentName: string
+  /** The schedule whose occurrence failed. */
+  scheduleName: string
+  /** The credentials the run asked for, as the prompt named them. */
+  credentialNames: string[]
+  reason: CredentialsLockMissReason
+  at: Date
+}
+
+/** Why the credentials stayed locked, in words, after a colon. */
+export function credentialsLockMissText(reason: CredentialsLockMissReason): string {
+  return reason === 'refused' ? 'the unlock was declined.'
+    : reason === 'timeout' ? 'nobody confirmed the unlock within 90 s.'
+    : 'they were locked while the run waited.'
+}
+
+/** The card's title: what happened, not that it caused the failure. */
+export function credentialsLockedInboxTitle(agentName: string): string {
+  return `${agentName}’s credentials stayed locked during a scheduled run`
 }
 
 /**
