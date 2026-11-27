@@ -229,9 +229,19 @@ function DetailsMarkdown({ text }: { text: string }): React.JSX.Element {
   )
 }
 
+interface ShownFrame {
+  url: string
+  colorScheme: AgentDetailsTheme
+}
+
 type FrameState =
   | { status: 'loading' }
-  | { status: 'ready'; url: string; colorScheme: AgentDetailsTheme }
+  /**
+   * `pending`: the frame for a new theme, on top of `shown`: drawn faintly while
+   * it loads (so Chromium renders it, which it does not for `opacity: 0`), fully
+   * once `loaded`, and promoted two animation frames later.
+   */
+  | { status: 'ready'; shown: ShownFrame; pending: (ShownFrame & { loaded: boolean }) | null }
   | { status: 'failed'; message: string }
 
 /**
@@ -243,14 +253,18 @@ export const DETAILS_FRAME_BACKGROUND: Record<AgentDetailsTheme, string> = {
   dark: 'bg-[var(--color-bg)]'
 }
 
+/** A pending frame whose load event never comes is shown after this anyway. */
+export const DETAILS_FRAME_SWAP_FALLBACK_MS = 2000
+
 /**
  * The publisher's HTML: main registers the copy it holds with the `det-`
  * frame server, in the app's resolved theme (C6), and answers a token,
  * released when this unmounts, the reader switches to the summary, or the
- * theme changes. A theme change asks for a new frame and keeps the current
- * one on screen until it is ready, so the body never drops to a spinner. The
- * frame is keyed by its URL, so a new page is a new frame and never an
- * in-frame navigation (main blocks those).
+ * theme changes. A theme change asks for a new frame and loads it out of sight
+ * over the current one, which is removed only after the new one is drawn, so
+ * the body never drops to a spinner or an empty panel; a theme change that fails keeps
+ * the page shown. Frames are keyed by URL, so a new page is a new frame and
+ * never an in-frame navigation (main blocks those).
  */
 function DetailsFrame({ target, title }: { target: AgentDetailsTarget; title: string }): React.JSX.Element {
   const [state, setState] = useState<FrameState>({ status: 'loading' })
@@ -266,7 +280,9 @@ function DetailsFrame({ target, title }: { target: AgentDetailsTarget; title: st
     let token: string | null = null
     const requestKey = `${targetKey}:${attempt}`
     // Only a new target or a retry blanks the body; a theme change swaps frames in place.
-    if (shownKey.current !== requestKey) setState({ status: 'loading' })
+    const themeSwap = shownKey.current === requestKey
+    // A pending frame from an earlier theme loses its token in the cleanup below: never show it.
+    setState((prev) => (!themeSwap ? { status: 'loading' } : prev.status === 'ready' && prev.pending ? { ...prev, pending: null } : prev))
     window.api.agentDetails
       .openFrame(targetRef.current, theme)
       .then((result) => {
@@ -276,16 +292,20 @@ function DetailsFrame({ target, title }: { target: AgentDetailsTarget; title: st
         }
         shownKey.current = requestKey
         if (!result.ok) {
-          setState({ status: 'failed', message: result.message })
+          setState((prev) => (themeSwap && prev.status === 'ready' ? prev : { status: 'failed', message: result.message }))
           return
         }
         token = result.token
-        setState({ status: 'ready', url: result.url, colorScheme: result.colorScheme })
+        const next = { url: result.url, colorScheme: result.colorScheme }
+        setState((prev) =>
+          themeSwap && prev.status === 'ready' ? { ...prev, pending: { ...next, loaded: false } } : { status: 'ready', shown: next, pending: null }
+        )
       })
       .catch((err) => {
         if (cancelled) return
         shownKey.current = requestKey
-        setState({ status: 'failed', message: unwrapIpcError(err, AGENT_DETAILS_TEXT.failed) })
+        const message = unwrapIpcError(err, AGENT_DETAILS_TEXT.failed)
+        setState((prev) => (themeSwap && prev.status === 'ready' ? prev : { status: 'failed', message }))
       })
     return () => {
       cancelled = true
@@ -293,19 +313,70 @@ function DetailsFrame({ target, title }: { target: AgentDetailsTarget; title: st
     }
   }, [targetKey, attempt, theme])
 
+  const pending = state.status === 'ready' ? state.pending : null
+  const pendingUrl = pending?.url ?? null
+  const pendingLoaded = pending?.loaded ?? false
+  const markLoaded = (url: string): void =>
+    setState((prev) =>
+      prev.status === 'ready' && prev.pending?.url === url && !prev.pending.loaded ? { ...prev, pending: { ...prev.pending, loaded: true } } : prev
+    )
+  // A pending frame whose load event never comes is shown anyway.
+  useEffect(() => {
+    if (pendingUrl === null || pendingLoaded) return
+    const timer = setTimeout(() => markLoaded(pendingUrl), DETAILS_FRAME_SWAP_FALLBACK_MS)
+    return () => clearTimeout(timer)
+  }, [pendingUrl, pendingLoaded])
+  // Loaded and drawn on top: drop the old frame two animation frames later, once the new one has painted.
+  useEffect(() => {
+    if (pendingUrl === null || !pendingLoaded) return
+    let second = 0
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() =>
+        setState((prev) =>
+          prev.status === 'ready' && prev.pending?.url === pendingUrl
+            ? { status: 'ready', shown: { url: prev.pending.url, colorScheme: prev.pending.colorScheme }, pending: null }
+            : prev
+        )
+      )
+    })
+    return () => {
+      cancelAnimationFrame(first)
+      cancelAnimationFrame(second)
+    }
+  }, [pendingUrl, pendingLoaded])
+
   if (state.status === 'loading') return <BodyLoading />
   if (state.status === 'failed') {
     return <BodyError message={state.message} retrying={false} onRetry={() => setAttempt((n) => n + 1)} />
   }
+  // Shown first, pending after it: promoting removes the first, so the loaded pending frame is never moved (a move reloads it).
+  const frames: Array<{ frame: ShownFrame; pending: boolean; loaded?: boolean }> = [
+    { frame: state.shown, pending: false },
+    ...(state.pending ? [{ frame: state.pending, pending: true, loaded: state.pending.loaded }] : [])
+  ]
   return (
-    <iframe
-      key={state.url}
-      src={state.url}
-      sandbox={AGENT_DETAILS_FRAME_SANDBOX}
-      title={title}
-      referrerPolicy="no-referrer"
-      data-color-scheme={state.colorScheme}
-      className={`min-h-0 w-full flex-1 rounded-b-xl border-0 ${DETAILS_FRAME_BACKGROUND[state.colorScheme]}`}
-    />
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {frames.map(({ frame, pending, loaded }) => (
+        <iframe
+          key={frame.url}
+          src={frame.url}
+          sandbox={AGENT_DETAILS_FRAME_SANDBOX}
+          title={pending ? undefined : title}
+          aria-hidden={pending || undefined}
+          tabIndex={pending ? -1 : undefined}
+          inert={pending || undefined}
+          referrerPolicy="no-referrer"
+          data-color-scheme={frame.colorScheme}
+          data-pending={pending || undefined}
+          onLoad={pending ? () => markLoaded(frame.url) : undefined}
+          // Every frame is absolutely placed from mount to removal: promotion only removes the old sibling, and a
+          // position change on the promoted frame re-embedded its surface for one blank compositor frame.
+          className={
+            `absolute inset-0 h-full w-full rounded-b-xl border-0 ${DETAILS_FRAME_BACKGROUND[frame.colorScheme]}` +
+            (pending ? ` pointer-events-none${loaded ? '' : ' opacity-[0.01]'}` : '')
+          }
+        />
+      ))}
+    </div>
   )
 }

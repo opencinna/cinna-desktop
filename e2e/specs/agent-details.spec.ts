@@ -278,6 +278,8 @@ test.describe('a folder agent’s own Details file', () => {
       await setAppTheme(page, 'light')
       await expect(iframeOf('Theme Desk A')).toHaveAttribute('data-color-scheme', 'light')
       await expect(iframeOf('Theme Desk A')).not.toHaveAttribute('src', darkUrl ?? '')
+      // The hidden frame was promoted, not kept beside it.
+      await expect(detailsModal(page, 'Theme Desk A').locator('iframe')).toHaveCount(1)
       expect(await servedColorScheme(page, 'Theme Desk A')).toEqual(['light'])
       const frame = await detailsFrame(page, 'Theme Desk A')
       expect(await frame.evaluate(() => getComputedStyle(document.querySelector('.card')!).backgroundColor)).toBe('rgb(243, 243, 243)')
@@ -592,12 +594,14 @@ coreTest.describe('Details from the real local cinna-core', () => {
         const modal = detailsModal(a.page, name)
         await setAppTheme(a.page, 'dark')
         await expect.poll(() => servedColorScheme(a.page, name)).toEqual(['dark'])
-        await expect(modal.locator('iframe')).toHaveAttribute('data-color-scheme', 'dark')
+        // The titled frame is the shown one; a new theme's frame loads untitled and hidden on top.
+        const shown = modal.locator(`iframe[title="Details of ${name}"]`)
+        await expect(shown).toHaveAttribute('data-color-scheme', 'dark')
         expect(await (await detailsFrame(a.page, name)).evaluate(() => getComputedStyle(document.body).color)).toBe('rgb(238, 238, 238)')
         if (SHOTS) await a.page.screenshot({ path: join(SHOTS, 'agent-details-core-dark.png') })
         await setAppTheme(a.page, 'light')
         await expect.poll(() => servedColorScheme(a.page, name)).toEqual(['light'])
-        await expect(modal.locator('iframe')).toHaveAttribute('data-color-scheme', 'light')
+        await expect(shown).toHaveAttribute('data-color-scheme', 'light')
         if (SHOTS) await a.page.screenshot({ path: join(SHOTS, 'agent-details-core-light.png') })
       })
 

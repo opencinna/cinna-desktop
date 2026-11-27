@@ -171,23 +171,58 @@ describe('AgentDetailsModal', () => {
     expect(document.querySelector('iframe')?.className).not.toContain('--color-html-page')
   })
 
-  it('asks for a new frame on a theme change, keeps the old one shown until it is ready, and releases it', async () => {
+  it('on a theme change loads the new frame hidden over the old one, swaps on its load, and releases the old token', async () => {
     get.mockResolvedValue({ ok: true, details: view({ format: 'html', markdown: null }) })
     let answerDark: (result: AgentDetailsFrameResult) => void = () => {}
     openFrame
       .mockResolvedValueOnce({ ok: true, token: 'det-l', url: 'cinna-preview://det-l/', colorScheme: 'light' })
       .mockImplementationOnce(() => new Promise((resolve) => (answerDark = resolve)))
     modal()
-    await waitFor(() => expect(document.querySelector('iframe')?.getAttribute('src')).toBe('cinna-preview://det-l/'))
+    const titled = () => document.querySelector('iframe[title="Details of Weather"]')
+    await waitFor(() => expect(titled()?.getAttribute('src')).toBe('cinna-preview://det-l/'))
     act(() => useUIStore.setState({ theme: 'dark' }))
     await waitFor(() => expect(openFrame).toHaveBeenLastCalledWith(TARGET, 'dark'))
     expect(releaseFrame).toHaveBeenCalledWith('det-l')
     // No spinner between the two frames.
     expect(screen.queryByRole('status')).toBeNull()
-    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('cinna-preview://det-l/')
     act(() => answerDark({ ok: true, token: 'det-d', url: 'cinna-preview://det-d/', colorScheme: 'dark' }))
-    await waitFor(() => expect(document.querySelector('iframe')?.getAttribute('src')).toBe('cinna-preview://det-d/'))
-    expect(document.querySelector('iframe')?.getAttribute('data-color-scheme')).toBe('dark')
+    // The new frame loads hidden on top; the old one is still the page.
+    const pending = await waitFor(() => {
+      const found = document.querySelector<HTMLIFrameElement>('iframe[data-pending]')
+      if (!found) throw new Error('no pending frame yet')
+      return found
+    })
+    expect(pending.getAttribute('src')).toBe('cinna-preview://det-d/')
+    expect(pending.getAttribute('aria-hidden')).toBe('true')
+    expect(pending.hasAttribute('inert')).toBe(true)
+    expect(pending.className).toContain('opacity-[0.01]')
+    expect(titled()?.getAttribute('src')).toBe('cinna-preview://det-l/')
+    const old = titled()
+    fireEvent.load(pending)
+    // Drawn fully on top first; the old frame goes a couple of animation frames later.
+    await waitFor(() => expect(pending.className).not.toContain('opacity-[0.01]'))
+    await waitFor(() => expect(document.querySelectorAll('iframe')).toHaveLength(1))
+    // The same element is promoted, not a new one (a moved or new iframe reloads).
+    expect(document.querySelector('iframe')).toBe(pending)
+    expect(old?.isConnected).toBe(false)
+    expect(titled()?.getAttribute('src')).toBe('cinna-preview://det-d/')
+    expect(titled()?.getAttribute('data-color-scheme')).toBe('dark')
+    expect(titled()?.className).not.toContain('opacity-')
+    expect(titled()?.hasAttribute('inert')).toBe(false)
+  })
+
+  it('keeps the page shown when a theme change fails', async () => {
+    get.mockResolvedValue({ ok: true, details: view({ format: 'html', markdown: null }) })
+    openFrame
+      .mockResolvedValueOnce({ ok: true, token: 'det-l', url: 'cinna-preview://det-l/', colorScheme: 'light' })
+      .mockResolvedValueOnce({ ok: false, code: 'unavailable', message: 'Details could not be loaded.' })
+    modal()
+    await waitFor(() => expect(document.querySelector('iframe')?.getAttribute('src')).toBe('cinna-preview://det-l/'))
+    act(() => useUIStore.setState({ theme: 'dark' }))
+    await waitFor(() => expect(openFrame).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('cinna-preview://det-l/')
   })
 
   it('takes Escape before anything else listening on the window', async () => {
