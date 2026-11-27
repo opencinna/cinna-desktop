@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { ElectronApplication, Frame, Page } from '@playwright/test'
 import { answerAgentsFolder, expect, test, type CinnaApp } from '../fixtures/app'
 import { createFolderAgent } from '../fixtures/seed'
@@ -24,14 +25,18 @@ import { coreCall, makeTeamTest, type PersonApp, type SharingPerson, type TeamFi
  *   `<meta http-equiv="refresh">` to `http:`, `cinna-preview:`, `data:` and
  *   `https:` never moves the frame and never opens the browser; a clicked
  *   `https:` link goes to the browser (`shell.openExternal`, recorded in main)
- *   and the frame stays.
+ *   and the frame stays. The C6 theme transform (`features/agent-details-theme`)
+ *   runs on the shared fixtures A and C: app Dark serves A with
+ *   `<meta name="color-scheme" content="dark">` and its dark rules, a theme
+ *   change with the modal open swaps in a new frame, and C stays light.
+ *   `CINNA_E2E_SHOTS_DIR=<dir>` saves screenshots of each state.
  * - **The real local cinna-core** (`CINNA_E2E_INTEGRATION=1` plus
  *   `CINNA_E2E_SERVER_URL` / `_EMAIL` / `_PASSWORD`, a superuser). The admin's
  *   desktop, on real desktop tokens, shares a throwaway kit agent to the
  *   catalog with nobody else, reads its **generated** Details from the catalog
  *   before any install, shares a second version carrying
  *   `docs/AGENT_DETAILS.html` (with a script and a refresh), reads the
- *   **publisher's page** and the **Platform summary** from core, and the
+ *   **publisher's page** (in app Dark, then Light) and the **Platform summary** from core, and the
  *   version-1 row's Details; then an own cloud agent's Details from its page.
  *   The catalog item is deleted afterwards by exact name and the run's marker.
  *
@@ -40,6 +45,32 @@ import { coreCall, makeTeamTest, type PersonApp, type SharingPerson, type TeamFi
  */
 
 const DET_URL = /^cinna-preview:\/\/det-[0-9a-f]+\/$/
+
+/** The shared C6 fixtures (orchestrator `features/agent-details-theme`), as the unit tests read them. */
+const THEME_FIXTURES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'main', 'services', 'htmlPreview', 'fixtures', 'agent-details-theme')
+const themeFixture = (name: string): string => readFileSync(join(THEME_FIXTURES, `${name}.html`), 'utf8')
+
+/**
+ * The app's theme pinned to `theme` while the window stays open: the
+ * preference is written and the store told, as another window (or the OS,
+ * under System) would — the theme button sits in a menu the modal covers.
+ */
+async function setAppTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
+  await page.evaluate((value) => {
+    localStorage.setItem('cinna-theme', value)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'cinna-theme' }))
+  }, theme)
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+}
+
+/** The `content` of every `<meta name="color-scheme">` the served Details document carries. */
+async function servedColorScheme(page: Page, name: string): Promise<string[]> {
+  const frame = await detailsFrame(page, name)
+  return frame.evaluate(() => Array.from(document.querySelectorAll('meta[name="color-scheme"]'), (m) => m.getAttribute('content') ?? ''))
+}
+
+/** Where screenshots for hands-on review go (outside the repo). */
+const SHOTS = process.env.CINNA_E2E_SHOTS_DIR
 const FRAME_SANDBOX = 'allow-top-navigation-by-user-activation'
 
 /** The open Details modal for `name`. */
@@ -218,6 +249,54 @@ test.describe('a folder agent’s own Details file', () => {
       await expectInertPage(page, 'Html Desk', 'Html Desk')
       // A local page has no generated summary to switch to.
       await expect(detailsModal(page, 'Html Desk').getByRole('group', { name: 'Show' })).toHaveCount(0)
+    })
+  })
+
+  test('C6 local: the HTML page follows the app theme, a page with no dark styles stays light, and a theme change re-renders it', async ({ cinna }) => {
+    test.setTimeout(180_000)
+    await seedFolderAgents(cinna, {
+      'Theme Desk A': { 'docs/AGENT_DETAILS.html': themeFixture('A-media-query') },
+      'Theme Desk C': { 'docs/AGENT_DETAILS.html': themeFixture('C-no-dark') }
+    })
+    const page = cinna.page
+    const iframeOf = (name: string) => detailsModal(page, name).locator(`iframe[title="Details of ${name}"]`)
+
+    await test.step('app Dark: fixture A is served dark, painted dark, its dark rule applies', async () => {
+      await setAppTheme(page, 'dark')
+      await openAgentPage(page, 'Theme Desk A')
+      await openDetailsFromHeader(page, 'Theme Desk A')
+      expect(await servedColorScheme(page, 'Theme Desk A')).toEqual(['dark'])
+      await expect(iframeOf('Theme Desk A')).toHaveAttribute('data-color-scheme', 'dark')
+      const frame = await detailsFrame(page, 'Theme Desk A')
+      expect(await frame.evaluate(() => getComputedStyle(document.querySelector('.card')!).backgroundColor)).toBe('rgb(29, 29, 29)')
+      expect(await frame.evaluate(() => getComputedStyle(document.body).color)).toBe('rgb(238, 238, 238)')
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'agent-details-A-dark.png') })
+    })
+
+    await test.step('switch to Light with the modal open: a new frame, served light', async () => {
+      const darkUrl = await iframeOf('Theme Desk A').getAttribute('src')
+      await setAppTheme(page, 'light')
+      await expect(iframeOf('Theme Desk A')).toHaveAttribute('data-color-scheme', 'light')
+      await expect(iframeOf('Theme Desk A')).not.toHaveAttribute('src', darkUrl ?? '')
+      expect(await servedColorScheme(page, 'Theme Desk A')).toEqual(['light'])
+      const frame = await detailsFrame(page, 'Theme Desk A')
+      expect(await frame.evaluate(() => getComputedStyle(document.querySelector('.card')!).backgroundColor)).toBe('rgb(243, 243, 243)')
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'agent-details-A-light.png') })
+      await page.keyboard.press('Escape')
+      await expect(detailsModal(page, 'Theme Desk A')).toHaveCount(0)
+    })
+
+    await test.step('fixture C has no dark styles: light in a light app and in a dark one', async () => {
+      await openAgentPage(page, 'Theme Desk C')
+      await openDetailsFromHeader(page, 'Theme Desk C')
+      expect(await servedColorScheme(page, 'Theme Desk C')).toEqual(['light'])
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'agent-details-C-light.png') })
+      await setAppTheme(page, 'dark')
+      await expect.poll(() => servedColorScheme(page, 'Theme Desk C')).toEqual(['light'])
+      await expect(iframeOf('Theme Desk C')).toHaveAttribute('data-color-scheme', 'light')
+      const frame = await detailsFrame(page, 'Theme Desk C')
+      expect(await frame.evaluate(() => getComputedStyle(document.body).color)).toBe('rgb(51, 51, 51)')
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'agent-details-C-dark.png') })
     })
   })
 
@@ -485,7 +564,11 @@ coreTest.describe('Details from the real local cinna-core', () => {
         mkdirSync(join(agent.value.path, 'docs'), { recursive: true })
         writeFileSync(
           join(agent.value.path, 'docs/AGENT_DETAILS.html'),
-          scriptedPage('Details Desk', '<meta http-equiv="refresh" content="0;url=https://example.com/core-refresh-e2e">')
+          scriptedPage(
+            'Details Desk',
+            '<meta http-equiv="refresh" content="0;url=https://example.com/core-refresh-e2e">' +
+              '<style>@media (prefers-color-scheme: dark) { body { color: #eeeeee; } }</style>'
+          )
         )
         const sent = await a.page.evaluate((id) => window.api.sharing.shareChanges(id, 'Adds a Details page'), agentId)
         expect(sent, JSON.stringify(sent)).toMatchObject({ success: true, value: { done: true } })
@@ -503,6 +586,19 @@ coreTest.describe('Details from the real local cinna-core', () => {
         await expect(modal.frameLocator('iframe').locator('meta[http-equiv="refresh" i]')).toHaveCount(0)
         expect(frame.url()).toMatch(DET_URL)
         expect(await openedUrls(a.electronApp)).toEqual([])
+      })
+
+      await coreTest.step('C6 core: the publisher’s page follows the app theme, Dark then Light', async () => {
+        const modal = detailsModal(a.page, name)
+        await setAppTheme(a.page, 'dark')
+        await expect.poll(() => servedColorScheme(a.page, name)).toEqual(['dark'])
+        await expect(modal.locator('iframe')).toHaveAttribute('data-color-scheme', 'dark')
+        expect(await (await detailsFrame(a.page, name)).evaluate(() => getComputedStyle(document.body).color)).toBe('rgb(238, 238, 238)')
+        if (SHOTS) await a.page.screenshot({ path: join(SHOTS, 'agent-details-core-dark.png') })
+        await setAppTheme(a.page, 'light')
+        await expect.poll(() => servedColorScheme(a.page, name)).toEqual(['light'])
+        await expect(modal.locator('iframe')).toHaveAttribute('data-color-scheme', 'light')
+        if (SHOTS) await a.page.screenshot({ path: join(SHOTS, 'agent-details-core-light.png') })
       })
 
       await coreTest.step('5 Platform summary shows the generated page, and back', async () => {

@@ -46,8 +46,16 @@ export type AgentDetailsResult =
   | { ok: true; details: AgentDetailsView }
   | { ok: false; code: AgentDetailsErrorCode; message: string }
 
+/** The app's resolved theme (System already resolved), sent with a frame request (C6). */
+export type AgentDetailsTheme = 'light' | 'dark'
+
+export function isAgentDetailsTheme(value: unknown): value is AgentDetailsTheme {
+  return value === 'light' || value === 'dark'
+}
+
 export type AgentDetailsFrameResult =
-  | { ok: true; token: string; url: string }
+  /** `colorScheme`: the scheme the page is served in — the app's, or light for a page with no dark support. */
+  | { ok: true; token: string; url: string; colorScheme: AgentDetailsTheme }
   | { ok: false; code: AgentDetailsErrorCode; message: string }
 
 /**

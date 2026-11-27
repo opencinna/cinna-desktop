@@ -180,4 +180,24 @@ describe('ensureViewportMeta (a folder agent’s own page)', () => {
     expect(await (await server.handle({ url: local.url, method: 'GET' })).text()).toBe(`<html><head>${VIEWPORT}<title>T</title></head></html>`)
     expect(await (await server.handle({ url: core.url, method: 'GET' })).text()).toBe(page)
   })
+
+  it('serves the page in the app theme, after the viewport tag for a folder agent, and says which scheme it chose', async () => {
+    const s = server()
+    const page = '<html><head><title>T</title><style>@media (prefers-color-scheme: dark) { body { color: #eee } }</style></head></html>'
+    const dark = s.register(page, 'p1', { addViewport: true, theme: 'dark' })
+    expect(dark.colorScheme).toBe('dark')
+    expect(await (await s.handle({ url: dark.url, method: 'GET' })).text()).toBe(
+      `<html><head><meta name="color-scheme" content="dark">${VIEWPORT}<title>T</title><style>@media (min-width: 0px) { body { color: #eee } }</style></head></html>`
+    )
+    const plain = s.register('<head><title>T</title></head>', 'p1', { theme: 'dark' })
+    expect(plain.colorScheme).toBe('light')
+    expect(await (await s.handle({ url: plain.url, method: 'GET' })).text()).toBe('<head><meta name="color-scheme" content="light"><title>T</title></head>')
+  })
+
+  it('strips refresh tags and retargets links in linear time on tags that never close', () => {
+    const started = performance.now()
+    stripMetaRefresh('<meta ' + 'a=b/'.repeat(40_000))
+    retargetWebLinks('<a ' + 'a=b/'.repeat(40_000))
+    expect(performance.now() - started).toBeLessThan(2_000)
+  })
 })

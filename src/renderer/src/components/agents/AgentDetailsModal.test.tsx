@@ -12,7 +12,7 @@ import type { AgentDetailsFrameResult, AgentDetailsResult, AgentDetailsTarget, A
  */
 
 const get = vi.fn<(target: AgentDetailsTarget) => Promise<AgentDetailsResult>>()
-const openFrame = vi.fn<(target: AgentDetailsTarget) => Promise<AgentDetailsFrameResult>>()
+const openFrame = vi.fn<(target: AgentDetailsTarget, theme: 'light' | 'dark') => Promise<AgentDetailsFrameResult>>()
 const releaseFrame = vi.fn<(token: string) => Promise<{ success: true }>>()
 const frameEscape = new Set<() => void>()
 const onEscape = vi.fn((handler: () => void) => {
@@ -24,6 +24,7 @@ window.api = { agentDetails: { get, openFrame, releaseFrame, onEscape } } as nev
 const { AgentDetailsButton } = await import('./AgentDetailsButton')
 const { AgentDetailsModal } = await import('./AgentDetailsModal')
 const { useAuthStore } = await import('../../stores/auth.store')
+const { useUIStore } = await import('../../stores/ui.store')
 
 function wrapper({ children }: { children: ReactNode }) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
@@ -44,7 +45,8 @@ const view = (over: Partial<AgentDetailsView> = {}): AgentDetailsView => ({
 
 beforeEach(() => {
   get.mockReset()
-  openFrame.mockReset().mockResolvedValue({ ok: true, token: 'det-1', url: 'cinna-preview://det-1/' })
+  openFrame.mockReset().mockResolvedValue({ ok: true, token: 'det-1', url: 'cinna-preview://det-1/', colorScheme: 'light' })
+  useUIStore.setState({ theme: 'light' })
   releaseFrame.mockReset().mockResolvedValue({ success: true })
   useAuthStore.setState({ currentUser: { id: 'p1', type: 'cinna_user', cinnaServerUrl: 'https://cinna.test/' } as never })
 })
@@ -114,7 +116,7 @@ describe('AgentDetailsModal', () => {
       if (!found) throw new Error('no frame yet')
       return found
     })
-    expect(openFrame).toHaveBeenCalledWith(TARGET)
+    expect(openFrame).toHaveBeenCalledWith(TARGET, 'light')
     expect(frame.getAttribute('src')).toBe('cinna-preview://det-1/')
     const sandbox = frame.getAttribute('sandbox') ?? ''
     expect(sandbox).not.toContain('allow-scripts')
@@ -157,6 +159,35 @@ describe('AgentDetailsModal', () => {
     get.mockResolvedValue({ ok: true, details: view({ format: 'html', markdown: null }) })
     modal()
     await waitFor(() => expect(document.querySelector('iframe')?.className).toContain('bg-[var(--color-html-page)]'))
+  })
+
+  it('paints a dark page on the app background and a page that stayed light on the page colour', async () => {
+    useUIStore.setState({ theme: 'dark' })
+    get.mockResolvedValue({ ok: true, details: view({ format: 'html', markdown: null }) })
+    openFrame.mockResolvedValueOnce({ ok: true, token: 'det-d', url: 'cinna-preview://det-d/', colorScheme: 'dark' })
+    modal()
+    await waitFor(() => expect(document.querySelector('iframe')?.className).toContain('bg-[var(--color-bg)]'))
+    expect(openFrame).toHaveBeenCalledWith(TARGET, 'dark')
+    expect(document.querySelector('iframe')?.className).not.toContain('--color-html-page')
+  })
+
+  it('asks for a new frame on a theme change, keeps the old one shown until it is ready, and releases it', async () => {
+    get.mockResolvedValue({ ok: true, details: view({ format: 'html', markdown: null }) })
+    let answerDark: (result: AgentDetailsFrameResult) => void = () => {}
+    openFrame
+      .mockResolvedValueOnce({ ok: true, token: 'det-l', url: 'cinna-preview://det-l/', colorScheme: 'light' })
+      .mockImplementationOnce(() => new Promise((resolve) => (answerDark = resolve)))
+    modal()
+    await waitFor(() => expect(document.querySelector('iframe')?.getAttribute('src')).toBe('cinna-preview://det-l/'))
+    act(() => useUIStore.setState({ theme: 'dark' }))
+    await waitFor(() => expect(openFrame).toHaveBeenLastCalledWith(TARGET, 'dark'))
+    expect(releaseFrame).toHaveBeenCalledWith('det-l')
+    // No spinner between the two frames.
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('cinna-preview://det-l/')
+    act(() => answerDark({ ok: true, token: 'det-d', url: 'cinna-preview://det-d/', colorScheme: 'dark' }))
+    await waitFor(() => expect(document.querySelector('iframe')?.getAttribute('src')).toBe('cinna-preview://det-d/'))
+    expect(document.querySelector('iframe')?.getAttribute('data-color-scheme')).toBe('dark')
   })
 
   it('takes Escape before anything else listening on the window', async () => {

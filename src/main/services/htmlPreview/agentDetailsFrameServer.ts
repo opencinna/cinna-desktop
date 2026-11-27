@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { AGENT_DETAILS_CSP, AGENT_DETAILS_FRAME_HOST_PREFIX } from '../../../shared/agentDetails'
 import { HTML_PREVIEW_SCHEME } from './htmlPreviewServer'
+import { applyDetailsTheme, insertAtHeadStart, TAG_ATTRIBUTES_ANY, type DetailsColorScheme } from './agentDetailsTheme'
 
 /** Open details frames at once; the oldest is dropped past it. */
 export const MAX_AGENT_DETAILS_FRAME_TOKENS = 16
@@ -33,8 +34,8 @@ function status(code: number, text: string): Response {
 
 const notFound = (): Response => status(404, 'Not found')
 
-/** One `<meta …>` start tag, attributes quoted or not, `/` as a separator as the HTML parser reads it. */
-const META_TAG = /<meta(?=[\s/>])(?:[\s/]+(?:[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?))*[\s/]*>/gi
+/** One `<meta …>` start tag, attributes quoted or not (linear even when it never closes, see `TAG_ATTRIBUTES_ANY`). */
+const META_TAG = new RegExp(String.raw`<meta${TAG_ATTRIBUTES_ANY}>`, 'gi')
 const ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g
 
 /** An attribute value as the parser reads it: character references decoded, for the ones a page could hide `refresh` behind. */
@@ -63,8 +64,8 @@ export function stripMetaRefresh(html: string): string {
   return html.replace(META_TAG, (tag) => (isRefreshMeta(tag) ? '' : tag))
 }
 
-/** One `<a …>` or `<area …>` start tag, parsed like {@link META_TAG}. */
-const LINK_TAG = /<(a|area)(?=[\s/>])((?:[\s/]+(?:[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?))*)([\s/]*)>/gi
+/** One `<a …>` or `<area …>` start tag, matched like {@link META_TAG}; the trailing whitespace and `/` apart. */
+const LINK_TAG = new RegExp(String.raw`<(a|area)(${TAG_ATTRIBUTES_ANY}?)([\s/]*)>`, 'gi')
 
 /**
  * Every `https:` link sent to `target="_top"`, its own target replaced. The
@@ -110,14 +111,7 @@ function isViewportMeta(tag: string): boolean {
  */
 export function ensureViewportMeta(html: string): string {
   for (const tag of html.match(META_TAG) ?? []) if (isViewportMeta(tag)) return html
-  const head = /<head(?=[\s/>])[^>]*>/i.exec(html)
-  if (head) return html.slice(0, head.index + head[0].length) + AGENT_DETAILS_VIEWPORT_META + html.slice(head.index + head[0].length)
-  const insert = `<head>${AGENT_DETAILS_VIEWPORT_META}</head>`
-  const root = /<html(?=[\s/>])[^>]*>/i.exec(html)
-  if (root) return html.slice(0, root.index + root[0].length) + insert + html.slice(root.index + root[0].length)
-  const prolog = /^(?:\ufeff)?\s*(?:<!doctype[^>]*>)?/i.exec(html)
-  const at = prolog ? prolog[0].length : 0
-  return html.slice(0, at) + insert + html.slice(at)
+  return insertAtHeadStart(html, AGENT_DETAILS_VIEWPORT_META)
 }
 
 /**
@@ -125,8 +119,9 @@ export function ensureViewportMeta(html: string): string {
  * HTML document main already holds (core's answer or a folder agent's file),
  * and nothing else — every other path is a 404, so the page can load nothing.
  * The C4 policy is sent as a header beside core's meta tag; the bytes are
- * served as received except for any `<meta http-equiv="refresh">` and the
- * target of `https:` links ({@link retargetWebLinks}), with no link helper (no script could run it: the frame
+ * served as received except for any `<meta http-equiv="refresh">`, the
+ * target of `https:` links ({@link retargetWebLinks}) and the C6 theme
+ * transform for the app's theme ({@link applyDetailsTheme}), with no link helper (no script could run it: the frame
  * has no `allow-scripts` and the policy has no `script-src`).
  */
 export function createAgentDetailsFrameServer(deps: AgentDetailsFrameServerDeps) {
@@ -140,18 +135,30 @@ export function createAgentDetailsFrameServer(deps: AgentDetailsFrameServerDeps)
       return host.startsWith(AGENT_DETAILS_FRAME_HOST_PREFIX)
     },
 
-    /** A token for one document, served to `userId` (the active profile when omitted). */
-    /** `addViewport`: a folder agent's own file, which core's C4 normalisation never saw. */
-    register(html: string, userId: string = deps.currentUserId(), options: { addViewport?: boolean } = {}): { token: string; url: string } {
+    /**
+     * A token for one document, served to `userId` (the active profile when omitted).
+     * `addViewport`: a folder agent's own file, which core's C4 normalisation never saw.
+     * `theme`: the app's resolved theme; the page gets C6 ({@link applyDetailsTheme}) last,
+     * and `colorScheme` is the scheme it ended up in (light for a page with no dark support).
+     * Without a theme the page is served untransformed and `colorScheme` is light.
+     */
+    register(
+      html: string,
+      userId: string = deps.currentUserId(),
+      options: { addViewport?: boolean; theme?: DetailsColorScheme } = {}
+    ): { token: string; url: string; colorScheme: DetailsColorScheme } {
       const token = newToken()
-      const page = retargetWebLinks(stripMetaRefresh(html))
-      entries.set(token, { html: Buffer.from(options.addViewport ? ensureViewportMeta(page) : page, 'utf8'), userId })
+      let page = retargetWebLinks(stripMetaRefresh(html))
+      if (options.addViewport) page = ensureViewportMeta(page)
+      let colorScheme: DetailsColorScheme = 'light'
+      if (options.theme) ({ html: page, colorScheme } = applyDetailsTheme(page, options.theme))
+      entries.set(token, { html: Buffer.from(page, 'utf8'), userId })
       while (entries.size > maxTokens) {
         const oldest = entries.keys().next().value
         if (oldest === undefined) break
         entries.delete(oldest)
       }
-      return { token, url: `${HTML_PREVIEW_SCHEME}://${token}/` }
+      return { token, url: `${HTML_PREVIEW_SCHEME}://${token}/`, colorScheme }
     },
 
     release(token: unknown): boolean {

@@ -7,9 +7,11 @@ import {
   AGENT_DETAILS_FRAME_SANDBOX,
   agentDetailsTargetKey,
   type AgentDetailsResult,
-  type AgentDetailsTarget
+  type AgentDetailsTarget,
+  type AgentDetailsTheme
 } from '../../../../shared/agentDetails'
 import { useAgentDetails } from '../../hooks/useAgentDetails'
+import { useUIStore } from '../../stores/ui.store'
 import { documentMarkdownComponents, remarkStripHtml } from '../../utils/markdownComponents'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { MODAL_HEADER_ACTION, MODAL_HEADER_ICON, MODAL_HEADER_SEGMENT, MODAL_HEADER_SEGMENTS } from '../ui/modalHeader'
@@ -227,47 +229,69 @@ function DetailsMarkdown({ text }: { text: string }): React.JSX.Element {
   )
 }
 
-type FrameState = { status: 'loading' } | { status: 'ready'; url: string } | { status: 'failed'; message: string }
+type FrameState =
+  | { status: 'loading' }
+  | { status: 'ready'; url: string; colorScheme: AgentDetailsTheme }
+  | { status: 'failed'; message: string }
+
+/**
+ * What the frame element paints under the page (C6 step 5): the white page
+ * surface for a light page, the app's dark background for a dark one.
+ */
+export const DETAILS_FRAME_BACKGROUND: Record<AgentDetailsTheme, string> = {
+  light: 'bg-[var(--color-html-page)]',
+  dark: 'bg-[var(--color-bg)]'
+}
 
 /**
  * The publisher's HTML: main registers the copy it holds with the `det-`
- * frame server and answers a token, released when this unmounts or the
- * reader switches to the summary. The frame is keyed by its URL, so a new
- * page is a new frame and never an in-frame navigation (main blocks those).
+ * frame server, in the app's resolved theme (C6), and answers a token,
+ * released when this unmounts, the reader switches to the summary, or the
+ * theme changes. A theme change asks for a new frame and keeps the current
+ * one on screen until it is ready, so the body never drops to a spinner. The
+ * frame is keyed by its URL, so a new page is a new frame and never an
+ * in-frame navigation (main blocks those).
  */
 function DetailsFrame({ target, title }: { target: AgentDetailsTarget; title: string }): React.JSX.Element {
   const [state, setState] = useState<FrameState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
+  const theme = useUIStore((s) => s.theme)
   const targetKey = agentDetailsTargetKey(target)
   const targetRef = useRef(target)
   targetRef.current = target
+  const shownKey = useRef<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
     let token: string | null = null
-    setState({ status: 'loading' })
+    const requestKey = `${targetKey}:${attempt}`
+    // Only a new target or a retry blanks the body; a theme change swaps frames in place.
+    if (shownKey.current !== requestKey) setState({ status: 'loading' })
     window.api.agentDetails
-      .openFrame(targetRef.current)
+      .openFrame(targetRef.current, theme)
       .then((result) => {
         if (cancelled) {
           if (result.ok) void window.api.agentDetails.releaseFrame(result.token).catch(() => {})
           return
         }
+        shownKey.current = requestKey
         if (!result.ok) {
           setState({ status: 'failed', message: result.message })
           return
         }
         token = result.token
-        setState({ status: 'ready', url: result.url })
+        setState({ status: 'ready', url: result.url, colorScheme: result.colorScheme })
       })
       .catch((err) => {
-        if (!cancelled) setState({ status: 'failed', message: unwrapIpcError(err, AGENT_DETAILS_TEXT.failed) })
+        if (cancelled) return
+        shownKey.current = requestKey
+        setState({ status: 'failed', message: unwrapIpcError(err, AGENT_DETAILS_TEXT.failed) })
       })
     return () => {
       cancelled = true
       if (token) void window.api.agentDetails.releaseFrame(token).catch(() => {})
     }
-  }, [targetKey, attempt])
+  }, [targetKey, attempt, theme])
 
   if (state.status === 'loading') return <BodyLoading />
   if (state.status === 'failed') {
@@ -280,7 +304,8 @@ function DetailsFrame({ target, title }: { target: AgentDetailsTarget; title: st
       sandbox={AGENT_DETAILS_FRAME_SANDBOX}
       title={title}
       referrerPolicy="no-referrer"
-      className="min-h-0 w-full flex-1 rounded-b-xl border-0 bg-[var(--color-html-page)]"
+      data-color-scheme={state.colorScheme}
+      className={`min-h-0 w-full flex-1 rounded-b-xl border-0 ${DETAILS_FRAME_BACKGROUND[state.colorScheme]}`}
     />
   )
 }

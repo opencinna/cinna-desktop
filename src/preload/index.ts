@@ -2324,8 +2324,11 @@ const api = {
   agentDetails: {
     get: (target: import('../shared/agentDetails').AgentDetailsTarget): Promise<import('../shared/agentDetails').AgentDetailsResult> =>
       ipcRenderer.invoke('agent-details:get', target),
-    openFrame: (target: import('../shared/agentDetails').AgentDetailsTarget): Promise<import('../shared/agentDetails').AgentDetailsFrameResult> =>
-      ipcRenderer.invoke('agent-details:open-frame', target),
+    /** `theme`: the app's resolved theme; a new theme is a new frame (C6). */
+    openFrame: (
+      target: import('../shared/agentDetails').AgentDetailsTarget,
+      theme: import('../shared/agentDetails').AgentDetailsTheme
+    ): Promise<import('../shared/agentDetails').AgentDetailsFrameResult> => ipcRenderer.invoke('agent-details:open-frame', target, theme),
     releaseFrame: (token: string): Promise<{ success: true }> => ipcRenderer.invoke('agent-details:release-frame', token),
     /** Escape pressed inside a Details frame, whose keys the app's document never sees. */
     onEscape: (handler: () => void): (() => void) => {
