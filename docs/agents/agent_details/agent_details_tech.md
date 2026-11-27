@@ -3,12 +3,13 @@
 ## File Locations
 
 Shared
-- `src/shared/agentDetails.ts`: targets, the view, error codes, `AGENT_DETAILS_CSP`, `AGENT_DETAILS_FRAME_SANDBOX`, `AGENT_DETAILS_FRAME_HOST_PREFIX` (`det-`), `MAX_AGENT_DETAILS_BYTES` (1 MiB), `AGENT_DETAILS_FILES` (HTML first), `agentDetailsTargetKey`.
+- `src/shared/agentDetails.ts`: targets, the view, error codes, `AgentDetailsTheme` / `isAgentDetailsTheme`, `AGENT_DETAILS_CSP`, `AGENT_DETAILS_FRAME_SANDBOX`, `AGENT_DETAILS_FRAME_HOST_PREFIX` (`det-`), `MAX_AGENT_DETAILS_BYTES` (1 MiB), `AGENT_DETAILS_FILES` (HTML first), `agentDetailsTargetKey`.
 
 Main (hub core, no Electron)
 - `src/main/services/agentDetails/agentDetailsService.ts`: `createAgentDetailsService(deps)`, `parseAgentDetailsTarget`, `agentDetailsPath`, `parseAgentDetailsBody`.
 - `src/main/services/agentDetails/agentDetails.ts`: the production wiring, and `installAgentDetailsLocalFiles(reader)` for the host's file reader (default: `unsupported`, so the plain-Node hub shows no folder Details).
-- `src/main/services/htmlPreview/agentDetailsFrameServer.ts`: `createAgentDetailsFrameServer`, `stripMetaRefresh`.
+- `src/main/services/htmlPreview/agentDetailsFrameServer.ts`: `createAgentDetailsFrameServer`, `stripMetaRefresh`, `retargetWebLinks`, `ensureViewportMeta`.
+- `src/main/services/htmlPreview/agentDetailsTheme.ts`: the C6 theme transform, `applyDetailsTheme(html, theme)` → `{ html, colorScheme }`, `effectiveColorScheme`, `insertAtHeadStart` (shared with the viewport rule). Fixtures shared with core web and mobile in `htmlPreview/fixtures/agent-details-theme/` (README has the expected outcomes).
 - `src/main/services/agentFiles/agentFileService.ts:readReservedFile()`, with `pathIn` on `fileSource.ts`, `hostFolderSource.ts` and `vaultFileSource.ts`.
 - `src/main/auth/cinna-oauth.ts`: `CinnaEndpoints.agent_details`.
 
@@ -31,7 +32,7 @@ Renderer
 | Channel | Direction | Payload | Result |
 |---|---|---|---|
 | `agent-details:get` | renderer → main | `AgentDetailsTarget` | `{ ok: true, details }` / `{ ok: false, code, message }`; `details` never holds HTML |
-| `agent-details:open-frame` | renderer → main | `AgentDetailsTarget` | `{ ok: true, token, url }` / failure |
+| `agent-details:open-frame` | renderer → main | `AgentDetailsTarget`, theme (`light`\|`dark`, the resolved app theme) | `{ ok: true, token, url, colorScheme }` / failure; any other theme value is `unavailable` |
 | `agent-details:release-frame` | renderer → main | token | `{ success: true }` |
 
 Failures are data (codes `unsupported`, `not_found`, `unavailable`); a thrown error would lose its code in transit. `get` and `open-frame` require user activation. The profile id is read once per call, so a switch mid-call cannot bind a page to the next profile.
@@ -48,11 +49,15 @@ Failures are data (codes `unsupported`, `not_found`, `unavailable`); a thrown er
 
 - `cinna-preview://det-<48 hex>/` serves one document and answers 404 for every other path, method other than GET/HEAD gets 405. At most 16 tokens (`MAX_AGENT_DETAILS_FRAME_TOKENS`), oldest dropped. A token requested under another profile is deleted.
 - Headers on every response: the details CSP (`default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'`), `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `nosniff`. Core also puts the policy in a meta tag; the header is the desktop's own, so a page cannot depend on it.
+- Start tags are matched by `TAG_ATTRIBUTES` / `TAG_ATTRIBUTES_ANY` (`agentDetailsTheme.ts`): each character is a quoted run or a non-quote, so a tag that never closes fails in linear time. The earlier patterns, where `/` was both a separator and part of a bare value, backtracked exponentially on `<a a=b/a=b/…` and froze main at register time.
 - `stripMetaRefresh` removes `<meta http-equiv="refresh">` at register time, tolerant of case, quoting, attribute order and numeric character references.
 - Escape inside the frame (cross-origin, no script) never reaches the app's document: `guardPreviewFrames` watches `before-input-event` and, when `isDetailsFrameEscape` (a keyDown Escape while `webContents.focusedFrame` is a `det-` URL), sends `AGENT_DETAILS_ESCAPE_CHANNEL`; the modal subscribes through `window.api.agentDetails.onEscape`.
 - A refused or failed load in any subframe is not a renderer failure: `isRendererLoadFailure` (`host/desktop/rendererFailure.ts`) counts the main frame only, so `did-fail-load` from a Details or preview frame is logged as `subframe-load-failed` (code and scheme, never the URL) with no dialog and no exit.
 - A `_top` navigation from a Details page can never reach the app itself: `mainFrameNavigation` returns `open-external` for `https:` and blocks everything else, the app's own dev-server and `file://` URLs included (covered in `htmlPreviewGuards.test.ts`).
 - `retargetWebLinks` then sets `target="_top"` on every `https:` `<a>`/`<area>` (replacing its own target). A subframe `https:` load is refused by the app window's CSP before `will-frame-navigate` fires, so a plain link would leave an error page; a `_top` navigation inside a click reaches `mainFrameNavigation`, which sends it to the browser. Fragment links stay in the frame.
+- Theme (C6), applied last at register time (after the viewport tag for a folder agent's file): the page is dark-capable when it names `prefers-color-scheme`, `color-scheme` or `light-dark(` (any case), else `effective = light`. In `<style>` contents and `media` attribute values, `(prefers-color-scheme: X)` becomes `(min-width: 0px)` for the effective scheme and `(max-width: 0px)` for the other (valid features, so `not` and lists still evaluate; the bare `(prefers-color-scheme)` stays). In `<style>` contents and `style` attributes a `color-scheme` value naming both `light` and `dark` becomes the effective scheme; a single-scheme value (`only light`) is the author's and stays. Every `<meta name="color-scheme">` is removed and one with the effective scheme goes in directly after the CSP meta (first in `<head>`, made if missing, without one). A tokenizer skips comments, `script`/`textarea`/`title`/`xmp` contents and everything after `<plaintext>`, so text and other attributes keep their bytes; `<noscript>` is rewritten like any markup, since it renders in a frame without scripts. A `color-scheme: light dark` inside a CSS string in a `<style>` is rewritten too (step 3 reads style contents as text). `register(..., { theme })` returns `colorScheme`; without a theme the page is served untransformed.
+- Frame background: `DETAILS_FRAME_BACKGROUND` in `AgentDetailsModal.tsx` — `--color-html-page` (white) for a light page, `--color-bg` (the dark theme's page surface, `#0f0f0f`) for a dark one; the iframe carries `data-color-scheme`.
+- Theme change: `DetailsFrame` reads `useUIStore` `theme` and asks for a new frame on change (releasing the old token in the effect cleanup). Only a new target or a Retry drops the body to the loading state; a theme change keeps the current frame until the new URL is ready. `nativeTheme.themeSource` is never set (a possible follow-up for the other HTML previews).
 - Iframe sandbox: `allow-top-navigation-by-user-activation` only (no scripts, no same origin, no popups, no forms), `referrerpolicy="no-referrer"`, keyed by URL so a new page is a new frame.
 - Routing: `handlePreviewRequest` sends `det-` hosts here, beside the file preview, `art-` and `dash-` hosts.
 - Navigation: `previewFrameNavigation` returns `open-external` for `https:` and `block` otherwise once a frame is on a `det-` URL, and `block` for any frame under one; `mainFrameNavigation` does the same for a top navigation initiated from one (a plain `http:` link is blocked, unlike an ordinary preview's). The handler in `htmlPreview.ts` opens an `open-external` verdict through the same one-open-per-click gate as the file preview.
@@ -70,4 +75,5 @@ Failures are data (codes `unsupported`, `not_found`, `unavailable`); a thrown er
 
 ## Tests
 
-- `agentDetailsService.test.ts`, `agentDetailsFrameServer.test.ts`, `htmlPreviewGuards.test.ts` (det- cases), `agentFileService.test.ts` and `vaultFileSource.test.ts` (reserved files), renderer `AgentDetailsModal.test.tsx`, `AgentPickerModal.test.tsx` (Details left of Install only for an item with a page; a click or Escape inside the modal closes only the modal), `CatalogBrowserModal.test.tsx` (tiles), `local/AgentActionsMenu.test.tsx` (the menu no longer offers it), and `utils/catalogItems.test.ts` (`catalogShownVersion`).
+- `agentDetailsService.test.ts`, `agentDetailsFrameServer.test.ts`, `agentDetailsTheme.test.ts` (every C6 fixture × light/dark, whole-output comparisons, plus edges), `htmlPreviewGuards.test.ts` (det- cases), `agentFileService.test.ts` and `vaultFileSource.test.ts` (reserved files), renderer `AgentDetailsModal.test.tsx` (theme sent, background per scheme, a theme change swaps frames without a spinner), `AgentPickerModal.test.tsx` (Details left of Install only for an item with a page; a click or Escape inside the modal closes only the modal), `CatalogBrowserModal.test.tsx` (tiles), `local/AgentActionsMenu.test.tsx` (the menu no longer offers it), and `utils/catalogItems.test.ts` (`catalogShownVersion`).
+- E2E `e2e/specs/agent-details.spec.ts`: `C6 local` (fixtures A and C as folder agents' files, Dark → Light with the modal open; `CINNA_E2E_SHOTS_DIR=<dir>` saves screenshots) and a `C6 core` step in the core-backed test (publisher's page Dark then Light).

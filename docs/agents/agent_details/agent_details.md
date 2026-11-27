@@ -37,6 +37,10 @@ A person deciding whether to install an agent, or opening one for the first time
   - The frame has no scripts, no same origin, no forms and no popups. Content policy: no network, inline styles, `data:` images and fonts.
   - The page loads once and never navigates again, whatever it asks for (a link, a reload, a `<meta http-equiv="refresh">`, another `cinna-preview:` URL). A click on an `https:` link goes to the browser; `http:` and anything else is dropped. Without this a refresh tag could send the window, or the browser, somewhere on the page's own.
   - A frame token is served only to the profile that asked, and a failure to read the page forgets the copy main held, so a frame never shows a page core has since revoked.
+- **The publisher's HTML follows the app's theme** (Light, Dark, or System resolved to one of them), not the OS preference a frame's `prefers-color-scheme` would report. Main rewrites the page for the theme before serving it (orchestrator `agent-details-theme`, C6, the same algorithm core web and mobile run): its `prefers-color-scheme` queries, a `color-scheme` naming both schemes, and the `<meta name="color-scheme">`. Why: a theme is a client setting, so core's answer and ETag stay theme-free.
+  - A page with no dark support (nothing that names `prefers-color-scheme`, `color-scheme` or `light-dark(`) stays light in a dark app, on white. Forcing it dark would put the author's dark text on a dark canvas.
+  - Switching the theme with the modal open serves the page again as a new frame; the current page stays on screen until the new one is ready, and its scroll position resets.
+  - Under the page the frame paints white for a light page and the app's dark background for a dark one, so a dark page with no background of its own is not light text on white.
 - **Markdown is a document.** Raw HTML is dropped, images show their alt text (core's v1 rule), and `http(s)` links go out.
 
 ## Architecture Overview
