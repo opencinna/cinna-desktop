@@ -419,14 +419,13 @@ print(json.dumps(out))
           expect(existsSync(String(out[1]))).toBe(false)
           expect(existsSync(p.broker!.scratch)).toBe(false)
           // Scratch gone (main locked it) while the reader still has a cached answer: the fork
-          // raises CredentialLocked and never makes the directory again. The kit reader (core's,
-          // not edited here) still recreates it.
+          // raises CredentialLocked and never makes the directory again. The kit reader does the
+          // same since kit 1.29.1.
           answer('approve')
           const again = await py(reader, join(a.path, 'scripts'), env, [['read', 'gcp-nope'], ['sa', 'gcp'], ['rmscratch'], ['sa', 'gcp']])
-          if (reader === 'fork') {
-            expect(again[3]).toEqual(['locked', "credential 'gcp' locked: Cinna locked them again before the key file was written."])
-            expect(existsSync(p.broker!.scratch)).toBe(false)
-          } else expect(again[3][0]).toBe('ok')
+          if (reader === 'fork') expect(again[3]).toEqual(['locked', "credential 'gcp' locked: Cinna locked them again before the key file was written."])
+          else expect(again[3][0]).toBe('locked')
+          expect(existsSync(p.broker!.scratch)).toBe(false)
         } finally { turn.release() }
       })
     })

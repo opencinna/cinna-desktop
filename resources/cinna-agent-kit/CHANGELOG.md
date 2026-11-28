@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `ddded4981e6dbcf3`.
+Your current kit is version `943a02e72e19a51b`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,24 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.29.1 — a locked key file is never written after the lock
+
+Wording only for folders. Every 1.x folder stays valid; no manifest key, schema
+or folder role changes.
+
+- **`templates/agent/scripts/cinna_credentials.py`** (`HELPER_VERSION` 1.29.0 →
+  1.29.1) — `service_account_file_path(slot)` no longer re-creates
+  `$CINNA_CREDENTIALS_SCRATCH`. The scratch folder is Cinna Desktop's: made at
+  unlock, removed at lock. The reader creates only `<pid>/` inside it; when the
+  folder is missing, or disappears while the reader creates `<pid>/`, it raises
+  `CredentialLocked` naming the slot and writes nothing. An unset variable still
+  raises `CredentialError` as before.
+- `404`, which Desktop sends when the lock is off, for an unknown agent, or when
+  the lock is turned off during a held read, and any other status but `200`,
+  `401`, `403` and `423`, raise the plain `CredentialError` (not
+  `CredentialLocked`) and are never cached. The reader already behaved so; this
+  entry states it.
 
 ## 1.29.0 — readers accept `CINNA_CREDENTIALS_URL` (desktop Credentials Lock)
 
