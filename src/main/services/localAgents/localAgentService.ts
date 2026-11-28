@@ -1574,6 +1574,15 @@ export const localAgentService = {
       if (await autoProtect.saveSetupValues(agentId, agentDir, clean) === 'saved') {
         scannerService.markRootDirty(root.id)
         const locked = this.reindexAgent(userId, root, agentDir) ?? scannerService.scanAgentFolder(agentDir, root)
+        // No file was written, so no watch event tells the windows: say it here, and re-ask the
+        // readiness now (a list read within the refusal's recheck floor would keep "credentials needed").
+        publishEvent(LOCAL_AGENT_CHANGED_CHANNEL, { rootId: root.id, agentId, reason: 'rescan' } satisfies LocalAgentChangedPayload, 'all')
+        const row = agentRepo.getOwned(userId, agentId)
+        if (row) {
+          void import('../agentReadinessService')
+            .then(({ agentReadinessService }) => agentReadinessService.refresh(row.userId, row, { fresh: true }))
+            .catch(() => {})
+        }
         logger.info('credential values saved into Credentials Lock', { agentId, keys: Object.keys(clean) })
         return locked.credentials
       }

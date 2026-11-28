@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import { installFakeAcpEngine } from '../fixtures/fakeAcpEngine'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
@@ -45,26 +46,45 @@ import { MANIFEST_FILE } from '../../src/shared/kit/manifest'
  *   gets the broker env and no file; a read under that turn that nobody
  *   unlocks is 423, and once the turn has completed the Inbox card says the
  *   schedule ran while the credentials stayed locked.
- * - With the slot declared and its token in `credentials/.env`, the Security
- *   row counts the file's values; Import… lists the slot and the name that
- *   stays; Cancel changes nothing; Import leaves the name as a `# moved into
- *   Cinna` comment, the row counts only what stays, and the next locked read
- *   prompts and gets the imported value from the broker.
+ * - Round 2 (the slot declared in the manifest, nothing attached):
+ *   - W5: Finish setup of a locked agent saves the value into a local record attached to the
+ *     slot, which then reads Protected; `credentials/.env` is never created, and the next locked
+ *     read gets the value from the broker.
+ *   - W6: a declared value written into `credentials/.env` while locked becomes a `# moved into
+ *     Cinna` comment on its own, leaves no plaintext under `credentials/`, raises the composer's
+ *     `Protected …` row with Tell agent, and the next locked read gets it from the broker. An
+ *     undeclared name is left as it is and raises the `… no credential slot declares it` row,
+ *     which goes when the line goes.
+ *   - P3: turning the lock on with a value already in `.env` asks first, naming it; Turn on
+ *     moves it, with no protection notice.
+ *   - W7: Security → Protected values: Replace (write-only; the next read gets the new value,
+ *     no prompt), Reveal behind the prompt (shown, then masked; refused, nothing shown), Remove
+ *     (in-card confirm; the row goes and the record is detached).
+ *   - W8: the Local popup's Credentials row reads `Stored as files in this folder`, `Protected ·
+ *     Locked`, `Protected · Unlocked, locks in m:ss` and `Protected · 1 value outside the lock`
+ *     (screenshots under `drafts/credlock_r2/w8/`, gitignored).
  *
  * ## What it does not
  *
  * A real Touch ID / password sheet, the in-app dialog (Linux/Windows), the
  * window expiring on its own, screen lock / sleep, Lock after changes, a
- * service-account key in scratch, bare agents, an import refused or racing an edit, or a real
- * engine turn reading the broker (`live-credentials-lock.spec.ts`).
+ * service-account key in scratch, bare agents, a protection refused or racing an edit, files in
+ * `credentials/` (`.pem`, service-account JSON, too large, symlinks: phase R2-D2), Tell agent's
+ * message actually sent, or a real engine turn reading the broker (`live-credentials-lock.spec.ts`).
  */
 
 const HOLD_MS = 4_000
 const ENV_PATH = 'credentials/.env'
-/** `FIXTURE_TOKEN_` is the slot's derived prefix; `UNRELATED_SETTING` is under no slot's. */
-const ENV_TEXT = `# Written by hand\nFIXTURE_TOKEN_API_TOKEN=credlock-e2e-env-secret-5521\nUNRELATED_SETTING=stays-here\n`
+/** `FIXTURE_TOKEN_` is the declared slot's derived prefix; `UNRELATED_SETTING` is under no slot's. */
+const ENV_NAME = 'FIXTURE_TOKEN_API_TOKEN'
 const ENV_SECRET = 'credlock-e2e-env-secret-5521'
+const ENV_TEXT = `# Written by hand\n${ENV_NAME}=${ENV_SECRET}\n`
+/** The `.env` once its declared value has moved under the lock. */
+const ENV_MOVED = `# Written by hand\n# ${ENV_NAME}=  # moved into Cinna (Credentials Lock)\n`
+const UNDECLARED_LINE = 'UNRELATED_SETTING=stays-here\n'
 const ENV_HASH = createHash('sha256').update(`Bearer ${ENV_SECRET}`).digest('hex').slice(0, 12)
+/** Where the W8 popup screenshots go (gitignored drafts). */
+const W8_SHOTS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'drafts', 'credlock_r2', 'w8')
 test.use({ env: { CINNA_CREDLOCK_FAKE: '1', CINNA_CREDLOCK_FAKE_HOLD_MS: String(HOLD_MS) } })
 
 const AGENT = 'Ledger'
@@ -121,13 +141,26 @@ function prompts(cinna: CinnaApp): { reason: string; at: number }[] {
   return readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as { reason: string; at: number })
 }
 
-/** The locked state on disk: authored files only under `credentials/`, an inventory at most in the store, no scratch file. */
-function expectNothingOnDisk(cinna: CinnaApp, { agent, authored }: Arranged): void {
+/**
+ * The locked state on disk: authored files only under `credentials/`, an inventory at most in the
+ * store, no scratch file; and none of `secrets` in any file under `credentials/`.
+ */
+function expectNothingOnDisk(cinna: CinnaApp, { agent, authored }: Arranged, secrets: string[] = []): void {
   expect(existsSync(join(agent.path, 'credentials', 'credentials.json')), 'no credentials/credentials.json').toBe(false)
-  expect(filesUnder(join(agent.path, 'credentials')), 'only the authored files under credentials/').toEqual(authored)
+  const files = filesUnder(join(agent.path, 'credentials'))
+  expect(files, 'only the authored files under credentials/').toEqual(authored)
+  for (const file of files) {
+    const bytes = readFileSync(join(agent.path, 'credentials', file))
+    for (const secret of secrets) expect(bytes.includes(secret), `no plaintext value in credentials/${file}`).toBe(false)
+  }
   const store = filesUnder(join(cinna.sandbox.userData, 'agent-credentials'))
   expect(store.filter((name) => !name.endsWith('inventory.json')), 'nothing but an inventory under agent-credentials/').toEqual([])
   expect(filesUnder(join(cinna.sandbox.userData, 'credentials-scratch')), 'no scratch file').toEqual([])
+}
+
+/** `authored` with `credentials/.env` among them, once the test has written it. */
+function withEnv(arranged: Arranged): Arranged {
+  return { ...arranged, authored: [...new Set([...arranged.authored, '.env'])].sort() }
 }
 
 /** A kit agent with the credential attached (its file written, as without the lock) and `/run:token-check`. */
@@ -156,11 +189,11 @@ async function arrange(cinna: CinnaApp): Promise<Arranged> {
 }
 
 /**
- * The `.env` case (L8): the same agent with the slot declared in its manifest and nothing
- * attached, `credentials/.env` holding the token under the slot's prefix and one name no
- * slot reads, and the lock on.
+ * Round 2: the same agent with the slot declared in its manifest (`fields: ['api_token']`, so
+ * Finish setup asks for `FIXTURE_TOKEN_API_TOKEN`) and nothing attached; `env` is written into
+ * `credentials/.env` before the restart when given. The lock is off.
  */
-async function arrangeEnv(cinna: CinnaApp): Promise<Arranged> {
+async function arrangeDeclared(cinna: CinnaApp, env?: string): Promise<Arranged> {
   await cinna.skipOnboarding()
   await cinna.page.evaluate(() => window.api.settings.set('autoChatTitles', false))
   const root = await addAgentRoot(cinna)
@@ -170,17 +203,22 @@ async function arrangeEnv(cinna: CinnaApp): Promise<Arranged> {
     '  - name: token-check\n    description: Read the fixture slot and print its hash.\n    command: python scripts/token_check.py\n')
   const manifestPath = join(agent.path, MANIFEST_FILE)
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
-  manifest.credentials = [{ name: CREDENTIAL, type: 'api_token', service_uri: SLOT }]
+  manifest.credentials = [{ name: CREDENTIAL, type: 'api_token', service_uri: SLOT, fields: ['api_token'] }]
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
-  writeFileSync(join(agent.path, ENV_PATH), ENV_TEXT)
+  if (env !== undefined) writeFileSync(join(agent.path, ENV_PATH), env)
   const authored = filesUnder(join(agent.path, 'credentials'))
   await cinna.relaunch()
   await cinna.skipOnboarding()
   await cinna.page.evaluate(() => window.api.localAgents.rescan())
   await keychain(cinna)
-  const arranged = { agent, authored }
-  await lockOverIpc(cinna, arranged)
-  return arranged
+  return { agent, authored }
+}
+
+/** The agent's attachments as (origin, state, record name), over IPC. */
+async function attachments(cinna: CinnaApp, agentId: string): Promise<{ origin: string; state: string; name: string | null }[]> {
+  const result = await cinna.page.evaluate((id) => window.api.serviceCredentials.attachments(id), agentId)
+  if (!result.ok) throw new Error(result.message)
+  return result.value.map((a) => ({ origin: a.origin, state: a.state, name: a.credential?.name ?? null }))
 }
 
 async function lockOverIpc(cinna: CinnaApp, arranged: Arranged): Promise<void> {
@@ -446,51 +484,225 @@ test('a scheduled prompt run whose read nobody unlocks raises the Inbox card onc
   } finally { await models.close() }
 })
 
-test('Import… moves the .env values for a declared slot into Cinna, and the next locked read gets them from the broker', async ({ cinna }) => {
+/** The agent's own page (its composer, with the notice panel). */
+async function openAgentPage(cinna: CinnaApp): Promise<void> {
+  const page = cinna.page
+  await page.getByRole('button', { name: 'Agents', exact: true }).click()
+  await agentRow(cinna).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(AGENT)
+  const start = page.getByRole('button', { name: 'Start chat', exact: true })
+  const composer = page.getByRole('combobox', { name: 'Type a message...', exact: true })
+  // Settings stays the page's view after a visit; Start chat brings the composer back.
+  await expect(composer.or(start)).toBeVisible()
+  if (await start.isVisible()) await start.click()
+  await expect(composer).toBeVisible()
+}
+
+/**
+ * W8: the Local popup's Credentials row on the agent page, read and saved as
+ * `drafts/credlock_r2/w8/<state>.png`. Leaves the popup closed.
+ */
+async function expectCredentialsRow(cinna: CinnaApp, state: 'files' | 'locked' | 'unlocked' | 'outside', text: string | RegExp): Promise<void> {
+  await openAgentPage(cinna)
+  const page = cinna.page
+  await page.getByRole('status', { name: 'Local agent connection' }).focus()
+  const popup = page.getByRole('tooltip', { name: 'Chat routing' })
+  await expect(popup).toBeVisible()
+  const row = popup.locator(`[data-credentials-row="${state}"]`)
+  await expect(row).toHaveText(text)
+  mkdirSync(W8_SHOTS, { recursive: true })
+  await popup.screenshot({ path: join(W8_SHOTS, `${state}.png`) })
+  await page.getByRole('combobox', { name: 'Type a message...', exact: true }).focus()
+  await expect(popup).toHaveCount(0)
+}
+
+const PROTECTED_TELL = 'Tell the agent: send it a message about the protected values'
+const OUTSIDE_TELL = 'Tell the agent: send it a message asking it to fix this'
+
+test('W5 Finish setup of a locked agent saves into the lock, never into credentials/.env, and the broker serves it', async ({ cinna }) => {
   test.setTimeout(120_000)
-  const arranged = await arrangeEnv(cinna)
+  const arranged = await arrangeDeclared(cinna)
   const envPath = join(arranged.agent.path, ENV_PATH)
+  await lockOverIpc(cinna, arranged)
+  expect(existsSync(envPath), 'no credentials/.env to begin with').toBe(false)
   expectNothingOnDisk(cinna, arranged)
-  await openAgentSettings(cinna, 'Security')
-  const section = lockSection(cinna)
-  const row = section.locator('[data-credentials-lock-env]')
-  await expect(row).toHaveText('credentials/.env still holds 2 values outside the lock')
 
-  await test.step('Import… lists the slot and what stays; Cancel changes nothing', async () => {
-    await section.getByRole('button', { name: 'Import…', exact: true }).click()
-    const dialog = cinna.page.getByRole('dialog', { name: 'Import credentials/.env', exact: true })
-    const slots = dialog.getByRole('list', { name: 'Credentials to import', exact: true }).getByRole('listitem')
-    await expect(slots).toHaveCount(1)
-    await expect(slots).toContainText(CREDENTIAL)
-    await expect(slots).toContainText('FIXTURE_TOKEN_API_TOKEN')
-    await expect(dialog.getByRole('list', { name: 'Staying in credentials/.env', exact: true }))
-      .toHaveText('UNRELATED_SETTING no declared credential uses it')
-    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await test.step('Finish setup: the slot’s token is saved and the slot reads Protected', async () => {
+    await openAgentPage(cinna)
+    await cinna.page.getByRole('button', { name: 'Finish setup', exact: true }).click()
+    const dialog = cinna.page.getByRole('dialog', { name: `Finish setting up ${AGENT}` })
+    const slot = dialog.getByTestId(`finish-setup-slot-${CREDENTIAL}`)
+    await slot.getByLabel(ENV_NAME, { exact: true }).fill(SECRET)
+    await slot.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(slot).toContainText('Protected')
+    await expect(slot.locator('[data-replace-protected]')).toHaveText('Replace')
+    expect(await attachments(cinna, arranged.agent.id)).toEqual([{ origin: 'local', state: 'ready', name: CREDENTIAL }])
+    expect(existsSync(envPath), 'credentials/.env is never written for a locked agent').toBe(false)
+    expect(prompts(cinna), 'saving takes no prompt').toEqual([])
+    expectNothingOnDisk(cinna, arranged, [SECRET])
+    await dialog.getByRole('button', { name: 'Finish later', exact: true }).click()
     await expect(dialog).toHaveCount(0)
-    expect(readFileSync(envPath, 'utf8')).toBe(ENV_TEXT)
-    await expect(row).toHaveText('credentials/.env still holds 2 values outside the lock')
+    // No file was written, so only main's push tells the composer the slot is filled now.
+    await expect(cinna.page.getByText(`Add the credentials for ${CREDENTIAL}`)).toHaveCount(0)
+  })
+
+  await test.step('the next locked read prompts and gets the value from the broker', async () => {
+    answer(cinna, 'approve')
+    await runTokenCheck(cinna)
+    await expect(output(cinna)).toContainText(VALUE_LINE, { timeout: 60_000 })
+    await expect.poll(() => prompts(cinna).map((p) => p.reason)).toEqual([REASON])
+    expect(existsSync(envPath)).toBe(false)
+    expectNothingOnDisk(cinna, arranged, [SECRET])
+  })
+})
+
+test('W6 with the lock on, an undeclared name in credentials/.env stays and is said, and a declared value moves under the lock on its own (W8 locked, outside, unlocked)', async ({ cinna }) => {
+  test.setTimeout(150_000)
+  const arrangedNoEnv = await arrangeDeclared(cinna)
+  await lockOverIpc(cinna, arrangedNoEnv)
+  expectNothingOnDisk(cinna, arrangedNoEnv)
+  const arranged = withEnv(arrangedNoEnv)
+  const envPath = join(arranged.agent.path, ENV_PATH)
+  // The page reads the status before the file exists: from here only a settled scan's push moves the composer rows.
+  await expectCredentialsRow(cinna, 'locked', 'Protected · Locked')
+  const outside = cinna.page.locator('[data-credentials-lock-notice="outside"]')
+  const protectedNotice = cinna.page.locator('[data-credentials-lock-notice="protected"]')
+
+  await test.step('an undeclared name is left in the file, and the composer says why', async () => {
+    writeFileSync(envPath, `# Written by hand\n${UNDECLARED_LINE}`)
+    await expect(outside).toHaveText('UNRELATED_SETTING stays in credentials/.env: no credential slot declares it', { timeout: 15_000 })
+    await expect(cinna.page.getByRole('button', { name: OUTSIDE_TELL, exact: true })).toHaveText('Tell agent')
+    expect(readFileSync(envPath, 'utf8'), 'nothing moved').toBe(`# Written by hand\n${UNDECLARED_LINE}`)
+    expect(await attachments(cinna, arranged.agent.id)).toEqual([])
+    expectNothingOnDisk(cinna, arranged)
+    await expectCredentialsRow(cinna, 'outside', 'Protected · 1 value outside the lock')
+  })
+
+  await test.step('removing the line clears the warning', async () => {
+    writeFileSync(envPath, '# Written by hand\n')
+    await expect(outside).toHaveCount(0, { timeout: 15_000 })
+    await expect(cinna.page.getByRole('button', { name: OUTSIDE_TELL, exact: true })).toHaveCount(0)
     expectNothingOnDisk(cinna, arranged)
   })
 
-  await test.step('Import: the values leave the file, the names stay as comments, and the row counts what stays', async () => {
-    await section.getByRole('button', { name: 'Import…', exact: true }).click()
-    const dialog = cinna.page.getByRole('dialog', { name: 'Import credentials/.env', exact: true })
-    await dialog.getByRole('button', { name: 'Import 1 credential', exact: true }).click()
-    await expect(dialog).toHaveCount(0)
-    expect(readFileSync(envPath, 'utf8')).toBe('# Written by hand\n# FIXTURE_TOKEN_API_TOKEN=  # moved into Cinna (Credentials Lock)\nUNRELATED_SETTING=stays-here\n')
-    expect(readFileSync(envPath, 'utf8')).not.toContain(ENV_SECRET)
-    await expect(row).toHaveText('credentials/.env still holds 1 value outside the lock')
-    const attached = await cinna.page.evaluate((id) => window.api.serviceCredentials.attachments(id), arranged.agent.id)
-    expect(attached.ok && attached.value.map((a) => a.state)).toEqual(['ready'])
-    expect(prompts(cinna), 'the import itself takes no prompt').toEqual([])
-    expectNothingOnDisk(cinna, arranged)
+  await test.step('a declared value becomes a comment, and the composer says it was protected', async () => {
+    writeFileSync(envPath, ENV_TEXT)
+    await expect.poll(() => readFileSync(envPath, 'utf8'), { message: 'the value moves into Cinna', timeout: 15_000 }).toBe(ENV_MOVED)
+    expectNothingOnDisk(cinna, arranged, [ENV_SECRET])
+    await expect(protectedNotice).toHaveText(`Protected ${ENV_NAME}`)
+    await expect(cinna.page.getByRole('button', { name: PROTECTED_TELL, exact: true })).toHaveText('Tell agent')
+    expect(await attachments(cinna, arranged.agent.id)).toEqual([{ origin: 'local', state: 'ready', name: CREDENTIAL }])
+    expect(prompts(cinna), 'the protection takes no prompt').toEqual([])
   })
 
-  await test.step('the next locked read prompts and gets the imported value through the broker', async () => {
+  await test.step('the next locked read prompts and gets the moved value from the broker', async () => {
     answer(cinna, 'approve')
     await runTokenCheck(cinna)
     await expect(output(cinna)).toContainText(`token-check: ${SLOT}=${ENV_HASH}`, { timeout: 60_000 })
     await expect.poll(() => prompts(cinna).map((p) => p.reason)).toEqual([REASON])
-    expectNothingOnDisk(cinna, arranged)
+    expectNothingOnDisk(cinna, arranged, [ENV_SECRET])
+    await expectCredentialsRow(cinna, 'unlocked', /^Protected · Unlocked, locks in [0-9]:[0-5][0-9]$/)
+  })
+})
+
+test('P3 turning the lock on with a value in credentials/.env asks first, naming it, and Turn on moves it without a notice (W8 files)', async ({ cinna }) => {
+  test.setTimeout(120_000)
+  const arranged = await arrangeDeclared(cinna, ENV_TEXT)
+  const envPath = join(arranged.agent.path, ENV_PATH)
+  await expectCredentialsRow(cinna, 'files', 'Stored as files in this folder')
+
+  await test.step('the switch asks first, naming the value it will move', async () => {
+    await openAgentSettings(cinna, 'Security')
+    const toggle = lockSection(cinna).getByRole('switch', { name: SWITCH, exact: true })
+    await toggle.click()
+    const dialog = cinna.page.getByRole('dialog', { name: 'Turn on Credentials Lock?', exact: true })
+    await expect(dialog.locator('[data-credentials-lock-moving]')).toHaveText(`1 value in credentials/.env moves into Cinna: ${ENV_NAME}`)
+    await expect(dialog).toContainText('After that, Cinna protects new values on its own.')
+    expect(readFileSync(envPath, 'utf8'), 'nothing moves before Turn on').toBe(ENV_TEXT)
+    await dialog.getByRole('button', { name: 'Turn on', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  })
+
+  await test.step('Turn on moves it, with no protection notice and no prompt', async () => {
+    await expect.poll(() => readFileSync(envPath, 'utf8'), { message: 'the value moves into Cinna', timeout: 15_000 }).toBe(ENV_MOVED)
+    expect(await attachments(cinna, arranged.agent.id)).toEqual([{ origin: 'local', state: 'ready', name: CREDENTIAL }])
+    expectNothingOnDisk(cinna, arranged, [ENV_SECRET])
+    expect(prompts(cinna), 'turning it on takes no prompt').toEqual([])
+    await expectCredentialsRow(cinna, 'locked', 'Protected · Locked')
+    await expect(cinna.page.locator('[data-credentials-lock-notice]')).toHaveCount(0)
+  })
+
+  await test.step('the next locked read gets the moved value from the broker', async () => {
+    answer(cinna, 'approve')
+    await runTokenCheck(cinna)
+    await expect(output(cinna)).toContainText(`token-check: ${SLOT}=${ENV_HASH}`, { timeout: 60_000 })
+    await expect.poll(() => prompts(cinna).map((p) => p.reason)).toEqual([REASON])
+    expectNothingOnDisk(cinna, arranged, [ENV_SECRET])
+  })
+})
+
+test('W7 Protected values: Replace is write-only and the broker serves the new value, Reveal waits on the prompt and masks again, Remove detaches', async ({ cinna }) => {
+  test.setTimeout(150_000)
+  const arranged = await arrange(cinna)
+  await lockOverIpc(cinna, arranged)
+  expectNothingOnDisk(cinna, arranged)
+  const NEW_SECRET = 'credlock-e2e-replaced-secret-8846'
+  const NEW_HASH = createHash('sha256').update(`Bearer ${NEW_SECRET}`).digest('hex').slice(0, 12)
+  const SHOW = `Show ${CREDENTIAL} for ${AGENT}`
+  await cinna.page.evaluate(() => window.localStorage.setItem('cinna.credentialsLock.revealMs', '3000'))
+  const row = () => lockSection(cinna).locator('[data-protected-values]').locator(`[data-protected-row="${CREDENTIAL}"]`)
+
+  await test.step('Replace: the header opens a write-only form; Save takes no prompt', async () => {
+    await openAgentSettings(cinna, 'Security')
+    await expect(lockSection(cinna).locator('[data-protected-values]').getByRole('heading')).toHaveText('Protected values')
+    await row().locator('button[aria-expanded]').click()
+    const form = row().getByRole('form', { name: `Replace ${CREDENTIAL}`, exact: true })
+    const token = form.getByLabel('API token', { exact: true })
+    await expect(token).toHaveValue('')
+    await expect(token).toHaveAttribute('type', 'password')
+    await token.fill(NEW_SECRET)
+    await form.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(form).toHaveCount(0)
+    expect(prompts(cinna), 'Replace takes no prompt').toEqual([])
+    expectNothingOnDisk(cinna, arranged, [SECRET, NEW_SECRET])
+  })
+
+  await test.step('the next locked read gets the replaced value', async () => {
+    answer(cinna, 'approve')
+    await runTokenCheck(cinna)
+    await expect(output(cinna)).toContainText(`token-check: ${SLOT}=${NEW_HASH}`, { timeout: 60_000 })
+    await expect.poll(() => prompts(cinna).map((p) => p.reason)).toEqual([REASON])
+    expectNothingOnDisk(cinna, arranged, [SECRET, NEW_SECRET])
+  })
+
+  await test.step('Reveal, confirmed: the value is shown, then masked again', async () => {
+    await openAgentSettings(cinna, 'Security')
+    await row().getByRole('button', { name: `Reveal ${CREDENTIAL}`, exact: true }).click()
+    const revealed = row().locator('[data-protected-revealed]')
+    await expect(revealed).toContainText(`api_token${NEW_SECRET}`)
+    await expect.poll(() => prompts(cinna).map((p) => p.reason)).toEqual([REASON, SHOW])
+    await expect(revealed).toHaveCount(0, { timeout: 10_000 })
+    await expect(row().getByText(NEW_SECRET)).toHaveCount(0)
+  })
+
+  await test.step('Reveal, refused: nothing is shown', async () => {
+    answer(cinna, 'deny')
+    await row().getByRole('button', { name: `Reveal ${CREDENTIAL}`, exact: true }).click()
+    await expect(row().locator('[data-protected-message]')).toHaveText('You did not confirm, so nothing was shown.')
+    await expect(row().locator('[data-protected-revealed]')).toHaveCount(0)
+    expect(prompts(cinna).map((p) => p.reason)).toEqual([REASON, SHOW, SHOW])
+  })
+
+  await test.step('Remove: the in-card confirm detaches the record and the row goes', async () => {
+    await row().getByRole('button', { name: `Remove ${CREDENTIAL}`, exact: true }).click()
+    const confirm = row().getByRole('group', { name: `Remove ${CREDENTIAL}`, exact: true })
+    await expect(confirm).toContainText(`Remove “${CREDENTIAL}”? It is detached from ${AGENT} and deleted from this computer, unless another agent still uses it.`)
+    await confirm.getByRole('button', { name: 'Remove', exact: true }).click()
+    await expect(row()).toHaveCount(0)
+    await expect(lockSection(cinna).locator('[data-protected-values]')).toHaveCount(0)
+    expect(await attachments(cinna, arranged.agent.id)).toEqual([])
+    expect(prompts(cinna), 'Remove takes no prompt').toHaveLength(3)
+    expectNothingOnDisk(cinna, arranged, [SECRET, NEW_SECRET])
   })
 })
