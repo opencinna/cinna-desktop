@@ -127,11 +127,13 @@ export const credentialsLockApi = {
    * in memory takes only a replacement that is complete on its own (`record_sealed` otherwise).
    * Beside a running turn (the protection's shared hold). A record other agents attach too is
    * copied for this agent, theirs left as it was; and what `.env` holds for the slot now never
-   * overwrites the new values later (`autoProtect.slotWritten`).
+   * overwrites the new values later (`autoProtect.slotWritten`). `not_enabled` with the lock off:
+   * the Protected values list is the lock's.
    */
   async replace(userId: string, agentId: string, ref: unknown, values: unknown): Promise<CredentialsLockResult> {
     const located = locate(userId, agentId)
     if (!located) return missing(agentId)
+    if (!located.setting) return { ok: false, code: 'not_enabled' }
     const row = protectedRow(userId, agentId, ref)
     if (!row) return { ok: false, code: 'not_found' }
     if (values === null || typeof values !== 'object' || Array.isArray(values)) return { ok: false, code: 'invalid_input', message: 'Nothing to save.' }
@@ -163,6 +165,7 @@ export const credentialsLockApi = {
       try {
         await serviceCredentialService.importLocalRecords(agentId, () => ({ inputs: [input], commit: () => undefined }), { hold: 'shared' })
         autoProtect.slotWritten(agentId, located.path, row.slot)
+        localAgentService.credentialsLockWrote(userId, agentId)
         return { ok: true }
       } catch (error) { return failure(error) } finally { publishEvent(CREDENTIALS_LOCK_CHANGED, { agentId }) }
     })
@@ -197,10 +200,12 @@ export const credentialsLockApi = {
 
   /**
    * Remove: detach the record from this agent (beside a running turn, as the protection does),
-   * then delete it unless another agent still attaches it.
+   * then delete it unless another agent still attaches it. `not_enabled` with the lock off.
    */
   async remove(userId: string, agentId: string, ref: unknown): Promise<CredentialsLockResult> {
-    if (!locate(userId, agentId)) return missing(agentId)
+    const located = locate(userId, agentId)
+    if (!located) return missing(agentId)
+    if (!located.setting) return { ok: false, code: 'not_enabled' }
     const row = protectedRow(userId, agentId, ref)
     if (!row) return { ok: false, code: 'not_found' }
     return autoProtect.serialized(agentId, async () => {
@@ -208,6 +213,7 @@ export const credentialsLockApi = {
         await serviceCredentialService.detachLocalShared(agentId, row.ref)
         if (serviceCredentialService.localAttachers(row.ref).length === 0) serviceCredentialService.remove(row.ref)
         logger.info('removed a protected credential', { agentId })
+        localAgentService.credentialsLockWrote(userId, agentId)
         return { ok: true as const }
       } catch (error) { return failure(error) } finally { publishEvent(CREDENTIALS_LOCK_CHANGED, { agentId }) }
     })

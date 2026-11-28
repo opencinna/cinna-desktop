@@ -675,6 +675,21 @@ describe('a locked agent (Credentials Lock round 2)', () => {
     await waitFor(() => expect(within(row('vendor')).queryByRole('form', { name: 'Replace vendor' })).toBeNull())
   })
 
+  it('a protected service account’s Replace sends only the fields its type keeps from the pasted JSON', async () => {
+    const replace = vi.fn(async () => ({ ok: true }))
+    ;(api.credentialsLock as Record<string, unknown>).replace = replace
+    setup = { ...setup, slots: [slot({ name: 'gsa', type: 'google_service_account', envPrefix: 'GSA_', expectedKeys: [], state: 'connected',
+      attached: { credential: record({ id: 'rec-g', origin: 'local', cloudId: null, name: 'gsa', relation: 'owned' }), state: 'ready' } })] }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await within(await screen.findByTestId('finish-setup-slot-gsa')).findByText('Protected')
+    fireEvent.click(within(row('gsa')).getByRole('button', { name: 'Replace' }))
+    const form = await within(row('gsa')).findByRole('form', { name: 'Replace gsa' })
+    fireEvent.change(within(form).getByLabelText('Service account JSON'), { target: { value: JSON.stringify({ type: 'service_account', project_id: 'p', private_key: 'k', client_email: 'e@x', extra_field: 'dropped' }) } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(AGENT, 'rec-g', { type: 'service_account', project_id: 'p', private_key: 'k', client_email: 'e@x' }))
+  })
+
   it('Cancel drops what was typed; Done saves an open Replace', async () => {
     renderHarness()
     fireEvent.click(screen.getByText('open'))

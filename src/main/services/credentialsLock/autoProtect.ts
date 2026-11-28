@@ -4,7 +4,9 @@
  * click: once the file has held still for {@link autoProtectTiming}`.stableMs` (P5: "about 2–3 s"),
  * each slot the file fills completely becomes an encrypted local record attached to the agent (or
  * updates the local record already attached to it, when the slot's values in the file changed
- * since the last scan; a record other agents attach too is copied instead), and its lines become
+ * since the last scan, `.env`'s fields merged over the record's; a record other agents attach
+ * too is copied instead; on the agent's first scan, only when the record already holds those
+ * values, so nothing is written to it), and its lines become
  * `# NAME=  # moved into Cinna (Credentials Lock)` through the same stamp-checked temp file and
  * rename as round 1's import. A name no slot declares is never moved (P1: no reader could serve
  * it); the status lists it as outside the lock.
@@ -117,15 +119,32 @@ export interface EnvCandidate extends EnvImportSlot {
   kind: 'env'
   /** The local record attached to the slot, updated in place; null makes a new record. */
   updateId: string | null
+  /**
+   * The agent's first scan (in this process, or since the lock turned on) of a slot attached to
+   * a local record: protected only when `.env` holds what the record keeps already (its lines go,
+   * the record is not written); otherwise it is unclear which is newer, so it stays outside.
+   */
+  firstLook?: boolean
 }
 /** R2-D2: a file in `credentials/` to protect as a `file` credential. */
 export interface FileCandidate { kind: 'file' }
 
 /**
  * `hashes`: each declared slot's `.env` values as this scan saw them (a hash, never a value), by
- * slot name, for {@link seenSlots}.
+ * slot name, for {@link seenSlots}. `records`: by slot name, the attached local record the scan
+ * would update (its `.env` values were written since the last scan) or compare (a first look);
+ * their fields are what {@link ScanOptions}' `bases` carries.
  */
-export interface ProtectScan { candidates: EnvCandidate[]; outside: CredentialsOutsideItem[]; hashes: Map<string, string> }
+export interface ProtectScan { candidates: EnvCandidate[]; outside: CredentialsOutsideItem[]; hashes: Map<string, string>; records: Map<string, string> }
+
+/**
+ * `bases`: by slot name, the stored fields of the record in `records` (an unreadable one is
+ * absent): `.env`'s fields are merged over them and the merged result must be complete.
+ * `firstLook`: make the first-look slots candidates too (marked `firstLook`), for the protection
+ * to keep only those whose values the record holds already. Without either, `.env` alone decides
+ * and a first look stays `already_attached` (status, preview).
+ */
+export interface ScanOptions { bases?: ReadonlyMap<string, Record<string, unknown>>; firstLook?: boolean }
 
 function declaredSlots(manifest: CinnaAgentManifest): CredentialSlot[] {
   return (Array.isArray(manifest.credentials) ? manifest.credentials : [])
@@ -155,21 +174,23 @@ function slotHashes(manifest: CinnaAgentManifest, values: ReadonlyMap<string, st
  * values changed since the last protection scan of this agent (`seen`: a new write by the agent
  * or the user); values that were there already stay `already_attached`, so a stale `.env` never
  * overwrites what the user entered in Replace… or Finish setup. With no `seen` (the agent's first
- * scan in this process, or the first since the lock turned on), nothing is updated.
+ * scan in this process, or the first since the lock turned on) nothing is updated: such a slot is
+ * a first look (`firstLook`), a candidate only with `withFirstLook`.
  */
-function attachedSlots(located: Pick<ProtectLocated, 'path'>, manifest: CinnaAgentManifest, text: string, seen: ReadonlyMap<string, string> | undefined): { attached: Set<string>; updatable: Map<string, string>; hashes: Map<string, string> } {
+function attachedSlots(located: Pick<ProtectLocated, 'path'>, manifest: CinnaAgentManifest, text: string, seen: ReadonlyMap<string, string> | undefined, withFirstLook: boolean): { attached: Set<string>; updatable: Map<string, string>; firstLook: Map<string, string>; hashes: Map<string, string> } {
   const metadata = serviceCredentialService.metadataForPath(located.path)
   const hashes = slotHashes(manifest, effectiveValues(text))
-  const attached = new Set<string>(), updatable = new Map<string, string>()
+  const attached = new Set<string>(), updatable = new Map<string, string>(), firstLook = new Map<string, string>()
   for (const slot of credentialStates(manifest, parseEnvKeysText(text), metadata)) {
     if (!slot.attachment) continue
     const record = metadata.find((m) => m.id === slot.attachment!.credentialId)
     const info = record?.origin === 'local' ? serviceCredentialService.localRecordInfo(record.id) : null
     const written = seen !== undefined && (hashes.get(slot.name) ?? EMPTY_SLOT) !== (seen.get(slot.name) ?? EMPTY_SLOT)
-    if (info && written) updatable.set(slot.name, info.dto.id)
+    if (info && seen === undefined && (hashes.get(slot.name) ?? EMPTY_SLOT) !== EMPTY_SLOT) firstLook.set(slot.name, info.dto.id)
+    if (info && (written || (withFirstLook && firstLook.has(slot.name)))) updatable.set(slot.name, info.dto.id)
     else attached.add(slot.name)
   }
-  return { attached, updatable, hashes }
+  return { attached, updatable, firstLook, hashes }
 }
 
 /**
@@ -177,21 +198,27 @@ function attachedSlots(located: Pick<ProtectLocated, 'path'>, manifest: CinnaAge
  * `seen`: the agent's slot hashes as last recorded ({@link attachedSlots}). Records nothing.
  * @throws when the manifest cannot be read.
  */
-export function scanEnv(located: Pick<ProtectLocated, 'path'>, text: string, seen: ReadonlyMap<string, string> | undefined): ProtectScan {
+export function scanEnv(located: Pick<ProtectLocated, 'path'>, text: string, seen: ReadonlyMap<string, string> | undefined, options: ScanOptions = {}): ProtectScan {
   const manifest: CinnaAgentManifest = readManifest(manifestPath(located.path))
-  const { attached, updatable, hashes } = attachedSlots(located, manifest, text, seen)
-  const plan = planEnvImport(manifest, text, attached)
+  const { attached, updatable, firstLook, hashes } = attachedSlots(located, manifest, text, seen, options.firstLook === true)
+  // A first look is compared against its record whether or not it is a candidate this time.
+  const records = new Map([...updatable, ...firstLook])
+  // Keyed by the manifest's slot name, as `planEnvImport` looks them up.
+  const bases = new Map<string, Record<string, unknown>>()
+  for (const [slot, fields] of options.bases ?? []) if (updatable.has(slot)) bases.set(slot, fields)
+  const plan = planEnvImport(manifest, text, attached, bases)
   return {
-    candidates: plan.slots.map((slot) => ({ ...slot, kind: 'env' as const, updateId: updatable.get(slot.name) ?? null })),
+    candidates: plan.slots.map((slot) => ({ ...slot, kind: 'env' as const, updateId: updatable.get(slot.name) ?? null, ...(firstLook.has(slot.name) ? { firstLook: true } : {}) })),
     outside: plan.unmapped.map((u) => ({ name: u.name, where: 'env' as const, reason: u.reason, ...(u.slot ? { slot: u.slot } : {}), ...(u.unknownFields ? { unknownFields: u.unknownFields } : {}) })),
-    hashes
+    hashes,
+    records
   }
 }
 
 /** The `.env` side of the scan ({@link scanEnv}); empty without a readable UTF-8 file. */
-function scanOf(located: ProtectLocated, env: EnvFile | null): ProtectScan {
-  if (!env || env.text === null) return { candidates: [], outside: [], hashes: new Map() }
-  return scanEnv(located, env.text, seenSlots.get(located.id))
+function scanOf(located: ProtectLocated, env: EnvFile | null, options: ScanOptions = {}): ProtectScan {
+  if (!env || env.text === null) return { candidates: [], outside: [], hashes: new Map(), records: new Map() }
+  return scanEnv(located, env.text, seenSlots.get(located.id), options)
 }
 
 /**
@@ -218,8 +245,12 @@ const seenSlots = new Map<string, Map<string, string>>()
 const failedNames = new Map<string, Set<string>>()
 /** Per agent, the outside items (names and reasons) last published, as a key. */
 const publishedOutside = new Map<string, string>()
-/** Agents whose next protection is the one the user just confirmed by turning the lock on: no notice. */
-const quietNext = new Set<string>()
+/**
+ * Per agent, the names the lock-on confirmation listed (P3), set only when it listed some: the
+ * next protection moving only those raises no notice — the user just confirmed that move. Any
+ * other outcome of that protection (more names moved, a failure, nothing to move) drops it.
+ */
+const quietNext = new Map<string, Set<string>>()
 let started = false
 let stopWatching: (() => void) | null = null
 
@@ -301,19 +332,30 @@ function publishOutside(located: ProtectLocated, published = false): void {
 }
 
 /**
- * The slots among `items` whose `.env` values are what their attached local record already
- * keeps: no record write for those, only their lines go. A record that cannot be read now
- * (sealed while locked) is not the same.
+ * The stored fields of `records` (by slot name), read once before the hold: Replace, Remove and
+ * Finish setup run on the agent's chain too, so they hold still until this protection ends. A
+ * record that cannot be read now (sealed while locked) is absent: `.env` alone decides for it.
  */
-async function sameAsRecord(items: EnvCandidate[]): Promise<Set<string>> {
+async function recordFields(records: ReadonlyMap<string, string>): Promise<Map<string, Record<string, unknown>>> {
+  const fields = new Map<string, Record<string, unknown>>()
+  for (const [slot, id] of records) {
+    try { const stored = await serviceCredentialService.localFields(id); if (stored) fields.set(slot, stored) } catch { /* unreadable: absent */ }
+  }
+  return fields
+}
+
+/**
+ * The slots among `items` whose values (`.env`'s merged over the record's) are what their
+ * attached local record already keeps: no record write for those, only their lines go. A record
+ * that could not be read is not the same.
+ */
+function sameAsRecord(items: EnvCandidate[], bases: ReadonlyMap<string, Record<string, unknown>>): Set<string> {
   const same = new Set<string>()
   for (const item of items) {
-    if (!item.updateId) continue
-    let stored: Record<string, unknown> | null = null
-    try { stored = await serviceCredentialService.localFields(item.updateId) } catch { stored = null }
+    const stored = item.updateId ? bases.get(item.name) : undefined
     if (!stored) continue
     const keys = Object.keys(item.values)
-    if (Object.keys(stored).length === keys.length && keys.every((key) => stored![key] === item.values[key])) same.add(item.name)
+    if (Object.keys(stored).length === keys.length && keys.every((key) => stored[key] === item.values[key])) same.add(item.name)
   }
   return same
 }
@@ -325,18 +367,30 @@ async function protectNow(agentId: string): Promise<void> {
   const env = readEnv(located)
   if (env && env.text === null) { logger.warn('credentials/.env is not UTF-8 text; nothing was protected', { agentId }); return }
   let first: ProtectScan
-  try { first = scanOf(located, env) } catch (error) {
+  // `.env`'s fields go over the attached record's (an agent that rewrote one line updates that
+  // field), and a first look is protected only when the record already holds its values.
+  let options: ScanOptions = { firstLook: true }
+  let same = new Set<string>()
+  const keep = (item: EnvCandidate): boolean => !item.firstLook || same.has(item.name)
+  try {
+    first = scanOf(located, env, options)
+    if (first.records.size > 0) {
+      options = { firstLook: true, bases: await recordFields(first.records) }
+      first = scanOf(located, env, options)
+      same = sameAsRecord(first.candidates, options.bases!)
+    }
+  } catch (error) {
     logger.warn('Credentials Lock could not read this agent\'s cinna-agent.json; nothing was protected', { agentId, error: error instanceof Error ? error.message : String(error) })
     return
   }
+  const wanted = first.candidates.filter(keep)
   const files = fileCandidates(located)
   // A settled scan with nothing to move: what it saw is the baseline for the next.
   const settledEmpty = (hashes: Map<string, string>): void => {
     seenSlots.set(agentId, hashes); failedNames.delete(agentId); quietNext.delete(agentId)
     publishOutside(located)
   }
-  if (!env || (first.candidates.length === 0 && files.length === 0)) { settledEmpty(first.hashes); return }
-  const same = await sameAsRecord(first.candidates)
+  if (!env || (wanted.length === 0 && files.length === 0)) { settledEmpty(first.hashes); return }
   let names: string[] = []
   let hashes = first.hashes
   try {
@@ -347,9 +401,9 @@ async function protectNow(agentId: string): Promise<void> {
       const again = readEnv(located)
       if (!again || again.text === null || !stampsMatch(again.stamp, env.stamp)) throw new ProtectRefusal('changed')
       const text = again.text
-      const scan = scanOf(located, again)
+      const scan = scanOf(located, again, options)
       hashes = scan.hashes
-      const items = scan.candidates
+      const items = scan.candidates.filter(keep)
       if (items.length === 0) throw new ProtectRefusal('nothing')
       names = [...new Set(items.flatMap((slot) => slot.envNames))].sort()
       const moved = new Set(names)
@@ -365,14 +419,20 @@ async function protectNow(agentId: string): Promise<void> {
       }
     }, { hold: 'shared' })
     seenSlots.set(agentId, hashes); failedNames.delete(agentId)
-    // Right after the user turned the lock on, they just confirmed this move (P3): no notice.
-    if (!quietNext.delete(agentId)) notices.set(agentId, { id: randomUUID(), names, at: Date.now() })
+    // Right after the user turned the lock on, they just confirmed this move (P3): no notice —
+    // unless it moved a name the confirmation did not list.
+    const listed = quietNext.get(agentId)
+    quietNext.delete(agentId)
+    if (!listed || names.some((name) => !listed.has(name))) notices.set(agentId, { id: randomUUID(), names, at: Date.now() })
     logger.info('protected credentials/.env values under Credentials Lock', { agentId, names: names.length })
     changed(agentId)
     publishOutside(located, true)
+    // The slots are served from the lock now: the agent list and its readiness are re-read at once.
+    try { localAgentService.credentialsLockWrote(LOCAL, agentId) } catch { /* never undoes the protection */ }
   } catch (error) {
     if (error instanceof ProtectRefusal) {
       if (error.why === 'nothing') settledEmpty(hashes)
+      else if (error.why === 'off') quietNext.delete(agentId)
       // Changed meanwhile: its own watch event arms the wait again; armed here too in case it was missed.
       else if (error.why === 'changed') arm(agentId, located.path)
       return
@@ -383,8 +443,9 @@ async function protectNow(agentId: string): Promise<void> {
       return
     }
     // Outside the lock, and said so, until a later scan succeeds; the slot hashes are not
-    // recorded, so that scan tries the same move again.
-    failedNames.set(agentId, new Set(names.length ? names : first.candidates.flatMap((c) => c.envNames)))
+    // recorded, so that scan tries the same move again — and raises its notice.
+    quietNext.delete(agentId)
+    failedNames.set(agentId, new Set(names.length ? names : wanted.flatMap((c) => c.envNames)))
     logger.warn('Credentials Lock could not protect credentials/.env values; the file was left as it was', { agentId, error: error instanceof Error ? error.message : String(error) })
     publishOutside(located)
   }
@@ -451,12 +512,18 @@ export const autoProtect = {
 
   /**
    * The lock turned on (`localAgentService.setCredentialsLock`): the next scan is the agent's
-   * first (it records `.env` as it is and updates no attached record), and the protection it
-   * makes raises no notice — the user just confirmed that move (P3).
+   * first (it records `.env` as it is and updates no attached record), and when the confirmation
+   * listed names ({@link autoProtect.preview}, read again now), the protection that moves only
+   * those raises no notice — the user just confirmed that move (P3).
    */
   lockTurnedOn(agentId: string): void {
-    seenSlots.delete(agentId); failedNames.delete(agentId); publishedOutside.delete(agentId)
-    if (started) quietNext.add(agentId)
+    seenSlots.delete(agentId); failedNames.delete(agentId); publishedOutside.delete(agentId); quietNext.delete(agentId)
+    if (started) {
+      const located = locateForLock(agentId)
+      let listed: string[] = []
+      try { listed = located ? autoProtect.preview(located) : [] } catch { listed = [] }
+      if (listed.length > 0) quietNext.set(agentId, new Set(listed))
+    }
     autoProtect.schedule(agentId)
   },
 

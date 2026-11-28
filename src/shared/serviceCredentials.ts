@@ -3,6 +3,17 @@ export const SERVICE_CREDENTIALS_CHANGED = 'service-credentials:changed'
 export const LOCAL_CREDENTIAL_TYPES = ['api_token', 'email_imap', 'email_smtp', 'odoo', 'google_service_account'] as const
 export type LocalCredentialType = typeof LOCAL_CREDENTIAL_TYPES[number]
 /**
+ * The fields a local record of each type keeps (main's `validateLocal` drops the rest): the
+ * filter a write-only form applies to a service account's pasted JSON, in main and the renderer.
+ */
+export const LOCAL_CREDENTIAL_FIELDS: Readonly<Record<LocalCredentialType, readonly string[]>> = {
+  email_imap: ['host', 'port', 'login', 'password', 'is_ssl'],
+  email_smtp: ['host', 'port', 'username', 'password', 'from_email', 'use_tls', 'use_ssl'],
+  odoo: ['url', 'database_name', 'login', 'api_token'],
+  google_service_account: ['type', 'project_id', 'private_key_id', 'private_key', 'client_email', 'client_id', 'auth_uri', 'token_uri', 'auth_provider_x509_cert_url', 'client_x509_cert_url', 'universe_domain'],
+  api_token: ['api_token', 'api_token_type', 'api_token_template']
+}
+/**
  * Core's nine Google OAuth types (Google Tasks has no `_readonly` variant). Core holds the refresh token; Desktop only ever sees a short-lived
  * access token (in `credential_data.access_token` / `expires_at`) and gets a new one from Core.
  */

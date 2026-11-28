@@ -1524,6 +1524,33 @@ export const localAgentService = {
   },
 
   /**
+   * Credentials Lock changed what this agent's slots are served from (Finish setup into the lock,
+   * an automatic protection of `credentials/.env`, Replace…, Remove): re-index the agent, push
+   * `local-agent:changed`, and re-ask its readiness now — a list read within the refusal's
+   * recheck floor (`REFUSAL_RECHECK_FLOOR_MS`) would keep "credentials needed" on the composer.
+   * The re-indexed agent, or null when it cannot be found. Never throws.
+   */
+  credentialsLockWrote(userId: string, agentId: string): LocalAgentDto | null {
+    let root: AgentRootRow, agentDir: string
+    try { ({ root, agentDir } = this.locate(userId, agentId)) } catch { return null }
+    let dto: LocalAgentDto | null = null
+    try {
+      scannerService.markRootDirty(root.id)
+      dto = this.reindexAgent(userId, root, agentDir)
+    } catch (err) {
+      logger.warn('could not re-index an agent after a Credentials Lock write', { agentId, error: err instanceof Error ? err.message : String(err) })
+    }
+    publishEvent(LOCAL_AGENT_CHANGED_CHANNEL, { rootId: root.id, agentId, reason: 'rescan' } satisfies LocalAgentChangedPayload, 'all')
+    const row = agentRepo.getOwned(userId, agentId)
+    if (row) {
+      void import('../agentReadinessService')
+        .then(({ agentReadinessService }) => agentReadinessService.refresh(row.userId, row, { fresh: true }))
+        .catch(() => {})
+    }
+    return dto
+  },
+
+  /**
    * Fill credential values into `credentials/.env` from the Finish setup dialog.
    *
    * Only names the manifest's slots declare are accepted; a value must be
@@ -1572,17 +1599,8 @@ export const localAgentService = {
       const { autoProtect } = await import('../credentialsLock/autoProtect')
       // `lock_off`: the lock was turned off meanwhile and nothing was saved; `.env` takes the values below.
       if (await autoProtect.saveSetupValues(agentId, agentDir, clean) === 'saved') {
-        scannerService.markRootDirty(root.id)
-        const locked = this.reindexAgent(userId, root, agentDir) ?? scannerService.scanAgentFolder(agentDir, root)
-        // No file was written, so no watch event tells the windows: say it here, and re-ask the
-        // readiness now (a list read within the refusal's recheck floor would keep "credentials needed").
-        publishEvent(LOCAL_AGENT_CHANGED_CHANNEL, { rootId: root.id, agentId, reason: 'rescan' } satisfies LocalAgentChangedPayload, 'all')
-        const row = agentRepo.getOwned(userId, agentId)
-        if (row) {
-          void import('../agentReadinessService')
-            .then(({ agentReadinessService }) => agentReadinessService.refresh(row.userId, row, { fresh: true }))
-            .catch(() => {})
-        }
+        // No file was written, so no watch event tells the windows: said here, readiness re-asked.
+        const locked = this.credentialsLockWrote(userId, agentId) ?? scannerService.scanAgentFolder(agentDir, root)
         logger.info('credential values saved into Credentials Lock', { agentId, keys: Object.keys(clean) })
         return locked.credentials
       }

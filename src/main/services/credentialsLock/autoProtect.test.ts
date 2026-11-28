@@ -28,10 +28,13 @@ vi.mock('../../db/users', () => ({ userRepo: { get: (id: string) => ({ id, type:
 vi.mock('../../db/serviceCredentials', () => ({ credentialDto: (r: ServiceCredentialRow) => { const m = JSON.parse(r.metadata); return { ...m, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, id: r.id, origin: r.origin, cloudId: r.cloud_id, hasValues: !!r.payload_enc, expiresAt: r.expires_at } }, serviceCredentialRepo: {
   list: (id: string) => [...world.rows.values()].filter(r => r.user_id === id), get: (id: string) => world.rows.get(id), put: (r: any) => world.rows.set(r.id, r), remove: (id: string) => world.rows.delete(id), clearProfile: () => {}
 } }))
+/** `localAgentService.credentialsLockWrote`: the agent list and its readiness re-read after a lock write. */
+const lockWrote = vi.hoisted(() => vi.fn((_userId: string, _agentId: string) => null))
 vi.mock('../localAgents/localAgentService', () => ({ localAgentService: {
   list: () => ({ agents: world.agents, roots: [], homeAccess: 'ready', homeMissing: false }),
   get: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return a },
-  locate: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return { root: { id: 'root' }, agentDir: a.path } }
+  locate: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return { root: { id: 'root' }, agentDir: a.path } },
+  credentialsLockWrote: lockWrote
 } }))
 vi.mock('../localAgents/scannerService', () => ({ markAllRootsDirty() {} }))
 vi.mock('../../shell/env', () => ({ getShellEnv: async () => process.env, usableTool: async (bin: string) => bin }))
@@ -74,7 +77,7 @@ beforeEach(async () => {
   resetVaultAgentsForTest([])
   service.installUnlockCheck(() => false)
   await service.activate('__default__')
-  vi.mocked(publishEvent).mockClear()
+  vi.mocked(publishEvent).mockClear(); lockWrote.mockClear()
   autoProtectTiming.stableMs = 60
   autoProtect.start(watcher)
 })
@@ -435,6 +438,88 @@ describe('Credentials Lock auto-protection', () => {
     writeFileSync(envPath(a), envOf(a) + 'VENDOR_API_API_TOKEN=tok-2\n')
     listener!(a.id)
     await until(() => autoProtect.notice(a.id) !== null)
+    expect(autoProtect.notice(a.id)?.names).toEqual(['VENDOR_API_API_TOKEN'])
+  })
+
+  it('an agent rewriting one line of an attached slot updates that field over the record, keeping the rest', async () => {
+    const a = addKitAgent([MOVED('MAIL_HOST'), MOVED('MAIL_PORT'), MOVED('MAIL_LOGIN'), MOVED('MAIL_PASSWORD'), ''].join('\n'))
+    // What the user entered with Replace… after the first protection.
+    const own = await service.save({ name: 'Work mail', type: 'email_imap', serviceUri: 'work-mail', values: { host: 'imap.example.com', port: 993, login: 'me', password: 'replaced-pw' } })
+    await service.setAttachments(a.id, 'local', [own.id]); await settle(a)
+    listener!(a.id); await sleep(250)
+    // Only the port line changes: the port wins, the user's password stays.
+    writeFileSync(envPath(a), envOf(a).replace(MOVED('MAIL_PORT'), 'MAIL_PORT=1993'))
+    listener!(a.id)
+    await until(() => !envOf(a).includes('MAIL_PORT=1993'))
+    expect(await fieldsOf(own.id)).toEqual({ host: 'imap.example.com', port: 1993, login: 'me', password: 'replaced-pw' })
+    expect(world.rows.size).toBe(1)
+    expect(autoProtect.notice(a.id)?.names).toEqual(['MAIL_PORT'])
+    expect(lockWrote).toHaveBeenCalledWith('__default__', a.id)
+  })
+
+  it('a new password alone for an attached slot is protected, not incomplete', async () => {
+    const a = addKitAgent("# MAIL_HOST='imap.example.com'\n# MAIL_PORT=993\n# MAIL_LOGIN=me\n")
+    const own = await service.save({ name: 'Work mail', type: 'email_imap', serviceUri: 'work-mail', values: { host: 'imap.example.com', port: 993, login: 'me', password: 'old-pw' } })
+    await service.setAttachments(a.id, 'local', [own.id]); await settle(a)
+    listener!(a.id); await sleep(250)
+    writeFileSync(envPath(a), envOf(a) + 'MAIL_PASSWORD=pw-new-secret\n')
+    listener!(a.id)
+    await until(() => envOf(a).includes(MOVED('MAIL_PASSWORD')))
+    expect(await fieldsOf(own.id)).toEqual({ host: 'imap.example.com', port: 993, login: 'me', password: 'pw-new-secret' })
+    expect(envOf(a)).not.toContain('pw-new-secret')
+    expect((await credentialsLockApi.status('__default__', a.id)).outside).toEqual([])
+  })
+
+  it('the first scan comments out a covered slot’s lines that match its record, and lists a different value as outside', async () => {
+    const same = addKitAgent('VENDOR_API_API_TOKEN=tok-same\n')
+    const differs = addKitAgent('VENDOR_API_API_TOKEN=tok-newer\n', true, 'other')
+    const one = await service.save({ name: 'Vendor API', type: 'api_token', values: { api_token: 'tok-same' } })
+    const two = await service.save({ name: 'Vendor API', type: 'api_token', values: { api_token: 'tok-kept' } })
+    await service.setAttachments(same.id, 'local', [one.id]); await service.setAttachments(differs.id, 'local', [two.id])
+    await settle(same); await settle(differs)
+    const save = vi.spyOn(service, 'save')
+    listener!(same.id); listener!(differs.id)
+    await until(() => envOf(same).includes('moved into Cinna'))
+    await sleep(150)
+    expect(envOf(same)).toBe(MOVED('VENDOR_API_API_TOKEN') + '\n')
+    // Nothing written to either record.
+    expect(save).not.toHaveBeenCalled()
+    expect(await fieldsOf(one.id)).toEqual({ api_token: 'tok-same' })
+    expect(world.rows.size).toBe(2)
+    // Which is newer is unclear: the file is left, and the user is told.
+    expect(envOf(differs)).toBe('VENDOR_API_API_TOKEN=tok-newer\n')
+    expect(await fieldsOf(two.id)).toEqual({ api_token: 'tok-kept' })
+    expect((await credentialsLockApi.status('__default__', differs.id)).outside).toEqual([{ name: 'VENDOR_API_API_TOKEN', where: 'env', reason: 'already_attached', slot: 'Vendor API' }])
+    expect(vi.mocked(publishEvent)).toHaveBeenCalledWith(CREDENTIALS_LOCK_CHANGED, { agentId: differs.id })
+  })
+
+  it('a lock-on whose confirmation listed nothing, or fewer names than moved, still raises the notice', async () => {
+    const a = addKitAgent('STRAY=1\n', false)
+    desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 })
+    autoProtect.lockTurnedOn(a.id)
+    // Written right after the lock went on, before its first scan.
+    writeFileSync(envPath(a), 'STRAY=1\nVENDOR_API_API_TOKEN=tok-after\n')
+    await until(() => envOf(a).includes('moved into Cinna'))
+    expect(autoProtect.notice(a.id)?.names).toEqual(['VENDOR_API_API_TOKEN'])
+    // The confirmation listed the token; mail values landed too before the scan.
+    const b = addKitAgent('VENDOR_API_API_TOKEN=tok-1\n', false, 'second')
+    desktopStateService.setCredentialsLock(b.path, { lockAfterMs: 300_000 })
+    autoProtect.lockTurnedOn(b.id)
+    writeFileSync(envPath(b), 'VENDOR_API_API_TOKEN=tok-1\nMAIL_HOST=h\nMAIL_PORT=1\nMAIL_LOGIN=l\nMAIL_PASSWORD=p\n')
+    await until(() => envOf(b).includes(MOVED('MAIL_PASSWORD')))
+    expect(autoProtect.notice(b.id)?.names).toEqual(['MAIL_HOST', 'MAIL_LOGIN', 'MAIL_PASSWORD', 'MAIL_PORT', 'VENDOR_API_API_TOKEN'])
+  })
+
+  it('a failed first protection after lock-on does not swallow the notice of the next one', async () => {
+    const a = addKitAgent('VENDOR_API_API_TOKEN=tok-secret-1\n', false)
+    const save = vi.spyOn(service, 'save').mockRejectedValueOnce(new Error('The keychain is unavailable'))
+    desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 })
+    autoProtect.lockTurnedOn(a.id)
+    await until(() => save.mock.calls.length === 1)
+    await sleep(100)
+    expect(autoProtect.notice(a.id)).toBeNull()
+    listener!(a.id)
+    await until(() => envOf(a).includes('moved into Cinna'))
     expect(autoProtect.notice(a.id)?.names).toEqual(['VENDOR_API_API_TOKEN'])
   })
 

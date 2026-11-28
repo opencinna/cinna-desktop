@@ -1,12 +1,6 @@
 import type { ServiceCredentialBundle, ServiceCredentialEntry, ServiceCredentialInput } from '../../../shared/serviceCredentials'
-import { LOCAL_CREDENTIAL_TYPES } from '../../../shared/serviceCredentials'
-const fields: Record<string, string[]> = {
-  email_imap: ['host', 'port', 'login', 'password', 'is_ssl'],
-  email_smtp: ['host', 'port', 'username', 'password', 'from_email', 'use_tls', 'use_ssl'],
-  odoo: ['url', 'database_name', 'login', 'api_token'],
-  google_service_account: ['type', 'project_id', 'private_key_id', 'private_key', 'client_email', 'client_id', 'auth_uri', 'token_uri', 'auth_provider_x509_cert_url', 'client_x509_cert_url', 'universe_domain'],
-  api_token: ['api_token', 'api_token_type', 'api_token_template']
-}
+import { LOCAL_CREDENTIAL_FIELDS, LOCAL_CREDENTIAL_TYPES } from '../../../shared/serviceCredentials'
+const fields: Readonly<Record<string, readonly string[]>> = LOCAL_CREDENTIAL_FIELDS
 const required: Record<string, string[]> = {
   api_token: ['api_token'], email_imap: ['host', 'port', 'login', 'password'],
   email_smtp: ['host', 'port', 'username', 'password', 'from_email'], odoo: ['url', 'database_name', 'login', 'api_token'],

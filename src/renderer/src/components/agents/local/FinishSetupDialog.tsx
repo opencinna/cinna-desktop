@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, Circle, Loader2, ShieldCheck } from 'lucide-react'
 import type { CredentialSetupOption, CredentialSetupSkillSlot, CredentialSetupSlot, LocalCredentialType, ServiceCredentialDto, SlotOAuthAction, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
+import { LOCAL_CREDENTIAL_FIELDS } from '../../../../../shared/serviceCredentials'
 import { unwrapLocalAgentOutcome } from '../../../../../shared/localAgents'
 import { credentialResult, useCredentialSetup } from '../../../hooks/useServiceCredentials'
 import { useSlotAuthorize, type SlotAuthorizeState } from '../../../hooks/useSlotAuthorize'
@@ -986,7 +987,8 @@ function ProtectedTypeReplace({ agentId, slot, recordId, onDone }: {
   const save = async (): Promise<void> => {
     if (pending || !anyFilled) return
     let filled: Record<string, string>
-    try { filled = writeOnlyCredentialValues(type, values) } catch (error) { setFailure(error instanceof Error ? error.message : String(error)); return }
+    // Only the type's fields, as Security → Protected values sends (`row.fields`): a pasted service account JSON carries more.
+    try { filled = writeOnlyCredentialValues(type, values, LOCAL_CREDENTIAL_FIELDS[type]) } catch (error) { setFailure(error instanceof Error ? error.message : String(error)); return }
     if (Object.keys(filled).length === 0) return
     setPending(true)
     setFailure(null)

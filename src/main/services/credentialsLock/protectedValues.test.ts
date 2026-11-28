@@ -31,10 +31,13 @@ vi.mock('../../db/users', () => ({ userRepo: { get: (id: string) => ({ id, type:
 vi.mock('../../db/serviceCredentials', () => ({ credentialDto: (r: ServiceCredentialRow) => { const m = JSON.parse(r.metadata); return { ...m, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, id: r.id, origin: r.origin, cloudId: r.cloud_id, hasValues: !!r.payload_enc, expiresAt: r.expires_at } }, serviceCredentialRepo: {
   list: (id: string) => [...world.rows.values()].filter(r => r.user_id === id), get: (id: string) => world.rows.get(id), put: (r: any) => world.rows.set(r.id, r), remove: (id: string) => world.rows.delete(id), clearProfile: () => {}
 } }))
+/** `localAgentService.credentialsLockWrote`: the agent list and its readiness re-read after a lock write. */
+const lockWrote = vi.hoisted(() => vi.fn((_userId: string, _agentId: string) => null))
 vi.mock('../localAgents/localAgentService', () => ({ localAgentService: {
   list: () => ({ agents: world.agents, roots: [], homeAccess: 'ready', homeMissing: false }),
   get: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return a },
-  locate: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return { root: { id: 'root' }, agentDir: a.path } }
+  locate: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return { root: { id: 'root' }, agentDir: a.path } },
+  credentialsLockWrote: lockWrote
 } }))
 vi.mock('../localAgents/scannerService', () => ({ markAllRootsDirty() {} }))
 vi.mock('../../shell/env', () => ({ getShellEnv: async () => process.env, usableTool: async (bin: string) => bin }))
@@ -61,7 +64,7 @@ beforeEach(async () => {
   resetVaultAgentsForTest([])
   service.installUnlockCheck(() => false)
   await service.activate(U)
-  vi.mocked(publishEvent).mockClear()
+  vi.mocked(publishEvent).mockClear(); lockWrote.mockClear()
 })
 afterEach(async () => {
   autoProtect.stop()
@@ -126,6 +129,9 @@ describe('Protected values', () => {
     expect(await service.localFields(own.id)).toEqual({ host: 'imap.example.com', port: 993, login: 'me', password: 'pw-new' })
     expect(prompts()).toHaveLength(0)
     expect(vi.mocked(publishEvent)).toHaveBeenCalledWith(CREDENTIALS_LOCK_CHANGED, { agentId: a.id })
+    // The agent list and its readiness are re-read at once (the composer's credentials row).
+    expect(lockWrote).toHaveBeenCalledTimes(1)
+    expect(lockWrote).toHaveBeenCalledWith(U, a.id)
     for (const values of [{}, null, ['x'], { password: '' }, { password: 7 }, { nope: 'x' }, { password: 'a\0b' }]) {
       expect(await credentialsLockApi.replace(U, a.id, own.id, values)).toMatchObject({ ok: false, code: 'invalid_input' })
     }
@@ -148,10 +154,21 @@ describe('Protected values', () => {
     expect(await credentialsLockApi.remove(U, a.id, own.id)).toEqual({ ok: true })
     expect(attached(a)).toEqual([])
     expect(world.rows.has(own.id)).toBe(true)
+    expect(lockWrote).toHaveBeenCalledWith(U, a.id)
     expect(await credentialsLockApi.remove(U, b.id, own.id)).toEqual({ ok: true })
     expect(attached(b)).toEqual([])
     expect(world.rows.has(own.id)).toBe(false)
     expect(await credentialsLockApi.remove(U, b.id, own.id)).toEqual({ ok: false, code: 'not_found' })
+  })
+
+  it('Replace and Remove answer not_enabled with the agent’s lock off, changing nothing', async () => {
+    const a = addKitAgent('kit', false)
+    const own = await protectedMail(a)
+    expect(await credentialsLockApi.replace(U, a.id, own.id, { password: 'pw-new' })).toEqual({ ok: false, code: 'not_enabled' })
+    expect(await credentialsLockApi.remove(U, a.id, own.id)).toEqual({ ok: false, code: 'not_enabled' })
+    expect(await service.localFields(own.id)).toEqual({ host: 'imap.example.com', port: 993, login: 'me', password: 'pw-secret-1' })
+    expect(attached(a)).toEqual([own.id])
+    expect(lockWrote).not.toHaveBeenCalled()
   })
 
   it('Remove runs beside a running turn', async () => {

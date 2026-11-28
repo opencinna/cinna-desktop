@@ -1685,6 +1685,25 @@ describe('setEnvValues', () => {
     }
   })
 
+  it('a Credentials Lock write pushes local-agent:changed and re-asks the readiness at once', async () => {
+    const { installEventPublisher } = await import('../../host/events')
+    const { agentReadinessService } = await import('../agentReadinessService')
+    const published: { channel: string; payload: unknown }[] = []
+    installEventPublisher((channel, payload) => { published.push({ channel, payload }) })
+    const refresh = vi.spyOn(agentReadinessService, 'refresh').mockResolvedValue(null)
+    try {
+      const root = agentRootRepo.getDefault(USER)!
+      expect(localAgentService.credentialsLockWrote(USER, agentId)?.id).toBe(agentId)
+      expect(published).toContainEqual({ channel: 'local-agent:changed', payload: { rootId: root.id, agentId, reason: 'rescan' } })
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledWith(USER, expect.objectContaining({ id: agentId }), { fresh: true }))
+      // An agent that cannot be found: nothing, and no throw.
+      expect(localAgentService.credentialsLockWrote(USER, 'folder:missing')).toBeNull()
+    } finally {
+      refresh.mockRestore()
+      installEventPublisher(() => {})
+    }
+  })
+
   it('with the lock off writes .env and never the lock', async () => {
     declare()
     await localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })

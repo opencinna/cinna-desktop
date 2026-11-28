@@ -98,8 +98,11 @@ export function countEnvValues(text: string): number {
  * with. Every other filled name stays in the file, with the first reason a
  * slot gave for it (`undeclared` when under no prefix). A slot in `attachedSlots`
  * (it has a credential attached) imports nothing: its names stay, `already_attached`.
+ * A slot in `bases` (the fields of the local record it updates) takes `.env`'s fields over
+ * that record's, and the merged result is what must be complete: an agent that rewrote only
+ * the password line updates the password and keeps the rest.
  */
-export function planEnvImport(manifest: CinnaAgentManifest, text: string, attachedSlots: ReadonlySet<string> = new Set()): EnvImportPlan {
+export function planEnvImport(manifest: CinnaAgentManifest, text: string, attachedSlots: ReadonlySet<string> = new Set(), bases: ReadonlyMap<string, Record<string, unknown>> = new Map()): EnvImportPlan {
   const values = effectiveValues(text)
   const declared = (Array.isArray(manifest.credentials) ? manifest.credentials : [])
     .filter((slot): slot is CredentialSlot => slot !== null && typeof slot === 'object' && typeof slot.name === 'string' && slot.name.trim() !== '')
@@ -132,7 +135,7 @@ export function planEnvImport(manifest: CinnaAgentManifest, text: string, attach
       continue
     }
     const envNames = [...under].sort()
-    const slotValues: Record<string, unknown> = {}
+    const slotValues: Record<string, unknown> = { ...(bases.get(slot.name) ?? {}) }
     for (const key of envNames) {
       const field = key.slice(prefix.length).toLowerCase()
       slotValues[field] = coerce(field, values.get(key)!)
