@@ -26,7 +26,6 @@ import { stubLlmFetch } from '../fixtures/llmFetch'
 const FIRST_AGENT = 'My Personal Assistant'
 const INTRO_LEAD =
   'Say in your own words what you want this agent to do — for example, “Sort my receipts and total them each month.”'
-const INTRO_NEXT = 'It asks a few questions and proposes a plan first. You can change or rename it later.'
 const GUIDANCE_TEXT = 'New agent — this chat starts with guidance, then builds it with you.'
 
 test('the API-key path lands on Add an agent with My Personal Assistant selected, and Enter opens its guided first chat', async ({ cinna }) => {
@@ -43,7 +42,9 @@ test('the API-key path lands on Add an agent with My Personal Assistant selected
     await page.getByRole('button', { name: 'Save & start' }).click()
   })
 
-  const form = page.getByRole('dialog', { name: 'New agent' })
+  // First run's welcome: the same name step, greeting a new user.
+  const form = page.getByRole('dialog', { name: 'Welcome to Cinna!' })
+  await expect(form.getByText('If you’re new, let’s start by building your first agent. What would you like to name it?', { exact: true })).toBeVisible()
   const name = form.getByLabel('Name')
   await test.step('the shell opens on Agents with the name step and the first agent’s name selected', async () => {
     await expect(form).toBeVisible()
@@ -70,7 +71,7 @@ test('the API-key path lands on Add an agent with My Personal Assistant selected
 
     const intro = page.getByRole('note', { name: 'How the first chat works' })
     await expect(intro).toBeVisible()
-    await expect(intro.locator('p')).toHaveText([INTRO_LEAD, INTRO_NEXT])
+    await expect(intro).toHaveText(INTRO_LEAD)
     await expect(intro.getByRole('button')).toHaveCount(0)
     await expect(page.getByRole('note', { name: 'How the first chat works' })).toBeVisible()
 

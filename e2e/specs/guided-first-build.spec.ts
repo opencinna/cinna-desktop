@@ -43,7 +43,6 @@ const GUIDANCE_TEXT = 'New agent — this chat starts with guidance, then builds
 const GUIDED_HEADING = 'What kind of agent will this be?'
 const INTRO_LEAD =
   'Say in your own words what you want this agent to do — for example, “Sort my receipts and total them each month.”'
-const INTRO_NEXT = 'It asks a few questions and proposes a plan first. You can change or rename it later.'
 
 const CHAT_TITLE = 'Planning the inbox helper'
 const BRIEF_SUMMARY = 'Sort the morning inbox and flag what needs a reply.'
@@ -148,8 +147,8 @@ test('a new kit agent hides the example prompts and offers the guidance in its c
   await expect(page.getByRole('heading', { name: 'What can I help with?' })).toHaveCount(0)
   await expect(guidedComposer(page)).toBeVisible()
   await expect(page.getByRole('listbox', { name: 'Example prompts' })).toHaveCount(0)
-  // Under the composer, the info panel: what to say, what happens next.
-  await expect(page.getByRole('note', { name: 'How the first chat works' }).locator('p')).toHaveText([INTRO_LEAD, INTRO_NEXT])
+  // In the composer's notice panel, as a block of the guidance row above its line: what to say.
+  await expect(invitation(page).getByRole('note', { name: 'How the first chat works' })).toHaveText(INTRO_LEAD)
   // Typing is the person's; nothing is sent until they send.
   await guidedComposer(page).fill(INTERVIEW_TEXT)
   await expect(invitation(page)).toBeVisible()

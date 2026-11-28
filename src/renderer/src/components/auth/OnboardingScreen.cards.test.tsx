@@ -38,9 +38,20 @@ vi.mock('../../hooks/useAiSources', () => ({
 }))
 
 const engineLoginCancel = vi.fn(async () => true)
+const binaryListeners = new Map<string, (state: unknown) => void>()
+function listen(engine: string, handler: (state: unknown) => void): () => void {
+  binaryListeners.set(engine, handler)
+  return () => { if (binaryListeners.get(engine) === handler) binaryListeners.delete(engine) }
+}
 ;(window as unknown as { api: Record<string, unknown> }).api = {
   connect: { deliverPasted: vi.fn(), consume: async () => ({ success: true }) },
-  localTools: { engineLoginCancel }
+  localTools: { engineLoginCancel },
+  // The Installing step listens for the engine's own download pushes.
+  engine: {
+    onClaudeState: (handler: (state: unknown) => void) => listen('claude', handler),
+    onCodexState: (handler: (state: unknown) => void) => listen('codex', handler),
+    onAntigravityState: (handler: (state: unknown) => void) => listen('antigravity', handler)
+  }
 }
 
 const { OnboardingScreen, OnboardingSteps, WELCOME_RETURN_CLICK_GUARD_MS } = await import('./OnboardingScreen')
@@ -172,6 +183,29 @@ describe('a runtime card’s connect', () => {
     expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
     await act(async () => finish({ outcome: 'enabled' }))
     expect(onComplete).toHaveBeenCalledWith('connected')
+  })
+
+  it('fills a progress bar from the download’s bytes while installing, in a slot every phase keeps', () => {
+    hooks.connect.mockImplementation(() => new Promise(() => {}))
+    hooks.running.data = { engine: 'claude', phase: 'installing' }
+    render(<OnboardingScreen onComplete={vi.fn()} aiSources={NO_AI_SOURCES} />)
+    fireEvent.click(card('Claude'))
+    const bar = screen.getByRole('progressbar', { name: 'Claude download' })
+    const slot = bar.parentElement as HTMLElement
+    // Before the first byte there is no number to show.
+    expect(bar.getAttribute('aria-valuenow')).toBeNull()
+    act(() => binaryListeners.get('claude')?.({ state: 'resolving', received: 50, total: 200 }))
+    expect(bar.getAttribute('aria-valuenow')).toBe('25')
+    // No declared length: the pinned asset's size is the denominator.
+    act(() => binaryListeners.get('claude')?.({ state: 'resolving', received: 150, total: null, assetBytes: 200 }))
+    expect(bar.getAttribute('aria-valuenow')).toBe('75')
+    // Mutation: drop the slot with the bar, and the step's height changes when
+    // the phase moves on. The slot stays; only the bar leaves it.
+    hooks.running.data = { engine: 'claude', phase: 'signing-in' }
+    act(() => binaryListeners.get('claude')?.({ state: 'ready' }))
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(slot.isConnected).toBe(true)
+    expect(slot.className.split(' ')).toContain('h-1')
   })
 
   it('offers Cancel while signing in, which stops that engine’s login', () => {

@@ -19,7 +19,7 @@ Business rules: [ai_sources.md](ai_sources.md).
   - `src/renderer/src/hooks/useWorkingRuntime.ts` — the one "does something run" question
   - `src/renderer/src/components/chat/NoAiConnectionNotice.tsx` — the notice
   - `src/renderer/src/components/chat/ConnectAiModal.tsx` — the dialog around `OnboardingSteps` (variant `connect`)
-  - `src/renderer/src/components/auth/OnboardingScreen.tsx` — the cards and the connect step ([Onboarding](../../auth/onboarding/onboarding_tech.md))
+  - `src/renderer/src/components/auth/OnboardingScreen.tsx` — the cards and the connect step, including the Installing phase's download bar (own subscription to the engine binary-state pushes; see Onboarding) ([Onboarding](../../auth/onboarding/onboarding_tech.md))
   - `src/renderer/src/components/layout/ChatWorkspace.tsx` — mounts the notice on the new-chat screen when not `embedded`
 - **Tests** — `src/shared/desktopApps.test.ts`, `aiSourceDetectionService.test.ts`, `desktopAppsService.test.ts`, `engineConnectService.test.ts`, `useAiSources.test.tsx`, `useWorkingRuntime.test.tsx`, `NoAiConnectionNotice.test.tsx`, `ConnectAiModal.test.tsx`, `OnboardingScreen.cards.test.tsx`, `OnboardingScreen.runtime.test.tsx`. E2E: `e2e/specs/connect-ai-sources.spec.ts` (cards, Detected, connect step, notice, dialog, 800×600 fit) and `e2e/specs/first-agent-redirect.spec.ts`; bare Mac: `e2e/bare-mac/specs/connect-ai-sources.spec.ts`
 

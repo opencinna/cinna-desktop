@@ -16,7 +16,7 @@ A new user has to give Cinna something to run on: a Claude, ChatGPT or Antigravi
 ## User Stories / Flows
 
 ### ChatGPT user
-1. On Welcome the ChatGPT card carries **Detected** when the ChatGPT app is installed. They press it; the step reads *Installing…* while the pinned Codex downloads, then *Checking…*
+1. On Welcome the ChatGPT card carries **Detected** when the ChatGPT app is installed. They press it; the step reads *Installing…* while the pinned Codex downloads (with a progress bar under the hint), then *Checking…*
 2. The ChatGPT app writes `~/.codex/auth.json`, which the `codex` Cinna runs reads (its environment keeps `HOME`), so the check usually finds a login and **no browser opens**. This was observed on a developer's Mac; it has not been verified on a clean one
 3. Codex becomes the Default runtime and first run ends as *connected*
 
@@ -55,7 +55,7 @@ The new-chat screen shows the notice. **Connect** opens the dialog; a finished p
 ### Known limits
 - **A `claude` / `codex` on PATH at another version counts as installed** even when signed out: the login probe asks only the pinned or Settings binary, so for a PATH copy it answers *unknown*, and *unknown* with an installed CLI counts as working
 - **A probe or binary query that errors hides the notice for the session**, since it waits for every answer. Both fail toward silence rather than nagging a setup that works; the same engines stay reachable from Settings → Agents
-- **No cancel while installing.** Cancel exists only in the signing-in phase, where it stops the engine login; the CLI download runs to its end
+- **No cancel while installing.** Cancel exists only in the signing-in phase, where it stops the engine login; the CLI download runs to its end, and the bar under the hint only reports it
 - **A failure reason is lost if the screen is replaced mid-connect.** The phase is recovered from main, but the result belongs to the mutation of the screen that pressed
 
 ## Architecture Overview

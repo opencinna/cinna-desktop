@@ -172,7 +172,7 @@ test.describe('desktop + cinna-core + cinna-cli', () => {
       // does not control. Escape settles it either way — it closes the dialog
       // if it is open, and a key press before it opened drops the redirect.
       await cinna.page.keyboard.press('Escape')
-      await expect(cinna.page.getByRole('dialog', { name: 'New agent' })).toHaveCount(0)
+      await expect(cinna.page.getByRole('dialog', { name: 'Welcome to Cinna!' })).toHaveCount(0)
     })
 
     if (!discovery.local_dev) {

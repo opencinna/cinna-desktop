@@ -5,7 +5,7 @@ import { useAgents } from '../../hooks/useAgents'
 import { MessageStream } from '../chat/MessageStream'
 import { ChatInput, type ChatInputHandle } from '../chat/ChatInput'
 import { RefusableExamplePrompts, readinessRefusal, usePickedFolder } from '../chat/ComposerReadiness'
-import { GUIDED_BUILD_HEADING, GuidedBuildIntro, guidedBuildPlaceholder } from '../chat/GuidedBuildNotice'
+import { GUIDED_BUILD_HEADING, guidedBuildPlaceholder } from '../chat/GuidedBuildNotice'
 import { ExamplePromptTags } from '../chat/ExamplePromptTags'
 import { HintBar } from '../ui/HintBar'
 import { NoAiConnectionNotice } from '../chat/NoAiConnectionNotice'
@@ -626,10 +626,15 @@ export function ChatWorkspace({
           </h1>
         </div>}
         <div data-testid="new-chat-prompt-slot" className="flex w-full flex-col items-center justify-end">
-        {(guidedInvite && pickedFolder) || guidedUndetermined ? (
-          // Empty at the example prompts' footprint, as before: the guided first
-          // build's info panel is drawn under the composer, where it moves nothing.
-          <div data-testid={guidedUndetermined ? 'guided-build-undetermined' : 'guided-build-slot'} className="mb-3 min-h-10 w-full" />
+        {guidedInvite && pickedFolder ? (
+          // Guided, the slot holds nothing and takes no room: the invitation is
+          // the lead block of the guidance row in the composer's notice panel,
+          // and the room the example prompts would take is what that taller
+          // panel needs to stay inside the upper half, where the composer holds.
+          <div data-testid="guided-build-slot" className="w-full" />
+        ) : guidedUndetermined ? (
+          // The example-prompt row's footprint, empty.
+          <div data-testid="guided-build-undetermined" className="mb-3 min-h-10 w-full" />
         ) : (
           <RefusableExamplePrompts refusal={exampleRefusal} hold={sendHold}>
             <ExamplePromptTags
@@ -694,14 +699,7 @@ export function ChatWorkspace({
               : undefined
           }
         />
-        {/* The guided first build's info panel, under the composer and with the
-            guidance, on the same condition. The composer sits between two
-            halves that share the column's free space, so the panel is drawn
-            out of the flow in the lower one: it coming or going with Skip
-            guidance never moves the box being typed in (ux_rules rule 1). */}
-        <div className="relative w-full flex-1">
-          {guidedInvite && pickedFolder && <div className="absolute inset-x-0 top-3 flex justify-center"><GuidedBuildIntro /></div>}
-        </div>
+        <div aria-hidden="true" className="flex-1" />
         {/* Sits outside the centered stack (absolute, bottom-anchored) so a
             hint appearing or changing never shifts the composition above it. */}
         {!embedded && <HintBar selectedAgent={selectedAgent} pendingAgentCount={pendingAgentIds.length} />}

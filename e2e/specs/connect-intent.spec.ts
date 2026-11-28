@@ -110,7 +110,7 @@ test.describe('a link the app refuses', () => {
     // The refusal reason is logged, never shown: a link the app refuses should
     // be indistinguishable from a link nobody sent.
     await expect(page.getByText(WELCOME, { exact: true })).toBeVisible()
-    await expect(page.getByText('Pick how you want to start chatting', { exact: true })).toBeVisible()
+    await expect(page.getByText('Pick how you want to start working', { exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Skip for now' })).toBeVisible()
 
     // No confirm panel: not its heading, and not the controls only it renders.

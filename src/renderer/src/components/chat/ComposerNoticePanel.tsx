@@ -53,6 +53,16 @@ export interface ComposerNotice {
    * read as "Skill link"; offers of two kinds together as "Agent status".
    */
   panelLabel?: string
+  /**
+   * A block above the row's line, part of the same row: it comes and goes with
+   * it. Only for a row that has something to say before its one-line sentence
+   * and action, and that nothing swaps in place (ux_rules rule 19's argued
+   * exception): the guided first build's "say in your own words" invitation,
+   * which belongs with Skip guidance and leaves with it. Divided from the line
+   * as rows are from each other. The panel is out of the flow and the screen
+   * reserves its height, so the block never moves the composer.
+   */
+  lead?: ReactNode
   /** Behind a toggle, opened in place: more findings, the rest of a long story. */
   details?: ReactNode
   /**
@@ -243,6 +253,9 @@ function NoticeRow({ notice, unfold, leaving, onLeft }: {
         if (e.animationName === 'composer-notice-fold') onLeft(notice.key)
         else setEntering(false)
       }}>
+      {notice.lead !== undefined && notice.lead !== null && notice.lead !== false && (
+        <div className="-mx-3 mb-2 border-b border-[var(--color-border)]/50 px-3 pb-2">{notice.lead}</div>
+      )}
       <div className="flex items-center gap-2">
         {/* A zero-width button as the line's strut: every row is at least one
             button tall, so a row whose buttons come and go as it settles (a

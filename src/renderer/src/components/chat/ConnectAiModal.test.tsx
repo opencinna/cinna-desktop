@@ -36,7 +36,10 @@ vi.mock('../auth/OnboardingScreen', () => ({
 }))
 
 const aiSources = vi.fn<() => Promise<AiSourceDetection>>()
-;(window as unknown as { api: unknown }).api = { localTools: { aiSources } }
+;(window as unknown as { api: unknown }).api = {
+  localTools: { aiSources },
+  engine: { onClaudeState: () => () => {}, onCodexState: () => () => {}, onAntigravityState: () => () => {} }
+}
 
 const { ConnectAiModal } = await import('./ConnectAiModal')
 

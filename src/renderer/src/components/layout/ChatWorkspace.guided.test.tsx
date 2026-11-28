@@ -65,7 +65,6 @@ vi.mock('../chat/ChatInput', async () => {
   }
 })
 const { ChatWorkspace } = await import('./ChatWorkspace')
-const { GUIDED_BUILD_INTRO_LEAD, GUIDED_BUILD_INTRO_NEXT } = await import('../chat/GuidedBuildNotice')
 const { useChatStore } = await import('../../stores/chat.store')
 const { useAuthStore } = await import('../../stores/auth.store')
 const { useUIStore } = await import('../../stores/ui.store')
@@ -178,48 +177,21 @@ it('on the embedded agent page, shows no heading at all', () => {
   expect(screen.queryAllByRole('heading')).toHaveLength(0)
 })
 
-it('draws the guided and undetermined slots at the example-prompt row’s footprint, and reserves nothing', () => {
-  // Mutation: give the empty slot a footprint of its own (or put the info
-  // panel in it), and guided ↔ undetermined ↔ prompts moves the composer in
-  // the centered column.
+it('gives the guided slot no room, and the undetermined one the example-prompt row’s footprint', () => {
+  // The invitation is the guidance row's lead block in the composer's notice
+  // panel (GuidedBuildNotice.test). Mutation: keep the prompts' footprint while
+  // guided, and the taller panel no longer fits the upper half, so the composer
+  // moves when a notice row comes or goes.
   const view = mount()
   const slot = screen.getByTestId('guided-build-slot')
-  const guided = slot.className
-  expect(guided.split(' ')).toEqual(expect.arrayContaining(['mb-3', 'min-h-10']))
+  expect(slot.className).toBe('w-full')
   expect(slot.childElementCount).toBe(0)
+  expect(screen.queryByRole('note', { name: 'How the first chat works' })).toBeNull()
   expect(screen.getByTestId('new-chat-prompt-slot').getAttribute('style')).toBeNull()
   fixtures.settings = undefined
   view.rerender()
-  expect(screen.getByTestId('guided-build-undetermined').className).toBe(guided)
+  const undetermined = screen.getByTestId('guided-build-undetermined')
+  expect(undetermined.className.split(' ')).toEqual(expect.arrayContaining(['mb-3', 'min-h-10']))
+  expect(undetermined.childElementCount).toBe(0)
 })
 
-it('shows the info panel under the composer, plain and with nothing to click, on both screens', () => {
-  for (const embedded of [true, false]) {
-    const view = mount('a1', embedded)
-    const panel = screen.getByRole('note', { name: 'How the first chat works' })
-    // After the composer in the document, never in the slot above it, and out
-    // of the flow, so it cannot move the box.
-    expect(screen.getByTestId('guided-build-slot').contains(panel)).toBe(false)
-    expect(Boolean(screen.getByTestId('guided-row').compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
-    expect((panel.parentElement as HTMLElement).className.split(' ')).toContain('absolute')
-    expect(panel.textContent).toContain(GUIDED_BUILD_INTRO_LEAD)
-    expect(panel.textContent).toContain(GUIDED_BUILD_INTRO_NEXT)
-    expect(within(panel).queryAllByRole('button')).toHaveLength(0)
-    expect(within(panel).queryAllByRole('link')).toHaveLength(0)
-    view.unmount()
-  }
-})
-
-it.each([
-  // Skip guidance marks the build done, so the agent then reads as built too.
-  ['the agent is built, or the guidance was skipped', () => { fixtures.folder = { id: 'a1', kind: 'kit', unbuilt: false, name: 'Mail helper' } }],
-  ['the picked agent is not a folder agent', () => { fixtures.folder = null }],
-  ['the setting is off', () => { fixtures.settings = { defaultMultiAgentRouting: 'human', guidedFirstBuild: false } }],
-  ['the slot is undetermined', () => { fixtures.settings = undefined }]
-])('has no info panel when %s', (_label, arrange) => {
-  const view = mount()
-  expect(screen.getByRole('note', { name: 'How the first chat works' })).toBeTruthy()
-  arrange()
-  view.rerender()
-  expect(screen.queryByRole('note', { name: 'How the first chat works' })).toBeNull()
-})

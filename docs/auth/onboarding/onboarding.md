@@ -28,10 +28,10 @@ A `cinna://connect` deep link opens the same screen on a **confirm** step instea
 1. App boots as the default user; `AuthGate` finishes activation
 2. `OnboardingGate` sees `providers.length === 0` and no dismissed flag — renders the onboarding screen
 3. Before anything paints, the gate waits briefly for which AI sources this machine has (see *Detection is bounded*), alongside the clipboard check
-4. User sees the welcome card: title "Welcome to Cinna", subtitle "Pick how you want to start chatting", and the list of cards in a fixed order — Claude (*Requires a paid Claude subscription.*), ChatGPT (*Requires a paid ChatGPT subscription.*), Antigravity (*Google account; free tiers are very limited.*), Ollama only when detected (*Runs AI models on this computer.*), Cinna Server (*Connect to your organisation's Cinna server.*), API key (*Use a key from Anthropic, OpenAI or Google.*) — and a "Skip for now" link. A card for something already on the machine carries *Detected*. When the window is too short for the list, only the list scrolls, so the header and Skip stay in view
+4. User sees the welcome card: title "Welcome to Cinna", subtitle "Pick how you want to start working", and the list of cards in a fixed order — Claude (*Requires a paid Claude subscription.*), ChatGPT (*Requires a paid ChatGPT subscription.*), Antigravity (*Google account; free tiers are very limited.*), Ollama only when detected (*Runs AI models on this computer.*), Cinna Server (*Connect to your organisation's Cinna server.*), API key (*Use a key from Anthropic, OpenAI or Google.*) — and a "Skip for now" link. A card for something already on the machine carries *Detected*. When the window is too short for the list, only the list scrolls, so the header and Skip stay in view
 
 ### Runtime Card (Claude / ChatGPT / Antigravity)
-1. User clicks the card. The screen moves to a step of its own that names the phase — *Installing…* (the pinned CLI downloads), *Checking…*, *Sign in in your browser…* — with a hint line under it and a **Cancel** that is live only while signing in
+1. User clicks the card. The screen moves to a step of its own that names the phase — *Installing…* (the pinned CLI downloads), *Checking…*, *Sign in in your browser…* — with a hint line under it and a **Cancel** that is live only while signing in. While *Installing…* a thin progress bar (named `<card name> download`) sits under the hint, filled from the download's own byte counts; before the first byte, or when the size is unknown, it only pulses. Its slot is there in every state of the step, so the bar coming and going changes no height
 2. Main runs the whole connect ([AI Sources](../../agents/local_agents/ai_sources.md)); on success the engine is the Default runtime and first run ends `connected`
 3. Cancel returns to the card list. A failure stays on the step with the reason, **Back** and **Try again**; the card list never grows an error line
 
@@ -87,9 +87,9 @@ A `cinna://connect` deep link opens the same screen on a **confirm** step instea
 
 ### First Agent After First Run
 1. First run ended `connected`. The gate renders the shell with the redirect beside it
-2. Once the redirect knows whether something runs and whether the user has any agent of any kind, it decides **once**: when something runs and there is no agent, it switches to the Agents tab and opens **Add an agent** at its name step, prefilled **My Personal Assistant** and selected, so Enter takes it and typing replaces it
+2. Once the redirect knows whether something runs and whether the user has any agent of any kind, it decides **once**: when something runs and there is no agent, it switches to the Agents tab and opens **Add an agent** at its name step, worded as a greeting (**Welcome to Cinna!** and a line asking what to name the first agent), prefilled **My Personal Assistant** and selected, so Enter takes it and typing replaces it
 3. It does nothing for a user who has an agent, for a Cinna account that brought agents, for one whose server provisioned nothing that runs (the notice covers it), or after any bound below
-4. The dialog is the one the Agents tab's empty-pane card opens, so the first agent is made exactly as every later one is ([Agents Tab](../../agents/local_agents/agents_tab.md))
+4. The dialog is the one the Agents tab's empty-pane card opens, so the first agent is made exactly as every later one is; only its wording differs, and only when the redirect opened it (the empty-pane card still reads "New agent") ([Agents Tab](../../agents/local_agents/agents_tab.md))
 
 ### Invalid API Key
 1. `provider:test-key` returns `{ success: false, error }` — error shown inline. For Gemini, the REST listing error is routed through `parseError()` so the user sees the same friendly copy as the chat-stream path ("Invalid API key" / "Rate limit exceeded — retry in Xs" / etc.)

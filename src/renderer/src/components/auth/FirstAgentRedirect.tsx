@@ -123,7 +123,7 @@ export function FirstAgentRedirect(): null {
     }
     if (homeSettling) return
     acted.current = 'done'
-    useUIStore.getState().setAddAgentDialog('name')
+    useUIStore.getState().openFirstAgentWelcome()
     setPhase('done')
   }, [phase, homeAccess, homeSettling])
 

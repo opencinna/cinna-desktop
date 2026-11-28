@@ -51,7 +51,7 @@ beforeEach(() => {
   facts.homeAccess = 'ready'
   facts.homeSettling = false
   useAuthStore.setState({ currentUser: { id: 'local', type: 'local_user' } as never })
-  useUIStore.setState({ activeView: 'chat', sidebarTab: 'chats', addAgentDialog: null, activeLocalAgentId: 'folder:old' })
+  useUIStore.setState({ activeView: 'chat', sidebarTab: 'chats', addAgentDialog: null, addAgentWelcome: false, activeLocalAgentId: 'folder:old' })
 })
 
 afterEach(() => {
@@ -65,14 +65,16 @@ describe('FirstAgentRedirect', () => {
     expect(ui().activeView).toBe('local-agent')
     expect(ui().activeLocalAgentId).toBeNull()
     expect(ui().addAgentDialog).toBe('name')
+    // As first run's welcome, not the plain New agent step.
+    expect(ui().addAgentWelcome).toBe(true)
   })
 
   it('opens it once under StrictMode', () => {
-    const setAddAgentDialog = vi.spyOn(useUIStore.getState(), 'setAddAgentDialog')
+    const open = vi.spyOn(useUIStore.getState(), 'openFirstAgentWelcome')
     mount(true)
     expect(ui().addAgentDialog).toBe('name')
-    expect(setAddAgentDialog).toHaveBeenCalledTimes(1)
-    setAddAgentDialog.mockRestore()
+    expect(open).toHaveBeenCalledTimes(1)
+    open.mockRestore()
   })
 
   it('does nothing when the user already has an agent (a Cinna account that brought some)', () => {

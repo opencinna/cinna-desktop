@@ -7,7 +7,7 @@ vi.mock('../../stores/logger.store', () => ({
   createLogger: () => ({ debug: () => {}, info: () => {}, warn: () => {}, error: () => {} })
 }))
 
-import { GUIDED_BUILD_NOTICE_TEXT, guidedBuildPlaceholder, useGuidedBuildNotice } from './GuidedBuildNotice'
+import { GUIDED_BUILD_INTRO_LEAD, GUIDED_BUILD_NOTICE_TEXT, guidedBuildPlaceholder, useGuidedBuildNotice } from './GuidedBuildNotice'
 import { ComposerNoticePanel, type ComposerNotice } from './ComposerNoticePanel'
 
 const markGuidedBuildDone = vi.fn()
@@ -56,9 +56,29 @@ describe('the guided-build composer row', () => {
   it('stacks first with a readiness row, and the panel is the agent’s status again', () => {
     mount('folder:a', [WARNING])
     const panel = screen.getByRole('status', { name: 'Agent status' })
-    expect(within(panel).getAllByRole('listitem').map((li) => li.querySelector('p')?.textContent)).toEqual([
+    // Each row's own line: the last paragraph, after the guidance row's lead block.
+    expect(within(panel).getAllByRole('listitem').map((li) => Array.from(li.querySelectorAll('p')).at(-1)?.textContent)).toEqual([
       GUIDED_BUILD_NOTICE_TEXT, 'Engine not installed'
     ])
+  })
+
+  it('carries the invitation as a block of the same row, above the line with Skip guidance, and nothing in it to click', () => {
+    mount()
+    const note = screen.getByRole('note', { name: 'How the first chat works' })
+    expect(note.textContent).toBe(GUIDED_BUILD_INTRO_LEAD)
+    const row = note.closest('li') as HTMLElement
+    // One row: it leaves with Skip guidance because it is that row.
+    const skip = within(row).getByRole('button', { name: 'Skip guidance' })
+    // Mutation: draw it under the line, and it reads as a footnote to the button.
+    expect(Boolean(note.compareDocumentPosition(skip) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(Boolean(note.compareDocumentPosition(within(row).getByText(GUIDED_BUILD_NOTICE_TEXT)) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(within(note).queryAllByRole('button')).toHaveLength(0)
+    expect(within(note).queryAllByRole('link')).toHaveLength(0)
+  })
+
+  it('has no invitation without the guidance row', () => {
+    mount(null)
+    expect(screen.queryByRole('note', { name: 'How the first chat works' })).toBeNull()
   })
 
   it('marks the guided build dismissed on Skip guidance, Skipping… meanwhile', async () => {

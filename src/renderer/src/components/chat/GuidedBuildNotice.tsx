@@ -10,30 +10,25 @@ export const GUIDED_BUILD_HEADING = 'What kind of agent will this be?'
 export const GUIDED_BUILD_NOTICE_TEXT =
   'New agent — this chat starts with guidance, then builds it with you.'
 
-/** The info panel's lead line, in the prompt slot above the composer. */
+/** The invitation, drawn as a block above the guidance row in the composer's notice panel. */
 export const GUIDED_BUILD_INTRO_LEAD =
   'Say in your own words what you want this agent to do — for example, “Sort my receipts and total them each month.”'
 
-/** The info panel's second line: what happens next, and that nothing is final. */
-export const GUIDED_BUILD_INTRO_NEXT =
-  'It asks a few questions and proposes a plan first. You can change or rename it later.'
-
 /**
- * What the guided first build is, for someone who has just made their first
- * agent: say what it is for, what happens next, and that nothing is final.
- * Informational only — the composer's row holds the one action (Skip
- * guidance) — so nothing here can be clicked.
+ * What to do in a guided first chat, for someone who has just made their first
+ * agent: the guidance row's lead block (`ComposerNotice.lead`), so it is part
+ * of the composer's panel, sits above the line with Skip guidance and goes
+ * away with it. Informational only: the row holds the one action.
  */
 export function GuidedBuildIntro(): React.JSX.Element {
   return (
-    <div
+    <p
       role="note"
       aria-label="How the first chat works"
-      className="w-full max-w-xl rounded-lg border border-[var(--color-border)] px-3 py-2 text-center"
+      className="break-words text-[13px] font-medium leading-snug text-[var(--color-text)]"
     >
-      <p className="text-xs leading-4 text-[var(--color-text)]">{GUIDED_BUILD_INTRO_LEAD}</p>
-      <p className="mt-1 text-[11px] leading-4 text-[var(--color-text-muted)]">{GUIDED_BUILD_INTRO_NEXT}</p>
-    </div>
+      {GUIDED_BUILD_INTRO_LEAD}
+    </p>
   )
 }
 
@@ -68,6 +63,7 @@ export function useGuidedBuildNotice(agentId: string | null): ComposerNotice | n
     icon: Compass,
     panelLabel: 'Guidance',
     singleLine: true,
+    lead: <GuidedBuildIntro />,
     text: error ? <span role="alert" className="text-[var(--color-danger)]">{error}</span> : GUIDED_BUILD_NOTICE_TEXT,
     title: error ? `${error} ${GUIDED_BUILD_NOTICE_TEXT}` : GUIDED_BUILD_NOTICE_TEXT,
     action: (

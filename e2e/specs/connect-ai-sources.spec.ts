@@ -347,7 +347,7 @@ test.describe('ChatGPT installed', () => {
     await card(page, 'ChatGPT').click()
 
     // Connected: the shell, switched to Agents, with Add an agent at its name step.
-    const form = page.getByRole('dialog', { name: 'New agent' })
+    const form = page.getByRole('dialog', { name: 'Welcome to Cinna!' })
     await expect(form).toBeVisible()
     await expect(welcome(page)).toHaveCount(0)
     const name = form.getByLabel('Name')

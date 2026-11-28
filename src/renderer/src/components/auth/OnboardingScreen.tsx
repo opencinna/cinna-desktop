@@ -25,7 +25,7 @@ import {
   NO_AI_SOURCES,
   type AiSourceDetection
 } from '../../../../shared/aiSources'
-import type { EngineLoginId } from '../../../../shared/engine'
+import type { EngineBinaryState, EngineLoginId } from '../../../../shared/engine'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { useTestProviderKey, useUpsertProvider } from '../../hooks/useProviders'
 import { useUpsertChatMode } from '../../hooks/useChatModes'
@@ -340,6 +340,26 @@ export function OnboardingSteps({
     onComplete('skipped')
   }
 
+  // The pinned CLI's download, for the Installing phase's bar. The app-wide
+  // subscription (`useEngineWatch`) lives in the shell, which first run does
+  // not mount, so the step listens for itself, and only while it shows.
+  const [installBytes, setInstallBytes] = useState<{ received: number; total: number | null } | null>(null)
+  const watchedEngine = step === 'source-connect' && connectingSource !== null && connectingSource !== 'ollama' ? connectingSource : null
+  useEffect(() => {
+    if (!watchedEngine) return
+    setInstallBytes(null)
+    const onState = (state: EngineBinaryState): void => {
+      if (state.state !== 'resolving' || typeof state.received !== 'number') return setInstallBytes(null)
+      setInstallBytes({ received: state.received, total: state.total ?? state.assetBytes ?? null })
+    }
+    const subscribe = {
+      claude: window.api.engine.onClaudeState,
+      codex: window.api.engine.onCodexState,
+      antigravity: window.api.engine.onAntigravityState
+    }[watchedEngine]
+    return subscribe(onState)
+  }, [watchedEngine])
+
   // ─── One-click sources ────────────────────────────────────────────────────
   // Main owns an engine's whole sequence (install → check → sign in → adopt),
   // so it finishes even if this step is gone by then; here only the outcome is
@@ -607,7 +627,7 @@ export function OnboardingSteps({
               {variant === 'connect' ? 'Connect Cinna to AI' : 'Welcome to Cinna'}
             </div>
             <div className="text-xs text-[var(--color-text-muted)]">
-              Pick how you want to start chatting
+              Pick how you want to start working
             </div>
           </div>
 
@@ -667,6 +687,8 @@ export function OnboardingSteps({
           ? 'Adding Ollama…'
           : ENGINE_CONNECT_PHASE_LABEL[phase]
       const hint = failed ? sourceError : isOllama ? 'This takes a moment.' : ENGINE_PHASE_HINT[phase]
+      const installPercent =
+        installBytes && installBytes.total ? Math.max(0, Math.min(100, Math.round((installBytes.received / installBytes.total) * 100))) : null
       // Only a sign-in can be stopped: the download runs to its end.
       const canCancel = !failed && !isOllama && phase === 'signing-in'
       return (
@@ -685,6 +707,27 @@ export function OnboardingSteps({
               }`}
             >
               {hint}
+            </div>
+            {/* The download's bar. Its slot is there in every state of the step,
+                so the bar coming and going with the Installing phase changes no
+                height (ux_rules rule 1). Filled from the bytes main reports;
+                before the first byte, or with no known size, it only pulses. */}
+            <div className="h-1 w-48">
+              {!failed && !isOllama && phase === 'installing' && (
+                <div
+                  role="progressbar"
+                  aria-label={`${name} download`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={installPercent ?? undefined}
+                  className="h-full w-full overflow-hidden rounded-full bg-[var(--color-bg-tertiary)]"
+                >
+                  <div
+                    className={`h-full rounded-full bg-[var(--color-accent)] ${installPercent === null ? 'w-full animate-pulse opacity-40' : 'transition-[width]'}`}
+                    style={installPercent === null ? undefined : { width: `${installPercent}%` }}
+                  />
+                </div>
+              )}
             </div>
           </div>
           {failed ? (

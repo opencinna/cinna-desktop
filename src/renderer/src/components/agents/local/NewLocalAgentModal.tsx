@@ -68,6 +68,11 @@ const TILE_BUTTON =
 /** The name a first agent is offered with, when the user has no agent of any kind. */
 export const FIRST_AGENT_NAME = 'My Personal Assistant'
 
+/** The name step's heading and line when first run opens it (dialog `aria-label` too). */
+export const FIRST_AGENT_WELCOME_TITLE = 'Welcome to Cinna!'
+export const FIRST_AGENT_WELCOME_TEXT =
+  'If you’re new, let’s start by building your first agent. What would you like to name it?'
+
 /** Dialog `aria-label` and heading per step. Tests and E2E find it by this. */
 const DIALOG_LABEL: Record<Step['kind'], string> = {
   choose: 'Add an agent',
@@ -179,7 +184,14 @@ export function NewLocalAgentModal({
   )
   // …and its heading names the skill, read once: the queue clears at Create's click.
   const [skillTitle] = useState(() => useUIStore.getState().newAgentSkill?.title ?? null)
-  const dialogLabel = step.kind === 'name' && skillTitle ? `New agent with ${skillTitle}` : DIALOG_LABEL[step.kind]
+  // First run's welcome: the same name step, greeting a new user instead of
+  // reading "New agent". Read once, like the prefill beside it; only with it,
+  // so a user who turns out to have agents gets the ordinary step.
+  const [welcome] = useState(() => prefilled && useUIStore.getState().addAgentWelcome)
+  const welcomeStep = welcome && step.kind === 'name'
+  const dialogLabel = welcomeStep
+    ? FIRST_AGENT_WELCOME_TITLE
+    : step.kind === 'name' && skillTitle ? `New agent with ${skillTitle}` : DIALOG_LABEL[step.kind]
   const [description, setDescription] = useState('')
   const [moreOpen, setMoreOpen] = useState(false)
   // `null` means "still following the name"; a string is the user's own.
@@ -455,11 +467,16 @@ export function NewLocalAgentModal({
 
             <div className="text-center space-y-2 -mt-2">
               <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-[var(--color-accent)]/10">
-                <Bot size={28} className="text-[var(--color-accent)]" />
+                {welcomeStep ? <Sparkles size={28} className="text-[var(--color-accent)]" /> : <Bot size={28} className="text-[var(--color-accent)]" />}
               </div>
               <div className="text-lg font-semibold text-[var(--color-text)]">
                 {dialogLabel}
               </div>
+              {welcomeStep && (
+                <div id="first-agent-welcome-text" className="text-xs text-[var(--color-text-secondary)]">
+                  {FIRST_AGENT_WELCOME_TEXT}
+                </div>
+              )}
               {step.kind === 'folder' && <PickedPath path={step.pick.path} />}
             </div>
           </>

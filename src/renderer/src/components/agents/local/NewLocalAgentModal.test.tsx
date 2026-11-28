@@ -28,7 +28,7 @@ const pickFolder = vi.fn()
 const addFolder = vi.fn()
 let createPending = false
 /** The skill a skill link's New agent with this skill queued, or none. */
-const queued = vi.hoisted(() => ({ skill: null as null | { packageUuid: string; title: string; link: unknown } }))
+const queued = vi.hoisted(() => ({ skill: null as null | { packageUuid: string; title: string; link: unknown }, welcome: false }))
 const addSkillToCreatedAgent = vi.fn(async () => {})
 
 const setNewAgentSkill = vi.fn((skill: typeof queued.skill) => {
@@ -42,7 +42,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => ({
 }))
 
 vi.mock('../../../stores/ui.store', () => {
-  const state = (): Record<string, unknown> => ({ setActiveLocalAgentId, setPendingDraftAgentId, setActiveView, setAgentPageMode, setNewAgentSkill, newAgentSkill: queued.skill })
+  const state = (): Record<string, unknown> => ({ setActiveLocalAgentId, setPendingDraftAgentId, setActiveView, setAgentPageMode, setNewAgentSkill, newAgentSkill: queued.skill, addAgentWelcome: queued.welcome })
   return { useUIStore: Object.assign((selector: (s: Record<string, unknown>) => unknown) => selector(state()), { getState: state }) }
 })
 vi.mock('../../chat/skillLinkNewAgent', () => ({ addSkillToCreatedAgent }))
@@ -65,7 +65,7 @@ vi.mock('../../../hooks/useLocalAgents', () => ({
 const presence = vi.hoisted(() => ({ value: { loaded: true, failed: false, none: false, refreshing: false, settled: true } }))
 vi.mock('./useAgentPresence', () => ({ useAgentPresence: () => presence.value }))
 
-const { NewLocalAgentModal, FIRST_AGENT_NAME } = await import('./NewLocalAgentModal')
+const { NewLocalAgentModal, FIRST_AGENT_NAME, FIRST_AGENT_WELCOME_TEXT, FIRST_AGENT_WELCOME_TITLE } = await import('./NewLocalAgentModal')
 const { SETTLE_MS } = await import('../../../hooks/useSettleGuard')
 
 /** Resolve the create mutation, and let its continuation run. */
@@ -777,6 +777,35 @@ describe('NewLocalAgentModal first-agent name', () => {
     fireEvent.submit(nameField().closest('form') as HTMLFormElement)
     const [input] = create.mock.calls[0] as [Record<string, unknown>]
     expect(input).toEqual({ name: FIRST_AGENT_NAME, slug: 'my-personal-assistant', rootId: 'root-1' })
+  })
+
+  it('greets a new user when first run opened it: Welcome to Cinna!, the invitation, the same form and create', () => {
+    noAgents()
+    queued.welcome = true
+    render(createElement(NewLocalAgentModal, { onClose: vi.fn(), initialStep: 'name' }))
+    expect(screen.getByRole('dialog', { name: FIRST_AGENT_WELCOME_TITLE })).toBeTruthy()
+    expect(screen.getByText(FIRST_AGENT_WELCOME_TEXT)).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'New agent' })).toBeNull()
+    expect(nameField().value).toBe(FIRST_AGENT_NAME)
+    fireEvent.submit(nameField().closest('form') as HTMLFormElement)
+    const [input] = create.mock.calls[0] as [Record<string, unknown>]
+    expect(input).toEqual({ name: FIRST_AGENT_NAME, slug: 'my-personal-assistant', rootId: 'root-1' })
+    queued.welcome = false
+  })
+
+  it('stays the ordinary New agent step from the empty pane’s card, and for a user who has agents', () => {
+    // Mutation: greet on the prefill alone, and the empty pane's card says Welcome.
+    noAgents()
+    const first = render(createElement(NewLocalAgentModal, { onClose: vi.fn(), initialStep: 'name' }))
+    expect(screen.getByRole('dialog', { name: 'New agent' })).toBeTruthy()
+    expect(screen.queryByText(FIRST_AGENT_WELCOME_TEXT)).toBeNull()
+    first.unmount()
+    // Mutation: greet on the flag alone, and a user with agents is welcomed as new.
+    presence.value = { loaded: true, failed: false, none: false, refreshing: false, settled: true }
+    queued.welcome = true
+    render(createElement(NewLocalAgentModal, { onClose: vi.fn(), initialStep: 'name' }))
+    expect(screen.getByRole('dialog', { name: 'New agent' })).toBeTruthy()
+    queued.welcome = false
   })
 
   it('starts empty when any agent exists', () => {

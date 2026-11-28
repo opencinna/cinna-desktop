@@ -278,6 +278,12 @@ interface UIStore {
    */
   addAgentDialog: AddAgentDialogStep | null
   /**
+   * The Add an agent dialog was opened by the end of first run: its name step
+   * greets a new user ("Welcome to Cinna!") instead of reading "New agent".
+   * Same dialog, same create. Cleared whenever the dialog closes.
+   */
+  addAgentWelcome: boolean
+  /**
    * New agent with this skill (skill links): the catalog skill the Add an agent
    * dialog adds to the agent it creates, and the link it came from (the offer
    * is raised again with it if that add fails). Set only while the dialog is
@@ -381,6 +387,8 @@ interface UIStore {
   setDashboardChatsStash: (stash: { chatId: string | null } | null) => void
   setPendingDraftAgentId: (id: string | null) => void
   setAddAgentDialog: (step: AddAgentDialogStep | null) => void
+  /** Open the dialog at its name step as first run's welcome. */
+  openFirstAgentWelcome: () => void
   setNewAgentSkill: (skill: NewAgentSkill | null) => void
   setPendingRuntimeModelFocusId: (id: string | null) => void
   addDraftingAgentId: (id: string) => void
@@ -440,6 +448,7 @@ export const useUIStore = create<UIStore>((set, get) => ({
   dashboardChatsStash: null,
   pendingDraftAgentId: null,
   addAgentDialog: null,
+  addAgentWelcome: false,
   newAgentSkill: null,
   pendingRuntimeModelFocusId: null,
   draftingAgentIds: [],
@@ -502,7 +511,8 @@ export const useUIStore = create<UIStore>((set, get) => ({
   setDashboardChatsStash: (dashboardChatsStash) => set({ dashboardChatsStash }),
   setPendingDraftAgentId: (id) => set({ pendingDraftAgentId: id }),
   // Closed (created, cancelled, handed off, or the list unmounted): no skill stays queued for the next opening.
-  setAddAgentDialog: (step) => set(step === null ? { addAgentDialog: null, newAgentSkill: null } : { addAgentDialog: step }),
+  setAddAgentDialog: (step) => set(step === null ? { addAgentDialog: null, newAgentSkill: null, addAgentWelcome: false } : { addAgentDialog: step }),
+  openFirstAgentWelcome: () => set({ addAgentDialog: 'name', addAgentWelcome: true }),
   setNewAgentSkill: (skill) => set({ newAgentSkill: skill }),
   setPendingRuntimeModelFocusId: (id) => set({ pendingRuntimeModelFocusId: id }),
   addDraftingAgentId: (id) =>
