@@ -62,11 +62,11 @@ export const credentialHelper = {
   /**
    * Credentials Lock (P4): a kit helper on disk whose `HELPER_VERSION` is missing or older than
    * 1.30.0, which has no `credential_file_path`: files in its `credentials/` are not protected.
-   * False for an agent with no kit helper.
+   * True for a kit agent with no helper at all (nothing would serve them); false for a bare agent.
    */
   predatesFiles(id: string): boolean {
     const version = this.version(id)
-    if (version === undefined) return false
+    if (version === undefined) return localAgentService.get('__default__', id).kind === 'kit'
     return version === null || compareVersionStrings(version, CREDENTIALS_FILE_MIN_HELPER_VERSION) < 0
   },
   async update(id: string, stamp: ManifestStamp): Promise<void> {

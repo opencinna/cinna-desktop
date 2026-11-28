@@ -167,9 +167,11 @@ export const credentialsLockApi = {
    * What turning the lock on would move (P3's confirmation): the `credentials/.env` names and the
    * files directly in `credentials/`, names only. Works with the lock off.
    */
-  lockOnPreview(userId: string, agentId: string): CredentialsLockOnPreviewResult {
+  async lockOnPreview(userId: string, agentId: string): Promise<CredentialsLockOnPreviewResult> {
     const located = locate(userId, agentId)
     if (!located) return missing(agentId)
+    // A file git tracks is never moved, so it is not listed either.
+    await autoProtect.refreshTracked(located)
     try { const preview = autoProtect.preview(located); return { ok: true, values: { names: preview.names }, files: { names: preview.files } } }
     catch { return { ok: false, code: 'import_failed', message: 'This agent’s cinna-agent.json could not be read.' } }
   },

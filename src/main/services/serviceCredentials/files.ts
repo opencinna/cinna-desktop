@@ -5,7 +5,7 @@ import { runtimeHost } from '../../host/runtimeHost'
 import { handoverGit } from '../handoverGit'
 import { isIgnoredPath } from '../../kit/validator'
 import type { LocalAgentKind } from '../../../shared/localAgents'
-import type { ServiceCredentialBundle, ServiceCredentialEntry, ServiceCredentialSecretFile } from '../../../shared/serviceCredentials'
+import { isSecretFileName, type ServiceCredentialBundle, type ServiceCredentialEntry, type ServiceCredentialSecretFile } from '../../../shared/serviceCredentials'
 import { secretFileOf } from './transforms'
 
 export function agentCredentialKey(path: string): string { return createHash('sha256').update(realpathSync(path)).digest('hex').slice(0, 32) }
@@ -89,6 +89,11 @@ function secretFileEntry(entry: ServiceCredentialEntry, file: { filename: string
   entry.credential_data = file ? { ...data, filename: file.filename, ...(path ? { file_path: path } : {}) } : data
   if (!file && !entry.unavailable_reason) entry.is_placeholder = true
 }
+/** A delivered secret file whose filename is a string Desktop refuses as a basename (`../x`, `a/b`). */
+function refusedFileName(file: unknown): boolean {
+  const filename = file && typeof file === 'object' ? (file as { filename?: unknown }).filename : undefined
+  return typeof filename === 'string' && !isSecretFileName(filename)
+}
 /** The exact files a generation consists of, by name. Pure: no filesystem access. */
 export function renderFiles(directory: string, kind: LocalAgentKind, bundles: ServiceCredentialBundle[], synthetic: ServiceCredentialEntry[]): Map<string, GeneratedBytes> {
   const files = new Map<string, GeneratedBytes>()
@@ -110,10 +115,16 @@ export function renderFiles(directory: string, kind: LocalAgentKind, bundles: Se
     if (entry.type === 'file') {
       // `<id>/<filename>` in the kit's `credentials/` (the reader resolves a relative path under
       // `<agent root>/credentials`) or in Desktop storage, named absolutely, for a bare folder.
-      const file = secretFileOf(bundle)
+      // A name Desktop will not write (`.gitignore` in a kit agent's `<id>/`, where Cinna's own ignore
+      // file lives, or one that is no safe basename) makes that one entry unavailable, with its
+      // reason; every other credential is still written.
+      const offered = secretFileOf(bundle)
+      const refused = offered ? kind === 'kit' && offered.filename === IGNORE_NAME : refusedFileName(bundle.secret_file)
+      const file = refused ? null : offered
       const name = file ? `${bundle.id}/${file.filename}` : null
-      if (file && kind === 'kit' && file.filename === IGNORE_NAME) throw new Error('A secret file named .gitignore cannot be written into an agent’s credentials folder. Rename the file and attach it again.')
+      if (refused) entry.unavailable_reason = 'invalid_filename'
       secretFileEntry(entry, file, name ? (kind === 'kit' ? `credentials/${name}` : join(directory, bundle.id, file!.filename)) : null)
+      if (refused) entry.is_placeholder = true
       if (file && name) files.set(name, file.bytes)
       // Cinna's own ignore rule beside it, so git never sees the file whatever its name.
       if (file && kind === 'kit') files.set(`${bundle.id}/${IGNORE_NAME}`, SECRET_FILE_IGNORE)

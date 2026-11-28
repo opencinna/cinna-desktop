@@ -126,6 +126,11 @@ describe('credentialsLockText', () => {
       const mixed = tellAgentProtectedMessage({ names: ['VENDOR_API_TOKEN', 'signing.pem'], files: ['signing.pem'] })
       expect(mixed).toContain('Keep reading VENDOR_API_TOKEN through cinna_credentials.py, and read signing.pem with credential_file_path("signing.pem")')
       expect(mixed).not.toContain('`')
+      // A service-account key moved from a file (no Secret file among them): credentials/, not credentials/.env.
+      expect(tellAgentProtectedMessage({ names: ['sa.json'], files: [] })).toBe(
+        'Cinna moved sa.json out of credentials/ into the Credentials Lock. Keep reading it through cinna_credentials.py, never by a path in credentials/; do not write it back into files. When a value or a file is needed, ask me to enter it in Cinna.'
+      )
+      expect(tellAgentProtectedMessage({ names: ['MAIL_PASSWORD', 'sa.json'], files: [] })).toMatch(/^Cinna moved MAIL_PASSWORD and sa\.json out of credentials\/ into/)
       // No files: the R2-D1 message, word for word.
       expect(tellAgentProtectedMessage({ names: ['A'], files: [] })).toBe(tellAgentProtectedMessage({ names: ['A'] }))
     })

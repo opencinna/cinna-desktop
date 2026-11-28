@@ -134,12 +134,19 @@ export function tellAgentOutsideItemsMessage(items: readonly CredentialsOutsideI
 }
 
 /**
- * What **Tell agent** sends after an automatic protection. A protected Secret file (`files`) is
- * named with the call that reads it; the rest are read through cinna_credentials.py as before.
+ * What **Tell agent** sends after an automatic protection, worded by where each name came from.
+ * A protected Secret file (`files`) is named with the call that reads it; the rest are read
+ * through cinna_credentials.py as before. A name with a dot outside `files` is a file too (a
+ * service-account key: only a `.json` file becomes one, and a `.env` name never has a dot), so
+ * the message says credentials/, not credentials/.env, once any file is among them.
  */
 export function tellAgentProtectedMessage(notice: Pick<CredentialsProtectedNotice, 'names'> & { files?: readonly string[] }): string {
   const files = (notice.files ?? []).filter((name) => notice.names.includes(name))
   const them = notice.names.length === 1 ? 'it' : 'them'
+  const keyFiles = notice.names.filter((name) => !files.includes(name) && name.includes('.'))
+  if (files.length === 0 && keyFiles.length > 0) {
+    return `Cinna moved ${namesList(notice.names)} out of credentials/ into the Credentials Lock. Keep reading ${them} through cinna_credentials.py, never by a path in credentials/; do not write ${them} back into files. When a value or a file is needed, ask me to enter it in Cinna.`
+  }
   if (files.length === 0) {
     return `Cinna moved ${namesList(notice.names)} out of credentials/.env into the Credentials Lock. Keep reading ${them} through cinna_credentials.py; do not write ${them} back into files. When a value is needed, ask me to enter it in Cinna (Finish setup).`
   }

@@ -94,6 +94,14 @@ describe.skipIf(!gitAvailable)('what git says about a real folder', () => {
     expect(check.result).toBe('unknown')
     expect(allowsAuto(check)).toBe(false)
   })
+
+  it('trackedUnder: the tracked paths below a folder in one call; none outside a repository', async () => {
+    const dir = repo({ init: true })
+    execFileSync('git', ['-C', dir, 'add', '-f', `${HANDOVERS_DIR}/20260917-1200-retry/brief.md`], { stdio: 'ignore' })
+    writeFileSync(join(dir, HANDOVERS_DIR, 'untracked.md'), 'x\n')
+    expect([...(await handoverGit.trackedUnder(dir, HANDOVERS_DIR)) ?? []]).toEqual([`${HANDOVERS_DIR}/20260917-1200-retry/brief.md`])
+    expect(await handoverGit.trackedUnder(repo(), HANDOVERS_DIR)).toEqual(new Set())
+  })
 })
 
 describe('with no git binary on the machine', () => {
@@ -120,6 +128,11 @@ describe('with no git binary on the machine', () => {
     expect(check.result).toBe('unknown')
     expect(check.detail).toMatch(/git isn’t available to confirm/)
     expect(allowsAuto(check)).toBe(false)
+  })
+
+  it('trackedUnder is null (unknown) inside a repository, and empty outside one', async () => {
+    expect(await noGit([project, join(project, '.git')]).trackedUnder(project, 'credentials')).toBeNull()
+    expect(await noGit([project]).trackedUnder(project, 'credentials')).toEqual(new Set())
   })
 
   it('is unknown for a folder inside a repository whose .git is in a parent', async () => {

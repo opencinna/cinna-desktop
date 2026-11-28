@@ -118,7 +118,21 @@ describe('rendering a file credential', () => {
     expect(readdirSync(join(agent, 'credentials/rec-1'))).toEqual(['token.txt'])
     expect(readFileSync(join(agent, 'credentials/rec-1/token.txt'), 'utf8')).toBe('tracked')
     expect(JSON.parse(readFileSync(join(world.home, 'agent-credentials', agentCredentialKey(agent), 'inventory.json'), 'utf8')).files).toEqual([])
-    expect(() => renderFiles('/x', 'kit', [local('rec-2', '.gitignore')], [])).toThrow('A secret file named .gitignore')
+  })
+
+  it('a cloud Secret file named .gitignore is one unavailable entry (invalid_filename) in a kit agent; every other credential is still written', async () => {
+    const agent = kitAgent()
+    const ignore = cloud('cloud-gi', { secret_file: { filename: '.gitignore', content_base64: PEM.toString('base64') } }, { filename: '.gitignore', size: PEM.length, file_path: 'credentials/files/cloud-gi/.gitignore' })
+    await writeCredentials(agent, 'kit', [local('rec-1'), ignore], [], 'g1')
+    const entries = JSON.parse(readFileSync(join(agent, 'credentials/credentials.json'), 'utf8'))
+    expect(entries[0].credential_data.file_path).toBe('credentials/rec-1/client.pem')
+    expect(readFileSync(join(agent, 'credentials/rec-1/client.pem')).equals(PEM)).toBe(true)
+    expect(entries[1]).toMatchObject({ id: 'cloud-gi', is_placeholder: true, unavailable_reason: 'invalid_filename' })
+    expect(entries[1].credential_data).not.toHaveProperty('file_path')
+    expect(existsSync(join(agent, 'credentials/cloud-gi'))).toBe(false)
+    // A bare agent's own folder has no ignore file of Cinna's there: the name is written as it is.
+    const [bare] = entriesOf(renderFiles('/store', 'bare', [ignore], []))
+    expect(bare.unavailable_reason).toBeUndefined(); expect(bare.credential_data.file_path).toBe(join('/store', 'cloud-gi', '.gitignore'))
   })
 
   it('a bare agent: <userData>/agent-credentials/<hash>/<id>/<filename>, named absolutely', async () => {
@@ -153,6 +167,8 @@ describe('rendering a file credential', () => {
         expect(e).not.toHaveProperty('secret_file')
       }
     }
+    // A name Desktop refuses to write says so on disk; the others simply have no file.
+    expect(entriesOf(renderFiles('/store', 'kit', [old, draft, bad], [])).map(e => e.unavailable_reason)).toEqual([undefined, undefined, 'invalid_filename'])
   })
 
   it('a sealed file entry keeps its unavailable reason and is not made a placeholder', () => {

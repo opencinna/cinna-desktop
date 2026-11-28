@@ -777,11 +777,13 @@ print(json.dumps(out))
       it('on disk: by slot, id and filename; the path’s content and modes; ambiguity; missing; outside credentials/; no file', async () => {
         const { a, A, B, scripts } = await filesAgent()
         const env = engineCredentialEnv({}, { ...(await prepare(a.id)), skillRuntime: false })
-        const [bySlot, byId, byName, bytes] = await py(reader, scripts, env, [['path', slot], ['path', B.id], ['bytes', 'other.p12'], ['bytes', A.id]])
+        const [bySlot, byId, byName, bytes, byRecordName] = await py(reader, scripts, env, [['path', slot], ['path', B.id], ['bytes', 'other.p12'], ['bytes', A.id], ['bytes', 'Other']])
         expect(bySlot).toEqual(['ok', join(realDir(a.path), 'credentials', A.id, 'client.pem'), '0o600', '0o700', b64])
         expect(byId[0]).toBe('ok'); expect(byId[4]).toBe(Buffer.from('other-bytes').toString('base64'))
         expect(byName).toEqual(['ok', Buffer.from('other-bytes').toString('base64')])
         expect(bytes).toEqual(['ok', b64])
+        // No slot of that name: the record's own name, as the kit reader looks it up before its Service URI.
+        expect(byRecordName).toEqual(['ok', Buffer.from('other-bytes').toString('base64')])
         // A second record holding client.pem: the filename (and the kit slot's filename) now names two.
         const C = await localFile('Copy', 'client.pem', CERT)
         await service.setAttachments(a.id, 'local', [A.id, B.id, C.id]); await settle(a.id)

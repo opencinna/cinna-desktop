@@ -83,7 +83,7 @@ export function registerCredentialsLockHandlers(): void {
   })
 
   /** What turning the lock on would move into Cinna (P3's confirmation); works with the lock off. */
-  ipcHandle('credentials-lock:lock-on-preview', (_event, agentId: string): CredentialsLockOnPreviewResult => {
+  ipcHandle('credentials-lock:lock-on-preview', (_event, agentId: string): Promise<CredentialsLockOnPreviewResult> => {
     userActivation.requireActivated()
     return credentialsLockApi.lockOnPreview(getSettingsScopeUserId(), agentId)
   })

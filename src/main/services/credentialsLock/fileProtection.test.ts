@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import type { ServiceCredentialRow } from '../../db/serviceCredentials'
@@ -14,7 +15,7 @@ import type { ServiceCredentialRow } from '../../db/serviceCredentials'
 const world = vi.hoisted(() => ({ home: '', agents: [] as any[], rows: new Map<string, any>(), dialogs: { open: null as string | null, save: null as string | null, asked: [] as string[] } }))
 vi.mock('../../host/runtimeHost', async () => {
   const { createFakePresence } = await import('../../host/desktop/credlockFakePresence')
-  return { runtimeHost: { getPath: () => world.home, shell: { openExternal: async () => {} }, keystore: {
+  return { runtimeHost: { getPath: () => world.home, getAppPath: () => process.cwd(), isPackaged: false, shell: { openExternal: async () => {} }, keystore: {
     isEncryptionAvailable: () => true,
     isSecureStorageAvailable: () => true,
     encryptString: async (s: string) => Buffer.from([...Buffer.from(s)].map(b => b ^ 0x93)),
@@ -56,7 +57,8 @@ import { secretFileValues } from '../serviceCredentials/transforms'
 import { desktopStateService } from '../localAgents/desktopStateService'
 import { turnLock } from '../localAgents/turnLock'
 import { credentialStates } from '../localAgents/agentFolderText'
-import { readManifest, manifestPath } from '../../kit/manifestIo'
+import { readManifest, manifestPath, readStamp } from '../../kit/manifestIo'
+import { credentialHelper } from '../serviceCredentials/helper'
 import { resetVaultAgentsForTest } from '../../vault/isVaultAgent'
 import { publishEvent } from '../../host/events'
 import { CREDENTIALS_LOCK_CHANGED } from '../../../shared/credentialsLock'
@@ -257,6 +259,35 @@ describe('Credentials Lock: files in credentials/ (P2, P4)', () => {
     expect((await status(a)).outside).toEqual([{ name: 'signing.pem', where: 'file', reason: 'helper_outdated' }])
   })
 
+  it('a kit agent with no credential helper moves no file either: each is helper_outdated', async () => {
+    const a = addKitAgent()
+    rmSync(join(a.path, 'scripts', 'cinna_credentials.py'))
+    put(a, 'signing.pem', PEM)
+    await scan(a)
+    expect(existsSync(cred(a, 'signing.pem'))).toBe(true)
+    expect((await status(a)).outside).toEqual([{ name: 'signing.pem', where: 'file', reason: 'helper_outdated' }])
+  })
+
+  it('updating the helper scans again (nothing under credentials/ changed); after stop it no longer does', async () => {
+    const a = addKitAgent({ helper: '1.29.1' })
+    const helperPath = join(a.path, 'scripts', 'cinna_credentials.py')
+    put(a, 'signing.pem', PEM)
+    await scan(a)
+    expect(existsSync(cred(a, 'signing.pem'))).toBe(true)
+    autoProtect.stop(); autoProtect.start(watcher); autoProtect.start(watcher)
+    await credentialHelper.update(a.id, readStamp(helperPath)!)
+    await until(() => !existsSync(cred(a, 'signing.pem')))
+    await settle(a)
+    expect(service.list().map(r => r.name)).toEqual(['signing.pem'])
+    // Stopped: an update schedules nothing (the listener is gone), and never fails the update.
+    const b = addKitAgent({ helper: '1.29.1', slug: 'other' })
+    put(b, 'other.pem', PEM)
+    autoProtect.stop()
+    await credentialHelper.update(b.id, readStamp(join(b.path, 'scripts', 'cinna_credentials.py'))!)
+    await sleep(200)
+    expect(existsSync(cred(b, 'other.pem'))).toBe(true)
+  })
+
   it('stops at 10 MiB per agent, counting what is attached and the earlier files of the same scan', async () => {
     const a = addKitAgent()
     // 9 MiB already attached.
@@ -311,11 +342,43 @@ describe('Credentials Lock: files in credentials/ (P2, P4)', () => {
     expect((await status(a)).protectedNotice).toBeNull()
   })
 
+  it('never takes a template (.example/.sample/.template dot-segment), a Markdown note, or a file git tracks; none is listed as outside', async () => {
+    const a = addKitAgent()
+    const templates = ['x.sample', 'config.template', 'service-account.json.sample', 'x.example.json', 'a.SAMPLE', '.sample', 'SETUP.md', 'notes.MD']
+    for (const name of templates) put(a, name, SA)
+    put(a, 'token.txt', 'tracked-token')
+    put(a, 'loose.pem', PEM)
+    execFileSync('git', ['init', '-q', a.path])
+    execFileSync('git', ['-C', a.path, 'add', '-f', 'credentials/token.txt'])
+    expect((await credentialsLockApi.lockOnPreview(U, a.id))).toMatchObject({ ok: true, files: { names: ['loose.pem'] } })
+    await scan(a)
+    expect(existsSync(cred(a, 'loose.pem'))).toBe(false)
+    for (const name of [...templates, 'token.txt']) expect(existsSync(cred(a, name))).toBe(true)
+    expect(service.list().map(r => r.name)).toEqual(['loose.pem'])
+    expect((await status(a)).outside).toEqual([])
+    // No repository: nothing is tracked, so the same file is taken.
+    rmSync(join(a.path, '.git'), { recursive: true, force: true })
+    await scan(a)
+    expect(existsSync(cred(a, 'token.txt'))).toBe(false)
+  })
+
+  it('moves no file when git cannot say what it tracks in a repository (fail safe)', async () => {
+    const { handoverGit } = await import('../handoverGit')
+    const spy = vi.spyOn(handoverGit, 'trackedUnder').mockResolvedValue(null)
+    try {
+      const a = addKitAgent()
+      put(a, 'loose.pem', PEM)
+      await scan(a)
+      expect(existsSync(cred(a, 'loose.pem'))).toBe(true)
+      expect(service.list()).toEqual([])
+    } finally { spy.mockRestore() }
+  })
+
   it('the lock-on preview lists the files; a protection of only those raises no notice (P3)', async () => {
     const a = addKitAgent({ lock: false })
     put(a, 'signing.pem', PEM)
     put(a, '.env', 'VENDOR_API_API_TOKEN=tok-1\n')
-    expect(credentialsLockApi.lockOnPreview(U, a.id)).toEqual({ ok: true, values: { names: ['VENDOR_API_API_TOKEN'] }, files: { names: ['signing.pem'] } })
+    expect(await credentialsLockApi.lockOnPreview(U, a.id)).toEqual({ ok: true, values: { names: ['VENDOR_API_API_TOKEN'] }, files: { names: ['signing.pem'] } })
     desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 })
     autoProtect.lockTurnedOn(a.id)
     await until(() => !existsSync(cred(a, 'signing.pem')))

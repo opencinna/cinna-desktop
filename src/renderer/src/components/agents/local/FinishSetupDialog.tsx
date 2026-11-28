@@ -10,7 +10,7 @@ import { LOCAL_AGENTS_KEY, localAgentKey } from '../../../hooks/useLocalAgents'
 import { autoAttachedKey, useFinishSetupStore } from '../../../stores/finishSetup.store'
 import { unwrapIpcError } from '../../../utils/ipcError'
 import { useUsers } from '../../../hooks/useAuth'
-import { credentialsLockErrorText, credentialsLockResultText, replaceProtected, useCredentialsLockStatus } from '../../../hooks/useCredentialsLock'
+import { credentialsLockErrorText, credentialsLockResultText, credentialsProtectedKey, replaceProtected, replaceProtectedFile, useCredentialsLockStatus } from '../../../hooks/useCredentialsLock'
 import { WriteOnlyCredentialFields, writeOnlyCredentialValues } from '../../settings/LocalCredentialForm'
 import {
   accountFailureSentence, accountFailureTitle, heldSlotSentence, unavailableAccountName, unavailableAccountReason, unavailableAccountReference,
@@ -722,6 +722,29 @@ function SlotRow({
   const alternatives = !heldSlot || another
   /** A protected slot's Replace is open: every name of the slot is a write-only field again. */
   const [replacingProtected, setReplacingProtected] = useState(false)
+  /** A protected Secret file: Replace… is main's file picker (the bytes never pass through here), as in Security → Protected values. */
+  const fileProtected = protectedSlot && (slot.type === 'file' || slot.attached?.credential.type === 'file')
+  const [fileReplace, setFileReplace] = useState<{ pending: boolean; failure: string | null }>({ pending: false, failure: null })
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const queryClient = useQueryClient()
+  const replaceFile = async (): Promise<void> => {
+    if (!agentId || !slot.attached || fileReplace.pending || busy) return
+    const ref = slot.attached.credential.id
+    setFileReplace({ pending: true, failure: null })
+    try {
+      const result = await replaceProtectedFile(agentId, ref)
+      if (result.ok) {
+        void queryClient.invalidateQueries({ queryKey: ['service-credentials'] })
+        void queryClient.invalidateQueries({ queryKey: credentialsProtectedKey(agentId) })
+      }
+      if (!mounted.current) return
+      // A closed picker is no answer, and says nothing.
+      setFileReplace({ pending: false, failure: result.ok || result.code === 'cancelled' ? null : credentialsLockResultText(result) })
+    } catch (error) {
+      if (mounted.current) setFileReplace({ pending: false, failure: credentialsLockErrorText(error) })
+    }
+  }
   const keys = alternatives ? (protectedSlot && replacingProtected ? slot.expectedKeys : keysOf(slot)) : []
   /** No `fields`: the kit reads any `<prefix><FIELD>`, so there is no name to ask for. */
   const fieldless = alternatives && slot.state !== 'connected' && slot.expectedKeys.length === 0 && slot.envPrefix !== null
@@ -790,7 +813,19 @@ function SlotRow({
           serviceUri={slot.attached.credential.serviceUri}
           health={credentialHealth(slot.attached.credential, slot.attached.state)}
           ownership={credentialOwnership(slot.attached.credential)}
-          actions={protectedSlot ? (
+          actions={fileProtected ? (
+            <button
+              type="button"
+              data-replace-protected
+              className={`${SECONDARY} min-w-[5rem] !py-1`}
+              title={`Replace ${slot.name}: pick a new file, the stored one is not shown`}
+              aria-busy={fileReplace.pending || undefined}
+              aria-disabled={busy || fileReplace.pending}
+              onClick={() => { void replaceFile() }}
+            >
+              Replace…
+            </button>
+          ) : protectedSlot ? (
             <button
               type="button"
               data-replace-protected
@@ -810,7 +845,9 @@ function SlotRow({
         />
       )}
 
-      {protectedSlot && replacingProtected && slot.expectedKeys.length === 0 && agentId && slot.attached && (
+      {fileProtected && fileReplace.failure && <p role="alert" className="text-[13px] text-[var(--color-danger)]">{fileReplace.failure}</p>}
+
+      {protectedSlot && !fileProtected && replacingProtected && slot.expectedKeys.length === 0 && agentId && slot.attached && (
         <ProtectedTypeReplace agentId={agentId} slot={slot} recordId={slot.attached.credential.id} onDone={() => setReplacingProtected(false)} />
       )}
 

@@ -690,6 +690,26 @@ describe('a locked agent (Credentials Lock round 2)', () => {
     await waitFor(() => expect(replace).toHaveBeenCalledWith(AGENT, 'rec-g', { type: 'service_account', project_id: 'p', private_key: 'k', client_email: 'e@x' }))
   })
 
+  it('a protected Secret file’s Replace… is main’s file picker: no form, a closed picker says nothing, a refusal shows beside it', async () => {
+    const replace = vi.fn(async () => ({ ok: true }))
+    const replaceFile = vi.fn(async () => ({ ok: false, code: 'cancelled' }))
+    Object.assign(api.credentialsLock as Record<string, unknown>, { replace, replaceFile })
+    setup = { ...setup, slots: [slot({ name: 'cert', type: 'file', envPrefix: null, expectedKeys: [], state: 'connected',
+      attached: { credential: record({ id: 'rec-f', origin: 'local', cloudId: null, name: 'cert', type: 'file', relation: 'owned' }), state: 'ready' } })] }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await within(await screen.findByTestId('finish-setup-slot-cert')).findByText('Protected')
+    fireEvent.click(within(row('cert')).getByRole('button', { name: 'Replace…' }))
+    await waitFor(() => expect(replaceFile).toHaveBeenCalledWith(AGENT, 'rec-f'))
+    expect(within(row('cert')).queryByRole('form')).toBeNull()
+    expect(within(row('cert')).queryByRole('alert')).toBeNull()
+    replaceFile.mockImplementationOnce(async () => ({ ok: false, code: 'file_too_large', message: 'That file is over 1 MiB.' }))
+    fireEvent.click(within(row('cert')).getByRole('button', { name: 'Replace…' }))
+    expect(await within(row('cert')).findByRole('alert')).toHaveProperty('textContent', 'That file is over 1 MiB.')
+    expect(replace).not.toHaveBeenCalled()
+    expect(setEnvValues).not.toHaveBeenCalled()
+  })
+
   it('Cancel drops what was typed; Done saves an open Replace', async () => {
     renderHarness()
     fireEvent.click(screen.getByText('open'))

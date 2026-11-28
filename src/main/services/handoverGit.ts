@@ -159,6 +159,33 @@ export function createHandoverGit(deps: HandoverGitDeps) {
         logger.warn('git check-ignore did not answer', { agentDir })
         return { result: 'unknown', detail: 'git could not be asked about this folder.' }
       }
+    },
+
+    /**
+     * The paths git tracks under `relativeDir` of `agentDir` (relative to `agentDir`, `/`-separated),
+     * in one `ls-files`. Empty when the folder is in no repository. **Null when it is in one (or may
+     * be) and git cannot answer** — no usable git, a failing or timed-out `ls-files`: the caller must
+     * then treat every path as tracked. Never throws.
+     */
+    async trackedUnder(agentDir: string, relativeDir: string): Promise<Set<string> | null> {
+      const inRepository = (): boolean => {
+        for (let parent = agentDir; ; parent = dirname(parent)) {
+          if (deps.exists(join(parent, '.git'))) return true
+          if (dirname(parent) === parent) return false
+        }
+      }
+      const resolveGit = deps.resolveGit
+      const git = resolveGit ? await Promise.resolve().then(resolveGit).catch(() => null) : 'git'
+      if (!git) return inRepository() ? null : new Set()
+      const env = await deps.env().catch(() => process.env)
+      try {
+        const { stdout } = await deps.execFile(git, ['-C', agentDir, 'ls-files', '-z', '--', relativeDir], { env, timeout: GIT_TIMEOUT_MS })
+        return new Set(stdout.split('\0').filter((path) => path !== ''))
+      } catch (error) {
+        const text = `${(error as { stderr?: unknown }).stderr ?? ''} ${error instanceof Error ? error.message : ''}`
+        if (/not a git repository/i.test(text) && !inRepository()) return new Set()
+        return inRepository() ? null : new Set()
+      }
     }
   }
 }

@@ -48,6 +48,7 @@ import { credentialHelper } from '../serviceCredentials/helper'
 import { serviceCredentialService } from '../serviceCredentials/service'
 import { localComplete, localCredentialFields, secretFileValues } from '../serviceCredentials/transforms'
 import { ownedTopLevelNames } from '../serviceCredentials/files'
+import { handoverGit } from '../handoverGit'
 import { readManifest, manifestPath, readStamp, stampsMatch, type ManifestStamp } from '../../kit/manifestIo'
 import { publishEvent } from '../../host/events'
 import { LocalAgentError } from '../../errors'
@@ -83,6 +84,11 @@ export function locateForLock(agentId: string, userId = LOCAL): ProtectLocated |
 /** A kit agent: its kit credential helper is `.env`'s only reader (`credentialHelper` owns the kind check). */
 function isKitAgent(agentId: string): boolean {
   try { return credentialHelper.version(agentId) !== undefined } catch { return false }
+}
+
+/** A kit folder, with or without its helper (the files' scan: no helper keeps every file `helper_outdated`). */
+function isKitFolder(agentId: string): boolean {
+  try { return localAgentService.get(LOCAL, agentId).kind === 'kit' } catch { return false }
 }
 
 /**
@@ -251,13 +257,21 @@ const OWN_TEMP = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 /** OS and editor leftovers. */
 const JUNK = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$|^\._|\.swp$|~$/i
 
+/** A template's dot-segment anywhere after the first (`x.example`, `config.template`, `sa.sample.json`, `.sample`). */
+const TEMPLATE_SEGMENTS = new Set(['example', 'sample', 'template'])
+function isTemplateName(name: string): boolean {
+  return name.split('.').slice(1).some((segment) => TEMPLATE_SEGMENTS.has(segment.toLowerCase()))
+}
+
 /**
- * Files Cinna never takes, silently: the kit's standard files, templates (`*.example`: the kit's
- * ignore file keeps them tracked, so they are no secret), Cinna's generated names (the inventory's,
- * and `<id>.json` of every record attached), its temp files and OS/editor junk.
+ * Files Cinna never takes, silently: the kit's standard files, templates (an `.example`,
+ * `.sample` or `.template` dot-segment: the kit's ignore file keeps `*.example` tracked, and none
+ * is a secret), Markdown (`*.md`: setup notes), Cinna's generated names (the inventory's, and
+ * `<id>.json` of every record attached), its temp files, OS/editor junk, and any file git tracks
+ * (`tracked`: basenames; a committed file is the repository's, never moved).
  */
-function ignoredFile(name: string, owned: ReadonlySet<string>): boolean {
-  return STANDARD_FILES.has(name) || name.endsWith('.example') || owned.has(name) || OWN_TEMP.test(name) || JUNK.test(name)
+function ignoredFile(name: string, owned: ReadonlySet<string>, tracked: ReadonlySet<string>): boolean {
+  return STANDARD_FILES.has(name) || isTemplateName(name) || name.toLowerCase().endsWith('.md') || owned.has(name) || tracked.has(name) || OWN_TEMP.test(name) || JUNK.test(name)
 }
 
 /** A Google service-account key's fields, when `bytes` are one (complete as a local record); else null. */
@@ -292,12 +306,13 @@ export interface FileScan { candidates: FileCandidate[]; outside: CredentialsOut
  * cannot have (`invalid_filename`), over 1 MiB (`too_large`), one that would take the agent's
  * attached secret files with this scan's earlier candidates over 10 MiB (`total_too_large`), one
  * named like a cloud `file` record attached (`already_attached`). The rest are candidates; P4:
- * with a kit helper older than 1.30.0 each candidate is `helper_outdated` instead.
- * `manifest`: for the service-account slots (null: none). Reads only `.json` files' bytes.
+ * with a kit helper older than 1.30.0, or none, each candidate is `helper_outdated` instead.
+ * `manifest`: for the service-account slots (null: none). `tracked`: the basenames git tracks
+ * directly in `credentials/` ({@link refreshTracked}), skipped silently. Reads only `.json` files' bytes.
  */
-export function scanFiles(located: Pick<ProtectLocated, 'id' | 'path'>, manifest: CinnaAgentManifest | null): FileScan {
+export function scanFiles(located: Pick<ProtectLocated, 'id' | 'path'>, manifest: CinnaAgentManifest | null, tracked: ReadonlySet<string> = new Set()): FileScan {
   const empty: FileScan = { candidates: [], outside: [] }
-  if (!isKitAgent(located.id)) return empty
+  if (!isKitFolder(located.id)) return empty
   const dir = join(located.path, CREDENTIALS_DIR)
   let entries: Dirent[]
   try {
@@ -320,7 +335,7 @@ export function scanFiles(located: Pick<ProtectLocated, 'id' | 'path'>, manifest
   const out = (name: string, reason: CredentialsOutsideItem['reason']): void => { outside.push({ name, where: 'file', reason }) }
   for (const entry of [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     const name = entry.name
-    if (ignoredFile(name, owned)) continue
+    if (ignoredFile(name, owned, tracked)) continue
     const path = join(dir, name)
     let stat: Stats
     try { stat = lstatSync(path) } catch { continue }
@@ -349,10 +364,31 @@ export function scanFiles(located: Pick<ProtectLocated, 'id' | 'path'>, manifest
 }
 
 /** The files' side of the scan: {@link scanFiles} with the agent's manifest (none readable: no service-account slots). */
-function fileCandidates(located: ProtectLocated): FileScan {
+function fileCandidates(located: ProtectLocated, tracked: ReadonlySet<string> | undefined = trackedFiles.get(located.id)): FileScan {
   let manifest: CinnaAgentManifest | null
   try { manifest = readManifest(manifestPath(located.path)) } catch { manifest = null }
-  return scanFiles(located, manifest)
+  return scanFiles(located, manifest, tracked)
+}
+
+/**
+ * Per agent, the basenames git tracks directly in its `credentials/`, as the last
+ * {@link refreshTracked} saw them: read by the synchronous scans (status, preview, the re-scan
+ * under the hold). Absent: not asked yet, so nothing is known tracked. {@link ALL_TRACKED} when git
+ * could not answer for a folder in a repository: then no file is moved (fail safe, never delete).
+ */
+const trackedFiles = new Map<string, ReadonlySet<string>>()
+/** Every name counts as tracked: git could not say which are. */
+const ALL_TRACKED: ReadonlySet<string> = new (class extends Set<string> { override has(): boolean { return true } })()
+
+/** Ask git once for the agent's tracked files in `credentials/` (no repository: none; git cannot answer in one: all). Never throws. */
+async function refreshTracked(located: Pick<ProtectLocated, 'id' | 'path'>): Promise<void> {
+  const prefix = `${CREDENTIALS_DIR}/`
+  let paths: Set<string> | null
+  try { paths = await handoverGit.trackedUnder(located.path, CREDENTIALS_DIR) } catch { paths = null }
+  if (paths === null) { trackedFiles.set(located.id, ALL_TRACKED); return }
+  const names = new Set<string>()
+  for (const path of paths) if (path.startsWith(prefix) && !path.slice(prefix.length).includes('/')) names.add(path.slice(prefix.length))
+  trackedFiles.set(located.id, names)
 }
 
 /** Each agent's last successful protection (names only), until dismissed. */
@@ -525,6 +561,12 @@ async function protectNow(agentId: string): Promise<void> {
   const located = locateForLock(agentId)
   if (!eligible(located)) return
   const env = await protectEnv(located)
+  // Git is asked once per protection, before the files are scanned, and only when there is a file
+  // to take or list (as if nothing were tracked): a tracked file is never moved, nor listed outside.
+  if (env.status !== 'off' && env.status !== 'busy') {
+    const loose = fileCandidates(located, new Set())
+    if (loose.candidates.length > 0 || loose.outside.length > 0) await refreshTracked(located)
+  }
   const files = env.status === 'off' || env.status === 'busy' ? { status: env.status, moved: [], plain: [] } : await protectFiles(located)
   const moved = [...env.moved, ...files.moved]
   if (moved.length > 0) {
@@ -755,7 +797,7 @@ export const autoProtect = {
     stopHelperUpdates?.(); stopHelperUpdates = null
     for (const wait of waits.values()) clearTimeout(wait.timer)
     waits.clear(); notices.clear(); chains.clear()
-    seenSlots.clear(); failedNames.clear(); failedFiles.clear(); publishedOutside.clear(); quietNext.clear()
+    seenSlots.clear(); failedNames.clear(); failedFiles.clear(); publishedOutside.clear(); quietNext.clear(); trackedFiles.clear()
   },
 
   /**
@@ -832,6 +874,9 @@ export const autoProtect = {
     const names = !env || env.text === null ? [] : [...new Set(scanEnv(located, env.text, undefined).candidates.flatMap((c) => c.envNames))].sort()
     return { names, files: fileCandidates(located).candidates.map((c) => c.filename) }
   },
+
+  /** Ask git which files in the agent's `credentials/` it tracks, for the scans that follow (the lock-on preview). Never throws. */
+  refreshTracked(located: Pick<ProtectLocated, 'id' | 'path'>): Promise<void> { return refreshTracked(located) },
 
   /** Run `fn` on the agent's protection chain (Replace, Remove: one desktop.json writer at a time). */
   serialized<T>(agentId: string, fn: () => Promise<T>): Promise<T> { return serialized(agentId, fn) },
