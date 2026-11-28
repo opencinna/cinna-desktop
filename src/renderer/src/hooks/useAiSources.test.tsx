@@ -37,7 +37,7 @@ describe('useBoundedAiSources', () => {
     expect(result.current).toEqual({ settled: true, sources: FOUND })
   })
 
-  it('settles empty at the cap and drops the late answer', async () => {
+  it('settles empty at the cap, then takes only the engine labels from the late answer', async () => {
     vi.useFakeTimers()
     let answer!: (value: AiSourceDetection) => void
     aiSources.mockReturnValue(new Promise((resolve) => { answer = resolve }))
@@ -47,7 +47,9 @@ describe('useBoundedAiSources', () => {
     })
     expect(result.current).toEqual({ settled: true, sources: NO_AI_SOURCES })
     await act(async () => answer(FOUND))
-    expect(result.current).toEqual({ settled: true, sources: NO_AI_SOURCES })
+    // Mutation: drop the late answer whole, and a cold first launch shows no label.
+    // Or take it whole, and an Ollama card appears in a list already on screen.
+    expect(result.current).toEqual({ settled: true, sources: { engines: FOUND.engines, ollama: NO_AI_SOURCES.ollama } })
   })
 
   it('settles empty on a failure', async () => {

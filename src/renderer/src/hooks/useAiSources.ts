@@ -26,10 +26,15 @@ export const AI_SOURCES_WAIT_MS = 500
 /**
  * Which AI sources this machine has, asked **once** and bounded: `settled`
  * turns true when the answer arrives or {@link AI_SOURCES_WAIT_MS} passes,
- * whichever is first. An answer after that is dropped — the list is already on
- * screen, and a "Detected" label or an Ollama card appearing under the user's
- * pointer is the jump ux_rules.md rule 1 forbids. A failure reads as nothing
- * detected.
+ * whichever is first. From an answer after that only the engines' "Detected"
+ * labels are taken: each fills a slot its card already reserves, so nothing
+ * moves. The Ollama card is dropped — a card appearing in a list that is
+ * already on screen, under the user's pointer, is the jump ux_rules.md rule 1
+ * forbids. A failure reads as nothing detected.
+ *
+ * The late labels are not a nicety. On a cold first launch of a fresh install
+ * (the bare-Mac lane, 2026-11) the facts behind them took longer than the cap,
+ * and dropping them whole showed no label on exactly the launch they are for.
  *
  * Asked only while `enabled`; the first enabled render starts it.
  */
@@ -53,7 +58,13 @@ export function useBoundedAiSources(enabled: boolean): { settled: boolean; sourc
       setState({ settled: true, sources })
     }
     const timer = setTimeout(() => settle(NO_AI_SOURCES), AI_SOURCES_WAIT_MS)
-    window.api.localTools.aiSources().then(settle, () => settle(NO_AI_SOURCES))
+    window.api.localTools.aiSources().then(
+      (sources) => {
+        if (inTime) settle(sources)
+        else setState((prev) => ({ settled: true, sources: { ...prev.sources, engines: sources.engines } }))
+      },
+      () => settle(NO_AI_SOURCES)
+    )
   }, [enabled])
   return state
 }

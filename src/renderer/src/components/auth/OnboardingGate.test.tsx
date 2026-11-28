@@ -39,7 +39,9 @@ vi.mock('./OnboardingScreen', () => ({
     onComplete: (outcome: OnboardingOutcome) => void
   }) => {
     const [initial] = useState(connectIntent)
-    const [sources] = useState(aiSources)
+    // As the real screen: the cards are fixed at mount, the labels follow the prop.
+    const [ollama] = useState(aiSources.ollama)
+    const sources = { engines: aiSources.engines, ollama }
     return (
       <div>
         <div>{initial ? `confirm ${initial.serverUrl}` : 'welcome'}</div>
@@ -270,7 +272,7 @@ describe('OnboardingGate AI source detection', () => {
     expect(screen.getByText('claude detected')).toBeTruthy()
   })
 
-  it('paints Welcome after the cap with nothing detected, and drops a late answer', async () => {
+  it('paints Welcome after the cap with nothing detected; a late answer brings the labels, never a card', async () => {
     vi.useFakeTimers()
     checkClipboard.mockResolvedValue(null)
     const answer = deferred<AiSourceDetection>()
@@ -287,7 +289,7 @@ describe('OnboardingGate AI source detection', () => {
 
     answer.resolve(FOUND)
     await flush()
-    expect(screen.getByText('claude not detected')).toBeTruthy()
+    expect(screen.getByText('claude detected')).toBeTruthy()
     expect(screen.getByText('no ollama card')).toBeTruthy()
   })
 

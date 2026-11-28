@@ -51,8 +51,9 @@ interface OnboardingScreenProps {
   onComplete: (outcome: OnboardingOutcome) => void
   /**
    * What this machine has, decided before the screen paints (the gate waits
-   * for it, bounded). Never changes after mount: a label or a card appearing
-   * under the user's pointer would be a jump.
+   * for it, bounded). The set of cards never changes after mount: a card
+   * appearing under the user's pointer would be a jump. The engines' "Detected"
+   * labels do follow a late answer, each in a slot its card already reserves.
    */
   aiSources?: AiSourceDetection
   /**
@@ -217,8 +218,12 @@ export function OnboardingSteps({
   onPendingChange
 }: OnboardingStepsProps): React.JSX.Element {
   const [step, setStep] = useState<Step>(connectIntent ? 'cinna-confirm' : 'welcome')
-  // Fixed at mount: the list never changes under the user (see the prop).
-  const [sources] = useState<AiSourceDetection>(aiSources)
+  // Which cards exist is fixed at mount: the list never changes under the user
+  // (see the prop). The engines' "Detected" labels follow the prop, because a
+  // late detection answer still brings them and each fills a slot its card
+  // already reserves.
+  const [ollamaAtMount] = useState(aiSources.ollama)
+  const sources: AiSourceDetection = { engines: aiSources.engines, ollama: ollamaAtMount }
 
   // One-click sources (a runtime card, the Ollama card)
   const [connectingSource, setConnectingSource] = useState<OneClickSource | null>(null)

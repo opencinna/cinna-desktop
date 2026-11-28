@@ -131,10 +131,13 @@ describe('Welcome cards', () => {
     expect(screen.queryByText('Detected')).toBeNull()
   })
 
-  it('never changes after it painted, whatever arrives later', () => {
+  it('keeps its cards after it painted; a later answer only fills Detected labels', () => {
     const { rerender } = render(<OnboardingScreen onComplete={vi.fn()} aiSources={NO_AI_SOURCES} />)
+    const before = cardNames()
     rerender(<OnboardingScreen onComplete={vi.fn()} aiSources={sources({ claude: true, ollama: true })} />)
-    expect(screen.queryByText('Detected')).toBeNull()
+    // Mutation: freeze the labels at mount too, and a cold launch never shows one.
+    expect(screen.getAllByText('Detected')).toHaveLength(1)
+    expect(cardNames()).toEqual(before)
     expect(cardNames()).not.toContain('Ollama')
   })
 
