@@ -40,7 +40,7 @@ Rules: [credentials_lock.md](credentials_lock.md). Files, protocol, hooks: [cred
 | Sealing | `credentialsLock/sealing.ts`, `service.ts:reconcile`, helper `credentials.*` (`shared/vault/protocol.ts`, `native/vault/helper`) |
 | Auto-protection (`.env` and files), Finish setup into the lock | `autoProtect.ts` (`scanFiles`, `protectFile`) |
 | Secret file save/delivery, caps, `<id>/.gitignore` | `serviceCredentials/transforms.ts`, `files.ts`, `service.ts` |
-| Protected values (Replace/Reveal/Remove, Replace…/Save a copy… for files) | `credentialsLockApi.ts`, `ProtectedValuesList.tsx` |
+| Protected values (cloud rows listed only, no actions; Replace/Reveal/Remove, Replace…/Save a copy… for files) | `credentialsLockApi.ts`, `ProtectedValuesList.tsx` |
 | Inbox card | `scheduledLockMisses.ts`, `shared/inbox.ts`, `InboxCredentialsLockCard.tsx` |
 | Reader behaviour | Kit: core's `cinna_credentials.py` (kit-sync, never hand-edit). Skill runtime: `resources/skill-runtime/core/cinna_api/credentials.py` |
 
@@ -50,4 +50,4 @@ Rules: [credentials_lock.md](credentials_lock.md). Files, protocol, hooks: [cred
 
 ## Known limits (do not "fix" without reading the tech doc)
 
-macOS `promptTouchID` cannot be cancelled in Phase 1; Intel without T2 untested; no notice in the Run Script window; a Job's own schedule raises no Inbox card; a forked child never removes its parent's files; a new `openai_compatible` credential lists no models until relaunch; Update helper cannot install a missing helper; no file moves on a repo folder where git cannot answer; vault agents get no secret files; a value written between the lock-on confirmation and Turn on is protected quietly; status can show a half-rewritten `.env` as incomplete until the scan.
+macOS `promptTouchID` cannot be cancelled in Phase 1; Intel without T2 untested; no notice in the Run Script window; a Job's own schedule raises no Inbox card; a forked child never removes its parent's files; a new `openai_compatible` credential lists no models until relaunch; Update helper cannot install a missing helper; no file moves on a repo folder where git cannot answer; vault agents get no secret files; a writer that stays open or stalled past the last pre-delete check (size, mtime, SHA-256) loses its later bytes to the unlinked file, or leaves a new file the next scan protects; the skill-runtime reader matches a file slot-first, the vendored kit reader record-name-first (core's file, follow-up for core); a value written between the lock-on confirmation and Turn on is protected quietly; status can show a half-rewritten `.env` as incomplete until the scan.
