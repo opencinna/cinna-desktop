@@ -61,7 +61,11 @@ vi.mock('../../../hooks/useLocalAgents', () => ({
   useAddAgentFolder: () => ({ mutate: addFolder, isPending: false })
 }))
 
-const { NewLocalAgentModal } = await import('./NewLocalAgentModal')
+/** Whether the user has an agent of any kind. Some, unless a test says none. */
+const presence = vi.hoisted(() => ({ value: { loaded: true, failed: false, none: false, refreshing: false, settled: true } }))
+vi.mock('./useAgentPresence', () => ({ useAgentPresence: () => presence.value }))
+
+const { NewLocalAgentModal, FIRST_AGENT_NAME } = await import('./NewLocalAgentModal')
 const { SETTLE_MS } = await import('../../../hooks/useSettleGuard')
 
 /** Resolve the create mutation, and let its continuation run. */
@@ -111,6 +115,7 @@ afterEach(() => {
   vi.clearAllMocks()
   createPending = false
   queued.skill = null
+  presence.value = { loaded: true, failed: false, none: false, refreshing: false, settled: true }
 })
 
 describe('NewLocalAgentModal', () => {
@@ -745,5 +750,62 @@ describe('NewLocalAgentModal — opened at a step', () => {
     expect(screen.getByRole('button', { name: /^A2A agent/ })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(screen.getByRole('dialog', { name: 'Add an agent' })).toBeTruthy()
+  })
+})
+
+describe('NewLocalAgentModal first-agent name', () => {
+  const noAgents = (): void => {
+    presence.value = { loaded: true, failed: false, none: true, refreshing: false, settled: true }
+  }
+  const nameField = (): HTMLInputElement => screen.getByLabelText('Name') as HTMLInputElement
+
+  it('opens at the name step with My Personal Assistant, selected, and its slug in the preview, when there is no agent', () => {
+    noAgents()
+    render(createElement(NewLocalAgentModal, { onClose: vi.fn(), initialStep: 'name' }))
+    const field = nameField()
+    expect(field.value).toBe(FIRST_AGENT_NAME)
+    expect(FIRST_AGENT_NAME).toBe('My Personal Assistant')
+    expect(document.activeElement).toBe(field)
+    // Selected: typing replaces it.
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, FIRST_AGENT_NAME.length])
+    expect(screen.getByText('my-personal-assistant')).toBeTruthy()
+  })
+
+  it('creates it with Enter as it stands', () => {
+    noAgents()
+    render(createElement(NewLocalAgentModal, { onClose: vi.fn(), initialStep: 'name' }))
+    fireEvent.submit(nameField().closest('form') as HTMLFormElement)
+    const [input] = create.mock.calls[0] as [Record<string, unknown>]
+    expect(input).toEqual({ name: FIRST_AGENT_NAME, slug: 'my-personal-assistant', rootId: 'root-1' })
+  })
+
+  it('starts empty when any agent exists', () => {
+    render(createElement(NewLocalAgentModal, { onClose: vi.fn(), initialStep: 'name' }))
+    expect(nameField().value).toBe('')
+  })
+
+  it('starts empty while the agent lists are not known', () => {
+    presence.value = { loaded: false, failed: false, none: false, refreshing: false, settled: false }
+    render(createElement(NewLocalAgentModal, { onClose: vi.fn(), initialStep: 'name' }))
+    expect(nameField().value).toBe('')
+  })
+
+  it('starts empty for a Cinna account whose first remote sync has not finished', () => {
+    presence.value = { loaded: true, failed: false, none: true, refreshing: false, settled: false }
+    render(createElement(NewLocalAgentModal, { onClose: vi.fn(), initialStep: 'name' }))
+    expect(nameField().value).toBe('')
+  })
+
+  it('lets a skill link’s title win', () => {
+    noAgents()
+    queued.skill = { packageUuid: 'uuid-1', title: 'ERP lookup', link: {} }
+    render(createElement(NewLocalAgentModal, { onClose: vi.fn(), initialStep: 'name' }))
+    expect(nameField().value).toBe('ERP lookup')
+  })
+
+  it('is not applied when the dialog opens on the choice step', () => {
+    noAgents()
+    open()
+    expect(nameField().value).toBe('')
   })
 })

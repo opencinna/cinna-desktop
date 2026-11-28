@@ -4,8 +4,8 @@ import { antigravityAuthProbe, claudeAuthProbe, codexAuthProbe, engineLogins } f
 import { openInService } from '../services/localAgents/openInService'
 import { toolInstallService } from '../services/localAgents/toolInstallService'
 import { defaultEngineService } from '../services/localAgents/defaultEngineService'
-import { desktopAppsService } from '../services/localAgents/desktopAppsService'
-import { desktopAppConnectService } from '../services/localAgents/desktopAppConnectService'
+import { engineConnectService } from '../services/localAgents/engineConnectService'
+import { aiSourceDetectionService } from '../services/localAgents/aiSourceDetectionService'
 import { runtimeSetupService } from '../services/localAgents/runtimeSetupService'
 import { localAgentService } from '../services/localAgents/localAgentService'
 import { getSettingsScopeUserId } from '../auth/scope'
@@ -27,11 +27,7 @@ import type {
   RuntimeSetupResult,
   RuntimeSetupRunning
 } from '../../shared/engine'
-import type {
-  DesktopAppConnectResult,
-  DesktopAppConnectRunning,
-  DetectedDesktopApp
-} from '../../shared/desktopApps'
+import type { AiSourceDetection, EngineConnectResult, EngineConnectRunning } from '../../shared/aiSources'
 
 const logger = createLogger('local-tools-ipc')
 
@@ -205,29 +201,33 @@ export function registerLocalToolsHandlers(): void {
   })
 
   /**
-   * The vendor desktop apps on this Mac (Claude Desktop, ChatGPT) — ids, names
-   * and engines only; the bundle paths stay here. Detected once per launch.
+   * Which AI sources this machine has, for the Welcome cards' "Detected"
+   * labels: a boolean per login engine, plus an Ollama with models and no
+   * credential yet. Cheap facts only — no login probe, nothing that can raise
+   * a privacy dialog. Never rejects.
    */
-  ipcHandle('local-tools:desktop-apps', (): Promise<DetectedDesktopApp[]> => {
+  ipcHandle('local-tools:ai-sources', (): Promise<AiSourceDetection> => {
     userActivation.requireActivated()
-    return desktopAppsService.list()
+    return aiSourceDetectionService.detect()
   })
 
   /**
-   * Install, sign in and adopt one desktop app's engine, in main, so it
-   * finishes even when the banner that asked unmounts. Only the app id
-   * crosses, checked against the literals in the service; the outcome comes
-   * back as data. A second call for the same app joins the running one.
+   * Install, sign in and adopt one engine (a Claude, ChatGPT or Antigravity
+   * card), in main, so it finishes even when the screen that asked unmounts.
+   * Only the engine id crosses, checked in the service; the outcome comes back
+   * as data. One at a time: a second call for the same engine joins the
+   * running one, another engine is refused. Cancel is
+   * `local-tools:engine-login-cancel`.
    */
-  ipcHandle('local-tools:desktop-app-connect', (_event, appId: unknown): Promise<DesktopAppConnectResult> => {
+  ipcHandle('local-tools:engine-connect', (_event, engine: unknown): Promise<EngineConnectResult> => {
     userActivation.requireActivated()
-    return desktopAppConnectService.connect(appId)
+    return engineConnectService.connect(engine)
   })
 
-  /** The connect running now and its phase, or null — for a banner mounted mid-connect. */
-  ipcHandle('local-tools:desktop-app-running', (): DesktopAppConnectRunning | null => {
+  /** The connect running now and its phase, or null — for a screen mounted mid-connect. */
+  ipcHandle('local-tools:engine-connect-running', (): EngineConnectRunning | null => {
     userActivation.requireActivated()
-    return desktopAppConnectService.running()
+    return engineConnectService.running()
   })
 
   /**

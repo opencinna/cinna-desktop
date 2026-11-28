@@ -10,6 +10,33 @@ export const GUIDED_BUILD_HEADING = 'What kind of agent will this be?'
 export const GUIDED_BUILD_NOTICE_TEXT =
   'New agent — this chat starts with guidance, then builds it with you.'
 
+/** The info panel's lead line, in the prompt slot above the composer. */
+export const GUIDED_BUILD_INTRO_LEAD =
+  'Say in your own words what you want this agent to do — for example, “Sort my receipts and total them each month.”'
+
+/** The info panel's second line: what happens next, and that nothing is final. */
+export const GUIDED_BUILD_INTRO_NEXT =
+  'It asks a few questions and proposes a plan first. You can change or rename it later.'
+
+/**
+ * What the guided first build is, for someone who has just made their first
+ * agent: say what it is for, what happens next, and that nothing is final.
+ * Informational only — the composer's row holds the one action (Skip
+ * guidance) — so nothing here can be clicked.
+ */
+export function GuidedBuildIntro(): React.JSX.Element {
+  return (
+    <div
+      role="note"
+      aria-label="How the first chat works"
+      className="w-full max-w-xl rounded-lg border border-[var(--color-border)] px-3 py-2 text-center"
+    >
+      <p className="text-xs leading-4 text-[var(--color-text)]">{GUIDED_BUILD_INTRO_LEAD}</p>
+      <p className="mt-1 text-[11px] leading-4 text-[var(--color-text-muted)]">{GUIDED_BUILD_INTRO_NEXT}</p>
+    </div>
+  )
+}
+
 /** The composer's placeholder while the guided first build is offered. */
 export function guidedBuildPlaceholder(name: string): string {
   return `Describe what ${name} should do for you…`

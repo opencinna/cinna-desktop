@@ -34,6 +34,7 @@ import { handoverScheduler } from '../services/handoverScheduler'
 import { taskSyncScheduler } from '../services/taskSyncScheduler'
 import { taskDispatchService } from '../services/taskDispatchService'
 import { toolInstallService } from '../services/localAgents/toolInstallService'
+import { aiSourceDetectionService } from '../services/localAgents/aiSourceDetectionService'
 import { watcherService } from '../services/localAgents/watcherService'
 import { conductorBridge } from '../services/conductorBridge'
 import { artifactService } from '../services/artifacts/artifactService'
@@ -235,6 +236,10 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
     skillPublishService.recoverLeftovers()
   })
   userActivation.onProfileReady(() => { pinnedSkillAutoFetch.retryAllMissing() })
+  // The Welcome step waits a few hundred milliseconds at most for which AI sources this machine
+  // has; the runtime facts (desktop apps, binaries on disk, PATH) start here so its ask joins work
+  // already done. Cheap facts only, no login probe and no Ollama socket on the boot path.
+  userActivation.onProfileReady(() => { aiSourceDetectionService.prime() })
   // The managed uv and the template's Python, so a kit agent's first `uv run` does not wait on a
   // download: when an agent is scaffolded, and once a profile with local agents is ready (off the
   // boot path; skipped silently with no agents folder or no agents in it, and once Python is in).

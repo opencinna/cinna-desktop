@@ -101,6 +101,11 @@ describe('Codex engine selection', () => {
     expect(resolveDefaultEngine('', false, true)).toBe('codex')
     expect(resolveDefaultEngine('', true, true)).toBe('claude')
     expect(resolveDefaultEngine('opencode', false, true)).toBe('opencode')
+    // Antigravity comes after both, and before the OpenCode runner.
+    expect(resolveDefaultEngine('', false, false, true)).toBe('antigravity')
+    expect(resolveDefaultEngine('', false, true, true)).toBe('codex')
+    expect(resolveDefaultEngine('', true, false, true)).toBe('claude')
+    expect(resolveDefaultEngine('opencode', false, false, true)).toBe('opencode')
   })
 })
 

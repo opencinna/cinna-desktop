@@ -3,7 +3,7 @@ import { userActivation } from '../auth/activation'
 import { getSettingsScopeUserId, getProfileScopeUserId } from '../auth/scope'
 import { ipcErrorShape } from '../errors'
 import { CinnaReauthRequired } from '../auth/cinna-oauth'
-import { notifyRemoteSyncComplete } from '../agents/remote-sync'
+import { hasCompletedRemoteSync, notifyRemoteSyncComplete } from '../agents/remote-sync'
 import { registerA2AHandlers } from './agent_a2a.ipc'
 import { ipcHandle } from './_wrap'
 import { agentReadinessService } from '../services/agentReadinessService'
@@ -143,6 +143,16 @@ export function registerAgentHandlers(): void {
       const e = ipcErrorShape(err)
       return { success: false as const, error: e.message }
     }
+  })
+
+  /**
+   * Whether this profile's first remote agent sync of the launch has finished,
+   * so a first-agent surface can tell "no agents" from "not synced yet". Pair
+   * with `agents:remote-sync-complete` for the moment it does.
+   */
+  ipcHandle('agent:remote-synced-once', (): boolean => {
+    userActivation.requireActivated()
+    return hasCompletedRemoteSync(getProfileScopeUserId())
   })
 
   ipcHandle('agent:sync-remote', async () => {

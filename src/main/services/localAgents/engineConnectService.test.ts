@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { EngineLoginResult } from '../../../shared/engine'
+import type { EngineLoginId, EngineLoginResult } from '../../../shared/engine'
 
 /**
- * **Connecting a desktop app**: install the engine, ask whether it is signed
- * in, sign in only when it is not, then adopt it — and the rule for which chat
- * mode becomes the default when it is adopted.
+ * **Connecting a runtime** (the Claude / ChatGPT / Antigravity cards): install
+ * the engine, ask whether it is signed in, sign in only when it is not, then
+ * adopt it — and the rule for which chat mode becomes the default when it is
+ * adopted.
  */
 
 interface Mode {
@@ -72,7 +73,7 @@ vi.mock('../../logger/logger', () => ({
   createLogger: () => ({ debug: () => {}, info: () => {}, warn: () => {}, error: () => {} })
 }))
 
-const { adoptDesktopEngine, createDesktopAppConnect } = await import('./desktopAppConnectService')
+const { adoptEngine, createEngineConnect } = await import('./engineConnectService')
 
 beforeEach(() => {
   state.settings = {}
@@ -93,19 +94,19 @@ function deps(overrides: {
   return {
     calls,
     deps: {
-      ensureBinary: async (engine: 'claude' | 'codex') => {
+      ensureBinary: async (engine: EngineLoginId) => {
         calls.ensure.push(engine)
         await overrides.ensure?.()
       },
-      refreshAuth: async (engine: 'claude' | 'codex') => {
+      refreshAuth: async (engine: EngineLoginId) => {
         calls.auth.push(engine)
         return { state: overrides.auth ?? 'logged_out' }
       },
-      login: async (engine: 'claude' | 'codex') => {
+      login: async (engine: EngineLoginId) => {
         calls.login.push(engine)
         return overrides.login ?? { outcome: 'logged_in' as const, command: null }
       },
-      adopt: (engine: 'claude' | 'codex') => {
+      adopt: (engine: EngineLoginId) => {
         calls.adopt.push(engine)
       }
     }
@@ -115,54 +116,83 @@ function deps(overrides: {
 describe('connect', () => {
   it('adopts without a sign-in when the engine is already logged in', async () => {
     const { calls, deps: d } = deps({ auth: 'logged_in' })
-    const service = createDesktopAppConnect(d)
-    expect(await service.connect('chatgpt')).toEqual({ outcome: 'enabled' })
+    const service = createEngineConnect(d)
+    expect(await service.connect('codex')).toEqual({ outcome: 'enabled' })
     expect(calls).toEqual({ ensure: ['codex'], auth: ['codex'], login: [], adopt: ['codex'] })
   })
 
   it('signs in when logged out, then adopts', async () => {
     const { calls, deps: d } = deps({ auth: 'logged_out' })
-    const service = createDesktopAppConnect(d)
-    expect(await service.connect('claude-desktop')).toEqual({ outcome: 'enabled' })
+    const service = createEngineConnect(d)
+    expect(await service.connect('claude')).toEqual({ outcome: 'enabled' })
     expect(calls.login).toEqual(['claude'])
     expect(calls.adopt).toEqual(['claude'])
   })
 
   it('adopts nothing when the sign-in is cancelled', async () => {
     const { calls, deps: d } = deps({ login: { outcome: 'cancelled', command: null } })
-    expect(await createDesktopAppConnect(d).connect('claude-desktop')).toEqual({ outcome: 'cancelled' })
+    expect(await createEngineConnect(d).connect('claude')).toEqual({ outcome: 'cancelled' })
     expect(calls.adopt).toEqual([])
   })
 
   it('adopts nothing when the sign-in fails, and says why', async () => {
     const { calls, deps: d } = deps({ login: { outcome: 'timeout', command: null } })
-    expect(await createDesktopAppConnect(d).connect('claude-desktop')).toEqual({ outcome: 'failed', reason: 'Sign-in timed out.' })
+    expect(await createEngineConnect(d).connect('claude')).toEqual({ outcome: 'failed', reason: 'Sign-in timed out.' })
     expect(calls.adopt).toEqual([])
   })
 
   it('fails with the install error and goes no further', async () => {
     const { calls, deps: d } = deps({ ensure: () => Promise.reject(new Error('download refused')) })
-    expect(await createDesktopAppConnect(d).connect('chatgpt')).toEqual({ outcome: 'failed', reason: 'download refused' })
+    expect(await createEngineConnect(d).connect('codex')).toEqual({ outcome: 'failed', reason: 'download refused' })
     expect(calls.auth).toEqual([])
     expect(calls.login).toEqual([])
   })
 
-  it('refuses an unknown id without doing anything', async () => {
+  it('refuses an unknown id without doing anything — a desktop app id included', async () => {
     const { calls, deps: d } = deps()
-    expect((await createDesktopAppConnect(d).connect('../../etc')).outcome).toBe('failed')
+    expect(await createEngineConnect(d).connect('../../etc')).toEqual({ outcome: 'failed', reason: 'Unknown runtime.' })
+    expect((await createEngineConnect(d).connect('claude-desktop')).outcome).toBe('failed')
+    expect((await createEngineConnect(d).connect('opencode')).outcome).toBe('failed')
     expect(calls.ensure).toEqual([])
+  })
+
+  it('connects Antigravity like the other two: install, check, sign in, adopt', async () => {
+    const { calls, deps: d } = deps({ auth: 'logged_out' })
+    expect(await createEngineConnect(d).connect('antigravity')).toEqual({ outcome: 'enabled' })
+    expect(calls).toEqual({ ensure: ['antigravity'], auth: ['antigravity'], login: ['antigravity'], adopt: ['antigravity'] })
+  })
+
+  it('signs in when the probe throws, rather than failing', async () => {
+    const { calls, deps: d } = deps()
+    d.refreshAuth = async (engine: EngineLoginId) => {
+      calls.auth.push(engine)
+      throw new Error('probe down')
+    }
+    expect(await createEngineConnect(d).connect('claude')).toEqual({ outcome: 'enabled' })
+    expect(calls.login).toEqual(['claude'])
+  })
+
+  it('turns an adopt that throws into a failure with its reason', async () => {
+    const { deps: d } = deps({ auth: 'logged_in' })
+    d.adopt = () => {
+      throw new Error('settings locked')
+    }
+    expect(await createEngineConnect(d).connect('codex')).toEqual({ outcome: 'failed', reason: 'settings locked' })
   })
 
   it('joins a second call while one runs, and reports the phase meanwhile', async () => {
     let finishLogin!: (result: EngineLoginResult) => void
     const { calls, deps: d } = deps({ login: new Promise((resolve) => { finishLogin = resolve }) })
-    const service = createDesktopAppConnect(d)
+    const service = createEngineConnect(d)
     expect(service.running()).toBeNull()
-    const first = service.connect('claude-desktop')
-    expect(service.running()).toEqual({ appId: 'claude-desktop', phase: 'installing' })
-    const second = service.connect('claude-desktop')
+    const first = service.connect('claude')
+    expect(service.running()).toEqual({ engine: 'claude', phase: 'installing' })
+    const second = service.connect('claude')
     await vi.waitFor(() => expect(service.running()?.phase).toBe('signing-in'))
-    expect(await service.connect('chatgpt')).toMatchObject({ outcome: 'failed' })
+    expect(await service.connect('codex')).toEqual({
+      outcome: 'failed',
+      reason: 'Another runtime is being set up. Try again when it finishes.'
+    })
     finishLogin({ outcome: 'logged_in', command: null })
     expect(await first).toEqual({ outcome: 'enabled' })
     expect(await second).toEqual({ outcome: 'enabled' })
@@ -172,11 +202,20 @@ describe('connect', () => {
   })
 })
 
-describe('adoptDesktopEngine', () => {
+describe('adoptEngine', () => {
+  it('stars the Antigravity runtime mode the same way', () => {
+    const apiDefault0: Mode = { id: 'm-default', name: 'Default', engine: 'opencode', providerId: 'p1', managed: false, isDefault: true }
+    state.modes = [apiDefault0]
+    state.effective = apiDefault0
+    adoptEngine('antigravity')
+    expect(state.settings.localAgentsDefaultEngine).toBe('antigravity')
+    expect(state.upserts).toMatchObject([{ id: 'rt-antigravity', engine: 'antigravity', isDefault: true }])
+  })
+
   const apiDefault: Mode = { id: 'm-default', name: 'Default', engine: 'opencode', providerId: 'p1', managed: false, isDefault: true }
 
   it('writes the default runtime and re-indexes the agents', () => {
-    adoptDesktopEngine('claude')
+    adoptEngine('claude')
     expect(state.settings.localAgentsDefaultEngine).toBe('claude')
     expect(state.rescans).toBe(1)
   })
@@ -184,7 +223,7 @@ describe('adoptDesktopEngine', () => {
   it('stars the engine’s runtime mode when the default names another engine, making the runtime modes first', () => {
     state.modes = [apiDefault]
     state.effective = apiDefault
-    adoptDesktopEngine('claude')
+    adoptEngine('claude')
     expect(state.ensured).toEqual(['u1'])
     expect(state.upserts).toEqual([
       {
@@ -202,7 +241,7 @@ describe('adoptDesktopEngine', () => {
     }
     state.modes = [apiDefault, earlier, runtime]
     state.effective = apiDefault
-    adoptDesktopEngine('codex')
+    adoptEngine('codex')
     expect(state.upserts).toEqual([
       {
         id: 'rt-codex', name: 'Codex', providerId: null, modelId: 'gpt-x', engine: 'codex', systemPrompt: 'be brief',
@@ -213,24 +252,24 @@ describe('adoptDesktopEngine', () => {
 
   it('leaves a default that names no engine alone — it inherits the runtime', () => {
     state.effective = { ...apiDefault, engine: null }
-    adoptDesktopEngine('claude')
+    adoptEngine('claude')
     expect(state.upserts).toEqual([])
   })
 
   it('leaves things alone with no default mode, or one already on this engine', () => {
-    adoptDesktopEngine('claude')
+    adoptEngine('claude')
     state.effective = { ...apiDefault, engine: 'claude', providerId: null }
-    adoptDesktopEngine('claude')
+    adoptEngine('claude')
     expect(state.upserts).toEqual([])
   })
 
   it('leaves a prioritized account default alone, and overrides one that is not prioritized', () => {
     state.effective = { ...apiDefault, managed: true }
     state.prioritize = true
-    adoptDesktopEngine('claude')
+    adoptEngine('claude')
     expect(state.upserts).toEqual([])
     state.prioritize = false
-    adoptDesktopEngine('claude')
+    adoptEngine('claude')
     expect(state.upserts).toHaveLength(1)
   })
 })

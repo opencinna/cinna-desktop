@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { OnboardingScreen } from './OnboardingScreen'
+import { OnboardingScreen, type OnboardingOutcome } from './OnboardingScreen'
+import { FirstAgentRedirect } from './FirstAgentRedirect'
+import { useBoundedAiSources } from '../../hooks/useAiSources'
 import { skipStartupSplash } from '../../hooks/useStartupSplash'
 import { useProviders } from '../../hooks/useProviders'
 import { useConnectIntent } from '../../hooks/useConnectIntent'
@@ -51,6 +53,22 @@ export const CLIPBOARD_WAIT_MS = 300
  * on screen and nothing may move under the user (ux_rules.md rule 1). Main
  * buffers a clipboard intent without pushing it for the same reason, so a
  * dropped answer is also consumed there rather than left for nobody.
+ *
+ * ## Which AI sources the machine has
+ *
+ * The Welcome cards carry a "Detected" label for a runtime found on this
+ * machine and an Ollama card only when one runs. Both must be decided before
+ * Welcome paints, so the same placeholder is held for that detection too —
+ * forced or not — bounded by `AI_SOURCES_WAIT_MS` (`useBoundedAiSources`),
+ * which runs alongside the clipboard wait rather than after it. A late answer
+ * is dropped: no labels and no Ollama card, never one appearing under the user.
+ *
+ * ## After first run
+ *
+ * The screen reports how it ended. `connected` mounts {@link FirstAgentRedirect}
+ * beside the shell, which may take a user with nothing to run yet straight into
+ * Add an agent; `skipped` mounts nothing. The outcome lives in this state only,
+ * so a later launch — or the Connect dialog past first run — never redirects.
  */
 export function OnboardingGate({ children }: { children: React.ReactNode }): React.JSX.Element {
   const { data: providers, isLoading } = useProviders()
@@ -58,9 +76,11 @@ export function OnboardingGate({ children }: { children: React.ReactNode }): Rea
   // module-level memo in `constants/onboarding`).
   const [forced] = useState<boolean>(() => consumeForceOnboarding())
   const [dismissed] = useState<boolean>(() => !forced && isOnboardingDismissed())
-  // The screen reporting that it is done. A state rather than the ref below,
-  // because ending first run has to re-render; the ref only has to survive one.
-  const [finished, setFinished] = useState(false)
+  // The screen reporting how first run ended. A state rather than the ref
+  // below, because ending first run has to re-render; the ref only has to
+  // survive one.
+  const [outcome, setOutcome] = useState<OnboardingOutcome | null>(null)
+  const finished = outcome !== null
   // Subscribed here rather than only in the modal so the gate can decide *which*
   // surface confirms a deep link. The store dedupes, so the modal reading the
   // same intent below costs nothing.
@@ -119,7 +139,12 @@ export function OnboardingGate({ children }: { children: React.ReactNode }): Rea
     )
   }, [checksClipboard])
 
-  if (finished) return <>{children}</>
+  // Started as soon as first run is decided, alongside the clipboard check.
+  const aiSources = useBoundedAiSources(session.current === true)
+
+  // First run that ended with an AI source given goes on into creating the
+  // first agent, once (see `FirstAgentRedirect` for when it does not).
+  if (finished) return <>{children}{outcome === 'connected' && <FirstAgentRedirect />}</>
   if (session.current === null) return <div className="h-full bg-[var(--color-bg)]" />
 
   // A deep link on an install that is past first run gets a modal over the app
@@ -130,6 +155,7 @@ export function OnboardingGate({ children }: { children: React.ReactNode }): Rea
   if (!session.current) return <>{children}</>
 
   if (checksClipboard && !clipboardSettled) return <div className="h-full bg-[var(--color-bg)]" />
+  if (!aiSources.settled) return <div className="h-full bg-[var(--color-bg)]" />
 
   // The shell after first run is not a launch; it gets no startup splash.
   skipStartupSplash()
@@ -137,9 +163,10 @@ export function OnboardingGate({ children }: { children: React.ReactNode }): Rea
     <OnboardingScreen
       connectIntent={intent}
       onConnectIntentDone={consume}
-      onComplete={() => {
+      aiSources={aiSources.sources}
+      onComplete={(how) => {
         markOnboardingDismissed()
-        setFinished(true)
+        setOutcome(how)
       }}
     />
   )

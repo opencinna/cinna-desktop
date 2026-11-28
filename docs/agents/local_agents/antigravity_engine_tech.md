@@ -29,7 +29,7 @@
 - `src/main/services/conductorToolCorrelation.ts`, `conductorBridge.ts` in the same directory — correlation of bare-named calls through the session's `offers`.
 - `src/main/services/aiFunctionRuntimeService.ts` — the preamble ahead of every utility prompt.
 - `src/main/services/chatModeService.ts`, `chatConductorService.ts` — `antigravity` accepted as a chat-mode engine and named on the runtime row.
-- `src/main/services/localAgents/desktopAppConnectService.ts` — Antigravity in the exhaustive engine tables; no desktop app stands for it.
+- `src/main/services/localAgents/engineConnectService.ts` — Antigravity in the exhaustive engine tables of the one-click connect; `aiSourceDetectionService.ts` — detected when its server is on disk (no desktop app, no PATH form). `defaultEngineService.ts` — `antigravityInstalled()` feeds the first-launch settling pass ([AI Sources](ai_sources_tech.md)).
 - `src/main/kit/validator.ts` — warns on a credential beside `runtime.engine = antigravity`.
 - `src/shared/engine.ts` — `AgentEngine`, `EngineLoginId`, `AntigravityAuthStatus`, `PINNED_ANTIGRAVITY_VERSION`, `ANTIGRAVITY_BINARY_CHANNEL`, `ANTIGRAVITY_TIER_MODEL`, `antigravityModelForComplexity`. `src/shared/agentDrivers.ts`, `localAgents.ts`, `sessionTelemetry.ts`, `developmentSession.ts` carry the launcher id, `antigravityApproval`, the telemetry engine and the build-session login tool.
 - `src/main/agents/drivers/acp/contracts/` — `antigravity.contract.ts`, `antigravity.contract.test.ts`, `antigravityHarness.ts`, `snapshots/antigravity-1.4.5.json`; `contractDocs.ts:antigravityContractDocInput` renders the [interface contract](contracts/antigravity_interface.md).
@@ -46,7 +46,7 @@
 - `src/renderer/src/components/settings/LocalAgentsSettingsSection.tsx` — the Runtime status line. Install, Retry and Log in are the selected card's overlay (`useRuntimeCardSetup`, runtime setup in main); the line carries a login's **Cancel**, and `AntigravityTermsLine` (in `AntigravityTermsTip.tsx`) — the terms sentence with its link, which never truncates — while Antigravity is selected and not ready and nothing more pressing holds the line, otherwise `AntigravityTermsTip` at its end.
 - `src/renderer/src/components/settings/DeveloperToolsSettingsSection.tsx` — the Antigravity row (the server Cinna runs).
 - `src/renderer/src/components/agents/local/RuntimePanel.tsx` — Runs on option, tier select (`Default (Flash high)`), status line and badge (*Sign-in required*). `PermissionsCard.tsx` — `AntigravityApprovals`.
-- `src/renderer/src/components/chat/ComposerReadiness.tsx` — the terms tip before Log in. `DesktopAppsBanner.tsx` — a signed-in, installed Antigravity counts as a working runtime.
+- `src/renderer/src/components/chat/ComposerReadiness.tsx` — the terms tip before Log in. `useWorkingRuntime.ts` — a signed-in, installed Antigravity counts as a working runtime for the no-connection notice.
 - `src/renderer/src/components/settings/ChatModeRuntimeFields.tsx`, `ChatModeCard.tsx` — Antigravity as a chat-mode runtime without an AI credential.
 - `src/renderer/src/components/localdev/DevelopmentSettings.tsx`, `DevelopmentRuntimeBadges.tsx`, `RuntimeLoginAction.tsx` — the build-session runtime choice, badge and login.
 
@@ -151,7 +151,7 @@
 
 | Setting/input | Effective behavior |
 |---|---|
-| `runtime.engine` | `antigravity` selects this launcher for kit and bare agents. Never chosen by `resolveDefaultEngine`. |
+| `runtime.engine` | `antigravity` selects this launcher for kit and bare agents. `resolveDefaultEngine` picks it only as the third automatic choice, after an installed Claude and Codex, and only when its server is already on disk. |
 | `runtime.model` | Explicit model id, set through the session's `model` option. Wins over complexity. Settings marks it `modelDeclared`, so a model the session does not offer earns a chat note ([Runtime model catalogue](engine_tech.md#runtime-model-catalogue)). |
 | `runtime.effort` | None: Antigravity has no effort option; the desktop never writes one for it. |
 | `runtime.complexity` | `simple → gemini-3.8-flash-low`, `medium → gemini-3.8-flash-medium`, `complex → gemini-3.8-flash-high`; none → no model set (server default). |

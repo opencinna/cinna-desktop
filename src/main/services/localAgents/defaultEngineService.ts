@@ -2,8 +2,9 @@
  * This machine's **Default runtime** — what a folder agent that names no engine
  * of its own runs on.
  *
- * One setting (`localAgentsDefaultEngine`), written **once**, and one fact about
- * the machine (is there a `claude`) used to write it. `resolveDefaultEngine` in
+ * One setting (`localAgentsDefaultEngine`), written **once**, and the facts
+ * about the machine (is there a `claude`, a `codex`, an Antigravity server)
+ * used to write it. `resolveDefaultEngine` in
  * `shared/` is what combines them, so the renderer's label and this process's
  * dispatch cannot drift.
  *
@@ -60,6 +61,7 @@ import { appSettingsService } from '../appSettingsService'
 import { agentRepo } from '../../db/agents'
 import { createLogger } from '../../logger/logger'
 import { toolDetectionService } from './toolDetectionService'
+import { antigravityBinaryService } from '../../engine/engineBinaryService'
 import {
   DEFAULT_AGENT_ENGINE,
   isAgentEngine,
@@ -93,6 +95,29 @@ function installed(tools: { id: string; available: boolean }[] | null, id: strin
   return (tools ?? []).some((tool) => tool.id === id && tool.available)
 }
 
+/**
+ * Whether an Antigravity server is on disk — the pinned copy or the Settings
+ * path. It has no PATH form, so the binary service's look (which never
+ * downloads) is the installation check here, as PATH detection is for the
+ * other two. A look that fails is "not installed".
+ */
+async function antigravityInstalled(): Promise<boolean> {
+  try {
+    return (await antigravityBinaryService.peek()).state === 'ready'
+  } catch {
+    return false
+  }
+}
+
+/** The same fact without waiting: what the binary service already knows. */
+function antigravityKnownInstalled(): boolean {
+  try {
+    return antigravityBinaryService.state().state === 'ready'
+  } catch {
+    return false
+  }
+}
+
 export const defaultEngineService = {
   /** The pinned value, or `''` for Automatic. */
   setting,
@@ -108,7 +133,7 @@ export const defaultEngineService = {
    */
   current(): AgentEngine {
     const tools = toolDetectionService.snapshot()
-    return resolveDefaultEngine(setting(), installed(tools, 'claude'), installed(tools, 'codex'))
+    return resolveDefaultEngine(setting(), installed(tools, 'claude'), installed(tools, 'codex'), antigravityKnownInstalled())
   },
 
   /**
@@ -122,8 +147,8 @@ export const defaultEngineService = {
   async resolved(): Promise<DefaultEngineDto> {
     const pinned = setting()
     if (isAgentEngine(pinned)) return { engine: pinned }
-    const tools = await toolDetectionService.list()
-    return { engine: resolveDefaultEngine(pinned, installed(tools, 'claude'), installed(tools, 'codex')) }
+    const [tools, antigravity] = await Promise.all([toolDetectionService.list(), antigravityInstalled()])
+    return { engine: resolveDefaultEngine(pinned, installed(tools, 'claude'), installed(tools, 'codex'), antigravity) }
   },
 
   /**
@@ -156,7 +181,7 @@ export const defaultEngineService = {
 async function settle(): Promise<AgentEngine | null> {
   try {
     if (setting() !== '') return null
-    const tools = await toolDetectionService.list()
+    const [tools, antigravityAvailable] = await Promise.all([toolDetectionService.list(), antigravityInstalled()])
     const claudeAvailable = installed(tools, 'claude')
     const codexAvailable = installed(tools, 'codex')
     /**
@@ -174,7 +199,10 @@ async function settle(): Promise<AgentEngine | null> {
      * line that stops an upgrade from re-homing them.
      */
     const established = agentRepo.countFolderAgents() > 0
-    const engine = established ? DEFAULT_AGENT_ENGINE : resolveDefaultEngine('', claudeAvailable, codexAvailable)
+    // Claude, then Codex, then Antigravity, then the OpenCode runner.
+    const engine = established
+      ? DEFAULT_AGENT_ENGINE
+      : resolveDefaultEngine('', claudeAvailable, codexAvailable, antigravityAvailable)
     // Through the service, so the value is validated exactly as the picker's
     // own write is — one gate, not two.
     appSettingsService.set('localAgentsDefaultEngine', engine)
@@ -182,6 +210,7 @@ async function settle(): Promise<AgentEngine | null> {
       engine,
       claudeAvailable,
       codexAvailable,
+      antigravityAvailable,
       established
     })
     return engine

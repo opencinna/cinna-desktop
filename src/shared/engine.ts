@@ -182,15 +182,25 @@ export function isAgentEngine(value: unknown): value is AgentEngine {
  * function, called twice, so a panel cannot predict a runtime the engine will
  * not build.
  *
+ * The order is Claude, Codex, Antigravity, then OpenCode. Antigravity counts
+ * like the other two: an installed one is a login this machine's owner set up.
+ *
  * **The fallback is the OpenCode runner**, never "nothing": that runner is the
  * one this app installs for itself, so it is the only choice that is true on a
  * machine with no developer tooling at all. What it spends is the credential
  * named beside the picker.
  */
-export function resolveDefaultEngine(setting: string, claudeAvailable: boolean, codexAvailable = false): AgentEngine {
+export function resolveDefaultEngine(
+  setting: string,
+  claudeAvailable: boolean,
+  codexAvailable = false,
+  antigravityAvailable = false
+): AgentEngine {
   const pinned = setting.trim()
   if (isAgentEngine(pinned)) return pinned
-  return claudeAvailable ? 'claude' : codexAvailable ? 'codex' : DEFAULT_AGENT_ENGINE
+  if (claudeAvailable) return 'claude'
+  if (codexAvailable) return 'codex'
+  return antigravityAvailable ? 'antigravity' : DEFAULT_AGENT_ENGINE
 }
 
 /**

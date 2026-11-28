@@ -21,6 +21,10 @@ Run models that live on the user's own machine — Ollama today — as an ordina
 2. If one answers and no credential exists for that host, an offer row appears **below** the Add button: "Ollama is running on this machine", with the host and how many models it has, and an **Add Ollama** button
 3. Pressing it creates the credential with the detected host, enabled, no default model. The row leaves the screen as soon as the card arrives
 
+### Offered on Welcome
+
+First run offers Ollama as a card on the Welcome step, **only when one answers with at least one model and has no credential yet** ([Onboarding](../../auth/onboarding/onboarding.md)). Pressing it creates the same credential as above, a "Default" chat mode on the first model it listed, and makes OpenCode the Default runtime. The first-run probe differs from Settings' in one rule: it asks **loopback hosts only** (`localhost`, `127.0.0.0/8`, `::1`), so an `OLLAMA_HOST` naming a LAN box is skipped — a request to a LAN address from a first launch can raise the macOS Local Network prompt, and a prompt before the user has done anything is what the first-launch check fails on. Settings' offer still reaches it. The probe is asked when the screen asks, never on app start, and a late answer is dropped rather than adding a card under the pointer ([AI Sources](../../agents/local_agents/ai_sources.md)).
+
 ### Adding it by hand
 
 1. User presses **Add AI Credentials** and picks **Ollama** from the type list, which is always present whether or not one is running

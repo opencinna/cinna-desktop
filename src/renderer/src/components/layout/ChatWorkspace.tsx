@@ -5,10 +5,10 @@ import { useAgents } from '../../hooks/useAgents'
 import { MessageStream } from '../chat/MessageStream'
 import { ChatInput, type ChatInputHandle } from '../chat/ChatInput'
 import { RefusableExamplePrompts, readinessRefusal, usePickedFolder } from '../chat/ComposerReadiness'
-import { GUIDED_BUILD_HEADING, guidedBuildPlaceholder } from '../chat/GuidedBuildNotice'
+import { GUIDED_BUILD_HEADING, GuidedBuildIntro, guidedBuildPlaceholder } from '../chat/GuidedBuildNotice'
 import { ExamplePromptTags } from '../chat/ExamplePromptTags'
 import { HintBar } from '../ui/HintBar'
-import { DesktopAppsBanner } from '../chat/DesktopAppsBanner'
+import { NoAiConnectionNotice } from '../chat/NoAiConnectionNotice'
 import { useHintsEnabled } from '../../hooks/useHintsEnabled'
 import { extractExamplePrompts } from '../../utils/examplePrompts'
 import { resolveMcpNames } from '../../utils/mcpNames'
@@ -589,9 +589,9 @@ export function ChatWorkspace({
           hintsEnabled ? 'pb-8' : ''
         }`}
       >
-        {/* Absolute at the top (like the HintBar at the bottom), so the offer
+        {/* Absolute at the top (like the HintBar at the bottom), so the notice
             appearing or going away never moves the composition. */}
-        {!embedded && <DesktopAppsBanner />}
+        {!embedded && <NoAiConnectionNotice />}
         {/* The composer is held at the column's middle by two equal halves,
             and everything above it stacks upward from it: the heading, the
             prompt slot, a send error and the room the composer's notice panel
@@ -627,8 +627,8 @@ export function ChatWorkspace({
         </div>}
         <div data-testid="new-chat-prompt-slot" className="flex w-full flex-col items-center justify-end">
         {(guidedInvite && pickedFolder) || guidedUndetermined ? (
-          // The example-prompt row's footprint, empty: guided, undetermined and
-          // the prompts never change the slot's height.
+          // Empty at the example prompts' footprint, as before: the guided first
+          // build's info panel is drawn under the composer, where it moves nothing.
           <div data-testid={guidedUndetermined ? 'guided-build-undetermined' : 'guided-build-slot'} className="mb-3 min-h-10 w-full" />
         ) : (
           <RefusableExamplePrompts refusal={exampleRefusal} hold={sendHold}>
@@ -694,7 +694,14 @@ export function ChatWorkspace({
               : undefined
           }
         />
-        <div aria-hidden="true" className="flex-1" />
+        {/* The guided first build's info panel, under the composer and with the
+            guidance, on the same condition. The composer sits between two
+            halves that share the column's free space, so the panel is drawn
+            out of the flow in the lower one: it coming or going with Skip
+            guidance never moves the box being typed in (ux_rules rule 1). */}
+        <div className="relative w-full flex-1">
+          {guidedInvite && pickedFolder && <div className="absolute inset-x-0 top-3 flex justify-center"><GuidedBuildIntro /></div>}
+        </div>
         {/* Sits outside the centered stack (absolute, bottom-anchored) so a
             hint appearing or changing never shifts the composition above it. */}
         {!embedded && <HintBar selectedAgent={selectedAgent} pendingAgentCount={pendingAgentIds.length} />}

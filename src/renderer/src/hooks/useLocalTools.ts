@@ -31,14 +31,14 @@ export const CODEX_AUTH_KEY = ['codex-auth'] as const
 /** The Antigravity login answer (`window.api.localTools.antigravityAuth`). */
 export const ANTIGRAVITY_AUTH_KEY = ['antigravity-auth'] as const
 
-export function useCodexAuth({ enabled = true }: { enabled?: boolean } = {}) {
+export function useCodexAuth({ enabled = true, poll = true }: { enabled?: boolean; poll?: boolean } = {}) {
   return useQuery({
     queryKey: CODEX_AUTH_KEY,
     enabled,
     queryFn: () => window.api.localTools.codexAuth(),
     staleTime: 30_000,
     refetchOnWindowFocus: 'always',
-    refetchInterval: (query) => query.state.data?.state === 'logged_out' ? 10_000 : false
+    refetchInterval: (query) => poll && query.state.data?.state === 'logged_out' ? 10_000 : false
   })
 }
 
@@ -48,14 +48,14 @@ export function useCodexAuth({ enabled = true }: { enabled?: boolean } = {}) {
  * token's presence (never the token), so it is cheap, and it polls on the same
  * terms: only while the answer is one the user is being asked to change.
  */
-export function useAntigravityAuth({ enabled = true }: { enabled?: boolean } = {}) {
+export function useAntigravityAuth({ enabled = true, poll = true }: { enabled?: boolean; poll?: boolean } = {}) {
   return useQuery({
     queryKey: ANTIGRAVITY_AUTH_KEY,
     enabled,
     queryFn: () => window.api.localTools.antigravityAuth(),
     staleTime: 30_000,
     refetchOnWindowFocus: 'always',
-    refetchInterval: (query) => query.state.data?.state === 'logged_out' ? 10_000 : false
+    refetchInterval: (query) => poll && query.state.data?.state === 'logged_out' ? 10_000 : false
   })
 }
 
@@ -119,7 +119,14 @@ export function useLocalTools() {
  */
 export const CLAUDE_AUTH_POLL_MS = 10_000
 
-export function useClaudeAuth({ enabled = true }: { enabled?: boolean } = {}) {
+/*
+ * `poll: false` (on all three login hooks) keeps this observer off the
+ * interval while it still reads and focus-refetches the answer — for a surface
+ * whose question another fact has already answered (`useWorkingRuntime`).
+ * Another observer that polls still polls.
+ */
+
+export function useClaudeAuth({ enabled = true, poll = true }: { enabled?: boolean; poll?: boolean } = {}) {
   return useQuery({
     queryKey: CLAUDE_AUTH_KEY,
     enabled,
@@ -127,7 +134,7 @@ export function useClaudeAuth({ enabled = true }: { enabled?: boolean } = {}) {
     staleTime: 30_000,
     refetchOnWindowFocus: 'always',
     refetchInterval: (query) =>
-      query.state.data?.state === 'logged_out' ? CLAUDE_AUTH_POLL_MS : false
+      poll && query.state.data?.state === 'logged_out' ? CLAUDE_AUTH_POLL_MS : false
   })
 }
 

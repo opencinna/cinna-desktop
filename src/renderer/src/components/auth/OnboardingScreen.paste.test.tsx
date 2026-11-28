@@ -19,6 +19,13 @@ vi.mock('../../hooks/useProviders', () => ({
 vi.mock('../../hooks/useChatModes', () => ({
   useUpsertChatMode: () => ({ mutateAsync: vi.fn() })
 }))
+vi.mock('../../hooks/useAppSettings', () => ({
+  useSetAppSetting: () => ({ mutateAsync: vi.fn() })
+}))
+vi.mock('../../hooks/useAiSources', () => ({
+  useEngineConnect: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useEngineConnectRunning: () => ({ data: null })
+}))
 vi.mock('./ConnectIntentPanel', () => ({
   ConnectIntentPanel: ({ intent }: { intent: ConnectIntent }) => <div>confirm {intent.serverUrl}</div>
 }))

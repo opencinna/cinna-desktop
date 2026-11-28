@@ -50,6 +50,10 @@ test('a name alone creates an agent, and Delete agent moves its folder to the Tr
     await page.getByRole('dialog', { name: 'Add an agent' }).getByRole('button', { name: /New agent/ }).click()
     const form = page.getByRole('dialog', { name: 'New agent' })
     await expect(form).toBeVisible()
+    // Through the + and its choice the field starts empty, even with no agent
+    // yet: only the name step opened directly (the empty pane's card, the end
+    // of first run) is prefilled — see the last step.
+    await expect(form.getByLabel('Name')).toHaveValue('')
     await form.getByLabel('Name').fill(NAME)
     await form.getByLabel('Name').press('Enter')
 
@@ -127,6 +131,21 @@ test('a name alone creates an agent, and Delete agent moves its folder to the Tr
     // The only agent is gone, so the empty pane offers the first one again.
     await expect(page.getByRole('button', { name: 'Create a local agent' })).toBeVisible()
     await expect.poll(() => existsSync(folder), 'the folder is gone from disk').toBe(false)
+  })
+
+  await test.step('the empty pane’s card opens the name step with a first agent’s name, selected', async () => {
+    await page.getByRole('button', { name: 'Create a local agent' }).click()
+    const form = page.getByRole('dialog', { name: 'New agent' })
+    const name = form.getByLabel('Name')
+    await expect(name).toHaveValue('My Personal Assistant')
+    await expect(name).toBeFocused()
+    expect(await name.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([0, 'My Personal Assistant'.length])
+    // Typing replaces it, as a selection does.
+    await name.pressSequentially('Tax Helper')
+    await expect(name).toHaveValue('Tax Helper')
+    await name.press('Escape')
+    await expect(form).toBeHidden()
+    expect((await page.evaluate(() => window.api.localAgents.list())).agents).toEqual([])
   })
 })
 

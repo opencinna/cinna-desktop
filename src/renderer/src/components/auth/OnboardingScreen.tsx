@@ -1,20 +1,35 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
+  Aperture,
   ArrowLeft,
+  Asterisk,
   CheckCircle,
+  Cpu,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
+  Orbit,
   Server,
-  Sparkles,
   XCircle,
-  X
+  X,
+  type LucideIcon
 } from 'lucide-react'
 import { useRegister, useCinnaOAuthAbort } from '../../hooks/useAuth'
+import { useEngineConnect, useEngineConnectRunning } from '../../hooks/useAiSources'
+import {
+  AI_SOURCE_ENGINES,
+  AI_SOURCE_ENGINE_CARD,
+  ENGINE_CONNECT_PHASE_LABEL,
+  NO_AI_SOURCES,
+  type AiSourceDetection
+} from '../../../../shared/aiSources'
+import type { EngineLoginId } from '../../../../shared/engine'
+import { unwrapIpcError } from '../../utils/ipcError'
 import { useTestProviderKey, useUpsertProvider } from '../../hooks/useProviders'
 import { useUpsertChatMode } from '../../hooks/useChatModes'
+import { useSetAppSetting } from '../../hooks/useAppSettings'
 import {
   readSelfHostedHistory,
   writeSelfHostedHistory,
@@ -26,8 +41,20 @@ import type { ConnectIntent } from '../../../../shared/connectIntent'
 import { ConnectIntentPanel } from './ConnectIntentPanel'
 import { useConnectIntentStore } from '../../stores/connectIntent.store'
 
+/**
+ * How first run ended: `connected` when the user gave Cinna an AI source (a
+ * runtime, a key, Ollama or a Cinna account), `skipped` otherwise.
+ */
+export type OnboardingOutcome = 'connected' | 'skipped'
+
 interface OnboardingScreenProps {
-  onComplete: () => void
+  onComplete: (outcome: OnboardingOutcome) => void
+  /**
+   * What this machine has, decided before the screen paints (the gate waits
+   * for it, bounded). Never changes after mount: a label or a card appearing
+   * under the user's pointer would be a jump.
+   */
+  aiSources?: AiSourceDetection
   /**
    * A `cinna://connect` deep link waiting to be confirmed. When present the
    * screen opens on {@link ConnectIntentPanel} instead of the welcome step —
@@ -57,6 +84,35 @@ type Step =
   | 'cinna-waiting'
   /** The deep link's confirmation. Never reached by navigating; only by arriving. */
   | 'cinna-confirm'
+  /** A runtime or Ollama card's connect: its phase, then success or the reason it failed. */
+  | 'source-connect'
+
+/** What a card connects in one click: a login engine, or the detected Ollama. */
+type OneClickSource = EngineLoginId | 'ollama'
+
+const ENGINE_ICON: Record<EngineLoginId, LucideIcon> = {
+  claude: Asterisk,
+  codex: Aperture,
+  antigravity: Orbit
+}
+
+/** What the connect step says under its phase, while it runs. */
+const ENGINE_PHASE_HINT = {
+  installing: 'Getting it ready. This can take a minute.',
+  checking: 'Checking whether you are signed in.',
+  // The phase line already says where to go; this says what happens after.
+  'signing-in': 'Cinna continues when you finish.'
+} as const
+
+/**
+ * How long the card list ignores a pointer click after it comes back from
+ * another step, unless the pointer moves first. The step's Back (or Try again)
+ * button sits where a card lands, so a second click meant for the step would
+ * otherwise start that card's connect. Keyboard activation is never held.
+ */
+export const WELCOME_RETURN_CLICK_GUARD_MS = 600
+
+const CONNECT_FAILED = "Couldn't set it up."
 
 type ProviderType = 'anthropic' | 'openai' | 'gemini'
 
@@ -99,6 +155,10 @@ const inputClass =
 const btnSecondaryClass =
   'px-4 py-2 text-sm rounded-md border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] transition-colors disabled:opacity-50'
 
+/** *Skip for now* and the dialog's *Close*: quiet, but plainly a control (rule 11). */
+const quietActionClass =
+  'text-xs text-[var(--color-text-secondary)] underline underline-offset-2 hover:text-[var(--color-text)] transition-colors'
+
 const btnPrimaryClass =
   'px-5 py-2 text-sm rounded-md bg-[var(--color-accent)] text-white hover:opacity-90 transition-opacity disabled:opacity-50'
 
@@ -112,12 +172,57 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
 }
 
-export function OnboardingScreen({
+/** The first-run screen: the card-list steps, full window. */
+export function OnboardingScreen(props: OnboardingScreenProps): React.JSX.Element {
+  return (
+    <div className="h-full flex flex-col items-center justify-center bg-[var(--color-bg)] px-4 py-10">
+      <div className="titlebar fixed top-0 left-0 right-0 h-10" />
+
+      {/* Bounded by the window: past it, the step scrolls inside the panel
+          (the Welcome list only, so Skip for now stays in view). */}
+      <div className="w-full max-w-[28rem] max-h-full min-h-0 flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)] shadow-lg p-5">
+        <OnboardingSteps variant="onboarding" {...props} />
+      </div>
+    </div>
+  )
+}
+
+interface OnboardingStepsProps extends OnboardingScreenProps {
+  /**
+   * `onboarding` is first run: "Welcome to Cinna" and *Skip for now*.
+   * `connect` is the "Connect Cinna to AI" dialog the new-chat screen's notice
+   * opens: its own title and *Close*, which ends it as `skipped`. Same steps,
+   * same cards, same connects — one implementation.
+   */
+  variant: 'onboarding' | 'connect'
+  /**
+   * Told whenever work this screen started is in flight or stops being: a
+   * one-click connect (runtime or Ollama), a key save, or a Cinna sign-in
+   * waiting in the browser. The dialog uses it to refuse Escape and an outside
+   * press meanwhile; the step's own Cancel stays the way out.
+   */
+  onPendingChange?: (pending: boolean) => void
+}
+
+/**
+ * The steps themselves, without the frame around them. See {@link Step} for
+ * the rule every terminal step follows.
+ */
+export function OnboardingSteps({
+  variant,
   onComplete,
   connectIntent,
-  onConnectIntentDone
-}: OnboardingScreenProps): React.JSX.Element {
+  onConnectIntentDone,
+  aiSources = NO_AI_SOURCES,
+  onPendingChange
+}: OnboardingStepsProps): React.JSX.Element {
   const [step, setStep] = useState<Step>(connectIntent ? 'cinna-confirm' : 'welcome')
+  // Fixed at mount: the list never changes under the user (see the prop).
+  const [sources] = useState<AiSourceDetection>(aiSources)
+
+  // One-click sources (a runtime card, the Ollama card)
+  const [connectingSource, setConnectingSource] = useState<OneClickSource | null>(null)
+  const [sourceError, setSourceError] = useState<string | null>(null)
 
   // Path A — Personal credentials
   const [selectedProvider, setSelectedProvider] = useState<ProviderOption | null>(null)
@@ -136,8 +241,73 @@ export function OnboardingScreen({
   const testKey = useTestProviderKey()
   const upsertProvider = useUpsertProvider()
   const upsertChatMode = useUpsertChatMode()
+  const setAppSetting = useSetAppSetting()
   const register = useRegister()
   const cinnaAbort = useCinnaOAuthAbort()
+  const engineConnect = useEngineConnect()
+  const engineRunning = useEngineConnectRunning(engineConnect.isPending)
+
+  // In flight: the connect step until it fails (a running connect, or Ollama
+  // being added), the browser wait, or a key being saved.
+  const pending =
+    (step === 'source-connect' && sourceError === null) ||
+    step === 'cinna-waiting' ||
+    upsertProvider.isPending ||
+    upsertChatMode.isPending
+  const onPendingChangeRef = useRef(onPendingChange)
+  onPendingChangeRef.current = onPendingChange
+  useEffect(() => {
+    onPendingChangeRef.current?.(pending)
+  }, [pending])
+
+  // Back on the card list from another step: a pointer click is held until the
+  // pointer moves or WELCOME_RETURN_CLICK_GUARD_MS passes. A key, not a ref
+  // compared across renders, so StrictMode's second effect run re-arms it.
+  const [welcomeReturn, setWelcomeReturn] = useState(0)
+  const clickHeld = useRef(false)
+  const backToWelcome = (): void => {
+    setWelcomeReturn((n) => n + 1)
+    setStep('welcome')
+  }
+  useEffect(() => {
+    if (welcomeReturn === 0) return
+    clickHeld.current = true
+    let seen: { x: number; y: number } | null = null
+    const release = (): void => {
+      clickHeld.current = false
+    }
+    // A move the browser synthesises after the layout changed has no movement
+    // and the same position; only a real one releases.
+    const onMove = (e: MouseEvent): void => {
+      if (e.movementX || e.movementY || (seen && (seen.x !== e.clientX || seen.y !== e.clientY))) release()
+      else seen = { x: e.clientX, y: e.clientY }
+    }
+    const timer = setTimeout(release, WELCOME_RETURN_CLICK_GUARD_MS)
+    window.addEventListener('mousemove', onMove, true)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('mousemove', onMove, true)
+      clickHeld.current = false
+    }
+  }, [welcomeReturn])
+  /** A card's click, unless it is a pointer click the return guard holds (`detail` 0 is a key). */
+  const cardAction = (action: () => void) => (e: React.MouseEvent): void => {
+    if (clickHeld.current && e.detail > 0) return
+    action()
+  }
+
+  // The card just picked is what Cinna runs on: an API key or Ollama is what
+  // OpenCode runs on, and the first-launch pass may have set an installed but
+  // signed-out CLI as the Default runtime. The same validated write and agent
+  // re-index a Settings pick makes; a failure is logged and the user goes on.
+  const runOnCredential = async (): Promise<void> => {
+    try {
+      await setAppSetting.mutateAsync({ key: 'localAgentsDefaultEngine', value: 'opencode' })
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn('Onboarding: could not set the Default runtime to OpenCode', err)
+    }
+  }
 
   // A link can also arrive while the user is already sitting on this screen —
   // they installed the app, started poking at the provider steps, then went
@@ -162,7 +332,72 @@ export function OnboardingScreen({
   }
 
   const handleSkip = (): void => {
-    onComplete()
+    onComplete('skipped')
+  }
+
+  // ─── One-click sources ────────────────────────────────────────────────────
+  // Main owns an engine's whole sequence (install → check → sign in → adopt),
+  // so it finishes even if this step is gone by then; here only the outcome is
+  // read. It comes back as data. A failure stays on the connect step with Try
+  // again and Back — the Welcome list never grows an error line (rule 6).
+  const connectEngine = async (engine: EngineLoginId): Promise<void> => {
+    setConnectingSource(engine)
+    setSourceError(null)
+    setStep('source-connect')
+    let result
+    try {
+      result = await engineConnect.mutateAsync(engine)
+    } catch (err) {
+      setSourceError(unwrapIpcError(err, CONNECT_FAILED))
+      return
+    }
+    if (result.outcome === 'enabled') onComplete('connected')
+    else if (result.outcome === 'cancelled') backToWelcome()
+    else setSourceError(result.reason ?? CONNECT_FAILED)
+  }
+
+  // The same credential Settings' "Add Ollama" creates, plus the Default chat
+  // mode the API-key path makes — convenience, so its failure is not fatal.
+  const connectOllama = async (): Promise<void> => {
+    const host = sources.ollama.host
+    if (!host) return
+    setConnectingSource('ollama')
+    setSourceError(null)
+    setStep('source-connect')
+    let providerId: string
+    try {
+      const result = await upsertProvider.mutateAsync({
+        type: 'ollama',
+        name: 'Ollama',
+        baseUrl: host,
+        enabled: true,
+        defaultModelId: null
+      })
+      providerId = result.id
+    } catch (err) {
+      setSourceError(unwrapIpcError(err, 'Ollama could not be added.'))
+      return
+    }
+    try {
+      await upsertChatMode.mutateAsync({
+        name: 'Default',
+        providerId,
+        modelId: sources.ollama.model,
+        mcpProviderIds: [],
+        colorPreset: THEME_COLOR_PRESET_ID,
+        isDefault: true
+      })
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn('Onboarding: default chat mode creation failed', err)
+    }
+    await runOnCredential()
+    onComplete('connected')
+  }
+
+  const retrySource = (): void => {
+    if (connectingSource === 'ollama') void connectOllama()
+    else if (connectingSource) void connectEngine(connectingSource)
   }
 
   // ─── Path A handlers ──────────────────────────────────────────────────────
@@ -229,7 +464,8 @@ export function OnboardingScreen({
       console.warn('Onboarding: default chat mode creation failed', err)
     }
 
-    onComplete()
+    await runOnCredential()
+    onComplete('connected')
   }
 
   // ─── Path B handlers ──────────────────────────────────────────────────────
@@ -255,7 +491,7 @@ export function OnboardingScreen({
       setSelfHostedHistory(next)
       // Straight to the app. Local development is not asked here: it is offered
       // behind the sidebar's development button, to whoever goes looking.
-      onComplete()
+      onComplete('connected')
     } else {
       setCinnaError(result.error ?? 'Authentication failed')
       setStep('cinna-server')
@@ -286,6 +522,8 @@ export function OnboardingScreen({
         if (found) {
           setCinnaError('')
           useConnectIntentStore.getState().offer(found)
+          // Past first run the link's own dialog confirms it; this one steps aside.
+          if (variant === 'connect') onComplete('skipped')
         } else {
           setCinnaError('That link has no server Cinna can use.')
           setStep('cinna-server')
@@ -347,8 +585,8 @@ export function OnboardingScreen({
             // The panel's local-development box has already recorded its
             // answer; a yes installs in the background, with progress on the
             // sidebar button, so there is nothing left to ask here.
-            if (outcome === 'declined') setStep('welcome')
-            else onComplete()
+            if (outcome === 'declined') backToWelcome()
+            else onComplete('connected')
           }}
         />
       )
@@ -356,61 +594,120 @@ export function OnboardingScreen({
 
     if (step === 'welcome') {
       return (
-        <div className="space-y-6">
-          <div className="text-center space-y-2">
-            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-[var(--color-accent)]/10">
-              <Sparkles size={28} className="text-[var(--color-accent)]" />
-            </div>
-            <div className="text-lg font-semibold text-[var(--color-text)]">
-              Welcome to Cinna
+        // The list is the one part that scrolls when the window is too short
+        // for it; the header and Skip for now / Close stay in view.
+        <div className="flex min-h-0 flex-col gap-4">
+          <div className="shrink-0 text-center space-y-0.5">
+            <div className="text-base font-semibold text-[var(--color-text)]">
+              {variant === 'connect' ? 'Connect Cinna to AI' : 'Welcome to Cinna'}
             </div>
             <div className="text-xs text-[var(--color-text-muted)]">
               Pick how you want to start chatting
             </div>
-            <div className="text-[11px] text-[var(--color-text-muted)]">
-              You can always configure that later
+          </div>
+
+          <ul className="min-h-0 overflow-y-auto -m-1 p-1 space-y-1.5" aria-label="AI sources">
+            {AI_SOURCE_ENGINES.map((engine) => (
+              <SourceCard
+                key={engine}
+                icon={ENGINE_ICON[engine]}
+                name={AI_SOURCE_ENGINE_CARD[engine].name}
+                note={AI_SOURCE_ENGINE_CARD[engine].note}
+                detected={sources.engines[engine].detected}
+                onClick={cardAction(() => void connectEngine(engine))}
+              />
+            ))}
+            {sources.ollama.detected && (
+              <SourceCard
+                icon={Cpu}
+                name="Ollama"
+                note="Runs AI models on this computer."
+                detected
+                onClick={cardAction(() => void connectOllama())}
+              />
+            )}
+            <SourceCard
+              icon={Server}
+              name="Cinna Server"
+              note="Connect to your organisation's Cinna server."
+              onClick={cardAction(() => setStep('cinna-server'))}
+            />
+            <SourceCard
+              icon={KeyRound}
+              name="API key"
+              note="Use a key from Anthropic, OpenAI or Google."
+              onClick={cardAction(() => setStep('provider-type'))}
+            />
+          </ul>
+
+          <div className="shrink-0 text-center">
+            <button type="button" onClick={handleSkip} className={quietActionClass}>
+              {variant === 'connect' ? 'Close' : 'Skip for now'}
+            </button>
+          </div>
+        </div>
+      )
+    }
+
+    if (step === 'source-connect' && connectingSource) {
+      const failed = sourceError !== null
+      const isOllama = connectingSource === 'ollama'
+      const name = isOllama ? 'Ollama' : AI_SOURCE_ENGINE_CARD[connectingSource].name
+      // Main's phase when it has answered; `installing` until then, which is
+      // where every connect starts.
+      const phase = engineRunning.data?.engine === connectingSource ? engineRunning.data.phase : 'installing'
+      const title = failed
+        ? `Couldn't connect ${name}`
+        : isOllama
+          ? 'Adding Ollama…'
+          : ENGINE_CONNECT_PHASE_LABEL[phase]
+      const hint = failed ? sourceError : isOllama ? 'This takes a moment.' : ENGINE_PHASE_HINT[phase]
+      // Only a sign-in can be stopped: the download runs to its end.
+      const canCancel = !failed && !isOllama && phase === 'signing-in'
+      return (
+        <div className="space-y-4">
+          <div className="flex flex-col items-center gap-3 py-6">
+            {failed ? (
+              <XCircle size={28} className="text-[var(--color-danger)]" aria-hidden />
+            ) : (
+              <Loader2 size={28} className="text-[var(--color-accent)] animate-spin" aria-hidden />
+            )}
+            <div className="text-sm text-[var(--color-text-secondary)] text-center">{title}</div>
+            <div
+              role={failed ? 'alert' : undefined}
+              className={`text-xs text-center break-words ${
+                failed ? 'text-[var(--color-danger)]' : 'text-[var(--color-text-muted)]'
+              }`}
+            >
+              {hint}
             </div>
           </div>
-
-          <div className="grid grid-cols-2 gap-3">
+          {failed ? (
+            <div className="flex gap-2">
+              <button type="button" onClick={backToWelcome} className={`flex-1 ${btnSecondaryClass}`}>
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={retrySource}
+                className={`flex-1 border border-transparent ${btnPrimaryClass}`}
+              >
+                Try again
+              </button>
+            </div>
+          ) : (
             <button
               type="button"
-              onClick={() => setStep('provider-type')}
-              className="flex flex-col items-center text-center gap-2 p-4 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-bg-hover)] hover:border-[var(--color-text-muted)] transition-colors"
+              disabled={!canCancel}
+              onClick={() => {
+                if (isOllama) return
+                void window.api.localTools.engineLoginCancel(connectingSource).catch(() => false)
+              }}
+              className={`w-full ${btnSecondaryClass}`}
             >
-              <KeyRound size={22} className="text-[var(--color-text-muted)]" />
-              <div>
-                <div className="text-sm font-medium text-[var(--color-text)]">API key</div>
-                <div className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
-                  Use your own API key from a provider (Anthropic, OpenAI, Google)
-                </div>
-              </div>
+              Cancel
             </button>
-
-            <button
-              type="button"
-              onClick={() => setStep('cinna-server')}
-              className="flex flex-col items-center text-center gap-2 p-4 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-bg-hover)] hover:border-[var(--color-text-muted)] transition-colors"
-            >
-              <Server size={22} className="text-[var(--color-text-muted)]" />
-              <div>
-                <div className="text-sm font-medium text-[var(--color-text)]">Cinna Server</div>
-                <div className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
-                  Connect to a Cinna instance and use your agents right away
-                </div>
-              </div>
-            </button>
-          </div>
-
-          <div className="text-center">
-            <button
-              type="button"
-              onClick={handleSkip}
-              className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
-            >
-              Skip for now
-            </button>
-          </div>
+          )}
         </div>
       )
     }
@@ -420,7 +717,7 @@ export function OnboardingScreen({
         <div className="space-y-4">
           <button
             type="button"
-            onClick={() => setStep('welcome')}
+            onClick={backToWelcome}
             className="flex items-center gap-1 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
           >
             <ArrowLeft size={12} />
@@ -627,7 +924,7 @@ export function OnboardingScreen({
         <div className="space-y-4">
           <button
             type="button"
-            onClick={() => setStep('welcome')}
+            onClick={backToWelcome}
             className="flex items-center gap-1 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
           >
             <ArrowLeft size={12} />
@@ -725,7 +1022,7 @@ export function OnboardingScreen({
               Waiting for browser authorization…
             </div>
             <div className="text-xs text-[var(--color-text-muted)] text-center">
-              Complete the sign-in in your browser to continue
+              Complete the sign-in in your browser to continue.
             </div>
           </div>
           <button type="button" onClick={handleCinnaAbort} className={`w-full ${btnSecondaryClass}`}>
@@ -738,13 +1035,58 @@ export function OnboardingScreen({
     return <></>
   }
 
-  return (
-    <div className="h-full flex flex-col items-center justify-center bg-[var(--color-bg)] px-4">
-      <div className="titlebar fixed top-0 left-0 right-0 h-10" />
+  // The Welcome list scrolls on its own (above); any other step scrolls whole
+  // inside a frame too short for it.
+  const content = renderStep()
+  return step === 'welcome' ? content : <div className="min-h-0 overflow-y-auto">{content}</div>
+}
 
-      <div className="w-full max-w-[28rem] rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)] shadow-lg p-6">
-        {renderStep()}
-      </div>
-    </div>
+/**
+ * One thin card of the Welcome list: icon, name, one sub-line, and a
+ * "Detected" label on the right. The label's slot has the same width on every
+ * card, filled or not, so a sub-line wraps the same whether its source was
+ * found, and the label never changes a card's height. Every sub-line is one
+ * line, so every card has the same height.
+ *
+ * The button's accessible name is the card's name alone; the sub-line and the
+ * label describe it (`aria-describedby`).
+ */
+function SourceCard({
+  icon: Icon,
+  name,
+  note,
+  detected = false,
+  onClick
+}: {
+  icon: LucideIcon
+  name: string
+  note: string
+  detected?: boolean
+  onClick: (e: React.MouseEvent) => void
+}): React.JSX.Element {
+  const id = useId()
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onClick}
+        aria-labelledby={`${id}-name`}
+        aria-describedby={detected ? `${id}-note ${id}-detected` : `${id}-note`}
+        className="w-full flex items-center gap-3 px-3 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] text-left hover:bg-[var(--color-bg-hover)] hover:border-[var(--color-text-muted)] transition-colors"
+      >
+        <Icon size={18} className="shrink-0 text-[var(--color-text-muted)]" aria-hidden />
+        <span className="flex-1 min-w-0">
+          <span id={`${id}-name`} className="block text-sm leading-5 font-medium text-[var(--color-text)]">{name}</span>
+          <span id={`${id}-note`} className="block text-[11px] leading-4 text-[var(--color-text-muted)]">{note}</span>
+        </span>
+        <span className="shrink-0 w-16 flex justify-end">
+          {detected && (
+            <span id={`${id}-detected`} className="px-1.5 py-0.5 rounded text-[10px] font-medium text-[var(--color-success)] bg-[var(--color-success)]/10">
+              Detected
+            </span>
+          )}
+        </span>
+      </button>
+    </li>
   )
 }

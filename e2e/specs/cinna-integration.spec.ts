@@ -165,6 +165,16 @@ test.describe('desktop + cinna-core + cinna-cli', () => {
       expect(user?.cinnaServerUrl?.replace(/\/$/, '')).toBe(live.serverUrl)
     })
 
+    await test.step('the first-agent redirect is out of the way', async () => {
+      // A connected first run may switch to Agents and open Add an agent at
+      // its name step (`FirstAgentRedirect`): only when the account brings no
+      // agent and its server provisions something that runs, which this run
+      // does not control. Escape settles it either way — it closes the dialog
+      // if it is open, and a key press before it opened drops the redirect.
+      await cinna.page.keyboard.press('Escape')
+      await expect(cinna.page.getByRole('dialog', { name: 'New agent' })).toHaveCount(0)
+    })
+
     if (!discovery.local_dev) {
       // A supported outcome, not a failure: an instance that does not publish
       // the block is not offering local development to desktops.

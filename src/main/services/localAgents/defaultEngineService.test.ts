@@ -27,6 +27,9 @@ vi.mock('../appSettingsService', () => ({
 
 const machine = vi.hoisted(() => ({
   claude: false,
+  codex: false,
+  /** An Antigravity server on disk (it has no PATH form). */
+  antigravity: false,
   folderAgents: 0,
   /** Held open by a test that needs detection to still be running. */
   gate: null as Promise<void> | null
@@ -35,9 +38,15 @@ vi.mock('./toolDetectionService', () => ({
   toolDetectionService: {
     list: async () => {
       if (machine.gate) await machine.gate
-      return [{ id: 'claude', available: machine.claude }]
+      return [{ id: 'claude', available: machine.claude }, { id: 'codex', available: machine.codex }]
     },
-    snapshot: () => [{ id: 'claude', available: machine.claude }]
+    snapshot: () => [{ id: 'claude', available: machine.claude }, { id: 'codex', available: machine.codex }]
+  }
+}))
+vi.mock('../../engine/engineBinaryService', () => ({
+  antigravityBinaryService: {
+    peek: async () => ({ state: machine.antigravity ? 'ready' : 'unresolved' }),
+    state: () => ({ state: machine.antigravity ? 'ready' : 'unresolved' })
   }
 }))
 vi.mock('../../db/agents', () => ({
@@ -57,6 +66,8 @@ beforeEach(() => {
   store.value = ''
   store.broken = false
   machine.claude = false
+  machine.codex = false
+  machine.antigravity = false
   machine.folderAgents = 0
   machine.gate = null
 })
@@ -67,6 +78,27 @@ describe('locking the default runtime', () => {
     const locked = await (await service()).lockIfUnset()
     expect(locked).toBe('claude')
     expect(store.value).toBe('claude')
+  })
+
+  it('takes an installed Antigravity on a fresh machine with neither Claude nor Codex', async () => {
+    machine.antigravity = true
+    expect(await (await service()).lockIfUnset()).toBe('antigravity')
+    expect(store.value).toBe('antigravity')
+  })
+
+  it('prefers Claude, then Codex, over an installed Antigravity', async () => {
+    machine.antigravity = true
+    machine.codex = true
+    expect(await (await service()).lockIfUnset()).toBe('codex')
+    machine.claude = true
+    store.value = ''
+    expect(await (await service()).lockIfUnset()).toBe('claude')
+  })
+
+  it('leaves an established install on OpenCode even with Antigravity installed', async () => {
+    machine.antigravity = true
+    machine.folderAgents = 2
+    expect(await (await service()).lockIfUnset()).toBe('opencode')
   })
 
   it('falls back to the OpenCode runner when it finds nothing', async () => {

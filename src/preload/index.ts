@@ -18,7 +18,7 @@ import type {
 } from '../shared/localTools'
 import { TOOL_INSTALL_CHANNEL } from '../shared/localTools'
 import { STARTUP_SPLASH_FAST_ARG } from '../shared/startupSplash'
-import type { DesktopAppConnectResult, DesktopAppConnectRunning, DesktopAppId, DetectedDesktopApp } from '../shared/desktopApps'
+import type { AiSourceDetection, EngineConnectResult, EngineConnectRunning } from '../shared/aiSources'
 import type { GitDetail, GitStatus, GitUpdateResult } from '../shared/agentGit'
 import type {
   AddAgentFolderInput,
@@ -1198,6 +1198,8 @@ const api = {
       taskId: string | null
       taskState: string | null
     } | null> => ipcRenderer.invoke('agent:get-session', chatId),
+    /** Whether this profile's first remote agent sync of the launch has finished (either way). */
+    remoteSyncedOnce: (): Promise<boolean> => ipcRenderer.invoke('agent:remote-synced-once'),
     onRemoteSyncComplete: (
       handler: (payload: { error?: 'reauth_required' | 'sync_failed' }) => void
     ): (() => void) => {
@@ -2247,18 +2249,18 @@ const api = {
       ipcRenderer.on(RUNTIME_SETUP_CHANNEL, listener)
       return () => ipcRenderer.off(RUNTIME_SETUP_CHANNEL, listener)
     },
-    /** Vendor desktop apps found on this Mac (Claude Desktop, ChatGPT): id, name and engine only. */
-    desktopApps: (): Promise<DetectedDesktopApp[]> => ipcRenderer.invoke('local-tools:desktop-apps'),
+    /** Which AI sources this machine has (a flag per login engine, plus Ollama) — cheap facts only. */
+    aiSources: (): Promise<AiSourceDetection> => ipcRenderer.invoke('local-tools:ai-sources'),
     /**
-     * Install the app's engine if needed, sign in if needed and make it the
-     * default runtime. Only the id crosses; the outcome comes back as data. A
-     * second call for the same app joins the running one.
+     * Install the engine if needed, sign in if needed and make it the default
+     * runtime. Only the id crosses; the outcome comes back as data. A second
+     * call for the same engine joins the running one.
      */
-    desktopAppConnect: (appId: DesktopAppId): Promise<DesktopAppConnectResult> =>
-      ipcRenderer.invoke('local-tools:desktop-app-connect', appId),
+    engineConnect: (engine: EngineLoginId): Promise<EngineConnectResult> =>
+      ipcRenderer.invoke('local-tools:engine-connect', engine),
     /** The connect main is running now and its phase, or null. */
-    desktopAppRunning: (): Promise<DesktopAppConnectRunning | null> =>
-      ipcRenderer.invoke('local-tools:desktop-app-running'),
+    engineConnectRunning: (): Promise<EngineConnectRunning | null> =>
+      ipcRenderer.invoke('local-tools:engine-connect-running'),
     openIn: (request: OpenInRequest): Promise<{ success: true }> =>
       ipcRenderer.invoke('local-tools:open-in', request),
     /**

@@ -31,6 +31,7 @@ import {
 import { unwrapIpcError } from '../../../utils/ipcError'
 import { isUnsettledClick, useSettleGuard } from '../../../hooks/useSettleGuard'
 import { addSkillToCreatedAgent } from '../../chat/skillLinkNewAgent'
+import { useAgentPresence } from './useAgentPresence'
 
 interface NewLocalAgentModalProps {
   onClose: () => void
@@ -63,6 +64,9 @@ const TILE =
 const TILE_BUTTON =
   'flex w-full flex-1 flex-col items-start gap-1.5 p-3 text-left ' +
   'transition-colors hover:bg-[var(--color-bg-hover)] disabled:cursor-not-allowed disabled:opacity-40'
+
+/** The name a first agent is offered with, when the user has no agent of any kind. */
+export const FIRST_AGENT_NAME = 'My Personal Assistant'
 
 /** Dialog `aria-label` and heading per step. Tests and E2E find it by this. */
 const DIALOG_LABEL: Record<Step['kind'], string> = {
@@ -157,8 +161,22 @@ export function NewLocalAgentModal({
   const [chosen, setChosen] = useState<Set<string>>(new Set())
   /** The name for a single adopted folder. Ignored when several are ticked. */
   const [folderAgentName, setFolderAgentName] = useState('')
+  // Opened at the name step by someone with no agent of any kind — the empty
+  // pane's card, or the end of first run — the field starts as a first agent's
+  // name, selected: Enter takes it, typing replaces it. A skill link's title
+  // (New agent with this skill) wins; with any agent present it starts empty.
+  // Read once, at mount, like the skill title: the field never changes under
+  // the user, and the folder-name preview shows its slug on the first paint.
+  // A Cinna account whose first remote sync has not finished is not "no agent"
+  // yet (`settled`): its server's agents may still arrive.
+  const presence = useAgentPresence()
+  const [prefilled] = useState(
+    () => initialStep === 'name' && presence.settled && presence.none && !useUIStore.getState().newAgentSkill
+  )
   // New agent with this skill (a skill link): the skill's title is the suggested name.
-  const [name, setName] = useState(() => useUIStore.getState().newAgentSkill?.title ?? '')
+  const [name, setName] = useState(
+    () => useUIStore.getState().newAgentSkill?.title ?? (prefilled ? FIRST_AGENT_NAME : '')
+  )
   // …and its heading names the skill, read once: the queue clears at Create's click.
   const [skillTitle] = useState(() => useUIStore.getState().newAgentSkill?.title ?? null)
   const dialogLabel = step.kind === 'name' && skillTitle ? `New agent with ${skillTitle}` : DIALOG_LABEL[step.kind]
@@ -182,8 +200,12 @@ export function NewLocalAgentModal({
   )
 
   useEffect(() => {
-    if (step.kind === 'name') nameRef.current?.focus()
-  }, [step.kind])
+    if (step.kind !== 'name') return
+    nameRef.current?.focus()
+    // Only on the step the prefill was made for, and only while it is still
+    // the prefill: Back to the choice and New agent again keeps what was typed.
+    if (prefilled && nameRef.current?.value === FIRST_AGENT_NAME) nameRef.current.select()
+  }, [step.kind, prefilled])
 
   /** Whether the dialog is still on screen when a create answers. */
   const mountedRef = useRef(true)

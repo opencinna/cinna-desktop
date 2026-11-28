@@ -15,6 +15,8 @@ const SYNC_INTERVAL_MS = 5 * 60 * 1000 // 5 minutes
 let generation = 0
 let pending: Promise<void> | null = null
 let syncInterval: ReturnType<typeof setInterval> | null = null
+/** The profile whose remote agent sync has finished at least once this launch. */
+let completedFor: string | null = null
 
 export type RemoteSyncError = 'reauth_required' | 'sync_failed'
 
@@ -47,9 +49,12 @@ export async function runSyncOnce(userId: string): Promise<void> {
   try {
     await agentService.syncRemoteAgents(userId, current)
     if (!current()) return
+    completedFor = userId
     notifyRemoteSyncComplete()
   } catch (err) {
     if (!current()) return
+    // A failed pass is still a finished one: nothing more is coming from it.
+    completedFor = userId
     if (err instanceof CinnaReauthRequired) {
       logger.error('sync stopped: Cinna re-auth required', { userId })
       stopPeriodicSync()
@@ -62,6 +67,21 @@ export async function runSyncOnce(userId: string): Promise<void> {
   })()
   pending = operation
   try { await operation } finally { if (pending === operation) pending = null }
+}
+
+/**
+ * Whether a remote agent sync pass for this profile has finished (either way)
+ * since launch. Until it has, "this account has no agents" is not known: the
+ * local rows are what the last launch left, and the server's arrive after the
+ * pass that activation fires without waiting.
+ */
+export function hasCompletedRemoteSync(userId: string): boolean {
+  return completedFor === userId
+}
+
+/** Tests only: forget every finished pass. */
+export function resetRemoteSyncCompletionForTests(): void {
+  completedFor = null
 }
 
 /** Start periodic sync for a user. Stops any existing interval first. */

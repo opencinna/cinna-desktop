@@ -1,26 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  desktopAppsBannerText,
-  hasWorkingRuntime,
-  visibleDesktopApps,
-  type DetectedDesktopApp,
-  type RuntimeSetup
-} from './desktopApps'
-
-const claude: DetectedDesktopApp = { id: 'claude-desktop', label: 'Claude Desktop', engine: 'claude' }
-const chatgpt: DetectedDesktopApp = { id: 'chatgpt', label: 'ChatGPT', engine: 'codex' }
-
-describe('visibleDesktopApps', () => {
-  it('offers every detected app that is not dismissed', () => {
-    expect(visibleDesktopApps([claude, chatgpt], [])).toEqual([claude, chatgpt])
-    expect(visibleDesktopApps([claude, chatgpt], ['chatgpt'])).toEqual([claude])
-  })
-
-  it('offers nothing when nothing is left', () => {
-    expect(visibleDesktopApps([claude], ['claude-desktop'])).toEqual([])
-    expect(visibleDesktopApps([], [])).toEqual([])
-  })
-})
+import { hasWorkingRuntime, type RuntimeSetup } from './desktopApps'
 
 describe('hasWorkingRuntime', () => {
   const none: RuntimeSetup['cli'] = {
@@ -54,6 +33,15 @@ describe('hasWorkingRuntime', () => {
     expect(hasWorkingRuntime(setup({ defaultEngine: 'claude', cli: codexIn }))).toBe(true)
   })
 
+  it('counts Antigravity exactly like the other two', () => {
+    const antigravityIn = { ...none, antigravity: { auth: 'logged_in' as const, installed: true } }
+    expect(hasWorkingRuntime(setup({ defaultEngine: 'opencode', cli: antigravityIn }))).toBe(true)
+    const unsure = { ...none, antigravity: { auth: 'unknown' as const, installed: true } }
+    expect(hasWorkingRuntime(setup({ defaultEngine: 'antigravity', cli: unsure }))).toBe(true)
+    const out = { ...none, antigravity: { auth: 'logged_out' as const, installed: true } }
+    expect(hasWorkingRuntime(setup({ defaultEngine: 'antigravity', cli: out }))).toBe(false)
+  })
+
   it('treats an unknown login as working only when the CLI is installed', () => {
     const unsure = { ...none, claude: { auth: 'unknown' as const, installed: true } }
     expect(hasWorkingRuntime(setup({ defaultEngine: 'claude', cli: unsure }))).toBe(true)
@@ -64,22 +52,5 @@ describe('hasWorkingRuntime', () => {
   it('is false for an installed CLI that is signed out', () => {
     const out = { ...none, claude: { auth: 'logged_out' as const, installed: true } }
     expect(hasWorkingRuntime(setup({ defaultEngine: 'claude', cli: out }))).toBe(false)
-  })
-})
-
-describe('desktopAppsBannerText', () => {
-  it('names one app and its subscription', () => {
-    expect(desktopAppsBannerText([claude])).toBe(
-      "Claude Desktop is installed — use your Claude subscription as Cinna's default for chats and agents."
-    )
-    expect(desktopAppsBannerText([chatgpt])).toBe(
-      "ChatGPT is installed — use your ChatGPT subscription as Cinna's default for chats and agents."
-    )
-  })
-
-  it('names both', () => {
-    expect(desktopAppsBannerText([claude, chatgpt])).toBe(
-      "Claude Desktop and ChatGPT are installed — use either subscription as Cinna's default for chats and agents."
-    )
   })
 })

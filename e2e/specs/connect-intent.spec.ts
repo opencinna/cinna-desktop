@@ -114,8 +114,9 @@ test.describe('a link the app refuses', () => {
     await expect(page.getByRole('button', { name: 'Skip for now' })).toBeVisible()
 
     // No confirm panel: not its heading, and not the controls only it renders.
-    // (The welcome step's own card says "Connect to a Cinna instance…", so the
-    // absence has to be asserted on the panel's exact strings.)
+    // (The welcome step's own Cinna Server card reads "Connect to your
+    // organisation's Cinna server.", so the absence has to be asserted on the
+    // panel's exact strings.)
     await expect(page.getByText('Connect to cinna.example.com?', { exact: true })).toHaveCount(0)
     await expect(page.getByRole('checkbox', { name: /local development/i })).toHaveCount(0)
     await expect(page.getByText('http://cinna.example.com')).toHaveCount(0)
@@ -218,7 +219,8 @@ async function pasteInto(
 
 async function openServerUrlField(page: Page): Promise<Locator> {
   await expect(page.getByText(WELCOME, { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: /^Cinna Server/ }).click()
+  // A card's accessible name is its title alone; the sub-line is its description.
+  await page.getByRole('list', { name: 'AI sources' }).getByRole('button', { name: 'Cinna Server', exact: true }).click()
   const field = page.getByPlaceholder(SERVER_URL_PLACEHOLDER, { exact: true })
   await expect(field).toBeVisible()
   return field

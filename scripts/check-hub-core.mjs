@@ -21,7 +21,9 @@ try {
   if (imports.some(value => /^(electron|electron-updater|@electron-toolkit\/)/.test(value.path))) throw new Error('Electron reached by hub bundle')
   const child = spawnSync(process.execPath, [outfile, join(scratch, 'data'), repo], {
     cwd: scratch, encoding: 'utf8', timeout: 45_000,
-    env: { HOME: scratch, PATH: '/usr/bin:/bin', SHELL: '/bin/bash', TMPDIR: scratch }
+    // An empty folder in place of /Applications: profile-ready primes AI-source detection, which
+    // must not read the host's real app bundles from a fixture run.
+    env: { HOME: scratch, PATH: '/usr/bin:/bin', SHELL: '/bin/bash', TMPDIR: scratch, CINNA_DESKTOP_APP_ROOTS: join(scratch, 'no-apps') }
   })
   process.stdout.write(child.stdout ?? '')
   process.stderr.write(child.stderr ?? '')

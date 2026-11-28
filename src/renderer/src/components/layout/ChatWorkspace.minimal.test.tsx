@@ -41,7 +41,7 @@ vi.mock('../tasks/PendingHandoffControl', async () => {
   }
 })
 vi.mock('../ui/HintBar', () => ({ HintBar: () => null }))
-vi.mock('../chat/DesktopAppsBanner', () => ({ DesktopAppsBanner: () => null }))
+vi.mock('../chat/NoAiConnectionNotice', () => ({ NoAiConnectionNotice: () => null }))
 vi.mock('../chat/ExamplePromptTags', () => ({ ExamplePromptTags: () => null }))
 vi.mock('../chat/ComposerReadiness', () => ({ RefusableExamplePrompts: ({ children }: { children: React.ReactNode }) => children, readinessRefusal: () => null, usePickedFolder: () => ({ folder: null, pending: false }) }))
 vi.mock('../chat/ChatInput', () => ({

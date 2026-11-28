@@ -41,6 +41,9 @@ const REPLY = 'Building it now.'
 const INTERVIEW_TEXT = 'I’m not sure yet what you should do — interview me.'
 const GUIDANCE_TEXT = 'New agent — this chat starts with guidance, then builds it with you.'
 const GUIDED_HEADING = 'What kind of agent will this be?'
+const INTRO_LEAD =
+  'Say in your own words what you want this agent to do — for example, “Sort my receipts and total them each month.”'
+const INTRO_NEXT = 'It asks a few questions and proposes a plan first. You can change or rename it later.'
 
 const CHAT_TITLE = 'Planning the inbox helper'
 const BRIEF_SUMMARY = 'Sort the morning inbox and flag what needs a reply.'
@@ -112,7 +115,11 @@ test('a new kit agent hides the example prompts and offers the guidance in its c
   await expect(row.getByRole('button', { name: 'Skip guidance', exact: true })).toBeVisible()
   // In the composer's notice panel: "Guidance" alone, "Agent status" beside a readiness row.
   await expect(page.getByRole('status', { name: /^(Guidance|Agent status)$/ }).filter({ has: row })).toBeVisible()
-  // The message on the left, Skip guidance on its right, on one line.
+  // The message on the left, Skip guidance on its right, on one line. The
+  // readiness row (no credential in this sandbox) joins the panel a few frames
+  // after the guidance row and unfolds it again; settle only once it is
+  // there, or the two boxes below come from different frames.
+  await expect(page.getByRole('status', { name: 'Agent status' }).getByRole('listitem').filter({ hasText: 'No AI credential is set for this agent.' })).toBeVisible()
   await noticePanelSettled(row)
   const sentence = await row.getByText(GUIDANCE_TEXT, { exact: true }).boundingBox()
   const skip = await row.getByRole('button', { name: 'Skip guidance', exact: true }).boundingBox()
@@ -141,16 +148,21 @@ test('a new kit agent hides the example prompts and offers the guidance in its c
   await expect(page.getByRole('heading', { name: 'What can I help with?' })).toHaveCount(0)
   await expect(guidedComposer(page)).toBeVisible()
   await expect(page.getByRole('listbox', { name: 'Example prompts' })).toHaveCount(0)
+  // Under the composer, the info panel: what to say, what happens next.
+  await expect(page.getByRole('note', { name: 'How the first chat works' }).locator('p')).toHaveText([INTRO_LEAD, INTRO_NEXT])
   // Typing is the person's; nothing is sent until they send.
   await guidedComposer(page).fill(INTERVIEW_TEXT)
   await expect(invitation(page)).toBeVisible()
   expect(await page.evaluate(() => window.api.chat.list())).toEqual([])
 
   // The panel is drawn out of the flow, above the box, and the screen reserves
-  // its reach: it covers neither the heading nor the prompt slot, and Skip
-  // guidance moves the heading and slot, never the box being typed in.
+  // its reach: it covers neither the heading nor the prompt slot. (Whether
+  // Skip guidance leaves the box being typed in where it was is the
+  // expected-to-fail test below.)
   const panel = page.getByTestId('composer-notice-anchor')
   const clearOf = async (): Promise<void> => {
+    // Measured once it has stopped rising, unfolding or folding.
+    await noticePanelSettled(panel.locator('.composer-notice-panel'))
     const p = await panel.boundingBox()
     const heading = await page.getByRole('heading', { level: 1 }).boundingBox()
     const slot = await page.getByTestId('new-chat-prompt-slot').boundingBox()
@@ -158,13 +170,40 @@ test('a new kit agent hides the example prompts and offers the guidance in its c
     expect(p!.y).toBeGreaterThanOrEqual(heading!.y + heading!.height)
     expect(p!.y).toBeGreaterThanOrEqual(slot!.y + slot!.height - 1)
   }
+  await expect(page.getByRole('status', { name: 'Agent status' }).getByRole('listitem').filter({ hasText: 'No AI credential is set for this agent.' })).toBeVisible()
   await clearOf()
-  const top = await composerTop(page)
   await invitation(page).getByRole('button', { name: 'Skip guidance', exact: true }).click()
   await expect(invitation(page)).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'What can I help with?', level: 1 })).toBeVisible()
-  expect(await composerTop(page)).toBe(top)
+  // The info panel goes with the guidance; the example prompts are back in their slot.
+  await expect(page.getByRole('note', { name: 'How the first chat works' })).toHaveCount(0)
+  await expect(page.getByTestId('guided-build-slot')).toHaveCount(0)
   if (await panel.count()) await clearOf()
+})
+
+test('Skip guidance on the new-chat screen leaves the composer where it was', async ({ cinna }) => {
+  // The slot keeps the guided height for as long as the same agent stays
+  // picked, so the example prompts return into the same box.
+  await arrangeAgent(cinna)
+  const page = cinna.page
+  await expect(async () => {
+    await page.getByRole('button', { name: 'Agents', exact: true }).click()
+    await page.getByRole('button', { name: `Start a new chat with ${AGENT}` }).click()
+    await expect(invitation(page)).toBeVisible({ timeout: 1000 })
+  }).toPass()
+  await expect(page.getByRole('heading', { name: GUIDED_HEADING, level: 1 })).toBeVisible()
+  await expect(page.getByRole('note', { name: 'How the first chat works' })).toBeVisible()
+  await expect(page.getByRole('status', { name: 'Agent status' }).getByRole('listitem').filter({ hasText: 'No AI credential is set for this agent.' })).toBeVisible()
+  await noticePanelSettled(invitation(page))
+  await guidedComposer(page).fill(INTERVIEW_TEXT)
+  const top = await composerTop(page)
+
+  await invitation(page).getByRole('button', { name: 'Skip guidance', exact: true }).click()
+  await expect(invitation(page)).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'What can I help with?', level: 1 })).toBeVisible()
+  // The readiness row stays; let the panel finish folding the guidance row away.
+  await noticePanelSettled(page.getByRole('status', { name: 'Agent status' }).getByRole('listitem').filter({ hasText: 'No AI credential is set for this agent.' }))
+  expect(await composerTop(page)).toBe(top)
 })
 
 test('Skip guidance removes the invitation, and it stays gone after reselecting the agent', async ({ cinna }) => {
@@ -176,11 +215,16 @@ test('Skip guidance removes the invitation, and it stays gone after reselecting 
   }, OTHER)
   await openAgent(page, AGENT)
   await expect(invitation(page)).toBeVisible()
+  // The readiness row arrives after the guidance row and unfolds the panel
+  // again; measure only once both are in and the panel is still.
+  await expect(page.getByRole('status', { name: 'Agent status' }).getByRole('listitem').filter({ hasText: 'No AI credential is set for this agent.' })).toBeVisible()
+  await noticePanelSettled(invitation(page))
   const top = await composerTop(page)
 
   await invitation(page).getByRole('button', { name: 'Skip guidance', exact: true }).click()
   await expect(invitation(page)).toHaveCount(0)
   await expect(composer(page)).toBeVisible()
+  await noticePanelSettled(page.getByRole('status', { name: 'Agent status' }).getByRole('listitem').filter({ hasText: 'No AI credential is set for this agent.' }))
   // The row leaving moves nothing: the panel was anchored out of the flow.
   expect(await composerTop(page)).toBe(top)
   await expect(guidedComposer(page)).toHaveCount(0)

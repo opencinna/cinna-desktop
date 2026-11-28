@@ -14,7 +14,7 @@ test('first launch shows Welcome and nothing from the system', async ({ vm }) =>
 
   // Startup work (tool detection, the default-engine lock, the managed git
   // download it may start) runs in the first seconds; give it a minute on
-  // screen, as a user reading the Welcome card would.
+  // screen, as a user reading the Welcome cards would.
   vm.step('idle on Welcome')
   await page.waitForTimeout(60_000)
 })

@@ -16,7 +16,7 @@ import { useAuthStore } from '../../../stores/auth.store'
  * the other. `failed` says it will not answer.
  */
 export function useSidebarExternalAgents() {
-  const { data: agentData, isError } = useAgents()
+  const { data: agentData, isError, isFetching } = useAgents()
   const profile = useAuthStore((state) => state.currentUser)
   const allAgents = agentData?.filter((agent) => !agent.conductor && (agent.source !== 'remote' || agent.enabled !== false))
   const remoteAgents = profile?.type === 'cinna_user' ? (allAgents ?? []).filter((agent) => agent.source === 'remote') : []
@@ -27,6 +27,8 @@ export function useSidebarExternalAgents() {
     loaded: agentData !== undefined,
     /** The agents query failed: nothing more is coming, so stop waiting for it. */
     failed: isError,
+    /** The agents query is being re-read. */
+    refreshing: isFetching,
     remoteAgents,
     a2aAgents,
     managedAgents,

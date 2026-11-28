@@ -8,6 +8,7 @@ import {
   useLocalAgents
 } from '../../../hooks/useLocalAgents'
 import { useSidebarExternalAgents } from './useSidebarExternalAgents'
+import { useAgentPresence } from './useAgentPresence'
 
 /**
  * The agent pane with nothing selected.
@@ -29,10 +30,12 @@ export function AgentsEmptyPane(): React.JSX.Element {
   // This pane is the Agents page, so it creates a missing home as the sidebar
   // tab does, in case the page is open without that tab. Latched once per window.
   useCreateAgentsHomeOnOpen()
-  const { data, isError: localFailed } = useLocalAgents()
+  const { isError: localFailed } = useLocalAgents()
   const homeAccess = useAgentsHomeQuestion()
   const settling = useAgentsHomeSettling()
   const external = useSidebarExternalAgents()
+  // The same "no agent of any kind" test the name prefill and the first-run redirect use.
+  const presence = useAgentPresence()
   const sidebarTab = useUIStore((s) => s.sidebarTab)
   const setSidebarTab = useUIStore((s) => s.setSidebarTab)
   const setAddAgentDialog = useUIStore((s) => s.setAddAgentDialog)
@@ -88,7 +91,7 @@ export function AgentsEmptyPane(): React.JSX.Element {
     )
   }
 
-  if ((data?.agents.length ?? 0) > 0 || external.count > 0) return selectLine
+  if (!presence.none) return selectLine
 
   return (
     <div className="flex-1 flex flex-col items-center justify-center gap-4 px-6">

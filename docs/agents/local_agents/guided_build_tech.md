@@ -29,7 +29,7 @@ Renderer
 - `src/renderer/src/components/chat/GuidedBuildNotice.tsx` — `GUIDED_BUILD_HEADING`, `GUIDED_BUILD_NOTICE_TEXT`, `guidedBuildPlaceholder`, `useGuidedBuildNotice(agentId)` (the accent row, `panelLabel` `Guidance`, Skip guidance through `useMarkGuidedBuildDone`, reading the mutation's own state)
 - `src/renderer/src/components/chat/BuildBriefCard.tsx` — the card, `useStartBuilding`
 - `src/renderer/src/components/chat/MessageStream.tsx` — matches the tool by name and provider, `activeBriefKey`
-- `src/renderer/src/components/layout/ChatWorkspace.tsx` — `guidedInvite`, the empty `guided-build-slot` and the `new-chat-above-composer` half with the `noticeReach` reserve, the guided request on send
+- `src/renderer/src/components/layout/ChatWorkspace.tsx` — `guidedInvite`, the `guided-build-slot` (an empty box at the example prompts' footprint, as is the `guided-build-undetermined` box before it), the `new-chat-above-composer` half with the `noticeReach` reserve, `GuidedBuildIntro` in the `relative flex-1` lower half under the composer, the guided request on send
 - `src/renderer/src/components/chat/ChatInput.tsx` — `placeholder`, `guidedBuildAgentId` and `onNoticePanelHeight` props, the anchored notice panel (`composer-notice-anchor`), `data-chat-composer` attribute
 - `src/renderer/src/components/chat/ComposerReadiness.tsx` — `openAgentCredentials`
 - `src/renderer/src/stores/ui.store.ts` — `agentPageTabRequest` (one-shot; `LocalAgentPage` takes it at first paint)
@@ -61,7 +61,7 @@ Renderer
 
 ## Renderer Components
 
-- `ChatWorkspace` offers the guidance (heading, empty prompt slot, `guidedBuildAgentId` to the composer) when `appSettings.guidedFirstBuild` is true, the router is direct, one agent is picked and `useComposerFolder` reports it unbuilt. It sends `guidedBuild: true` through `NewChatOptions`, only when `rootAgentId` exists. The example prompts and their readiness refusal are the else branch.
+- `ChatWorkspace` offers the guidance (heading, empty prompt slot of the example prompts' footprint, `guidedBuildAgentId` to the composer) when `appSettings.guidedFirstBuild` is true, the router is direct, one agent is picked and `useComposerFolder` reports it unbuilt. `GuidedBuildIntro` (`role="note"`, label *How the first chat works*; copy in `GUIDED_BUILD_INTRO_LEAD` / `GUIDED_BUILD_INTRO_NEXT`, in `GuidedBuildNotice.tsx`) is drawn under the composer, absolutely positioned (`top-3`) inside the lower half, a `relative flex-1` box, on both the main New chat screen and the agent page, so it coming or going never moves the composer. The prompt slot stays an empty `mb-3 min-h-10` box (`guided-build-slot`, or `guided-build-undetermined` before the state is known), the same footprint in all three states; `PROMPT_SLOT_CLASS` and its fixed `h-24` are gone. It sends `guidedBuild: true` through `NewChatOptions`, only when `rootAgentId` exists. The example prompts and their readiness refusal are the else branch.
 - `BuildBriefCard` renders read-only unless `active`; the latest brief (`LatestBrief`) additionally requires the agent query to report `unbuilt`. Apply writes `runtime.complexity` through `useSetLocalAgentRuntime` (with `KEEP_ENGINE`), and is hidden when the manifest names a concrete model. Start building runs `useStartBuilding`, a hook-level mutation because the card unmounts when the new chat becomes active; a failed marker after the chat started is a toast.
 - `MessageStream` shows a refused call (`toolError`, or a streaming error) as the plain tool row.
 

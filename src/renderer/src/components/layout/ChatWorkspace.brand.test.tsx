@@ -33,7 +33,7 @@ vi.mock('../../hooks/useNewChatLike', () => ({ useNewChatLike: () => vi.fn(async
 vi.mock('../../hooks/useChat', () => ({ useChatDetail: () => ({ data: null }) }))
 vi.mock('../chat/MessageStream', () => ({ MessageStream: () => null }))
 vi.mock('../ui/HintBar', () => ({ HintBar: () => null }))
-vi.mock('../chat/DesktopAppsBanner', () => ({ DesktopAppsBanner: () => null }))
+vi.mock('../chat/NoAiConnectionNotice', () => ({ NoAiConnectionNotice: () => null }))
 vi.mock('../chat/ExamplePromptTags', () => ({ ExamplePromptTags: () => <p>Example prompts</p> }))
 vi.mock('../chat/ComposerReadiness', () => ({
   RefusableExamplePrompts: ({ children }: { children: React.ReactNode }) => children,
