@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode, createElement } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AutoAttachedCredential, CredentialSetupDto, CredentialSetupSkillSlot, CredentialSetupSlot, OAuthConnectFlow, ServiceCredentialDto } from '../../../../../shared/serviceCredentials'
 import { useFinishSetupStore } from '../../../stores/finishSetup.store'
 import { notReadyNote, useFinishSetup } from './FinishSetupDialog'
@@ -617,5 +617,96 @@ describe('a slot an unavailable account holds', () => {
     await typeThenHold()
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('a locked agent (Credentials Lock round 2)', () => {
+  const api = window.api as unknown as Record<string, unknown>
+  let lockEnabled = true
+  beforeEach(() => {
+    lockEnabled = true
+    api.credentialsLock = {
+      status: vi.fn(async () => ({ enabled: lockEnabled, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null,
+        helperOutdated: false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false })),
+      onChanged: () => () => {}
+    }
+    setup = {
+      oauthAccount: true, setupNeeded: false, skillSlots: [],
+      slots: [slot({ name: 'vendor', envPrefix: 'VENDOR_', expectedKeys: ['VENDOR_API_TOKEN'], state: 'connected',
+        attached: { credential: record({ id: 'rec-1', origin: 'local', cloudId: null, name: 'vendor', relation: 'owned' }), state: 'ready' } })]
+    }
+  })
+  afterEach(() => { delete api.credentialsLock })
+
+  it('a slot its local record fills reads Protected; Replace shows its names again, write-only, and saves through setEnvValues', async () => {
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    expect(await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Protected')).toBeTruthy()
+    expect(within(row('vendor')).queryByLabelText('VENDOR_API_TOKEN')).toBeNull()
+    const replace = within(row('vendor')).getByRole('button', { name: 'Replace' })
+    fireEvent.click(replace)
+    const input = field('vendor', 'VENDOR_API_TOKEN')
+    expect(input.type).toBe('password')
+    expect(input.value).toBe('')
+    fireEvent.change(input, { target: { value: 'sk-new' } })
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(setEnvValues).toHaveBeenCalledWith(AGENT, { VENDOR_API_TOKEN: 'sk-new' }))
+    // Saved: the fields fold away again.
+    await waitFor(() => expect(within(row('vendor')).queryByLabelText('VENDOR_API_TOKEN')).toBeNull())
+  })
+
+  it('a protected slot without fields still offers Replace: its type’s own fields, write-only, saved into the record', async () => {
+    const replace = vi.fn(async () => ({ ok: true }))
+    ;(api.credentialsLock as Record<string, unknown>).replace = replace
+    setup = { ...setup, slots: [slot({ name: 'vendor', type: 'api_token', envPrefix: 'VENDOR_', expectedKeys: [], state: 'connected',
+      attached: { credential: record({ id: 'rec-1', origin: 'local', cloudId: null, name: 'vendor', relation: 'owned' }), state: 'ready' } })] }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Protected')
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Replace' }))
+    const form = await within(row('vendor')).findByRole('form', { name: 'Replace vendor' })
+    const token = within(form).getByLabelText('API token') as HTMLInputElement
+    expect([token.type, token.value, token.placeholder]).toEqual(['password', '', 'Unchanged'])
+    expect((within(form).getByLabelText('Authentication header') as HTMLSelectElement).value).toBe('')
+    fireEvent.change(token, { target: { value: 'sk-new' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(AGENT, 'rec-1', { api_token: 'sk-new' }))
+    expect(setEnvValues).not.toHaveBeenCalled()
+    await waitFor(() => expect(within(row('vendor')).queryByRole('form', { name: 'Replace vendor' })).toBeNull())
+  })
+
+  it('Cancel drops what was typed; Done saves an open Replace', async () => {
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Protected')
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Replace' }))
+    fireEvent.change(field('vendor', 'VENDOR_API_TOKEN'), { target: { value: 'typed' } })
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Cancel' }))
+    expect(within(row('vendor')).queryByLabelText('VENDOR_API_TOKEN')).toBeNull()
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Replace' }))
+    expect(field('vendor', 'VENDOR_API_TOKEN').value).toBe('')
+    fireEvent.change(field('vendor', 'VENDOR_API_TOKEN'), { target: { value: 'sk-done' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(setEnvValues).toHaveBeenCalledWith(AGENT, { VENDOR_API_TOKEN: 'sk-done' }))
+  })
+
+  it('an incomplete slot refused by main stays in the dialog with main’s reason', async () => {
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Protected')
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Replace' }))
+    fireEvent.change(field('vendor', 'VENDOR_API_TOKEN'), { target: { value: 'x' } })
+    setEnvValues.mockImplementationOnce(async () => ({ ok: false, code: 'invalid_input', name: 'LocalAgentError', message: 'vendor would not be complete. Nothing was saved.' }))
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Save' }))
+    expect(await within(dialog()).findByRole('alert')).toHaveProperty('textContent', 'vendor would not be complete. Nothing was saved.')
+    expect(field('vendor', 'VENDOR_API_TOKEN').value).toBe('x')
+  })
+
+  it('with the lock off the same slot reads Connected, with no Replace', async () => {
+    lockEnabled = false
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    expect(await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Connected')).toBeTruthy()
+    expect(within(row('vendor')).queryByRole('button', { name: 'Replace' })).toBeNull()
   })
 })

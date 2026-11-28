@@ -1,9 +1,14 @@
+import { useEffect, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { AgentData } from '../../../../preload'
 import { canConduct } from '../../../../shared/chatRouting'
 import { DEVELOPMENT_RUNTIME_NAMES } from '../../../../shared/developmentSession'
 import { useLocalAgent } from '../../hooks/useLocalAgents'
 import { useVaultStatus } from '../../hooks/useVault'
+import { useCredentialsLockStatus } from '../../hooks/useCredentialsLock'
+import type { CredentialsLockStatusDto } from '../../../../shared/credentialsLock'
+import type { LocalAgentDto } from '../../../../shared/localAgents'
+import { formatVaultCountdown } from '../../../../shared/vault/types'
 import { VAULT_ENGINE_NAME } from '../agents/local/security/vaultText'
 import { useProviders } from '../../hooks/useProviders'
 import { useAuthStore } from '../../stores/auth.store'
@@ -26,7 +31,7 @@ function domainOf(...urls: Array<string | null | undefined>): string | null {
   return null
 }
 
-function Details({ rows }: { rows: Array<[string, string | null | undefined]> }): React.JSX.Element {
+function Details({ rows }: { rows: Array<[string, ReactNode]> }): React.JSX.Element {
   return <dl className="space-y-1.5">
     {rows.filter(([, value]) => value).map(([label, value]) => <div key={label} className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-2">
       <dt className="text-[var(--color-text-muted)]">{label}</dt>
@@ -35,12 +40,59 @@ function Details({ rows }: { rows: Array<[string, string | null | undefined]> })
   </dl>
 }
 
+/** Ticks once a second while `active`, for a countdown. */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [active])
+  return now
+}
+
+export type CredentialsRowState = 'outside' | 'locked' | 'unlocked' | 'unlocked-until-quit' | 'files'
+
+/**
+ * The "Local" popup's Credentials row (round 2, R5, §3.5): how this folder agent's credentials
+ * are kept, from the same status the Security tab reads. Information only. Null: no row (an
+ * agent with no credentials, or before either answer is in).
+ */
+export function credentialsRowState(status: CredentialsLockStatusDto | undefined, agent: Pick<LocalAgentDto, 'credentials'> | undefined): CredentialsRowState | null {
+  if (status?.enabled) {
+    if ((status.outside?.length ?? 0) > 0) return 'outside'
+    if (status.state === 'unlocked') return status.until === null ? 'unlocked-until-quit' : 'unlocked'
+    return 'locked'
+  }
+  if (!status || !agent) return null
+  return (agent.credentials?.length ?? 0) > 0 ? 'files' : null
+}
+
+function CredentialsRow({ status, state }: { status: CredentialsLockStatusDto | undefined; state: CredentialsRowState }): React.JSX.Element {
+  const now = useNow(state === 'unlocked')
+  const outside = status?.outside?.length ?? 0
+  const text = state === 'outside' ? `Protected · ${outside === 1 ? '1 value' : `${outside} values`} outside the lock`
+    : state === 'locked' ? 'Protected · Locked'
+    : state === 'unlocked-until-quit' ? 'Protected · Unlocked until Cinna quits'
+    : state === 'files' ? 'Stored as files in this folder'
+    : null
+  const tone = state === 'outside' ? 'text-[var(--color-warning)]' : state === 'files' ? 'text-[var(--color-text-muted)]' : ''
+  return <span data-credentials-row={state} className={tone}>
+    {text ?? <>Protected · Unlocked, locks in{' '}
+      <span className="inline-block min-w-[4.5ch] tabular-nums">{formatVaultCountdown((status?.until ?? now) - now)}</span></>}
+  </span>
+}
+
 function FolderDetails({ agent }: { agent: AgentData }): React.JSX.Element {
   const { data, isError } = useLocalAgent(agent.id)
+  const { data: lock } = useCredentialsLockStatus(agent.id)
+  const credentialsState = credentialsRowState(lock, data)
   return <>
     <Details rows={[
       ['Runs on', 'This computer'],
-      ['Folder', data?.path]
+      ['Folder', data?.path],
+      ['Credentials', credentialsState ? <CredentialsRow status={lock} state={credentialsState} /> : null]
     ]} />
     {data ? <RuntimePanel agent={data} compact />
       : <p className="mt-2">{isError ? 'Runtime details unavailable' : 'Loading runtime…'}</p>}
@@ -52,7 +104,8 @@ function VaultDetails({ agent }: { agent: AgentData }): React.JSX.Element {
   const { data } = useVaultStatus(agent.id)
   return <Details rows={[
     ['Runs on', 'Agent Vault on this Mac'],
-    ['Engine', data ? VAULT_ENGINE_NAME[data.engine] : null]
+    ['Engine', data ? VAULT_ENGINE_NAME[data.engine] : null],
+    ['Credentials', <span data-credentials-row="vault">Inside the vault</span>]
   ]} />
 }
 

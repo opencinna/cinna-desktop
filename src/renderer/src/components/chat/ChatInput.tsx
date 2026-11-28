@@ -1256,7 +1256,26 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   // The readiness answer, and what the folder agent's own state adds to it —
   // findings, missing credentials, its AI credential — with Finish setup
   // owned here, so a dialog opened from the panel outlives nothing it needs.
-  const { notices: readinessNotices, dialog: finishSetupDialog } = useComposerNotices(directTarget, readiness, readinessReasonId, draftKey, isStreaming)
+  // Tell the agent (Credentials Lock notices): a ready-made message as the user's next one. An
+  // empty composer sends it as Enter would (queued behind a running turn, refused like any send);
+  // a draft is never discarded or sent: the message goes after it and the composer takes focus.
+  const draftHasContentRef = useRef(false)
+  const tellAgentPendingRef = useRef<string | null>(null)
+  const tellAgent = useCallback((message: string) => {
+    if (draftHasContentRef.current) {
+      setInput((current) => `${current.replace(/\s+$/, '')}\n\n${message}`)
+      requestAnimationFrame(() => {
+        const el = textareaRef.current
+        if (!el) return
+        el.focus()
+        el.setSelectionRange(el.value.length, el.value.length)
+      })
+      return
+    }
+    tellAgentPendingRef.current = message
+    setInput(message)
+  }, [setInput])
+  const { notices: readinessNotices, dialog: finishSetupDialog } = useComposerNotices(directTarget, readiness, readinessReasonId, draftKey, isStreaming, tellAgent)
   // Only on the new-chat screen, before the session exists: each picked agent
   // already running a session elsewhere gets a warning row, after the
   // readiness rows. It never blocks Send.
@@ -2003,6 +2022,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   ])
   const handleSendRef = useRef(handleSend)
   handleSendRef.current = handleSend
+  // Tell the agent's message has landed in the empty composer: send it, once, on the normal path.
+  useEffect(() => {
+    const pending = tellAgentPendingRef.current
+    if (pending === null) return
+    tellAgentPendingRef.current = null
+    if (input === pending) void handleSendRef.current()
+  }, [input])
 
   // Send after unlock: once the vault an Enter asked to open is open and
   // nothing else blocks the send, what is in the composer goes, once. Another
@@ -2014,6 +2040,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const draftHasContent =
     input.trim().length > 0 || pathRefs.length > 0 || pastes.length > 0 ||
     (chatId !== null && (pendingAttachments.length > 0 || pendingNotes.length > 0))
+  draftHasContentRef.current = draftHasContent
   const directTargetId = directTarget?.id ?? null
   useEffect(() => {
     const intent = sendAfterUnlockRef.current

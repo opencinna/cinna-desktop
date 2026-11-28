@@ -4,7 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LocalAgentDto } from '../../../../shared/localAgents'
 import type { CredentialsLockChangedEvent, CredentialsLockResult, CredentialsLockStatusDto } from '../../../../shared/credentialsLock'
-import { useCredentialsLockNotice } from './composerCredentialsLockNotice'
+import { useCredentialsLockNotice, useCredentialsProtectionNotice } from './composerCredentialsLockNotice'
+import { tellAgentOutsideMessage, tellAgentProtectedMessage } from '../../utils/credentialsLockText'
 import { ComposerNoticePanel } from './ComposerNoticePanel'
 import { useCredentialsLockWatch } from '../../hooks/useCredentialsLock'
 
@@ -27,7 +28,7 @@ const credentialsLock = {
 }
 
 const LOCKED: CredentialsLockStatusDto = {
-  enabled: true, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, envValues: { count: 0, importable: false }, sealing: 'unavailable', sealingNew: false
+  enabled: true, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false
 }
 const WAITING: CredentialsLockStatusDto = { ...LOCKED, pending: { credentialNames: ['Gmail (work)'], since: 1000 } }
 
@@ -124,5 +125,85 @@ describe('useCredentialsLockNotice', () => {
     renderNotice(folder({ vault: { vaultId: 'v1', state: 'unlocked', engine: 'claude' } }))
     expect(credentialsLock.status).toHaveBeenCalledTimes(2)
     expect(screen.queryByText(/Waiting for you to unlock/)).toBeNull()
+  })
+})
+
+describe('useCredentialsProtectionNotice', () => {
+  const dismissProtected = vi.fn(async (): Promise<CredentialsLockResult> => ({ ok: true }))
+  let told: string[]
+  function renderProtection(f: LocalAgentDto = folder()): void {
+    ;(window as unknown as { api: unknown }).api = { credentialsLock: { ...credentialsLock, dismissProtected } }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    function Harness(): React.JSX.Element {
+      useCredentialsLockWatch()
+      const notice = useCredentialsProtectionNotice(f, (text) => told.push(text))
+      return createElement(ComposerNoticePanel, { notices: notice ? [notice] : [] })
+    }
+    render(createElement(QueryClientProvider, { client }, createElement(Harness)))
+  }
+  const line = async (kind: string): Promise<HTMLElement> => waitFor(() => {
+    const el = document.querySelector(`[data-credentials-lock-notice="${kind}"]`)
+    expect(el).toBeTruthy()
+    return el as HTMLElement
+  })
+  beforeEach(() => { told = []; dismissProtected.mockClear() })
+
+  it('after a protection: "Protected A and B", Tell the agent sends the ready message and dismisses, × dismisses', async () => {
+    status = { ...LOCKED, protectedNotice: { id: 'n1', names: ['A_TOKEN', 'B_TOKEN'], at: 1 } }
+    renderProtection()
+    expect((await line('protected')).textContent).toBe('Protected A_TOKEN and B_TOKEN')
+    // The row says "Tell agent" (rule 20); its name and tooltip say it in full.
+    const tell = screen.getByRole('button', { name: /Tell the agent/ })
+    expect(tell.textContent).toBe('Tell agent')
+    expect(tell.getAttribute('title')).toMatch(/^Tell the agent/)
+    fireEvent.click(tell)
+    expect(told).toEqual([tellAgentProtectedMessage({ names: ['A_TOKEN', 'B_TOKEN'] })])
+    await waitFor(() => expect(dismissProtected).toHaveBeenCalledWith('folder:ledger', 'n1'))
+    dismissProtected.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss the protection notice' }))
+    await waitFor(() => expect(dismissProtected).toHaveBeenCalledWith('folder:ledger', 'n1'))
+  })
+
+  it('three or more: the first two and how many more, the full list in the title', async () => {
+    status = { ...LOCKED, protectedNotice: { id: 'n2', names: ['A', 'B', 'C', 'D'], at: 1 } }
+    renderProtection()
+    expect((await line('protected')).textContent).toBe('Protected A, B and 2 more')
+    expect(document.querySelector('[title="Protected A, B, C and D"]')).toBeTruthy()
+  })
+
+  it('one item outside: its name and reason; Tell the agent for an undeclared name', async () => {
+    status = { ...LOCKED, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }] }
+    renderProtection()
+    expect((await line('outside')).textContent).toBe('FOO stays in credentials/.env: no credential slot declares it')
+    fireEvent.click(screen.getByRole('button', { name: /Tell the agent/ }))
+    expect(told).toEqual([tellAgentOutsideMessage({ name: 'FOO', where: 'env', reason: 'undeclared' })])
+    expect(screen.queryByRole('button', { name: /Dismiss/ })).toBeNull()
+  })
+
+  it('outside wins over a protection; a reason the agent cannot fix offers no action', async () => {
+    status = { ...LOCKED, protectedNotice: { id: 'n3', names: ['A'], at: 1 }, outside: [{ name: 'GH_TOKEN', where: 'env', reason: 'already_attached', slot: 'GitHub' }] }
+    renderProtection()
+    expect((await line('outside')).textContent).toBe('GH_TOKEN stays in credentials/.env: GitHub already has a credential in Cinna')
+    expect(document.querySelector('[data-credentials-lock-notice="protected"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Tell the agent/ })).toBeNull()
+  })
+
+  it('several outside: how many, with each in the title', async () => {
+    status = { ...LOCKED, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }, { name: 'MAIL_HOST', where: 'env', reason: 'incomplete' }] }
+    renderProtection()
+    expect((await line('outside')).textContent).toBe('2 values stay in credentials/.env outside the lock')
+    expect(screen.getByRole('button', { name: /Tell the agent/ })).toBeTruthy()
+  })
+
+  it('nothing with the lock off, nothing to say, or a vault agent', async () => {
+    status = { ...LOCKED, enabled: false, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }] }
+    renderProtection()
+    await waitFor(() => expect(credentialsLock.status).toHaveBeenCalled())
+    expect(document.querySelector('[data-credentials-lock-notice]')).toBeNull()
+    cleanup()
+    status = { ...LOCKED }
+    renderProtection()
+    await waitFor(() => expect(credentialsLock.status).toHaveBeenCalled())
+    expect(document.querySelector('[data-credentials-lock-notice]')).toBeNull()
   })
 })

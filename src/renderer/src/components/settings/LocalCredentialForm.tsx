@@ -115,3 +115,71 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
     </form>
   return framed ? <SettingsCard>{form}</SettingsCard> : form
 }
+
+/** What a write-only field shows while empty: the stored value is kept. */
+export const WRITE_ONLY_PLACEHOLDER = 'Unchanged'
+
+/**
+ * The value fields of a local credential `type`, write-only (Credentials Lock's Replace…): the
+ * same labels and controls as {@link LocalCredentialForm}, every one empty with
+ * {@link WRITE_ONLY_PLACEHOLDER}, nothing read back. A checkbox becomes Unchanged / On / Off,
+ * the Authentication header select starts at Unchanged, and the Header template shows only for
+ * Custom header. `values` are what was typed; {@link writeOnlyCredentialValues} turns them into
+ * what to send. `compact` is the dialog scale (Finish setup), with `inputClass` its field style.
+ */
+export function WriteOnlyCredentialFields({ type, values, onChange, autoFocus = false, compact = false, inputClass = settingsInputClass }: {
+  type: LocalCredentialType
+  values: Record<string, string>
+  onChange: (key: string, value: string) => void
+  autoFocus?: boolean
+  compact?: boolean
+  inputClass?: string
+}): React.JSX.Element {
+  const id = useId()
+  const label = (htmlFor: string, text: string, info?: string) => compact
+    ? <label htmlFor={htmlFor} className="block text-xs font-medium text-[var(--color-text-secondary)]">{text}</label>
+    : <SettingsLabel htmlFor={htmlFor} info={info}>{text}</SettingsLabel>
+  const set = (key: string) => (e: { target: { value: string } }) => onChange(key, e.target.value)
+  const own = fields[type] ?? []
+  const first = own[0]?.key ?? (type === 'google_service_account' ? 'service_account_json' : '')
+  return <div className="space-y-3">
+    {own.map(field => <div key={field.key} className="space-y-1">
+      {label(`${id}-${field.key}`, field.label)}
+      {field.type === 'checkbox'
+        ? <select id={`${id}-${field.key}`} autoFocus={autoFocus && field.key === first} className={inputClass} value={values[field.key] ?? ''} onChange={set(field.key)}>
+          <option value="">{WRITE_ONLY_PLACEHOLDER}</option><option value="true">On</option><option value="false">Off</option>
+        </select>
+        : <input id={`${id}-${field.key}`} autoFocus={autoFocus && field.key === first} className={inputClass} autoComplete="off" spellCheck={false}
+          type={field.type === 'password' ? 'password' : 'text'} inputMode={field.type === 'number' ? 'numeric' : undefined}
+          placeholder={WRITE_ONLY_PLACEHOLDER} value={values[field.key] ?? ''} onChange={set(field.key)} />}
+    </div>)}
+    {type === 'api_token' && <>
+      <div className="space-y-1">{label(`${id}-header`, 'Authentication header')}<select id={`${id}-header`} className={inputClass} value={values.api_token_type ?? ''} onChange={set('api_token_type')}>
+        <option value="">{WRITE_ONLY_PLACEHOLDER}</option><option value="bearer">Bearer token</option><option value="custom">Custom header</option>
+      </select></div>
+      {values.api_token_type === 'custom' && <div className="space-y-1">{label(`${id}-template`, 'Header template', 'Use {TOKEN} where the token value belongs, for example X-API-Key: {TOKEN}. This template is not secret.')}<input id={`${id}-template`} className={inputClass} autoComplete="off" spellCheck={false} placeholder={WRITE_ONLY_PLACEHOLDER} value={values.api_token_template ?? ''} onChange={set('api_token_template')} /></div>}
+    </>}
+    {type === 'google_service_account' && <div className="space-y-1">{label(`${id}-json`, 'Service account JSON')}<textarea id={`${id}-json`} autoFocus={autoFocus} className={`${inputClass} font-mono`} rows={7} autoComplete="off" spellCheck={false} placeholder={WRITE_ONLY_PLACEHOLDER} value={values.service_account_json ?? ''} onChange={set('service_account_json')} /></div>}
+  </div>
+}
+
+/**
+ * What {@link WriteOnlyCredentialFields} sends: only the fields filled in, as text (main reads
+ * them as the kit does). A service account's JSON becomes its fields (only those in `keeps`,
+ * the type's fields, when given); a Bearer token drops the template.
+ * @throws Error for service account JSON that does not parse.
+ */
+export function writeOnlyCredentialValues(type: LocalCredentialType, values: Record<string, string>, keeps?: readonly string[]): Record<string, string> {
+  const filled = Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim() !== ''))
+  if (type === 'api_token' && filled.api_token_type !== 'custom') delete filled.api_token_template
+  if (type !== 'google_service_account' || filled.service_account_json === undefined) return filled
+  let parsed: unknown
+  try { parsed = JSON.parse(filled.service_account_json) } catch { throw new Error('Enter valid service account JSON.') }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Enter valid service account JSON.')
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (keeps && !keeps.includes(key)) continue
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') out[key] = String(value)
+  }
+  return out
+}

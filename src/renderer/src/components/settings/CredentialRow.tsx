@@ -84,7 +84,7 @@ export function ManageCredentialButton({ name, url, onError, disabled }: { name:
  * form). The toggle is a real button for keyboard use; the whole header also
  * takes the click, and `actions` stop their clicks from reaching it.
  */
-export function CredentialRow({ name, type, typeTitle, serviceUri, account, health, ownership, actions, expandable, compact = false, children }: {
+export function CredentialRow({ name, type, typeTitle, serviceUri, account, slot, health, ownership, actions, expandable, compact = false, children }: {
   name: string
   type?: string
   /** Tooltip and accessible name of the type icon, when it says more than the badge. */
@@ -92,6 +92,8 @@ export function CredentialRow({ name, type, typeTitle, serviceUri, account, heal
   serviceUri?: string | null
   /** The Google account the record was granted for; null before consent and for other types. */
   account?: string | null
+  /** The declared slot the record serves (Protected values), as inline code in the account's place; `title` says more. */
+  slot?: { name: string; title?: string } | null
   health: CredentialHealth
   ownership?: CredentialOwnership | null
   actions?: ReactNode
@@ -114,6 +116,7 @@ export function CredentialRow({ name, type, typeTitle, serviceUri, account, heal
     <span title={name} className={`min-w-0 shrink truncate font-medium ${compact ? 'text-xs' : 'text-[14px]'}`}>{name}</span>
     {type && typeName !== name && <SettingsBadge title={titled ? typeTitle : undefined}>{typeName}</SettingsBadge>}
     {account && <span title={account} className={`min-w-0 shrink-[2] truncate text-[var(--color-text-muted)] ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{account}</span>}
+    {slot && <code data-credential-slot title={slot.title ?? slot.name} className={`min-w-0 shrink-[2] truncate font-mono text-[var(--color-text-muted)] ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{slot.name}</code>}
     <CredentialStatusGlyph health={health} size={compact ? 12 : 14} />
     {ownership && <CredentialOwnershipGlyph ownership={ownership} size={compact ? 12 : 14} />}
     {serviceUri && <code title={`Service URI: ${serviceUri}`} className={`min-w-0 shrink-[2] truncate rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[var(--color-text-secondary)] ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{serviceUri}</code>}

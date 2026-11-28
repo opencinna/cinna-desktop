@@ -1,12 +1,14 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type {
-  CredentialsEnvImportPlanResult,
-  CredentialsEnvImportResult,
   CredentialsLockAfterMs,
   CredentialsLockErrorCode,
+  CredentialsLockOnPreviewResult,
   CredentialsLockResult,
-  CredentialsLockStatusDto
+  CredentialsLockStatusDto,
+  CredentialsProtectedResult,
+  CredentialsRevealResult,
+  ProtectedCredentialDto
 } from '../../../shared/credentialsLock'
 import { unwrapIpcError } from '../utils/ipcError'
 
@@ -72,10 +74,9 @@ export function credentialsLockResultText(result: { ok: false; code: Credentials
     not_found: 'This agent could not be found.',
     not_enabled: 'Credentials Lock is off for this agent.',
     invalid_input: 'That is not a setting this app knows.',
-    env_changed: 'credentials/.env changed since this was opened. Nothing was imported.',
-    nothing_to_import: 'credentials/.env holds nothing a credential of this agent can take.',
-    turn_in_progress: 'This agent is running. Nothing was imported; try again when the turn ends.',
-    import_failed: 'Nothing was imported.'
+    turn_in_progress: 'This agent is running. Nothing was changed; try again when the turn ends.',
+    import_failed: 'Nothing was changed.',
+    record_sealed: 'This credential is sealed: unlock it first, or enter every field it needs.'
   }
   // `denied` is the user's answer, said as one; main's own sentence wins for the rest.
   if (result.code === 'denied') return byCode.denied!
@@ -120,30 +121,74 @@ export function useUnlockCredentials() {
   return useLockMutation((api, agentId: string) => api.unlock(agentId), (agentId) => agentId)
 }
 
-/** What Import… would move out of `credentials/.env`: read when the user clicks it, so the confirm opens filled. */
-export function usePlanEnvImport() {
-  return useMutation<CredentialsEnvImportPlanResult, Error, string>({
-    mutationFn: async (agentId) => {
-      const api = lockApi()
-      if (!api) throw new Error('Credentials Lock is not part of this build.')
-      return api.envImportPlan(agentId)
-    }
+/** The Protected values list: under the status key, so every push for the agent reads it again. */
+export function credentialsProtectedKey(agentId: string): readonly unknown[] {
+  return ['credentials-lock', agentId, 'protected'] as const
+}
+
+/**
+ * The agent's protected records (names, types, field names; never a value). Pass null for
+ * none (the lock off). A refusal reads as no rows: the section says nothing then (rule 2).
+ */
+export function useProtectedCredentials(agentId: string | null) {
+  return useQuery<ProtectedCredentialDto[]>({
+    queryKey: credentialsProtectedKey(agentId ?? ''),
+    queryFn: async () => {
+      const result: CredentialsProtectedResult = await lockApi()!.listProtected(agentId!)
+      return result.ok ? result.rows : []
+    },
+    enabled: !!agentId && !!lockApi(),
+    staleTime: Infinity,
+    refetchOnMount: 'always'
   })
 }
 
-/** Import… confirmed: the values become encrypted local credentials, refused if the file changed since the plan (`token`) was read. */
-export function useImportEnv() {
+/**
+ * Replace… on a protected record: write-only, no prompt. A plain call, like Reveal, never a
+ * mutation: the new values never sit in a mutation cache, and the caller (the list, which
+ * outlives the form) owns its pending and error state.
+ */
+export async function replaceProtected(agentId: string, ref: string, values: Record<string, string>): Promise<CredentialsLockResult> {
+  const api = lockApi()
+  if (!api) throw new Error('Credentials Lock is not part of this build.')
+  return api.replace(agentId, ref, values)
+}
+
+/** Remove a protected record: detached here, deleted unless another agent attaches it. */
+export function useRemoveProtected() {
   const queryClient = useQueryClient()
-  return useMutation<CredentialsEnvImportResult, Error, { agentId: string; token: string }>({
-    mutationFn: async ({ agentId, token }) => {
+  return useLockMutation(
+    async (api, vars: { agentId: string; ref: string }) => {
+      const result = await api.remove(vars.agentId, vars.ref)
+      void queryClient.invalidateQueries({ queryKey: ['service-credentials'] })
+      return result
+    },
+    (vars) => vars.agentId
+  )
+}
+
+/**
+ * Reveal: prompts in main first. Called directly, never through a query or mutation cache, so
+ * the values live only in the caller's component state.
+ */
+export function revealProtected(agentId: string, ref: string): Promise<CredentialsRevealResult> {
+  const api = lockApi()
+  if (!api) return Promise.reject(new Error('Credentials Lock is not part of this build.'))
+  return api.reveal(agentId, ref)
+}
+
+/** Dismiss the composer's notice of an automatic protection. */
+export function useDismissProtectedNotice() {
+  return useLockMutation((api, vars: { agentId: string; id: string }) => api.dismissProtected(vars.agentId, vars.id), (vars) => vars.agentId)
+}
+
+/** What turning the lock on would move (P3): read when the switch is clicked, so the confirm opens filled. */
+export function useLockOnPreview() {
+  return useMutation<CredentialsLockOnPreviewResult, Error, string>({
+    mutationFn: async (agentId) => {
       const api = lockApi()
       if (!api) throw new Error('Credentials Lock is not part of this build.')
-      return api.envImport(agentId, token)
-    },
-    onSettled: (_data, _error, vars) => {
-      void queryClient.invalidateQueries({ queryKey: credentialsLockKey(vars.agentId) })
-      // The new records and their attachments: the Credentials tab and Settings lists.
-      void queryClient.invalidateQueries({ queryKey: ['service-credentials'] })
+      return api.lockOnPreview(agentId)
     }
   })
 }

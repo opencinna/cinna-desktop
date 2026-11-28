@@ -17,7 +17,7 @@ import { credentialTypeName } from '../settings/LocalCredentialForm'
 import { isGoogleOAuthType, type CredentialSetupDto, type SlotOAuthAction } from '../../../../shared/serviceCredentials'
 import { useCredentialSetup } from '../../hooks/useServiceCredentials'
 import { useAccountNotices } from './composerAccountNotices'
-import { useCredentialsLockNotice } from './composerCredentialsLockNotice'
+import { useCredentialsLockNotice, useCredentialsProtectionNotice } from './composerCredentialsLockNotice'
 import { useAgentAiCredentialIssue, type AiCredentialIssue } from '../../hooks/useAgentAiCredential'
 import { useUIStore } from '../../stores/ui.store'
 import { skillsLackingCredentials, useSkillCredentialPromptStore } from '../../stores/skillCredentialPrompt.store'
@@ -804,6 +804,8 @@ export interface NoticeRowParts {
   runtimeConflict?: ComposerNotice | null
   /** A locked agent's script is waiting for the user to unlock its credentials; absent in callers that predate it. */
   credentialsLock?: ComposerNotice | null
+  /** What Credentials Lock protected on its own, or left outside the lock; absent in callers that predate it. */
+  credentialsProtection?: ComposerNotice | null
   staleModel: ComposerNotice | null
   findings: ComposerNotice | null
 }
@@ -834,6 +836,7 @@ export function assembleNoticeRows(parts: NoticeRowParts): ComposerNotice[] {
     replacedBy || heldOnly ? null : readinessItem,
     // A read held right now: the one row here that a script is waiting on.
     parts.credentialsLock ?? null,
+    parts.credentialsProtection ?? null,
     credentials,
     ...accounts.rows,
     parts.skillCredentials,
@@ -849,7 +852,8 @@ export function assembleNoticeRows(parts: NoticeRowParts): ComposerNotice[] {
 
 /**
  * Every row of the composer's notice panel, in one order: the driver's
- * readiness answer, a locked agent's read waiting for the user to unlock, the folder's missing credentials, one row per account its
+ * readiness answer, a locked agent's read waiting for the user to unlock, what Credentials Lock protected
+ * on its own or left outside the lock (with Tell the agent, through `tellAgent`), the folder's missing credentials, one row per account its
  * credentials come from that cannot supply them now, what a just added or
  * updated skill still lacks, its AI credential, a
  * declared model its CLI runtime no longer offers, its findings. A row the folder states itself replaces the readiness row that
@@ -861,7 +865,8 @@ export function assembleNoticeRows(parts: NoticeRowParts): ComposerNotice[] {
  * Finish setup is owned here, so by the composer (which outlives the click),
  * and opens only when clicked: the agent page answers team library requests.
  */
-export function useComposerNotices(target: AgentData | null, readiness: ComposerReadiness, reasonId: string, draftKey: string | null = null, turnRunning = false): ComposerNotices {
+export function useComposerNotices(target: AgentData | null, readiness: ComposerReadiness, reasonId: string, draftKey: string | null = null, turnRunning = false,
+  tellAgent: ((text: string) => void) | null = null): ComposerNotices {
   const folder = useComposerFolder(target)
   const folderId = folder?.id ?? null
   const runtimeConflict = useRuntimeConflictRow(folder, turnRunning)
@@ -872,6 +877,8 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   const accounts = useAccountNotices(folder, draftKey)
   const staleModel = useStaleModelNotice(folder)
   const credentialsLock = useCredentialsLockNotice(folder)
+  // Credentials Lock round 2: what it protected on its own, or could not; Tell the agent sends through the composer.
+  const credentialsProtection = useCredentialsProtectionNotice(folder, tellAgent)
   const { data: providers } = useProviders()
   const prompted = useSkillCredentialPromptStore((s) => (folderId ? s.prompts[folderId] : undefined))
   useDropSettledPrompts(folder, prompted)
@@ -908,6 +915,7 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
     aiCredential: aiCredentialNotice(folder, aiIssue, providers?.length === 0),
     runtimeConflict,
     credentialsLock,
+    credentialsProtection,
     staleModel,
     findings
   })

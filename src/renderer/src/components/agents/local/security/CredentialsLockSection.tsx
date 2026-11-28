@@ -5,24 +5,25 @@ import type { LocalAgentDto } from '../../../../../../shared/localAgents'
 import {
   CREDENTIALS_LOCK_AFTER_MS,
   DEFAULT_CREDENTIALS_LOCK_AFTER_MS,
-  type CredentialsEnvImportPlanDto,
   type CredentialsLockAfterMs,
   type CredentialsLockErrorCode,
   type CredentialsLockMethod,
   type CredentialsLockResult,
   type CredentialsLockSealing,
-  type CredentialsLockStatusDto
+  type CredentialsLockStatusDto,
+  type CredentialsOutsideItem
 } from '../../../../../../shared/credentialsLock'
 import { formatVaultCountdown } from '../../../../../../shared/vault/types'
 import {
   credentialsLockErrorText,
   credentialsLockResultText,
   useCredentialsLockStatus,
-  useImportEnv,
   useLockCredentialsNow,
-  usePlanEnvImport,
+  useLockOnPreview,
+  useProtectedCredentials,
   useSetCredentialsLock
 } from '../../../../hooks/useCredentialsLock'
+import { outsideCountText, outsideDetailsTitle } from '../../../../utils/credentialsLockText'
 import {
   SettingsButton,
   SettingsLabel,
@@ -35,8 +36,8 @@ import {
 } from '../../../settings/SettingsLayout'
 import { UpdateCredentialHelperButton } from '../UpdateCredentialHelperButton'
 import { lockAfterLabel } from './vaultText'
-import { ENV_IMPORT_CHANGED, EnvImportDialog } from './EnvImportDialog'
-import { StableLabel } from '../../../chat/ComposerNoticePanel'
+import { VaultConfirmDialog } from './VaultDialog'
+import { ProtectedValuesList } from './ProtectedValuesList'
 
 /** How an unlock is confirmed on this machine, in words (plan §3.1, §4.2). */
 export const CREDENTIALS_LOCK_METHOD_TEXT: Record<CredentialsLockMethod, string> = {
@@ -54,9 +55,10 @@ export const CREDENTIALS_LOCK_TEXT = {
   helperOutdated: 'Update the credential helper first',
   helperOutdatedDetail: 'This agent’s helper is too old to read locked credentials.',
   approval: 'Waiting for your confirmation…',
-  envImport: 'Import…',
-  envReading: 'Reading…',
-  envDetail: 'Scripts read them from the file without asking you.'
+  lockOnTitle: 'Turn on Credentials Lock?',
+  lockOnConfirm: 'Turn on',
+  lockOnPending: 'Turning on…',
+  lockOnAfter: 'After that, Cinna protects new values on its own.'
 } as const
 
 /**
@@ -74,9 +76,9 @@ export function credentialsLockSealingText(sealing: CredentialsLockSealing, fres
   return null
 }
 
-/** The `.env` row's sentence (plan §3.1): how many values the lock does not cover. */
-export function envOutsideText(count: number): string {
-  return `credentials/.env still holds ${count === 1 ? '1 value' : `${count} values`} outside the lock`
+/** P3's lead: "3 values in credentials/.env move into Cinna:" (the names follow, in code). */
+export function lockOnMoveText(count: number): string {
+  return `${count === 1 ? '1 value' : `${count} values`} in credentials/.env ${count === 1 ? 'moves' : 'move'} into Cinna:`
 }
 
 /** Ticks once a second while `active`, for the countdown. */
@@ -132,11 +134,10 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
   const lockNow = useLockCredentialsNow()
   const hasSchedules = useHasSchedules(agent)
   const [helperError, setHelperError] = useState<string | null>(null)
-  // Import… reads the plan first, so the confirm opens filled; the section owns both mutations (rule 5).
-  const planEnv = usePlanEnvImport()
-  const importEnv = useImportEnv()
-  const [importPlan, setImportPlan] = useState<CredentialsEnvImportPlanDto | null>(null)
-  const [importNotice, setImportNotice] = useState<string | null>(null)
+  // P3: turning the lock on reads first what it would move, so the confirm opens filled.
+  const preview = useLockOnPreview()
+  const [moving, setMoving] = useState<string[] | null>(null)
+  const protectedRows = useProtectedCredentials(!agent.vault && status?.enabled ? agent.id : null)
   if (agent.vault) return null
 
   const enabled = status?.enabled ?? false
@@ -145,15 +146,20 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
   const switchBlocked = !enabled && helperOutdated
   // A helper_outdated refusal is the helper row's to say, with its button: not said twice.
   const refusedForHelper = switchBlocked && !!set.data && !set.data.ok && set.data.code === 'helper_outdated'
+  // The confirm shows its own refusal beside its button (rule 6); the section says the rest.
+  const confirming = moving !== null
   // Each action clears the others' answers first, so at most one of these is set.
-  const failure = (refusedForHelper ? null : failureText(set.data, set.error)) ?? failureText(lockNow.data, lockNow.error) ??
-    failureText(planEnv.data, planEnv.error) ?? helperError
-  const clear = (): void => { set.reset(); lockNow.reset(); planEnv.reset(); setHelperError(null) }
-  const envCount = status?.envValues?.count ?? 0
-  // Values no declared slot can take: still said, but nothing to offer (neutral, no Import…).
-  const envImportable = status?.envValues?.importable ?? false
-  const importFailure = failureText(importEnv.data, importEnv.error)
+  const failure = (refusedForHelper || confirming ? null : failureText(set.data, set.error)) ?? failureText(lockNow.data, lockNow.error) ??
+    failureText(preview.data, preview.error) ?? helperError
+  const clear = (): void => { set.reset(); lockNow.reset(); preview.reset(); setHelperError(null) }
+  const outside = status?.outside ?? []
   const switchId = `credentials-lock-${agent.id}`
+  const turnOn = (): void => {
+    set.mutate({ agentId: agent.id, lockAfterMs: DEFAULT_CREDENTIALS_LOCK_AFTER_MS }, {
+      // Closes on success only; a refusal stays beside Turn on (rule 6).
+      onSuccess: (result) => { if (result.ok) setMoving(null) }
+    })
+  }
 
   return (
     <SettingsSection title="Credentials Lock">
@@ -168,12 +174,23 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
             <SettingsSwitch
               id={switchId}
               checked={enabled}
-              // Turning it off waits on the prompt main raises; the prompt is the feedback.
+              // Turning it off waits on the prompt main raises; the prompt is the feedback. The
+              // preview read before turning on changes nothing on the switch (rule 1): a click
+              // while it runs is ignored.
               disabled={!status || set.isPending || switchBlocked}
               title={switchBlocked ? CREDENTIALS_LOCK_TEXT.helperOutdatedDetail : enabled ? 'On: credentials are never written to disk' : 'Off: credentials are files in the folder'}
               onToggle={() => {
+                if (preview.isPending || confirming) return
                 clear()
-                set.mutate({ agentId: agent.id, lockAfterMs: enabled ? null : DEFAULT_CREDENTIALS_LOCK_AFTER_MS })
+                if (enabled) {
+                  set.mutate({ agentId: agent.id, lockAfterMs: null })
+                  return
+                }
+                preview.mutateAsync(agent.id).then((result) => {
+                  if (!result.ok) return
+                  if (result.values.names.length > 0) setMoving(result.values.names)
+                  else turnOn()
+                }, () => {})
               }}
             />
           </div>
@@ -211,61 +228,55 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
                 set.mutate({ agentId: agent.id, lockAfterMs })
               }}
             />
-            {/* Only while the file holds values: the one thing here that needs the user (rule 2). */}
-            {envCount > 0 && (
+            {/* Only while something stays outside: the one thing here that needs the user (rule 2). */}
+            {outside.length > 0 && (
               <SettingsRow>
-                <SettingsStatusRow
-                  tone={envImportable ? 'warning' : 'neutral'}
-                  label={<span data-credentials-lock-env>{envOutsideText(envCount)}</span>}
-                  detail={CREDENTIALS_LOCK_TEXT.envDetail}
-                  action={envImportable ? (
-                    <SettingsButton
-                      onClick={() => {
-                        clear()
-                        planEnv.mutateAsync(agent.id).then((result) => { if (result.ok) { importEnv.reset(); setImportNotice(null); setImportPlan(result.plan) } }, () => {})
-                      }}
-                      disabled={planEnv.isPending}
-                      aria-busy={planEnv.isPending || undefined}
-                    >
-                      <StableLabel label={CREDENTIALS_LOCK_TEXT.envImport} pending={planEnv.isPending} pendingLabel={CREDENTIALS_LOCK_TEXT.envReading} />
-                    </SettingsButton>
-                  ) : undefined}
-                />
+                <OutsideRow items={outside} />
               </SettingsRow>
             )}
           </>
         )}
       </SettingsRows>
+      {enabled && (protectedRows.data?.length ?? 0) > 0 && (
+        <ProtectedValuesList agentId={agent.id} agentName={agent.name || agent.id} rows={protectedRows.data!} />
+      )}
       {/* Last in the section: it appears after the user acted and moves nothing above it (rules 1, 12). */}
       {failure && <p role="alert" className="text-[13px] text-[var(--color-danger)]">{failure}</p>}
-      {importPlan && (
-        <EnvImportDialog
-          agentName={agent.name || agent.id}
-          plan={importPlan}
-          // Also while a changed file is read again: nothing to dismiss mid-way.
-          pending={importEnv.isPending || planEnv.isPending}
-          error={importFailure}
-          notice={importNotice}
-          onCancel={() => { if (!importEnv.isPending && !planEnv.isPending) setImportPlan(null) }}
-          onConfirm={() => {
-            setImportNotice(null)
-            importEnv.mutateAsync({ agentId: agent.id, token: importPlan.token })
-              .then(async (result) => {
-                // Closes on success only; a refusal stays beside the button (rule 6).
-                if (result.ok) { setImportPlan(null); return }
-                if (result.code !== 'env_changed') return
-                // The file changed under the dialog: read it again in place, and say so.
-                const again = await planEnv.mutateAsync(agent.id)
-                if (!again.ok) return
-                importEnv.reset()
-                setImportPlan(again.plan)
-                setImportNotice(ENV_IMPORT_CHANGED)
-              })
-              .catch(() => {})
-          }}
-        />
+      {moving && (
+        <VaultConfirmDialog
+          title={CREDENTIALS_LOCK_TEXT.lockOnTitle}
+          confirmLabel={CREDENTIALS_LOCK_TEXT.lockOnConfirm}
+          pendingLabel={CREDENTIALS_LOCK_TEXT.lockOnPending}
+          pending={set.isPending}
+          error={failureText(set.data, set.error)}
+          onCancel={() => { if (!set.isPending) { set.reset(); setMoving(null) } }}
+          onConfirm={() => { set.reset(); turnOn() }}
+        >
+          <p data-credentials-lock-moving>
+            {lockOnMoveText(moving.length)}{' '}
+            {moving.map((name, index) => (
+              <span key={name}>{index > 0 && (index === moving.length - 1 ? ' and ' : ', ')}<code className="font-mono">{name}</code></span>
+            ))}
+          </p>
+          <p>{CREDENTIALS_LOCK_TEXT.lockOnAfter}</p>
+        </VaultConfirmDialog>
       )}
     </SettingsSection>
+  )
+}
+
+/**
+ * What stays in `credentials/` outside the lock (round 2), in one warning line (rule 12): how
+ * many, with each name and why in the line's `title`.
+ */
+function OutsideRow({ items }: { items: readonly CredentialsOutsideItem[] }): React.JSX.Element {
+  const label = outsideCountText(items.length)
+  return (
+    <SettingsStatusRow
+      tone="warning"
+      label={<span data-credentials-lock-outside={items.length} className="block truncate" title={`${label}:\n${outsideDetailsTitle(items)}`}>{label}</span>}
+      detail={<span className="block truncate" title={items.map((item) => item.name).join(', ')}>{items.map((item) => item.name).join(', ')}</span>}
+    />
   )
 }
 
@@ -278,6 +289,7 @@ function CredentialsLockInfo(): React.JSX.Element {
       <p>A key file a library needs a path for exists only while unlocked, in a private scratch folder.</p>
       <p>A linked cloud agent keeps its own copy, outside the lock.</p>
       <p>A scheduled run’s read waits up to 90 s for you; then the run fails and the Inbox says so.</p>
+      <p>A value written into credentials/.env is in plain text until Cinna protects it, usually within 2–3 seconds.</p>
     </div>
   )
 }
