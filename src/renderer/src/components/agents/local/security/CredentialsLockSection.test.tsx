@@ -189,12 +189,14 @@ describe('CredentialsLockSection', () => {
     expect(screen.getByRole('button', { name: /Lock now/ })).toBeTruthy()
   })
 
-  it('helper outdated: the switch is off-limits and the row offers Update credential helper', async () => {
+  it('helper outdated: the switch is off-limits and the row offers Update helper', async () => {
     status = { ...OFF, helperOutdated: true }
     renderSection()
     expect(await screen.findByText('Update the credential helper first')).toBeTruthy()
     expect(lockSwitch().disabled).toBe(true)
-    const update = screen.getByRole('button', { name: 'Update credential helper' }) as HTMLButtonElement
+    const update = screen.getByRole('button', { name: 'Update helper' }) as HTMLButtonElement
+    expect(update.getAttribute('title')).toBe('Update credential helper')
+    expect(update.textContent).toBe('Update helper')
     await waitFor(() => expect(update.disabled).toBe(false))
     status = { ...OFF }
     fireEvent.click(update)
@@ -365,7 +367,7 @@ describe('CredentialsLockSection', () => {
       expect(document.querySelector('[data-credentials-lock-outside]')).toBeNull()
     })
 
-    it('files count as items, and a file the old helper cannot serve puts Update credential helper on the line', async () => {
+    it('files count as items, and a file the old helper cannot serve puts Update helper on the line', async () => {
       status = { ...OFF, enabled: true, outside: [
         { name: 'STRAY', where: 'env', reason: 'undeclared' },
         { name: 'signing.pem', where: 'file', reason: 'helper_outdated' }
@@ -378,7 +380,7 @@ describe('CredentialsLockSection', () => {
       })
       expect(line.textContent).toBe('2 items stay outside the lock')
       expect(line.getAttribute('title')).toContain('`signing.pem` stays in credentials/: the credential helper is too old to serve files')
-      const update = await screen.findByRole('button', { name: 'Update credential helper' })
+      const update = await screen.findByRole('button', { name: 'Update helper' })
       await waitFor(() => expect((update as HTMLButtonElement).disabled).toBe(false))
       fireEvent.click(update)
       await waitFor(() => expect(serviceCredentials.updateHelper).toHaveBeenCalledWith('folder:alpha', { mtimeMs: 1, size: 2, hash: 'h' }))
@@ -386,7 +388,7 @@ describe('CredentialsLockSection', () => {
       status = { ...OFF, enabled: true, outside: [{ name: 'signing.bin', where: 'file', reason: 'too_large' }] }
       renderSection()
       await waitFor(() => expect(document.querySelector('[data-credentials-lock-outside]')?.textContent).toBe('1 item stays outside the lock'))
-      expect(screen.queryByRole('button', { name: 'Update credential helper' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Update helper' })).toBeNull()
     })
   })
 
@@ -606,7 +608,8 @@ describe('CredentialsLockSection', () => {
           expect(el).toBeTruthy()
           return el as HTMLElement
         })
-        expect(line.textContent).toBe(`Binary file · 1.2 KB · SHA-256 ${SHA}`)
+        expect(line.textContent).toBe(`Filesigning.pemSize1.2 KBSHA-256${SHA}`)
+        expect(line.tagName).toBe('DL')
         expect(fileRow().querySelector('[data-protected-revealed-text]')).toBeNull()
         const save = within(fileRow()).getByRole('button', { name: 'Save a copy…' })
         credentialsLock.saveCopy.mockResolvedValueOnce({ ok: false, code: 'cancelled' })

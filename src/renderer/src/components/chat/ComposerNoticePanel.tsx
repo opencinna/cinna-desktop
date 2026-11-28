@@ -48,6 +48,12 @@ export interface ComposerNotice {
   onDismiss?: () => void
   dismissLabel?: string
   /**
+   * Keep the ×'s slot where this row has no dismiss: an invisible, inert
+   * placeholder of the same size, so the actions of a family of rows (the
+   * Credentials Lock's, one of which can be dismissed) line up (ux_rules rule 19).
+   */
+  holdDismiss?: boolean
+  /**
    * What a panel holding only offers (accent rows) is called, when this row is
    * not a skill link: "Guidance" for the guided first build. Rows without one
    * read as "Skill link"; offers of two kinds together as "Agent status".
@@ -279,6 +285,11 @@ function NoticeRow({ notice, unfold, leaving, onLeft }: {
             className={NOTICE_DISMISS_BUTTON}>
             <X size={13} aria-hidden="true" />
           </button>
+        )}
+        {!notice.onDismiss && notice.holdDismiss && (
+          <span data-notice-dismiss-slot aria-hidden="true" inert className={`${NOTICE_DISMISS_BUTTON} invisible`}>
+            <X size={13} aria-hidden="true" />
+          </span>
         )}
       </div>
       {notice.action && notice.actionBelow && (

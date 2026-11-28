@@ -710,6 +710,24 @@ describe('a locked agent (Credentials Lock round 2)', () => {
     expect(setEnvValues).not.toHaveBeenCalled()
   })
 
+  it('a protected Secret file’s Replace… reads Replacing… while the picker is open, in a slot that keeps its width', async () => {
+    let answer: (value: { ok: boolean; code?: string }) => void = () => {}
+    const replaceFile = vi.fn(() => new Promise<{ ok: boolean; code?: string }>((resolve) => { answer = resolve }))
+    Object.assign(api.credentialsLock as Record<string, unknown>, { replaceFile })
+    setup = { ...setup, slots: [slot({ name: 'cert', type: 'file', envPrefix: null, expectedKeys: [], state: 'connected',
+      attached: { credential: record({ id: 'rec-f', origin: 'local', cloudId: null, name: 'cert', type: 'file', relation: 'owned' }), state: 'ready' } })] }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await within(await screen.findByTestId('finish-setup-slot-cert')).findByText('Protected')
+    const button = within(row('cert')).getByRole('button', { name: 'Replace…' })
+    // Both labels are laid out, the hidden one keeping the width.
+    expect(button.textContent).toBe('Replace…Replacing…')
+    fireEvent.click(button)
+    expect(await within(row('cert')).findByRole('button', { name: 'Replacing…' })).toBe(button)
+    await act(async () => { answer({ ok: false, code: 'cancelled' }) })
+    expect(await within(row('cert')).findByRole('button', { name: 'Replace…' })).toBe(button)
+  })
+
   it('Cancel drops what was typed; Done saves an open Replace', async () => {
     renderHarness()
     fireEvent.click(screen.getByText('open'))

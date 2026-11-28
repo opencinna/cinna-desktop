@@ -164,7 +164,7 @@ function SecretFilePicker({ id, shown, error, onPicked, onRefused }: {
         ? <span className="flex min-w-0 flex-1 items-center gap-2">
           <code data-secret-file-name title={shown.filename} className="min-w-0 truncate font-mono text-[13px]">{shown.filename}</code>
           <span data-secret-file-size className="shrink-0 tabular-nums text-[12px] text-[var(--color-text-muted)]">{secretFileSizeText(shown.size)}</span>
-          <code data-secret-file-sha256={shown.sha256} title={`SHA-256 ${shown.sha256}`} className="min-w-0 shrink-[2] truncate font-mono text-[12px] text-[var(--color-text-muted)]">SHA-256 {shortSha256(shown.sha256)}</code>
+          <code data-secret-file-sha256={shown.sha256} title={`SHA-256 ${shown.sha256}`} className="min-w-0 shrink-[2] truncate font-mono text-[12px] text-[var(--color-text-muted)]">{shortSha256(shown.sha256)}</code>
         </span>
         : <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-text-muted)]">No file chosen</span>}
       <SettingsButton disabled={reading} aria-busy={reading || undefined} onClick={() => input.current?.click()}>{shown ? 'Replace…' : 'Choose file…'}</SettingsButton>

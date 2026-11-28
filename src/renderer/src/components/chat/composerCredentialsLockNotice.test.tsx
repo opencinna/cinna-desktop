@@ -203,18 +203,42 @@ describe('useCredentialsProtectionNotice', () => {
     status = { ...LOCKED, protectedNotice: { id: 'n4', names: ['signing.pem'], files: ['signing.pem'], at: 1 } }
     renderProtection()
     const el = await line('protected')
-    expect(el.textContent).toBe('Protected signing.pem — scripts read it with credential_file_path("signing.pem")')
-    expect(document.querySelector('[title=\'Protected signing.pem — scripts read it with credential_file_path("signing.pem")\']')).toBeTruthy()
+    expect(el.textContent).toBe('Protected signing.pem: read it with credential_file_path()')
+    expect(document.querySelector('[title=\'Protected signing.pem. Scripts read signing.pem with credential_file_path("signing.pem")\']')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Tell the agent/ }))
     expect(told).toEqual([tellAgentProtectedMessage({ names: ['signing.pem'], files: ['signing.pem'] })])
     expect(told[0]).toContain('credential_file_path("signing.pem")')
     expect(told[0]).not.toContain('`')
   })
 
-  it('values and a file together: "Protected VENDOR_API_TOKEN and signing.pem — …"', async () => {
+  it('values and a file together: "Protected VENDOR_API_TOKEN and signing.pem: read files with credential_file_path()"', async () => {
     status = { ...LOCKED, protectedNotice: { id: 'n5', names: ['VENDOR_API_TOKEN', 'signing.pem'], files: ['signing.pem'], at: 1 } }
     renderProtection()
-    expect((await line('protected')).textContent).toBe('Protected VENDOR_API_TOKEN and signing.pem — scripts read it with credential_file_path("signing.pem")')
+    expect((await line('protected')).textContent).toBe('Protected VENDOR_API_TOKEN and signing.pem: read files with credential_file_path()')
+  })
+
+  it('several files: "read them", with each file\'s full call in the title', async () => {
+    status = { ...LOCKED, protectedNotice: { id: 'n6', names: ['a.pem', 'b.p12'], files: ['a.pem', 'b.p12'], at: 1 } }
+    renderProtection()
+    expect((await line('protected')).textContent).toBe('Protected a.pem and b.p12: read them with credential_file_path()')
+    expect(document.querySelector('[title=\'Protected a.pem and b.p12. Scripts read a.pem with credential_file_path("a.pem") and b.p12 with credential_file_path("b.p12")\']')).toBeTruthy()
+  })
+
+  it('every credentials-lock row holds the dismiss slot: an inert placeholder where there is no ×', async () => {
+    status = { ...LOCKED, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }] }
+    renderProtection()
+    await line('outside')
+    const slot = document.querySelector('[data-notice-dismiss-slot]') as HTMLElement
+    expect(slot).toBeTruthy()
+    expect(slot.getAttribute('aria-hidden')).toBe('true')
+    expect(slot.hasAttribute('inert')).toBe(true)
+    expect(slot.className).toContain('invisible')
+    cleanup()
+    status = { ...LOCKED, protectedNotice: { id: 'n7', names: ['FOO'], files: [], at: 1 } }
+    renderProtection()
+    await line('protected')
+    expect(screen.getByRole('button', { name: 'Dismiss the protection notice' })).toBeTruthy()
+    expect(document.querySelector('[data-notice-dismiss-slot]')).toBeNull()
   })
 
   it('a file outside: its name and reason in credentials/, and Tell the agent asks for a smaller file', async () => {
@@ -224,7 +248,7 @@ describe('useCredentialsProtectionNotice', () => {
     fireEvent.click(screen.getByRole('button', { name: /Tell the agent/ }))
     expect(told).toEqual([tellAgentOutsideMessage({ name: 'signing.bin', where: 'file', reason: 'too_large' })])
     expect(told[0]).toContain('Please use a smaller file')
-    expect(screen.queryByRole('button', { name: 'Update credential helper' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Update helper' })).toBeNull()
   })
 
   it.each([
@@ -243,7 +267,8 @@ describe('useCredentialsProtectionNotice', () => {
     status = { ...LOCKED, outside: [{ name: 'signing.pem', where: 'file', reason: 'helper_outdated' }] }
     renderProtection()
     expect((await line('outside')).textContent).toBe('signing.pem stays in credentials/: the credential helper is too old to serve files')
-    const update = screen.getByRole('button', { name: 'Update credential helper' })
+    const update = screen.getByRole('button', { name: 'Update helper' })
+    expect(update.getAttribute('title')).toBe('Update credential helper')
     // StableLabel keeps the pending label beside it, invisible, for its width.
     expect(update.textContent).toMatch(/^Update helper/)
     expect(screen.queryByRole('button', { name: /Tell the agent/ })).toBeNull()
@@ -257,7 +282,7 @@ describe('useCredentialsProtectionNotice', () => {
     status = { ...LOCKED, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }, { name: 'signing.pem', where: 'file', reason: 'helper_outdated' }] }
     renderProtection()
     expect((await line('outside')).textContent).toBe('2 items stay outside the lock')
-    expect(screen.getByRole('button', { name: 'Update credential helper' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Update helper' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Tell the agent/ })).toBeNull()
   })
 

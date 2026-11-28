@@ -18,6 +18,7 @@ import {
 } from '../../chat/composerAccountNotices'
 import { AccountReferenceLabel, CredentialRow } from '../../settings/CredentialRow'
 import { credentialHealth, credentialOwnership } from '../../settings/credentialPresentation'
+import { StableLabel } from '../../chat/ComposerNoticePanel'
 import { CANCEL, DIALOG_TEXT, DialogFooter, DialogShell, FIELD_BASE, PRIMARY, SECONDARY } from './sharing/ShareDialogs'
 
 /**
@@ -823,7 +824,8 @@ function SlotRow({
               aria-disabled={busy || fileReplace.pending}
               onClick={() => { void replaceFile() }}
             >
-              Replace…
+              {/* "Replacing…" while main's picker is open, in a slot as wide as the longer label (rule 1). */}
+              <StableLabel pending={fileReplace.pending} label="Replace…" pendingLabel="Replacing…" />
             </button>
           ) : protectedSlot ? (
             <button

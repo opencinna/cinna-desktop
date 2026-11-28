@@ -23,7 +23,7 @@ import {
   tellAgentOutsideItemsMessage,
   tellAgentProtectedMessage
 } from '../../utils/credentialsLockText'
-import { UPDATE_CREDENTIAL_HELPER_LABEL, useUpdateCredentialHelper } from '../agents/local/UpdateCredentialHelperButton'
+import { UPDATE_CREDENTIAL_HELPER_TITLE, UPDATE_HELPER_LABEL, useUpdateCredentialHelper } from '../agents/local/UpdateCredentialHelperButton'
 import { NoticeButton, StableLabel, type ComposerNotice } from './ComposerNoticePanel'
 
 /** "Waiting for you to unlock Ledger’s credentials" (plan §3.2 step 3). */
@@ -72,6 +72,7 @@ export function useCredentialsLockNotice(folder: LocalAgentDto | null): Composer
     key: 'credentials-lock',
     tone: 'warning',
     icon: Lock,
+    holdDismiss: true,
     text,
     title: names.length ? `${text} (${names.join(', ')})` : text,
     action: (
@@ -131,9 +132,6 @@ export function outsideNoticeText(items: readonly CredentialsOutsideItem[]): { t
   return { text: count, title: `${count}:\n${outsideDetailsTitle(items)}` }
 }
 
-/** The composer row's label for the helper update (rule 20: a verb and one short word); named in full for the pointer and a screen reader. */
-export const UPDATE_HELPER_LABEL = 'Update helper'
-
 /** The composer's way to update the credential helper (P4): {@link useUpdateCredentialHelper}'s state, offered only where a file needs it. */
 export interface NoticeHelperUpdate {
   ready: boolean
@@ -149,17 +147,25 @@ function withHelperFailure(text: ReactNode, title: string, failure: string | nul
   return { text: <>{text}{tail}</>, title: `${title}${tail}` }
 }
 
-/** "— scripts read it with credential_file_path("signing.pem")": what a protected Secret file adds to the sentence. */
-function fileReadText(files: readonly string[]): { node: ReactNode; plain: string } {
-  const call = files.length === 1 ? credentialFileCall(files[0]) : 'credential_file_path("<filename>")'
-  const them = files.length === 1 ? 'it' : 'them'
-  return { node: <> — scripts read {them} with <Name>{call}</Name></>, plain: ` — scripts read ${them} with ${call}` }
+/**
+ * What a protected Secret file adds to the sentence: ": read it with credential_file_path()" ("them"
+ * for several files, "files" beside values). The call is said without its argument, so the line keeps
+ * it whole (rule 20); the title names each file's full call.
+ */
+function fileReadText(names: readonly string[], files: readonly string[]): { node: ReactNode; plain: string } {
+  const what = files.length < names.length ? 'files' : files.length === 1 ? 'it' : 'them'
+  const reads = files.map((name) => `${name} with ${credentialFileCall(name)}`)
+  return {
+    node: <>: read {what} with <Name>credential_file_path()</Name></>,
+    plain: `. Scripts read ${namesList(reads)}`
+  }
 }
 
 /**
  * Credentials Lock round 2 in the composer (§3.2): what the automatic protection did, or what it
  * could not protect. One row at a time, built like every row in the panel (rule 19): a sentence,
- * one labelled action (rule 20), and for the protection notice a dismiss icon. Something left
+ * one labelled action (rule 20), and for the protection notice a dismiss icon, whose slot every
+ * credentials-lock row holds (`holdDismiss`) so their actions line up. Something left
  * outside the lock (a warning) wins over a protection that already happened (an accent row, the
  * panel's tone for news that is not a problem).
  *
@@ -188,6 +194,7 @@ export function credentialsProtectionNotice(
       key: 'credentials-lock-outside',
       tone: 'warning',
       icon: AlertTriangle,
+      holdDismiss: true,
       text: <span data-credentials-lock-notice="outside">{text}</span>,
       title,
       singleLine: true,
@@ -195,8 +202,8 @@ export function credentialsProtectionNotice(
         ? (
           <NoticeButton
             data-credentials-lock-update-helper
-            title={UPDATE_CREDENTIAL_HELPER_LABEL}
-            aria-label={UPDATE_CREDENTIAL_HELPER_LABEL}
+            title={UPDATE_CREDENTIAL_HELPER_TITLE}
+            aria-label={UPDATE_HELPER_LABEL}
             aria-disabled={update.pending || !update.ready || undefined}
             aria-busy={update.pending}
             onClick={() => { if (!update.pending && update.ready) update.run() }}
@@ -216,7 +223,7 @@ export function credentialsProtectionNotice(
   const notice = status.protectedNotice
   if (!notice || notice.names.length === 0) return null
   const files = (notice.files ?? []).filter((name) => notice.names.includes(name))
-  const read = files.length > 0 ? fileReadText(files) : null
+  const read = files.length > 0 ? fileReadText(notice.names, files) : null
   const title = `Protected ${namesList(notice.names)}${read?.plain ?? ''}`
   return {
     key: 'credentials-lock-protected',

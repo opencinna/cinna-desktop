@@ -18,8 +18,13 @@ export function useCredentialHelperStatus(agentId: string, enabled: boolean) {
   })
 }
 
-/** The label of the update, wherever it is offered. */
-export const UPDATE_CREDENTIAL_HELPER_LABEL = 'Update credential helper'
+/**
+ * The update's visible label, wherever it is offered (rule 13: one label per action; rule 20: a
+ * verb and one short word). It is also the accessible name (rule 10); the full name is its title.
+ */
+export const UPDATE_HELPER_LABEL = 'Update helper'
+/** The update named in full, as the button's `title`. */
+export const UPDATE_CREDENTIAL_HELPER_TITLE = 'Update credential helper'
 
 /**
  * The update itself, for a button of any size: the Settings-scale button below and the composer's
@@ -62,7 +67,7 @@ export function useUpdateCredentialHelper(agentId: string, enabled = true): {
 }
 
 /**
- * **Update credential helper**: replaces a kit agent's `scripts/cinna_credentials.py`
+ * **Update helper** (the credential helper): replaces a kit agent's `scripts/cinna_credentials.py`
  * with the bundled reader. One button for the Credentials tab and the Security tab's
  * Credentials Lock (whose switch waits on it), so both offer the same action.
  * The caller says what is going on around it (`onStart`, `onFinish` with the
@@ -84,9 +89,11 @@ export function UpdateCredentialHelperButton({
     <SettingsButton
       disabled={disabled || update.pending || !update.ready}
       aria-busy={update.pending || undefined}
+      title={UPDATE_CREDENTIAL_HELPER_TITLE}
+      aria-label={UPDATE_HELPER_LABEL}
       onClick={() => { void update.run({ onStart, onFinish }) }}
     >
-      {UPDATE_CREDENTIAL_HELPER_LABEL}
+      {UPDATE_HELPER_LABEL}
     </SettingsButton>
   )
 }

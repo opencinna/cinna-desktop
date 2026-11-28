@@ -287,6 +287,8 @@ describe('a Secret file', () => {
     expect(line.querySelector('[data-secret-file-size]')!.textContent).toBe('5 bytes')
     expect(line.querySelector('[data-secret-file-sha256]')!.getAttribute('data-secret-file-sha256')).toBe(sha)
     expect(line.querySelector('[data-secret-file-sha256]')!.getAttribute('title')).toBe(`SHA-256 ${sha}`)
+    // The bare short hash, as a list row shows it (rule 13).
+    expect(line.querySelector('[data-secret-file-sha256]')!.textContent).toBe('2cf24dba5fb0…')
     expect(document.body.textContent).not.toContain('hello')
     // The name follows the file until the user names it; Replace… picks again.
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('signing.pem')

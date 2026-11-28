@@ -52,11 +52,6 @@ export function protectedHidesInText(ms: number): string {
   return `Hides in ${Math.max(0, Math.ceil(ms / 1000))} s`
 }
 
-/** "Binary file · 12.3 KB · SHA-256 <hash>": what Reveal says of a file that is not text (its bytes never reach the window). */
-export function protectedBinaryText(size: number, sha256: string): string {
-  return `Binary file · ${secretFileSizeText(size)} · SHA-256 ${sha256}`
-}
-
 /** The ownership glyph a local record wears in Settings → Local credentials. */
 const LOCAL_OWNERSHIP = credentialOwnership({ origin: 'local', relation: 'owned', ownerEmail: null })
 
@@ -291,7 +286,7 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
                     shown?.kind === 'values' ? <RevealedValues row={row} values={shown.values} hideAt={shown.hideAt} />
                       : shown?.kind === 'text' ? <RevealedText name={label} text={shown.text} hideAt={shown.hideAt} />
                         : shown?.kind === 'binary' ? (
-                          <RevealedBinary size={shown.size} sha256={shown.sha256} pending={copying === row.ref} disabled={pending && copying !== row.ref} onSaveCopy={() => { void saveCopy(row) }} />
+                          <RevealedBinary file={shown} pending={copying === row.ref} disabled={pending && copying !== row.ref} onSaveCopy={() => { void saveCopy(row) }} />
                         ) : null
                   ) : isFile ? (
                     <FileReplacePanel
@@ -363,19 +358,37 @@ function RevealedText({ name, text, hideAt }: { name: string; text: string; hide
   )
 }
 
-/** A binary file's Reveal: its size and SHA-256 (never its bytes), and **Save a copy…**. */
-function RevealedBinary({ size, sha256, pending, disabled, onSaveCopy }: {
-  size: number
-  sha256: string
+/**
+ * A Secret file's facts: filename, size and the whole SHA-256 (selectable), never its content. One
+ * table for Replace… and a binary file's Reveal, so the file reads the same in both (rule 13).
+ */
+function FileFacts({ file, ...attrs }: {
+  file: { filename: string; size: number; sha256: string }
+  'data-protected-file'?: boolean
+  'data-protected-binary'?: boolean
+}): React.JSX.Element {
+  return (
+    <dl {...attrs} className="grid min-w-0 flex-1 grid-cols-[minmax(0,6rem)_minmax(0,1fr)] gap-x-2 gap-y-1 text-[13px]">
+      <dt className="text-[var(--color-text-muted)]">File</dt>
+      <dd className="min-w-0 truncate font-mono text-[12px]" title={file.filename}>{file.filename}</dd>
+      <dt className="text-[var(--color-text-muted)]">Size</dt>
+      <dd className="tabular-nums">{secretFileSizeText(file.size)}</dd>
+      <dt className="text-[var(--color-text-muted)]">SHA-256</dt>
+      <dd className="min-w-0 break-all font-mono text-[12px]">{file.sha256}</dd>
+    </dl>
+  )
+}
+
+/** A binary file's Reveal: its facts table (never its bytes), with **Save a copy…** on the right. */
+function RevealedBinary({ file, pending, disabled, onSaveCopy }: {
+  file: { filename: string; size: number; sha256: string }
   pending: boolean
   disabled: boolean
   onSaveCopy: () => void
 }): React.JSX.Element {
   return (
-    <div className="flex items-center gap-3">
-      <p data-protected-binary className="min-w-0 flex-1 break-all text-[13px] text-[var(--color-text-secondary)]">
-        Binary file · {secretFileSizeText(size)} · SHA-256 <code className="font-mono text-[12px]">{sha256}</code>
-      </p>
+    <div className="flex items-start gap-3">
+      <FileFacts file={file} data-protected-binary />
       <SettingsButton disabled={disabled || pending} aria-busy={pending || undefined} onClick={onSaveCopy}>
         <Save size={14} aria-hidden="true" />
         {/* As wide as its widest label, so the swap moves nothing (rule 19). */}
@@ -403,14 +416,7 @@ function FileReplacePanel({ row, pending, failure, onCancel, onReplace }: {
   return (
     <div role="group" aria-label={`Replace ${rowLabel(row)}`} className="space-y-3">
       {file && (
-        <dl data-protected-file className="grid grid-cols-[minmax(0,6rem)_minmax(0,1fr)] gap-x-2 gap-y-1 text-[13px]">
-          <dt className="text-[var(--color-text-muted)]">File</dt>
-          <dd className="min-w-0 truncate font-mono text-[12px]" title={file.filename}>{file.filename}</dd>
-          <dt className="text-[var(--color-text-muted)]">Size</dt>
-          <dd className="tabular-nums">{secretFileSizeText(file.size)}</dd>
-          <dt className="text-[var(--color-text-muted)]">SHA-256</dt>
-          <dd className="min-w-0 break-all font-mono text-[12px]">{file.sha256}</dd>
-        </dl>
+        <FileFacts file={file} data-protected-file />
       )}
       <div className="flex justify-end gap-2 pt-1">
         <SettingsButton disabled={pending} onClick={onCancel}>Cancel</SettingsButton>
