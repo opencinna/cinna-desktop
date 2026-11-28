@@ -12,7 +12,7 @@ import { unavailableReason as accountReason } from './accountAvailability'
 import { credentialDto, serviceCredentialRepo as repo, type ServiceCredentialRow } from '../../db/serviceCredentials'
 import { localAgentService } from '../localAgents/localAgentService'
 import { desktopStateService } from '../localAgents/desktopStateService'
-import { turnLock } from '../localAgents/turnLock'
+import { CREDENTIALS_PROTECT_OWNER, turnLock } from '../localAgents/turnLock'
 import { createLocalScheduleScheduler } from '../localScheduleScheduler'
 import { rememberCredentialSecrets } from '../../security/serviceCredentialRedaction'
 import { checkCredentialPaths, collectOrphanBareCredentials, compareGeneration, removeCredentials, renderBrokerFiles, renderFiles, writeCredentials } from './files'
@@ -23,7 +23,7 @@ import type { CredentialsLockSetting } from '../../../shared/credentialsLock'
 import { serviceCredentialCloud } from './cloud'
 import { createCredentialTokenServer, type CredentialTokenAnswer, type CredentialTokenRequest, type TokenServerRoute } from './tokenServer'
 import type { CinnaSendResult } from '../cinna-http'
-import { localBundle, validateLocal } from './transforms'
+import { localBundle, localFieldsOf, validateLocal } from './transforms'
 import { autoMatch, isDeadKey, slotCandidates, type SlotSpec } from './slotMatch'
 import { collectSkillSlots, judgeSkillSlot, skillSlotSpec, slotClaimed, type SkillSlot } from './skillSlots'
 import { AGENT_API_KEY_PAUSED_STATUSES, SERVICE_CREDENTIALS_CHANGED, isGoogleOAuthType, type OAuthConnectFlow, type OAuthCredentialStatus, type SlotOAuthAction, type AutoAttachedCredential, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type SkillProvisionOutcome, type UnavailableCredentialAccount, type SkillProvisionSlot, type ServiceCredentialAttachOptions, type ServiceCredentialAttachments, type ServiceCredentialAttachmentRef, type ServiceCredentialAttachmentDto, type ServiceCredentialBundle, type ServiceCredentialDto, type ServiceCredentialEntry, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
@@ -1237,7 +1237,7 @@ function slotState(slot: LocalAgentCredentialState): CredentialSetupSlot['state'
  * Replace one group's attachments with `refsOf(current)`, computed under the agent's lock so an
  * append never drops a reference written in between. One state write and one materialization.
  * `queue: false` refuses (`turn_in_progress`) instead of waiting for a running turn. `'held'`: the caller
- * already holds the agent's exclusive hold (the `.env` import). A ref that
+ * already holds the agent (Credentials Lock protection: exclusive, or shared beside a turn for a locked agent). A ref that
  * survives keeps its entry as it was (its `auto` mark with it); `autoOf` marks a newly added one.
  */
 async function writeAttachments(id: string, group: string, refsOf: (before: ServiceCredentialAttachmentRef[]) => string[], queue: boolean | 'held' = true,
@@ -1585,7 +1585,8 @@ function slotTarget(a: LocalAgentDto, setup: CredentialSetupDto, slotKey: string
 }
 
 /** The loopback token endpoint (D4). Bearers are per agent and app session; a turn holding the agent makes one usable. */
-const tokenServer = createCredentialTokenServer({ live: agentId => turnLock.isLocked(agentId) && !turnLock.isExclusivelyLocked(agentId), issue: issueAccessToken },
+// Credentials Lock's own hold runs no agent code: it never makes the bearer live.
+const tokenServer = createCredentialTokenServer({ live: agentId => !turnLock.isExclusivelyLocked(agentId) && turnLock.sharedOrigins(agentId, CREDENTIALS_PROTECT_OWNER).length > 0, issue: issueAccessToken },
   error => logger.warn('Credential token listener error', { error: String(error) }))
 const NOT_LINKED: CredentialTokenAnswer = { status: 404, body: { detail: { code: 'credential_not_linked', message: 'This credential is not attached to this agent.' } } }
 /** A locked agent's read the user did not unlock (refused, missed the hold, or locked meanwhile). */
@@ -1900,40 +1901,114 @@ export const serviceCredentialService = {
     return sealAwareAttach(id, group, () => refs)
   },
   /**
-   * Credentials Lock `.env` import (L8), under one exclusive hold of the agent (refused,
-   * `turn_in_progress`, while a turn runs): `prepare` reads what to import, each record is
-   * saved as the Credentials tab saves one (validated, encrypted), they are attached to the
-   * agent's local group, and `commit` (the file rewrite) runs last. On any failure the
-   * attachments are put back if they changed, then the new records are removed (kept, and
-   * logged, if putting them back failed), and the original error is thrown. Answers how many
-   * records were made.
+   * Credentials Lock: records made (or, for an input with an `id`, local records updated in
+   * place) from values the lock takes over, attached to the agent's local group, then `commit`
+   * (the `.env` rewrite) last. `prepare` runs under the hold and reads what to protect. On any
+   * failure the attachments are put back if they changed, the new records are removed (kept,
+   * and logged, if putting them back failed), updated records get their previous row back, and
+   * the original error is thrown. Answers how many records were made or updated.
+   *
+   * Copy-on-write: an update of a record another agent attaches too is made as a new record
+   * (same name, type, Service URI and notes, the new values) that takes the old one's place in
+   * this agent's local group only; the others keep the old record as it was.
+   *
+   * `hold: 'exclusive'` (the default) refuses (`turn_in_progress`) while a turn runs.
+   * `hold: 'shared'` (auto-protection and Finish setup of a locked agent) runs beside a turn,
+   * since that is when values land in `.env`: it waits out a brief `credentials` exclusive and
+   * refuses any other. Meant for a locked agent: its materialization writes no credential file
+   * (it removes them and keeps the set in memory), so nothing here writes into the folder beside
+   * the turn but the stamp-checked `.env` rename (setEnvValues' own shared write). The lock can be
+   * turned off while this waits for or holds the agent — the setting is not under the hold — so
+   * callers re-check it in `prepare` and again in `commit` and throw to refuse (nothing is made,
+   * `.env` is untouched). A turn-off landing between those checks and the materialization still
+   * gets this agent's `credentials.json` written beside the turn, as any key change of an
+   * unlocked agent does. Callers serialize their protections per agent, so two never interleave
+   * their `desktop.json` read-modify-write.
    */
-  async importLocalRecords(id: string, prepare: () => { inputs: ServiceCredentialInput[]; commit: () => void }): Promise<number> {
+  async importLocalRecords(id: string, prepare: () => { inputs: ServiceCredentialInput[]; commit: () => void }, options: { hold?: 'exclusive' | 'shared' } = {}): Promise<number> {
     secure()
-    return turnLock.withLock(id, 'credentials', async () => {
+    const body = async (): Promise<number> => {
       const { inputs, commit } = prepare()
       const before = state(agent(id)).local.map(v => v.ref)
       const made: string[] = []
+      const replaced: ServiceCredentialRow[] = []
+      /** Copy-on-write: a shared record's id → the new record that replaces it for this agent. */
+      const swaps = new Map<string, string>()
       // Undo what was made, never masking the error that caused it: a record is deleted only
       // once nothing points at it, so a failed detach keeps the records (and logs, no values).
       const rollback = async (): Promise<void> => {
+        for (const old of replaced) {
+          try { repo.put(old) } catch (error) { logger.warn('credentials protect rollback: restoring an updated record failed', { agentId: id, error: error instanceof Error ? error.message : String(error) }) }
+        }
+        if (replaced.length) regenerate()
         if (state(agent(id)).local.some(v => made.includes(v.ref))) {
           try { await writeAttachments(id, 'local', () => before, 'held') } catch (error) {
-            logger.warn('env import rollback: detaching the new records failed; they are kept', { agentId: id, records: made.length, error: error instanceof Error ? error.message : String(error) })
+            logger.warn('credentials protect rollback: detaching the new records failed; they are kept', { agentId: id, records: made.length, error: error instanceof Error ? error.message : String(error) })
             return
           }
         }
         for (const ref of made) {
-          try { this.remove(ref) } catch (error) { logger.warn('env import rollback: removing a new record failed', { agentId: id, error: error instanceof Error ? error.message : String(error) }) }
+          try { this.remove(ref) } catch (error) { logger.warn('credentials protect rollback: removing a new record failed', { agentId: id, error: error instanceof Error ? error.message : String(error) }) }
         }
       }
       try {
-        for (const input of inputs) made.push((await this.save(input)).id)
-        await writeAttachments(id, 'local', current => [...current.map(v => v.ref), ...made], 'held')
+        for (const input of inputs) {
+          if (input.id) {
+            const old = repo.get(input.id)
+            if (!old || old.origin !== 'local') throw new Error('Only local credential records can be edited.')
+            if (this.localAttachers(old.id).some(other => other !== id)) {
+              // Another agent attaches it too: this agent's new values must not change theirs.
+              const { id: shared, ...copy } = input
+              const fresh = (await this.save(copy)).id
+              made.push(fresh); swaps.set(shared, fresh)
+              continue
+            }
+            await this.save(input)
+            replaced.push(old)
+          } else made.push((await this.save(input)).id)
+        }
+        const swapped = new Set(swaps.values())
+        // Also with only updates: its materialization under this hold is what brings a locked
+        // agent's in-memory set (the broker's) to the new values now, not after the turn.
+        await writeAttachments(id, 'local', current => [...current.map(v => swaps.get(v.ref) ?? v.ref), ...made.filter(ref => !swapped.has(ref))], 'held')
         commit()
       } catch (error) { await rollback(); throw error }
-      return made.length
-    })
+      return made.length + replaced.length
+    }
+    if (options.hold !== 'shared') return turnLock.withLock(id, 'credentials', body)
+    // The hold works for whoever holds the agent now (a GitHub loopback request under it then
+    // answers for the same profile); never a run id, which only a scheduled run's own hold carries.
+    const latest = turnLock.latestOrigin(id)
+    return turnLock.withSharedLock(id, CREDENTIALS_PROTECT_OWNER, body, undefined,
+      latest ? { userId: latest.userId ?? null, ...(latest.chatless ? { chatless: latest.chatless } : {}) } : undefined)
+  },
+  /** A local record's metadata and times, or null (none, or not local). Never a value. */
+  localRecordInfo(id: string): { dto: ServiceCredentialDto; createdAt: number; updatedAt: number } | null {
+    const row = typeof id === 'string' ? repo.get(id) : undefined
+    return row && row.origin === 'local' ? { dto: credentialDto(row), createdAt: row.created_at, updatedAt: row.updated_at } : null
+  },
+  /**
+   * A local record's fields as entered (Credentials Lock Replace and Reveal), or null. Main only,
+   * never logged. @throws SealedRecordError for a sealed record while the lock key is not in memory.
+   */
+  async localFields(id: string): Promise<Record<string, unknown> | null> {
+    const row = typeof id === 'string' ? repo.get(id) : undefined
+    if (!row || row.origin !== 'local') return null
+    const bundle = await decrypt(row)
+    return bundle ? localFieldsOf(bundle) : null
+  },
+  /** The agents whose local group attaches the record `ref`. */
+  localAttachers(ref: string): string[] {
+    return allAgents().filter(a => state(a).local.some(v => v.ref === ref)).map(a => a.id)
+  },
+  /**
+   * Detach one local record from an agent beside a running turn (Credentials Lock Remove), under
+   * the shared hold `importLocalRecords` takes for a locked agent: a running turn does not keep
+   * the user from removing a credential. Refuses (`turn_in_progress`) under a non-brief exclusive hold.
+   */
+  async detachLocalShared(id: string, ref: string): Promise<void> {
+    await turnLock.withSharedLock(id, CREDENTIALS_PROTECT_OWNER, () =>
+      writeAttachments(id, 'local', before => before.map(v => v.ref).filter(r => r !== ref), 'held'))
   },
   /** Add one record to an agent's group, keeping what is there (the Finish setup dialog's Use this). */
   async attach(id: string, group: string, ref: string): Promise<ServiceCredentialAttachmentDto[]> {

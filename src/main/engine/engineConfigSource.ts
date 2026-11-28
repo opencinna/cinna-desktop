@@ -38,9 +38,19 @@ import { cachedPlugins, type CachedPlugin } from '../services/pluginSkills'
 import { readPluginCommand } from '../services/pluginTree'
 import { join } from 'node:path'
 import { workshopKitOf } from '../services/localAgents/workshopKit'
+import { desktopStateService } from '../services/localAgents/desktopStateService'
 import { dashboardDesignReadDir, type DashboardDesignGuide } from '../services/dashboards/designPack'
 import type { EngineAgentInput, EngineConfigInput, EngineProviderInput } from './configGenerator'
 import { folderReadinessBlocksTurn } from '../../shared/localAgents'
+
+/** Credentials Lock on for a kit agent (R6): its prompt says to ask the user for values. Never throws. */
+function credentialsLockedOf(agent: { path: string; kind: 'kit' | 'bare' }): boolean {
+  try {
+    return !!desktopStateService.read(agent.path, agent.kind).credentialsLock
+  } catch {
+    return false
+  }
+}
 
 const logger = createLogger('engine-config-source')
 
@@ -280,7 +290,8 @@ export function collectEngineAgents(userId: string): EngineAgentInput[] {
           : assembleAgentPrompt(agent.path, agent.manifest, {
               ...context,
               agentId: agent.id,
-              ownSkills: ownPlugin ? 'skill' : 'pointer'
+              ownSkills: ownPlugin ? 'skill' : 'pointer',
+              ...(credentialsLockedOf(agent) ? { credentialsLocked: true } : {})
             }),
       providerId: runtime.credentialId ?? '',
       modelId: runtime.modelId ?? '',

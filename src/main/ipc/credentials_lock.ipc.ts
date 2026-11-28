@@ -3,12 +3,14 @@ import { userActivation } from '../auth/activation'
 import { getProfileScopeUserId, getSettingsScopeUserId } from '../auth/scope'
 import { credentialsLockApi } from '../services/credentialsLock/credentialsLockApi'
 import { scheduledLockMisses } from '../services/credentialsLock/scheduledLockMisses'
-import type { CredentialsEnvImportPlanResult, CredentialsEnvImportResult, CredentialsLockResult, CredentialsLockStatusDto } from '../../shared/credentialsLock'
+import type { CredentialsLockOnPreviewResult, CredentialsLockResult, CredentialsLockStatusDto, CredentialsProtectedResult, CredentialsRevealResult } from '../../shared/credentialsLock'
 
 /**
  * Credentials Lock: transport only. Status, the setting (which prompts for a looser
- * one), Lock now, Unlock (which prompts), the `.env` import's plan and run, and Dismiss for the Inbox's item about a
- * scheduled run that could not unlock. Every failure is data with a code.
+ * one), Lock now, Unlock (which prompts), Unseal, the Protected values list (Replace,
+ * Reveal — which prompts —, Remove), Dismiss for the auto-protection notice, what turning
+ * the lock on would move, and Dismiss for the Inbox's item about a scheduled run that could
+ * not unlock. Every failure is data with a code.
  * Changes are pushed on `credentials-lock:changed` with `{ agentId }`.
  */
 export function registerCredentialsLockHandlers(): void {
@@ -37,15 +39,40 @@ export function registerCredentialsLockHandlers(): void {
     return credentialsLockApi.unseal(getSettingsScopeUserId(), agentId)
   })
 
-  /** What Import… would move out of `credentials/.env`, with the file's stamp to hand back. */
-  ipcHandle('credentials-lock:env-import-plan', (_event, agentId: string): CredentialsEnvImportPlanResult => {
+  /** The agent's protected records: names, types and field names, never a value. */
+  ipcHandle('credentials-lock:protected', (_event, agentId: string): CredentialsProtectedResult => {
     userActivation.requireActivated()
-    return credentialsLockApi.envImportPlan(getSettingsScopeUserId(), agentId)
+    return credentialsLockApi.protectedList(getSettingsScopeUserId(), agentId)
   })
 
-  ipcHandle('credentials-lock:env-import', (_event, agentId: string, token: unknown): Promise<CredentialsEnvImportResult> => {
+  /** Replace…: write-only, merged over the stored fields. No presence check. */
+  ipcHandle('credentials-lock:replace', (_event, agentId: string, ref: unknown, values: unknown): Promise<CredentialsLockResult> => {
     userActivation.requireActivated()
-    return credentialsLockApi.envImport(getSettingsScopeUserId(), agentId, token)
+    return credentialsLockApi.replace(getSettingsScopeUserId(), agentId, ref, values)
+  })
+
+  /** Reveal: presence first; the only path a value reaches a window. */
+  ipcHandle('credentials-lock:reveal', (_event, agentId: string, ref: unknown): Promise<CredentialsRevealResult> => {
+    userActivation.requireActivated()
+    return credentialsLockApi.reveal(getSettingsScopeUserId(), agentId, ref)
+  })
+
+  /** Remove: detach from this agent; the record goes when no other agent attaches it. */
+  ipcHandle('credentials-lock:remove', (_event, agentId: string, ref: unknown): Promise<CredentialsLockResult> => {
+    userActivation.requireActivated()
+    return credentialsLockApi.remove(getSettingsScopeUserId(), agentId, ref)
+  })
+
+  /** Dismiss the composer's notice of an automatic protection. */
+  ipcHandle('credentials-lock:dismiss-protected', (_event, agentId: string, id: unknown): CredentialsLockResult => {
+    userActivation.requireActivated()
+    return credentialsLockApi.dismissProtected(getSettingsScopeUserId(), agentId, id)
+  })
+
+  /** What turning the lock on would move into Cinna (P3's confirmation); works with the lock off. */
+  ipcHandle('credentials-lock:lock-on-preview', (_event, agentId: string): CredentialsLockOnPreviewResult => {
+    userActivation.requireActivated()
+    return credentialsLockApi.lockOnPreview(getSettingsScopeUserId(), agentId)
   })
 
   /** Dismiss an Inbox item for a scheduled run that could not unlock (profile scope, like the Inbox). */

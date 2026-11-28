@@ -31,8 +31,8 @@ describe('planEnvImport', () => {
         values: { host: 'imap.example.com', port: 993, login: 'me', password: 'pw', is_ssl: true } }
     ])
     expect(plan.unmapped).toEqual([
-      { name: 'GMAIL_TOKEN', reason: 'unsupported_type' },
-      { name: 'STRAY', reason: 'no_slot' }
+      { name: 'GMAIL_TOKEN', reason: 'unsupported_type', slot: 'Gmail' },
+      { name: 'STRAY', reason: 'undeclared' }
     ])
   })
 
@@ -52,20 +52,20 @@ describe('planEnvImport', () => {
     expect(bearer.slots[0].values).toEqual({ api_token: 'tok', api_token_type: 'bearer' })
     const without = planEnvImport(SLOTS, 'VENDOR_API_API_TOKEN=tok\nVENDOR_API_API_TOKEN_TYPE=header\n')
     expect(without.slots).toEqual([])
-    expect(without.unmapped.map((u) => u.reason)).toEqual(['incomplete', 'incomplete'])
+    expect(without.unmapped.map((u) => [u.reason, u.slot])).toEqual([['incomplete', 'Vendor API'], ['incomplete', 'Vendor API']])
   })
 
   it('leaves a slot whose values would make an incomplete record in the file', () => {
     const plan = planEnvImport(SLOTS, 'MAIL_HOST=imap.example.com\nMAIL_LOGIN=me\n')
     expect(plan.slots).toEqual([])
-    expect(plan.unmapped).toEqual([{ name: 'MAIL_HOST', reason: 'incomplete' }, { name: 'MAIL_LOGIN', reason: 'incomplete' }])
+    expect(plan.unmapped).toEqual([{ name: 'MAIL_HOST', reason: 'incomplete', slot: 'Work mail' }, { name: 'MAIL_LOGIN', reason: 'incomplete', slot: 'Work mail' }])
   })
 
   it('a slot that already has a credential attached imports nothing; its names stay', () => {
     const text = 'VENDOR_API_API_TOKEN=tok\nMAIL_HOST=h\nMAIL_PORT=993\nMAIL_LOGIN=me\nMAIL_PASSWORD=pw\n'
     const plan = planEnvImport(SLOTS, text, new Set(['Vendor API']))
     expect(plan.slots.map((s) => s.name)).toEqual(['Work mail'])
-    expect(plan.unmapped).toEqual([{ name: 'VENDOR_API_API_TOKEN', reason: 'already_attached' }])
+    expect(plan.unmapped).toEqual([{ name: 'VENDOR_API_API_TOKEN', reason: 'already_attached', slot: 'Vendor API' }])
   })
 
   it('reads the last assignment of a name, and an emptied name is not a value', () => {

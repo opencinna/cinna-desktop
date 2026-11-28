@@ -49,12 +49,16 @@ export interface CredentialsLockStatusDto {
   /** A kit agent whose credential helper predates the broker floor (< 1.29.1): it cannot run locked. */
   helperOutdated: boolean
   /**
-   * A kit agent's `credentials/.env`, which the user writes and the lock does not cover:
-   * how many names it assigns a non-empty value (the last assignment of a name decides,
-   * as the kit reader reads it). 0 with the lock off, for a bare agent, or with no file.
-   * `importable`: at least one declared slot can be imported from them (Import… is offered).
+   * What is in a kit agent's `credentials/` and stays outside the lock, computed from the
+   * files as they are now: names only, never a value. `[]` with the lock off or for a bare agent.
+   * What can be protected is not listed: auto-protection moves it within a few seconds.
    */
-  envValues: { count: number; importable: boolean }
+  outside: CredentialsOutsideItem[]
+  /**
+   * The last automatic protection of this agent in this app session (kept in main memory,
+   * names only) until dismissed (`credentials-lock:dismiss-protected` with its `id`); null when none.
+   */
+  protectedNotice: CredentialsProtectedNotice | null
   /** Phase 2 for this install ({@link CredentialsLockSealing}); `unavailable` with the lock off. */
   sealing: CredentialsLockSealing
   /**
@@ -72,48 +76,88 @@ export type CredentialsLockErrorCode =
   | 'invalid_input'
   | 'not_enabled'
   | 'prompt_open'
-  | 'env_changed'
-  | 'nothing_to_import'
   | 'turn_in_progress'
+  /** A protection, Replace or Remove could not be completed (main's sentence, never a value). */
   | 'import_failed'
+  /** Replace on a sealed record while its key is not in memory, without every field given. */
+  | 'record_sealed'
 
 export type CredentialsLockResult = { ok: true } | { ok: false; code: CredentialsLockErrorCode; message?: string }
 
-/** Why a name in `.env` stays in the file. */
-export type CredentialsEnvUnmappedReason =
-  /** Under no declared slot's prefix. */
-  | 'no_slot'
-  /** Its slot's type has no local record (an OAuth type, say). */
-  | 'unsupported_type'
+/**
+ * Why something in `credentials/` stays outside the lock. R2-D2 adds `'too_large' | 'symlink' |
+ * 'helper_outdated'` for files.
+ */
+export type CredentialsOutsideReason =
+  /** Under no declared slot's prefix: no reader could serve it, so it is not moved (P1). */
+  | 'undeclared'
   /**
    * Its slot reads a name under its prefix that its type cannot keep (`unknownFields`), so the
-   * slot is not imported: the kit would stop reading those names once a record covers it.
+   * slot is not moved: the kit would stop reading those names once a record covers it.
    */
   | 'unknown_field'
   /** Its slot's values would make an incomplete record, which delivers nothing. */
   | 'incomplete'
-  /** Its slot already has a credential attached in Cinna: no second record is made. */
+  /** Its slot's type has no local record (an OAuth type, say). */
+  | 'unsupported_type'
+  /** Its slot already has a credential attached in Cinna, which the broker serves instead. */
   | 'already_attached'
-
-/** What Import… would do: never a value, only names. */
-export interface CredentialsEnvImportPlanDto {
-  /** Each becomes one encrypted local credential attached to the agent. */
-  slots: { name: string; type: string; envNames: string[] }[]
-  /** Names that stay in the file with their values. */
-  unmapped: { name: string; reason: CredentialsEnvUnmappedReason; slot?: string; unknownFields?: string[] }[]
   /**
-   * Handed back to import: main keeps, behind it, the file's stamp when this plan was read,
-   * so the import refuses a file that changed since the dialog showed it.
+   * Its slot could have been protected, but the last try failed (the credentials folder was
+   * refused, the keychain was unavailable, …): the value stays in the file until a later scan succeeds.
    */
-  token: string
+  | 'protect_failed'
+
+/** One thing outside the lock: a `.env` name (R2-D2 adds files). Never a value. */
+export interface CredentialsOutsideItem {
+  name: string
+  where: 'env'
+  reason: CredentialsOutsideReason
+  /** The declared slot the name falls under: set for every reason but `undeclared`. */
+  slot?: string
+  /** For `unknown_field`: the names under the slot's prefix its type cannot keep. */
+  unknownFields?: string[]
 }
 
-export type CredentialsEnvImportPlanResult =
-  | { ok: true; plan: CredentialsEnvImportPlanDto }
+/** What one automatic protection moved under the lock: the `.env` names, never a value. */
+export interface CredentialsProtectedNotice { id: string; names: string[]; at: number }
+
+/**
+ * One credential the lock keeps for an agent (the Security tab's Protected values): a local
+ * record attached to the agent. Cloud records are managed on the server and are not listed.
+ * Never a value: `fields` are the type's field names, for the Replace form.
+ */
+export interface ProtectedCredentialDto {
+  /** The attachment ref (the local record's id), as `replace` / `reveal` / `remove` take it. */
+  ref: string
+  kind: 'value' // R2-D2: | 'file'
+  /** The declared slot the record serves, or null when none matches it. */
+  slot: string | null
+  /** The record's name. */
+  name: string
+  type: string
+  /** The record's Service URI (not secret), or null. */
+  serviceUri: string | null
+  /** When its values were last protected or replaced (epoch ms). */
+  protectedAt: number
+  /** Every field the type keeps. */
+  fields: string[]
+  /** The fields among them that are secret (mask them in a form). */
+  secretFields: string[]
+}
+
+export type CredentialsProtectedResult =
+  | { ok: true; rows: ProtectedCredentialDto[] }
   | { ok: false; code: CredentialsLockErrorCode; message?: string }
 
-export type CredentialsEnvImportResult =
-  | { ok: true; imported: number }
+/** Reveal: the record's fields as text, after a presence check. The only path a value reaches a window. */
+export type CredentialsRevealResult =
+  | { ok: true; values: Record<string, string> }
+  | { ok: false; code: CredentialsLockErrorCode; message?: string }
+
+/** What turning the lock on would move into Cinna, for its confirmation (P3). R2-D2 adds `files`. */
+export type CredentialsLockOnPreviewResult =
+  | { ok: true; values: { names: string[] } }
   | { ok: false; code: CredentialsLockErrorCode; message?: string }
 
 /** Pushed (`{ agentId }`) on every change of an agent's lock state or pending reads. */

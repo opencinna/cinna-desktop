@@ -281,6 +281,13 @@ async function withHeld<T>(handle: TurnLockHandle, fn: () => Promise<T> | T): Pr
   }
 }
 
+/**
+ * The owner of Credentials Lock's own shared hold (auto-protection, Finish setup into the lock,
+ * Replace, Remove). It runs no agent code, so it never makes the agent's token bearer live, keeps
+ * an unlock window open, or counts as a scheduled run's company.
+ */
+export const CREDENTIALS_PROTECT_OWNER = 'credentials-protect'
+
 export const turnLock = {
   /** True while anything — a turn, a command, an editor write — holds this agent. */
   isLocked(agentId: string): boolean {
@@ -366,11 +373,15 @@ export const turnLock = {
    * The origin each shared hold on `agentId` recorded (null for one that recorded none), oldest
    * first. Holds share one bearer per agent, so a loopback request cannot say which of several
    * concurrent holds its child belongs to: the reader decides (the GitHub loopback refuses when
-   * they work for different profiles, and otherwise answers for the newest).
+   * they work for different profiles, and otherwise answers for the newest). `exceptOwner`
+   * leaves out the holds of that owner (Credentials Lock's own protection,
+   * {@link CREDENTIALS_PROTECT_OWNER}, which runs no agent code).
    */
-  sharedOrigins(agentId: string): Array<HoldOrigin | null> {
+  sharedOrigins(agentId: string, exceptOwner?: string): Array<HoldOrigin | null> {
     // A Map iterates in insertion order and tokens only grow: oldest first.
-    return [...held.get(agentId)?.values() ?? []].filter((lock) => lock.mode === 'shared').map((lock) => lock.origin ?? null)
+    return [...held.get(agentId)?.values() ?? []]
+      .filter((lock) => lock.mode === 'shared' && (exceptOwner === undefined || lock.owner !== exceptOwner))
+      .map((lock) => lock.origin ?? null)
   },
 
   /** The origin the newest shared hold on `agentId` recorded; null when it recorded none or nothing holds it. */

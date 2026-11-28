@@ -185,6 +185,22 @@ describe('assembleAgentPrompt', () => {
     expect(resolveDesktopPromptContext('claude').credentials).toBe('inline')
   })
 
+  it('tells a locked agent to ask the user for values, in both credentials modes (Credentials Lock R6)', () => {
+    write('docs/WORKFLOW_PROMPT.md', '# A\n\nreal text')
+    write('credentials/README.md', '# Credentials\n\nDeclare the slot first.')
+    const rule = "This agent's credentials are locked. Ask the user to enter values in Cinna (Finish setup), never by editing files in credentials/."
+    const section = (prompt: string) => prompt.split('\n\n---\n\n').find((part) => part.startsWith('## Your credentials'))
+    const inline = assembleAgentPrompt(dir, manifest(), { ...CONTEXT, credentialsLocked: true })
+    expect(section(inline)).toMatchSnapshot()
+    expect(section(inline)).toContain(rule)
+    const pointer = assembleAgentPrompt(dir, manifest(), { ...CONTEXT, credentials: 'pointer', credentialsLocked: true })
+    expect(section(pointer)).toContain(rule)
+    expect(section(pointer)).toContain('are in `credentials/README.md`')
+    // Off (or absent): no such line.
+    expect(assembleAgentPrompt(dir, manifest(), CONTEXT)).not.toContain('credentials are locked')
+    expect(assembleAgentPrompt(dir, manifest(), { ...CONTEXT, credentialsLocked: false })).not.toContain('credentials are locked')
+  })
+
   it('states the never-read-the-secret-files rule even when the folder has no credentials README', () => {
     write('docs/WORKFLOW_PROMPT.md', '# A\n\nreal text')
     // The rule is the desktop's, not the folder's: an agent whose author

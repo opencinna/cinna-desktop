@@ -1,123 +1,84 @@
 /**
- * Credentials Lock as a window asks for it: the Security tab's status, Lock now,
- * Unlock, and the `.env` import (L8). The setting itself is `localAgentService.setCredentialsLock`. Every answer is
+ * Credentials Lock as a window asks for it: the Security tab's status, Lock now, Unlock,
+ * Unseal, the Protected values list (Replace, Reveal, Remove), the auto-protection notice's
+ * Dismiss, and what turning the lock on would move (P3). The setting itself is
+ * `localAgentService.setCredentialsLock`; the moving itself is `autoProtect`. Every answer is
  * data (codes as data: a thrown code never reaches the renderer).
  *
  * Core module: no Electron.
  */
-import { closeSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
-import { join } from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
 import { localAgentService } from '../localAgents/localAgentService'
-import { desktopStateService } from '../localAgents/desktopStateService'
-import { ENV_FILE, credentialStates, parseEnvKeysText } from '../localAgents/agentFolderText'
-import type { CinnaAgentManifest } from '../../../shared/kit/manifest'
 import { credentialHelper } from '../serviceCredentials/helper'
 import { serviceCredentialService } from '../serviceCredentials/service'
-import { readManifest, manifestPath, readStamp, stampsMatch, type ManifestStamp } from '../../kit/manifestIo'
+import { localComplete, localCredentialFields, localSecretFields } from '../serviceCredentials/transforms'
 import { publishEvent } from '../../host/events'
 import { LocalAgentError } from '../../errors'
 import { createLogger } from '../../logger/logger'
 import { isVaultAgent } from '../../vault/isVaultAgent'
 import { credentialsLockService, credentialsScratchDir, type CredentialsLockAgent } from './credentialsLockService'
-import { countEnvValues, planEnvImport, rewriteEnvImport } from './envImport'
-import { credentialsSealing } from './sealing'
+import { autoProtect, locateForLock, type ProtectLocated } from './autoProtect'
+import { apiTokenHeader, coerce } from './envImport'
+import { credentialsSealing, SealedRecordError } from './sealing'
+import type { LocalCredentialType } from '../../../shared/serviceCredentials'
 import {
   CREDENTIALS_LOCK_CHANGED,
   DEFAULT_CREDENTIALS_LOCK_AFTER_MS,
-  type CredentialsEnvImportPlanResult,
-  type CredentialsEnvImportResult,
   type CredentialsLockErrorCode,
+  type CredentialsLockOnPreviewResult,
   type CredentialsLockResult,
   type CredentialsLockSetting,
-  type CredentialsLockStatusDto
+  type CredentialsLockStatusDto,
+  type CredentialsProtectedResult,
+  type CredentialsRevealResult,
+  type ProtectedCredentialDto
 } from '../../../shared/credentialsLock'
 
 const logger = createLogger('credentials-lock')
 
-interface Located { name: string; path: string; setting: CredentialsLockSetting | null }
+type Located = ProtectLocated
 
 function locate(userId: string, agentId: string): Located | null {
-  if (typeof agentId !== 'string' || isVaultAgent(agentId)) return null
-  try {
-    const a = localAgentService.get(userId, agentId)
-    return { name: a.name || agentId, path: a.path, setting: desktopStateService.read(a.path, a.kind).credentialsLock ?? null }
-  } catch { return null }
+  return locateForLock(agentId, userId)
 }
 
-/**
- * A kit agent's `credentials/.env` as text with its stamp, or null (no kit helper, so a bare
- * agent; no file; a link or not a file). The kit helper is the file's only reader, so its
- * presence is the question (`credentialHelper` owns the kind check).
- */
-interface EnvFile {
-  path: string
-  /** The text, or null when the bytes are not UTF-8 (the kit reader fails on such a file too). */
-  text: string | null
-  /** For counting only: the bytes decoded with replacement. */
-  loose: string
-  stamp: ManifestStamp
-}
-function readEnv(located: Located, agentId: string): EnvFile | null {
-  try { if (credentialHelper.version(agentId) === undefined) return null } catch { return null }
-  const path = join(located.path, ENV_FILE)
-  try {
-    // Never through a link: the rewrite renames over the path, which would replace the link itself.
-    const stat = lstatSync(path)
-    if (!stat.isFile()) return null
-    // One read: the stamp is of the bytes the plan is made from.
-    const bytes = readFileSync(path)
-    let text: string | null
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { text = null }
-    const stamp = { mtimeMs: stat.mtimeMs, size: stat.size, hash: createHash('sha256').update(bytes).digest('hex') }
-    return { path, text, loose: bytes.toString('utf8'), stamp }
-  } catch { return null }
-}
-const NOT_UTF8 = 'credentials/.env is not UTF-8 text, so nothing was imported.'
-
-/**
- * Each agent's last plan, behind a random token: the renderer hands back only the token,
- * and the stamp it stands for never leaves main. A newer plan replaces the older one.
- */
-const plans = new Map<string, { token: string; stamp: ManifestStamp }>()
-
-/** Replace `path` with `text` in one rename, keeping its mode. */
-function writeEnvAtomically(path: string, text: string): void {
-  const mode = lstatSync(path).mode & 0o777
-  const temp = `${path}.${randomUUID()}.tmp`
-  const fd = openSync(temp, 'wx', 0o600)
-  try {
-    try { writeSync(fd, text); fchmodSync(fd, mode); fsyncSync(fd) } finally { closeSync(fd) }
-    renameSync(temp, path)
-  } catch (error) {
-    try { unlinkSync(temp) } catch { /* renamed or never written */ }
-    throw error
-  }
-}
-
-/** The plan for `text`, with the declared slots that already have a credential attached left out. */
-function planFor(located: Located, text: string) {
-  const manifest: CinnaAgentManifest = readManifest(manifestPath(located.path))
-  const attached = new Set(credentialStates(manifest, parseEnvKeysText(text), serviceCredentialService.metadataForPath(located.path))
-    .filter((slot) => slot.attachment !== null).map((slot) => slot.name))
-  return planEnvImport(manifest, text, attached)
-}
-
-/** A refusal found under the hold, carried out of it as a code. */
-class EnvImportRefusal extends Error { constructor(readonly code: CredentialsLockErrorCode) { super(code) } }
-
-
-/** Why an agent cannot import: a vault agent, a missing one, or one whose lock is off. */
-function refusal(located: Located | null, agentId: string): { ok: false; code: CredentialsLockErrorCode } | null {
-  if (!located) return { ok: false, code: isVaultAgent(agentId) ? 'vault_agent' : 'not_found' }
-  if (!located.setting) return { ok: false, code: 'not_enabled' }
-  return null
-}
 function lockAgent(located: Located, setting: CredentialsLockSetting): CredentialsLockAgent {
   return { name: located.name, lockAfterMs: setting.lockAfterMs, scratch: credentialsScratchDir(located.path) }
 }
 function helperOutdated(agentId: string): boolean {
   try { return credentialHelper.predatesBroker(agentId) } catch { return false }
+}
+function missing(agentId: unknown): { ok: false; code: CredentialsLockErrorCode } {
+  return { ok: false, code: typeof agentId === 'string' && isVaultAgent(agentId) ? 'vault_agent' : 'not_found' }
+}
+
+/** The longest value Replace takes for one field (a PEM private key fits many times over). */
+const MAX_FIELD_LENGTH = 65_536
+
+/**
+ * The agent's protected records: its `local` attachments whose record is a local one. Cloud
+ * records are managed on the server and are not listed.
+ */
+function protectedRows(userId: string, agentId: string): ProtectedCredentialDto[] {
+  const slots = localAgentService.get(userId, agentId).credentials
+  return serviceCredentialService.attachments(agentId).flatMap((v) => {
+    if (v.group !== 'local') return []
+    const info = serviceCredentialService.localRecordInfo(v.ref)
+    if (!info) return []
+    const type = info.dto.type
+    return [{ ref: v.ref, kind: 'value' as const, slot: slots.find((slot) => slot.attachment?.credentialId === v.ref)?.name ?? null,
+      name: info.dto.name, type, serviceUri: info.dto.serviceUri ?? null, protectedAt: info.updatedAt, fields: [...localCredentialFields(type)], secretFields: [...localSecretFields(type)] }]
+  })
+}
+/** The row `ref` of the agent, or null when the agent has no such protected record. */
+function protectedRow(userId: string, agentId: string, ref: unknown): ProtectedCredentialDto | null {
+  if (typeof ref !== 'string' || ref === '') return null
+  try { return protectedRows(userId, agentId).find((row) => row.ref === ref) ?? null } catch { return null }
+}
+
+/** A sentence from main for a failure (never a value); `turn_in_progress` keeps its code. */
+function failure(error: unknown): { ok: false; code: CredentialsLockErrorCode; message?: string } {
+  if (error instanceof LocalAgentError && error.code === 'turn_in_progress') return { ok: false, code: 'turn_in_progress' }
+  return { ok: false, code: 'import_failed', ...(error instanceof Error ? { message: error.message } : {}) }
 }
 
 export const credentialsLockApi = {
@@ -130,79 +91,126 @@ export const credentialsLockApi = {
     if (!located?.setting) {
       const live = credentialsLockService.status(agentId)
       return { enabled: false, lockAfterMs: DEFAULT_CREDENTIALS_LOCK_AFTER_MS, state: 'locked', until: null, method: live.method, pending: null,
-        helperOutdated: located ? helperOutdated(agentId) : false, envValues: { count: 0, importable: false }, sealing: 'unavailable', sealingNew: false }
+        helperOutdated: located ? helperOutdated(agentId) : false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false }
     }
     const sealing = await credentialsSealing.state().catch(() => 'unavailable' as const)
     // Read after the await: the window may have moved meanwhile.
     const live = credentialsLockService.status(agentId)
-    const env = readEnv(located, agentId)
-    let importable = false
-    if (env?.text != null) { try { importable = planFor(located, env.text).slots.length > 0 } catch { /* no manifest: nothing to import */ } }
     return { enabled: true, lockAfterMs: located.setting.lockAfterMs, ...live, helperOutdated: helperOutdated(agentId),
-      envValues: { count: env ? countEnvValues(env.loose) : 0, importable },
+      outside: autoProtect.outside(located), protectedNotice: autoProtect.notice(agentId),
       sealing, sealingNew: sealing === 'on' && credentialsSealing.keyCreatedThisSession() }
   },
 
-  /** What Import… would do, for its confirm: names only, and a token for the file as read. */
-  envImportPlan(userId: string, agentId: string): CredentialsEnvImportPlanResult {
+  /** What turning the lock on would move from `credentials/.env` (P3's confirmation): names only. Works with the lock off. */
+  lockOnPreview(userId: string, agentId: string): CredentialsLockOnPreviewResult {
     const located = locate(userId, agentId)
-    const refused = refusal(located, agentId)
-    if (refused) return refused
-    const env = readEnv(located!, agentId)
-    if (!env) return { ok: false, code: 'nothing_to_import' }
-    if (env.text === null) return { ok: false, code: 'import_failed', message: NOT_UTF8 }
-    let plan
-    try { plan = planFor(located!, env.text) } catch { return { ok: false, code: 'import_failed', message: 'This agent’s cinna-agent.json could not be read.' } }
-    const token = randomUUID()
-    plans.set(agentId, { token, stamp: env.stamp })
-    return { ok: true, plan: { slots: plan.slots.map(({ name, type, envNames }) => ({ name, type, envNames })), unmapped: plan.unmapped, token } }
+    if (!located) return missing(agentId)
+    try { return { ok: true, values: { names: autoProtect.preview(located) } } }
+    catch { return { ok: false, code: 'import_failed', message: 'This agent’s cinna-agent.json could not be read.' } }
+  },
+
+  /** Dismiss the auto-protection notice `id` (the composer's). */
+  dismissProtected(userId: string, agentId: string, id: unknown): CredentialsLockResult {
+    if (!locate(userId, agentId)) return missing(agentId)
+    return autoProtect.dismiss(agentId, id) ? { ok: true } : { ok: false, code: 'not_found' }
+  },
+
+  /** The Security tab's Protected values: names, types and field names, never a value. */
+  protectedList(userId: string, agentId: string): CredentialsProtectedResult {
+    if (!locate(userId, agentId)) return missing(agentId)
+    try { return { ok: true, rows: protectedRows(userId, agentId) } } catch (error) { return failure(error) }
   },
 
   /**
-   * Import…: each declared slot `.env` fills becomes an encrypted local credential attached
-   * to the agent, then each imported line becomes `# NAME=  # moved into Cinna (Credentials
-   * Lock)`. Refused while the lock is off, for a vault agent, or when the file is not the one
-   * the dialog read (the plan's `token`). Nothing in the file changes unless every record was made and
-   * attached (`importLocalRecords`).
+   * Replace…: a write-only update of a protected record, merged over its stored fields, which
+   * must stay complete. No presence check (nothing is read out). A sealed record whose key is not
+   * in memory takes only a replacement that is complete on its own (`record_sealed` otherwise).
+   * Beside a running turn (the protection's shared hold). A record other agents attach too is
+   * copied for this agent, theirs left as it was; and what `.env` holds for the slot now never
+   * overwrites the new values later (`autoProtect.slotWritten`).
    */
-  async envImport(userId: string, agentId: string, token: unknown): Promise<CredentialsEnvImportResult> {
+  async replace(userId: string, agentId: string, ref: unknown, values: unknown): Promise<CredentialsLockResult> {
     const located = locate(userId, agentId)
-    const refused = refusal(located, agentId)
-    if (refused) return refused
-    const held = typeof agentId === 'string' ? plans.get(agentId) : undefined
-    if (typeof token !== 'string' || !held || held.token !== token) return { ok: false, code: 'invalid_input' }
-    const stamp = held.stamp
-    try {
-      const imported = await serviceCredentialService.importLocalRecords(agentId, () => {
-        // Read again under the hold: the stamp decides, and the plan is the file's as it is now.
-        const env = readEnv(located!, agentId)
-        if (!env || !stampsMatch(env.stamp, stamp)) throw new EnvImportRefusal('env_changed')
-        if (env.text === null) throw new EnvImportRefusal('import_failed')
-        const text = env.text
-        const plan = planFor(located!, text)
-        if (plan.slots.length === 0) throw new EnvImportRefusal('nothing_to_import')
-        const names = new Set(plan.slots.flatMap((slot) => slot.envNames))
-        return {
-          inputs: plan.slots.map((slot) => ({ name: slot.name, type: slot.type, ...(slot.serviceUri ? { serviceUri: slot.serviceUri } : {}),
-            notes: 'Imported from credentials/.env', values: slot.values })),
-          commit: () => {
-            // The last check before the rename: an editor's save while the records were made.
-            if (!stampsMatch(readStamp(env.path), env.stamp)) throw new EnvImportRefusal('env_changed')
-            writeEnvAtomically(env.path, rewriteEnvImport(text, names))
-          }
-        }
-      })
-      plans.delete(agentId)
-      logger.info('imported credentials/.env', { agentId, imported })
-      return { ok: true, imported }
-    } catch (error) {
-      if (error instanceof EnvImportRefusal) return error.code === 'import_failed' ? { ok: false, code: 'import_failed', message: NOT_UTF8 } : { ok: false, code: error.code }
-      if (error instanceof LocalAgentError && error.code === 'turn_in_progress') return { ok: false, code: 'turn_in_progress' }
-      // Main's sentence (a field that fails validation, the keychain locked): never a value.
-      return { ok: false, code: 'import_failed', message: error instanceof Error ? error.message : undefined }
-    } finally {
-      publishEvent(CREDENTIALS_LOCK_CHANGED, { agentId })
+    if (!located) return missing(agentId)
+    const row = protectedRow(userId, agentId, ref)
+    if (!row) return { ok: false, code: 'not_found' }
+    if (values === null || typeof values !== 'object' || Array.isArray(values)) return { ok: false, code: 'invalid_input', message: 'Nothing to save.' }
+    const entries = Object.entries(values as Record<string, unknown>)
+    if (entries.length === 0) return { ok: false, code: 'invalid_input', message: 'Nothing to save.' }
+    const given: Record<string, unknown> = {}
+    for (const [field, value] of entries) {
+      if (!row.fields.includes(field)) return { ok: false, code: 'invalid_input', message: `${field.slice(0, 64)} is not a field of ${row.name}.` }
+      if (typeof value !== 'string' || value.trim() === '') return { ok: false, code: 'invalid_input', message: `${field} is empty.` }
+      if (value.length > MAX_FIELD_LENGTH || value.includes('\0')) return { ok: false, code: 'invalid_input', message: `${field} is not a value Cinna can keep.` }
+      given[field] = coerce(field, value)
     }
+    return autoProtect.serialized(agentId, async () => {
+      let stored: Record<string, unknown> = {}, sealed = false
+      try { stored = (await serviceCredentialService.localFields(row.ref)) ?? {} } catch (error) {
+        if (!(error instanceof SealedRecordError)) return failure(error)
+        sealed = true
+      }
+      const merged = { ...stored, ...given }
+      const type = row.type as LocalCredentialType
+      if ((type === 'api_token' && !apiTokenHeader(merged)) || !localComplete(type, merged)) {
+        return sealed
+          ? { ok: false, code: 'record_sealed', message: `Unlock ${row.name} first, or enter every field it needs.` }
+          : { ok: false, code: 'invalid_input', message: `${row.name} would not be complete: the lock keeps a credential only whole.` }
+      }
+      const info = serviceCredentialService.localRecordInfo(row.ref)
+      if (!info) return { ok: false, code: 'not_found' }
+      const input = { id: row.ref, name: info.dto.name, type, ...(info.dto.serviceUri ? { serviceUri: info.dto.serviceUri } : {}), ...(info.dto.notes ? { notes: info.dto.notes } : {}), values: merged }
+      try {
+        await serviceCredentialService.importLocalRecords(agentId, () => ({ inputs: [input], commit: () => undefined }), { hold: 'shared' })
+        autoProtect.slotWritten(agentId, located.path, row.slot)
+        return { ok: true }
+      } catch (error) { return failure(error) } finally { publishEvent(CREDENTIALS_LOCK_CHANGED, { agentId }) }
+    })
+  },
+
+  /**
+   * Reveal: the record's fields as text, after the user's presence (Phase 2: the helper's unlock,
+   * which brings the lock key into memory so a sealed record opens). `denied` when not confirmed.
+   * The only path a value reaches a window; never logged.
+   */
+  async reveal(userId: string, agentId: string, ref: unknown): Promise<CredentialsRevealResult> {
+    const located = locate(userId, agentId)
+    if (!located) return missing(agentId)
+    const row = protectedRow(userId, agentId, ref)
+    if (!row) return { ok: false, code: 'not_found' }
+    const confirmed = await credentialsLockService.confirm(agentId, { action: 'reveal', agentName: located.name, reason: `Show ${row.name} for ${located.name}`, needsKey: true, credentialName: row.name })
+      .catch(() => false)
+    try {
+      if (!confirmed) return { ok: false, code: 'denied' }
+      let fields: Record<string, unknown> | null
+      try { fields = await serviceCredentialService.localFields(row.ref) }
+      catch (error) {
+        if (error instanceof SealedRecordError) return { ok: false, code: 'denied', message: 'This credential is sealed and could not be opened.' }
+        return { ok: false, code: 'import_failed', ...(error instanceof Error ? { message: error.message } : {}) }
+      }
+      if (!fields) return { ok: false, code: 'not_found' }
+      const out: Record<string, string> = {}
+      for (const [field, value] of Object.entries(fields)) if (value !== undefined && value !== null) out[field] = String(value)
+      return { ok: true, values: out }
+    } finally { credentialsLockService.dropKeyIfIdle() }
+  },
+
+  /**
+   * Remove: detach the record from this agent (beside a running turn, as the protection does),
+   * then delete it unless another agent still attaches it.
+   */
+  async remove(userId: string, agentId: string, ref: unknown): Promise<CredentialsLockResult> {
+    if (!locate(userId, agentId)) return missing(agentId)
+    const row = protectedRow(userId, agentId, ref)
+    if (!row) return { ok: false, code: 'not_found' }
+    return autoProtect.serialized(agentId, async () => {
+      try {
+        await serviceCredentialService.detachLocalShared(agentId, row.ref)
+        if (serviceCredentialService.localAttachers(row.ref).length === 0) serviceCredentialService.remove(row.ref)
+        logger.info('removed a protected credential', { agentId })
+        return { ok: true as const }
+      } catch (error) { return failure(error) } finally { publishEvent(CREDENTIALS_LOCK_CHANGED, { agentId }) }
+    })
   },
 
   set(userId: string, agentId: string, value: unknown): Promise<CredentialsLockResult> {
@@ -211,7 +219,7 @@ export const credentialsLockApi = {
 
   lockNow(userId: string, agentId: string): CredentialsLockResult {
     const located = locate(userId, agentId)
-    if (!located) return { ok: false, code: isVaultAgent(agentId) ? 'vault_agent' : 'not_found' }
+    if (!located) return missing(agentId)
     if (!located.setting) return { ok: false, code: 'not_enabled' }
     credentialsLockService.lock(agentId, 'lock now')
     return { ok: true }
@@ -232,7 +240,7 @@ export const credentialsLockApi = {
   /** The notice's Unlock: raise the prompt for what is held, or unlock up front. */
   async unlock(userId: string, agentId: string): Promise<CredentialsLockResult> {
     const located = locate(userId, agentId)
-    if (!located) return { ok: false, code: isVaultAgent(agentId) ? 'vault_agent' : 'not_found' }
+    if (!located) return missing(agentId)
     if (!located.setting) return { ok: false, code: 'not_enabled' }
     const outcome = await credentialsLockService.unlock(agentId, lockAgent(located, located.setting))
     return outcome === 'unlocked' ? { ok: true } : { ok: false, code: outcome }

@@ -16,7 +16,7 @@
  * Core module: no Electron.
  */
 import { nanoid } from 'nanoid'
-import { turnLock } from '../localAgents/turnLock'
+import { CREDENTIALS_PROTECT_OWNER, turnLock } from '../localAgents/turnLock'
 import type { CredentialsLockMissReason, CredentialsLockedInboxItem } from '../../../shared/inbox'
 
 /** What the broker refused while a scheduled run held the agent. */
@@ -42,7 +42,8 @@ export const scheduledLockMisses = {
    * so nobody is blamed.
    */
   record(agentId: string, agentName: string, credentialNames: string[], reason: CredentialsLockMissReason, now = Date.now()): void {
-    const origins = turnLock.sharedOrigins(agentId)
+    // Cinna's own protection hold is no company: it reads no credential.
+    const origins = turnLock.sharedOrigins(agentId, CREDENTIALS_PROTECT_OWNER)
     const only = origins.length === 1 ? origins[0] : null
     if (!only?.runId) return
     const before = misses.get(only.runId)

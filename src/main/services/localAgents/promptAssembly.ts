@@ -134,6 +134,13 @@ export interface DesktopPromptContext {
    */
   credentials?: 'inline' | 'pointer'
   /**
+   * Credentials Lock is on for this agent (round 2, R6): the credentials section tells it to ask
+   * the user to enter values in Cinna, never to edit files in `credentials/`. Set by the callers
+   * from the agent's setting (userData, not the folder), so this module stays a function of its
+   * inputs. Absent reads as off.
+   */
+  credentialsLocked?: boolean
+  /**
    * How the model calls the `tasks_*` tools; absent reads as `direct`. Only
    * the OpenCode config source sets `codeMode`. Stable per engine, so it may
    * live in the prompt.
@@ -427,6 +434,10 @@ function desktopContextSection(agentDir: string, context: DesktopPromptContext):
   ].join('\n')
 }
 
+/** The credentials section's line for an agent whose Credentials Lock is on (R6). */
+export const CREDENTIALS_LOCKED_RULE =
+  "This agent's credentials are locked. Ask the user to enter values in Cinna (Finish setup), never by editing files in credentials/."
+
 /**
  * Assemble the whole prompt.
  *
@@ -469,12 +480,19 @@ export function assembleAgentPrompt(
   }
 
   const credentials = readTextFile(join(agentDir, 'credentials', 'README.md'))
+  // Credentials Lock (R6, values): the agent asks the user instead of writing a value into a
+  // file. R2-D2 adds the file sentence ("Read files with `credential_file_path(...)`, never by
+  // path.") and the list of protected file names here.
+  const locked = context.credentialsLocked
+    ? ['', CREDENTIALS_LOCKED_RULE]
+    : []
   if (credentials && context.credentials === 'pointer') {
     sections.push(
       [
         '## Your credentials',
         '',
-        'How this agent reads its credentials, and the rules for them, are in `credentials/README.md`. Read it before you write or run a script that needs one.'
+        'How this agent reads its credentials, and the rules for them, are in `credentials/README.md`. Read it before you write or run a script that needs one.',
+        ...locked
       ].join('\n')
     )
   } else if (credentials) {
@@ -483,6 +501,7 @@ export function assembleAgentPrompt(
         '## Your credentials',
         '',
         'Read a credential only through `cinna_credentials.py`, from inside a script. **Never open `credentials/.env`, `credentials.json` or any `.env` file yourself, and never print, echo or log a value** — not in a reply, not in an error message, not in a debug line.',
+        ...locked,
         '',
         stripHtmlComments(credentials)
       ].join('\n')

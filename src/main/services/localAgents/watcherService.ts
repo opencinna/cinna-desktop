@@ -192,6 +192,50 @@ export interface WatcherDeps {
 
 const watches = new Map<string, RootWatch>()
 let deps: WatcherDeps | null = null
+
+/**
+ * Called with an agent's id whenever something under its `credentials/` changed, and once for
+ * every agent of a root when the root starts being watched. Credentials Lock auto-protection
+ * listens (registered by `hub/core.ts`, so this module imports nothing of it). Not debounced
+ * here: the listener waits for the file to hold still itself. A listener that throws is logged.
+ */
+type CredentialsDirListener = (agentId: string) => void
+const credentialsListeners: CredentialsDirListener[] = []
+const CREDENTIALS_SEGMENT = 'credentials'
+
+function notifyCredentials(agentId: string): void {
+  for (const listener of credentialsListeners) {
+    try {
+      listener(agentId)
+    } catch (err) {
+      logger.error('a credentials listener failed', { agentId, error: err })
+    }
+  }
+}
+
+/**
+ * The agent folder an event under `<agent>/credentials/` belongs to, or null. `dir` is the
+ * directory the watcher is on (a recursive watcher names the file relative to it, a
+ * per-directory one by its bare name), so the path is rebuilt from there rather than from
+ * the root, and the agent is the folder holding the first `credentials` segment below the root.
+ */
+export function credentialsAgentDir(rootPath: string, dir: string, filename: string | null): string | null {
+  if (!filename) return null
+  const full = join(dir, filename.replace(/\\/g, sep))
+  if (!isWithin(rootPath, full)) return null
+  const rel = full.slice(rootPath.length).split(sep).filter((s) => s !== '' && s !== '.')
+  const at = rel.indexOf(CREDENTIALS_SEGMENT)
+  if (at < 0) return null
+  return join(rootPath, ...rel.slice(0, at))
+}
+
+function credentialsEvent(state: RootWatch, dir: string, filename: string | null): void {
+  if (!deps || credentialsListeners.length === 0) return
+  const agentDir = credentialsAgentDir(state.root.path, dir, filename)
+  if (!agentDir) return
+  const agentId = deps.agentIdForPath(agentDir)
+  if (agentId) notifyCredentials(agentId)
+}
 let quitHookInstalled = false
 
 /** Push a change to the renderer. Mirrors `notifyRemoteSyncComplete`. */
@@ -546,10 +590,9 @@ function rearm(state: RootWatch): void {
 function addWatcher(state: RootWatch, dir: string, recursive: boolean): boolean {
   try {
     const watcher = watch(dir, { recursive, persistent: false }, (_event, filename) => {
-      schedule(
-        state,
-        classifierFor(state.root)(state.root.path, filename ? String(filename) : null)
-      )
+      const name = filename ? String(filename) : null
+      schedule(state, classifierFor(state.root)(state.root.path, name))
+      credentialsEvent(state, dir, name)
     })
     watcher.on('error', (err) => {
       logger.warn('a folder watcher errored', {
@@ -712,6 +755,25 @@ export const watcherService = {
     }
     watches.set(root.id, state)
     armWatchers(state)
+    // The watcher's start for each agent: what landed in `credentials/` while nobody watched.
+    if (credentialsListeners.length > 0) {
+      let ids: string[] = []
+      try {
+        ids = deps.agentIdsForRoot(root)
+      } catch (err) {
+        logger.error('listing a root\'s agents for the credentials listeners failed', { rootId: root.id, error: err })
+      }
+      for (const agentId of ids) notifyCredentials(agentId)
+    }
+  },
+
+  /** Register a {@link CredentialsDirListener}. Returns its removal. */
+  onCredentialsDirChanged(listener: CredentialsDirListener): () => void {
+    credentialsListeners.push(listener)
+    return () => {
+      const at = credentialsListeners.indexOf(listener)
+      if (at >= 0) credentialsListeners.splice(at, 1)
+    }
   },
 
   /**

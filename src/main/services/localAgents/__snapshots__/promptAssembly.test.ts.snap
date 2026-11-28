@@ -69,6 +69,18 @@ When the person asks you to change how you work — correct an answer for next t
 "
 `;
 
+exports[`assembleAgentPrompt > tells a locked agent to ask the user for values, in both credentials modes (Credentials Lock R6) 1`] = `
+"## Your credentials
+
+Read a credential only through \`cinna_credentials.py\`, from inside a script. **Never open \`credentials/.env\`, \`credentials.json\` or any \`.env\` file yourself, and never print, echo or log a value** — not in a reply, not in an error message, not in a debug line.
+
+This agent's credentials are locked. Ask the user to enter values in Cinna (Finish setup), never by editing files in credentials/.
+
+# Credentials
+
+Declare the slot first."
+`;
+
 exports[`the agent’s own identifiers and the handover protocol > says how to open the skill the way this engine can 1`] = `
 "## Your instructions
 

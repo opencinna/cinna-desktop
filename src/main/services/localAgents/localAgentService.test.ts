@@ -85,6 +85,9 @@ vi.mock('../../index', () => ({ getMainWindow: () => null }))
 /** Credentials Lock: what turning it on or off queued (the materialization itself is the service's test). */
 const lockChanged = vi.hoisted(() => vi.fn<(id: string) => void>())
 vi.mock('../serviceCredentials/service', () => ({ serviceCredentialService: { credentialsLockChanged: lockChanged, hasSealedAttached: () => false } }))
+/** Credentials Lock round 2: Finish setup of a locked agent writes into the lock (its own test is autoProtect's). */
+const saveSetupValues = vi.hoisted(() => vi.fn(async (_id: string, _path: string, _values: Record<string, string>): Promise<'saved' | 'lock_off'> => 'saved'))
+vi.mock('../credentialsLock/autoProtect', () => ({ autoProtect: { saveSetupValues, schedule: () => {}, lockTurnedOn: () => {} } }))
 /** Credentials Lock presence: answered by the test, every reason recorded. */
 const presence = vi.hoisted(() => ({ answer: true, reasons: [] as string[] }))
 vi.mock('../credentialsLock/credentialsLockService', async (importOriginal) => {
@@ -117,6 +120,7 @@ const { gitService } = await import('./gitService')
 const { turnLock } = await import('./turnLock')
 const { catalogLocalInstalls } = await import('../catalogLocalInstalls')
 const { isBlockedWriteError, isStaleWriteError } = await import('../../../shared/localAgents')
+const { LocalAgentError } = await import('../../errors')
 const { jobsRepo, jobAgentRepo } = await import('../../db/jobs')
 const { agentSessionRepo } = await import('../../db/agents')
 const { chatRepo } = await import('../../db/chats')
@@ -1525,6 +1529,7 @@ describe('openCredentials', () => {
 
 describe('setEnvValues', () => {
   const ENV = 'credentials/.env'
+  beforeEach(() => saveSetupValues.mockClear())
 
   function declare(): void {
     const path = manifestPath(agentDir)
@@ -1542,7 +1547,7 @@ describe('setEnvValues', () => {
       join(agentDir, ENV),
       '# Credentials\n# WEATHER_API_KEY=\nOTHER=keep # me\nMAIL_LOGIN=old\nMAIL_LOGIN=older\n'
     )
-    const states = localAgentService.setEnvValues(USER, agentId, {
+    const states = await localAgentService.setEnvValues(USER, agentId, {
       WEATHER_API_KEY: 'w-secret',
       MAIL_LOGIN: 'me'
     })
@@ -1555,47 +1560,47 @@ describe('setEnvValues', () => {
     expect(JSON.stringify(states)).not.toContain('w-secret')
   })
 
-  it('creates the file when there is none', () => {
+  it('creates the file when there is none', async () => {
     declare()
-    localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })
+    await localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })
     expect(readFileSync(join(agentDir, ENV), 'utf8')).toBe('WEATHER_API_KEY=x\n')
     expect(statSync(join(agentDir, ENV)).mode & 0o777).toBe(0o600)
   })
 
-  it('refuses names the manifest does not declare, empty and multi-line values, writing nothing', () => {
+  it('refuses names the manifest does not declare, empty and multi-line values, writing nothing', async () => {
     declare()
-    const refuse = (values: unknown, pattern: RegExp): void => {
-      expect(() => localAgentService.setEnvValues(USER, agentId, values)).toThrow(pattern)
+    const refuse = async (values: unknown, pattern: RegExp): Promise<void> => {
+      await expect(localAgentService.setEnvValues(USER, agentId, values)).rejects.toThrow(pattern)
       expect(existsSync(join(agentDir, ENV))).toBe(false)
     }
-    refuse({ PATH: 'x' }, /not a credential/)
-    refuse({ WEATHER_API_KEY: '' }, /empty/)
-    refuse({ WEATHER_API_KEY: '   ' }, /empty/)
-    refuse({ WEATHER_API_KEY: 'a\nMAIL_LOGIN=b' }, /single line/)
-    refuse({ WEATHER_API_KEY: 'a\u2028b' }, /single line/)
-    refuse({ WEATHER_API_KEY: 'a\0b' }, /single line/)
-    refuse({ WEATHER_API_KEY: 42 }, /empty/)
-    refuse({}, /Nothing/)
-    refuse(['x'], /Nothing/)
+    await refuse({ PATH: 'x' }, /not a credential/)
+    await refuse({ WEATHER_API_KEY: '' }, /empty/)
+    await refuse({ WEATHER_API_KEY: '   ' }, /empty/)
+    await refuse({ WEATHER_API_KEY: 'a\nMAIL_LOGIN=b' }, /single line/)
+    await refuse({ WEATHER_API_KEY: 'a\u2028b' }, /single line/)
+    await refuse({ WEATHER_API_KEY: 'a\0b' }, /single line/)
+    await refuse({ WEATHER_API_KEY: 42 }, /empty/)
+    await refuse({}, /Nothing/)
+    await refuse(['x'], /Nothing/)
   })
 
-  it('refuses every name for a slot with no fields, even one under its prefix', () => {
+  it('refuses every name for a slot with no fields, even one under its prefix', async () => {
     const path = manifestPath(agentDir)
     const manifest = JSON.parse(readFileSync(path, 'utf8'))
     manifest.credentials = [{ name: 'Vendor', type: 'api_token', env_prefix: 'VENDOR_' }]
     writeFileSync(path, JSON.stringify(manifest, null, 2))
     for (const key of ['VENDOR_TOKEN', 'VENDOR', 'VENDOR_']) {
-      expect(() => localAgentService.setEnvValues(USER, agentId, { [key]: 'x' })).toThrow(/not a credential/)
+      await expect(localAgentService.setEnvValues(USER, agentId, { [key]: 'x' })).rejects.toThrow(/not a credential/)
     }
     expect(existsSync(join(agentDir, ENV))).toBe(false)
   })
 
-  it('saves while a turn holds the agent, and leaves the turn its hold', () => {
+  it('saves while a turn holds the agent, and leaves the turn its hold', async () => {
     declare()
     writeFileSync(join(agentDir, ENV), '# WEATHER_API_KEY=\n')
     const handle = turnLock.acquireShared(agentId, 'turn')
     try {
-      localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })
+      await localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })
       expect(turnLock.isLocked(agentId)).toBe(true)
       expect(turnLock.isExclusivelyLocked(agentId)).toBe(false)
     } finally {
@@ -1605,14 +1610,14 @@ describe('setEnvValues', () => {
     expect(turnLock.isLocked(agentId)).toBe(false)
   })
 
-  it('refuses while the desktop holds the agent exclusively, and changes nothing', () => {
+  it('refuses while the desktop holds the agent exclusively, and changes nothing', async () => {
     declare()
     writeFileSync(join(agentDir, ENV), '# WEATHER_API_KEY=\n')
     const handle = turnLock.acquire(agentId, 'editor')
     try {
       let refusal: unknown
       try {
-        localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })
+        await localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })
       } catch (err) {
         refusal = err
       }
@@ -1623,23 +1628,23 @@ describe('setEnvValues', () => {
     expect(readFileSync(join(agentDir, ENV), 'utf8')).toBe('# WEATHER_API_KEY=\n')
   })
 
-  it('refuses a declared name that is not a plain variable name', () => {
+  it('refuses a declared name that is not a plain variable name', async () => {
     const path = manifestPath(agentDir)
     const manifest = JSON.parse(readFileSync(path, 'utf8'))
     manifest.credentials = [{ name: 'Odd', type: 'api_token', env_prefix: 'ODD-X=1 #', fields: ['key'] }]
     writeFileSync(path, JSON.stringify(manifest, null, 2))
     const declared = currentAgent().credentials[0].expectedKeys[0]
     expect(declared).toBe('ODD-X=1 #KEY')
-    expect(() => localAgentService.setEnvValues(USER, agentId, { [declared]: 'x' })).toThrow(/not a credential/)
+    await expect(localAgentService.setEnvValues(USER, agentId, { [declared]: 'x' })).rejects.toThrow(/not a credential/)
     expect(existsSync(join(agentDir, ENV))).toBe(false)
   })
 
-  it('says why a write failed when the system does', () => {
+  it('says why a write failed when the system does', async () => {
     declare()
     mkdirSync(join(agentDir, 'credentials'), { recursive: true })
     chmodSync(join(agentDir, 'credentials'), 0o500)
     try {
-      expect(() => localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })).toThrow(
+      await expect(localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })).rejects.toThrow(
         /you do not have permission to write/
       )
     } finally {
@@ -1647,13 +1652,44 @@ describe('setEnvValues', () => {
     }
   })
 
-  it('refuses when no ignore rule covers .env', () => {
+  it('refuses when no ignore rule covers .env', async () => {
     declare()
     writeFileSync(join(agentDir, 'credentials/.gitignore'), '!.env\n')
     rmSync(join(agentDir, '.gitignore'), { force: true })
     rmSync(join(workshop, '.gitignore'), { force: true })
-    expect(() => localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })).toThrow(/gitignore/i)
+    await expect(localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })).rejects.toThrow(/gitignore/i)
     expect(existsSync(join(agentDir, ENV))).toBe(false)
+  })
+  it('with Credentials Lock on never writes .env: the values go into the lock', async () => {
+    declare()
+    writeFileSync(join(agentDir, ENV), '# WEATHER_API_KEY=\n')
+    desktopStateService.setCredentialsLock(agentDir, { lockAfterMs: 300_000 })
+    try {
+      await localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'w-secret' })
+      expect(readFileSync(join(agentDir, ENV), 'utf8')).toBe('# WEATHER_API_KEY=\n')
+      expect(saveSetupValues).toHaveBeenCalledWith(agentId, agentDir, { WEATHER_API_KEY: 'w-secret' })
+      // No file at all stays no file.
+      rmSync(join(agentDir, ENV))
+      await localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'w-secret' })
+      expect(existsSync(join(agentDir, ENV))).toBe(false)
+      // Refused by the lock (an incomplete slot): the refusal reaches the caller, nothing is written.
+      saveSetupValues.mockRejectedValueOnce(new LocalAgentError('invalid_input', 'Mail is not complete.'))
+      await expect(localAgentService.setEnvValues(USER, agentId, { MAIL_LOGIN: 'me' })).rejects.toMatchObject({ code: 'invalid_input' })
+      expect(existsSync(join(agentDir, ENV))).toBe(false)
+      // Turned off while the save waited: nothing went into the lock, so `.env` takes the values.
+      saveSetupValues.mockResolvedValueOnce('lock_off')
+      await localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'w-secret' })
+      expect(readFileSync(join(agentDir, ENV), 'utf8')).toBe('WEATHER_API_KEY=w-secret\n')
+    } finally {
+      desktopStateService.setCredentialsLock(agentDir, null)
+    }
+  })
+
+  it('with the lock off writes .env and never the lock', async () => {
+    declare()
+    await localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })
+    expect(readFileSync(join(agentDir, ENV), 'utf8')).toBe('WEATHER_API_KEY=x\n')
+    expect(saveSetupValues).not.toHaveBeenCalled()
   })
 })
 

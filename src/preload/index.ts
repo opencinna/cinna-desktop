@@ -110,12 +110,13 @@ import { LOCAL_DEV_STATE_CHANNEL, type LocalDevState, type ManagedLocalDevCli } 
 import type { CinnaCliUpdate } from '../shared/cinnaCli'
 import {
   CREDENTIALS_LOCK_CHANGED,
-  type CredentialsEnvImportPlanResult,
-  type CredentialsEnvImportResult,
   type CredentialsLockAfterMs,
   type CredentialsLockChangedEvent,
+  type CredentialsLockOnPreviewResult,
   type CredentialsLockResult,
-  type CredentialsLockStatusDto
+  type CredentialsLockStatusDto,
+  type CredentialsProtectedResult,
+  type CredentialsRevealResult
 } from '../shared/credentialsLock'
 import { GITHUB_CHANGED, type GithubDeviceFlowDto, type GithubResult, type GithubStatusDto, type GithubUrlTarget } from '../shared/github'
 import {
@@ -593,11 +594,20 @@ const api = {
     unlock: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:unlock', agentId),
     /** Credentials Lock Phase 2: unseal the records still sealed for an agent without the lock (prompts). */
     unseal: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:unseal', agentId),
-    /** What Import… would move out of credentials/.env (names only), with the file's stamp. */
-    envImportPlan: (agentId: string): Promise<CredentialsEnvImportPlanResult> => ipcRenderer.invoke('credentials-lock:env-import-plan', agentId),
-    /** Moves credentials/.env's values into encrypted local credentials; refused if the file changed since the plan `token` was read. */
-    envImport: (agentId: string, token: string): Promise<CredentialsEnvImportResult> =>
-      ipcRenderer.invoke('credentials-lock:env-import', agentId, token),
+    /** The agent's protected records (Security tab): names, types and field names, never a value. */
+    listProtected: (agentId: string): Promise<CredentialsProtectedResult> => ipcRenderer.invoke('credentials-lock:protected', agentId),
+    /** Replace…: write-only, merged over the stored fields; the record must stay complete. No prompt. */
+    replace: (agentId: string, ref: string, values: Record<string, string>): Promise<CredentialsLockResult> =>
+      ipcRenderer.invoke('credentials-lock:replace', agentId, ref, values),
+    /** Reveal: prompts first (`denied` when not confirmed); the record's fields as text. */
+    reveal: (agentId: string, ref: string): Promise<CredentialsRevealResult> => ipcRenderer.invoke('credentials-lock:reveal', agentId, ref),
+    /** Remove: detach from this agent; the record is deleted when no other agent attaches it. */
+    remove: (agentId: string, ref: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:remove', agentId, ref),
+    /** Dismiss the composer's notice of an automatic protection (`protectedNotice.id`). */
+    dismissProtected: (agentId: string, id: string): Promise<CredentialsLockResult> =>
+      ipcRenderer.invoke('credentials-lock:dismiss-protected', agentId, id),
+    /** What turning the lock on would move from credentials/.env (names only), for its confirmation. */
+    lockOnPreview: (agentId: string): Promise<CredentialsLockOnPreviewResult> => ipcRenderer.invoke('credentials-lock:lock-on-preview', agentId),
     /** Dismiss the Inbox's "credentials stayed locked during a scheduled run" item. */
     dismissInbox: (id: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:dismiss-inbox', id),
     onChanged: (cb: (event: CredentialsLockChangedEvent) => void): (() => void) => {

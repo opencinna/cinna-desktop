@@ -1,6 +1,6 @@
 /**
- * Credentials Lock, L8: moving the values of a kit agent's `credentials/.env` into
- * encrypted local credentials. The file is the user's, and the lock does not cover
+ * Credentials Lock, L8 / round 2 auto-protection: moving the values of a kit agent's
+ * `credentials/.env` into encrypted local credentials. The file is the user's, and the lock does not cover
  * it: with the broker URL set, the kit reader still reads `.env` for every slot the
  * broker's answer does not cover.
  *
@@ -13,7 +13,7 @@
  */
 import type { CinnaAgentManifest, CredentialSlot } from '../../../shared/kit/manifest'
 import { slotEnvPrefix } from '../../../shared/kit/manifest'
-import type { CredentialsEnvImportPlanDto, CredentialsEnvUnmappedReason } from '../../../shared/credentialsLock'
+import type { CredentialsOutsideReason } from '../../../shared/credentialsLock'
 import { LOCAL_CREDENTIAL_TYPES, type LocalCredentialType } from '../../../shared/serviceCredentials'
 import { parseEnvLine } from '../localAgents/agentFolderText'
 import { pySplitLines, pySplitLinesKeepEnds, pyStrip } from '../localAgents/envFile'
@@ -27,9 +27,11 @@ export interface EnvImportSlot {
   envNames: string[]
   values: Record<string, unknown>
 }
+/** A name that stays in the file, and why: names only. */
+export interface EnvUnmapped { name: string; reason: CredentialsOutsideReason; slot?: string; unknownFields?: string[] }
 export interface EnvImportPlan {
   slots: EnvImportSlot[]
-  unmapped: CredentialsEnvImportPlanDto['unmapped']
+  unmapped: EnvUnmapped[]
 }
 
 /** What replaces each imported assignment: the name stays, as a comment, and the value goes. */
@@ -37,7 +39,7 @@ export const MOVED_MARK = '# moved into Cinna (Credentials Lock)'
 export const movedLine = (name: string): string => `# ${name}=  ${MOVED_MARK}`
 
 /** The names `.env` gives a value, each with its last assignment's value (the one the kit reads). */
-function effectiveValues(text: string): Map<string, string> {
+export function effectiveValues(text: string): Map<string, string> {
   const values = new Map<string, string>()
   for (const raw of pySplitLines(text)) {
     const assignment = parseEnvLine(raw)
@@ -58,7 +60,7 @@ export function pyInt(text: string): number | null {
 }
 
 /** The kit's `_coerce`: a port as a number, `is_*` / `use_*` as a boolean, else the text. */
-function coerce(field: string, raw: string): unknown {
+export function coerce(field: string, raw: string): unknown {
   if (field === 'port' || field.endsWith('_port')) return pyInt(raw) ?? raw
   if (field.startsWith('is_') || field.startsWith('use_')) {
     const v = raw.trim().toLowerCase()
@@ -75,7 +77,7 @@ function coerce(field: string, raw: string): unknown {
  * so such a type becomes `custom`. A non-bearer type without a template is refused (false):
  * the record would need one. Mutates `values`.
  */
-function apiTokenHeader(values: Record<string, unknown>): boolean {
+export function apiTokenHeader(values: Record<string, unknown>): boolean {
   const type = values.api_token_type
   if (type === undefined || type === 'bearer') return true
   if (typeof values.api_token_template !== 'string' || values.api_token_template === '') return false
@@ -94,7 +96,7 @@ export function countEnvValues(text: string): number {
  * name under its prefix is a field of that type, and they make it complete; a name
  * may fill more than one slot, as the kit reads it for each prefix it starts
  * with. Every other filled name stays in the file, with the first reason a
- * slot gave for it (`no_slot` when under no prefix). A slot in `attachedSlots`
+ * slot gave for it (`undeclared` when under no prefix). A slot in `attachedSlots`
  * (it has a credential attached) imports nothing: its names stay, `already_attached`.
  */
 export function planEnvImport(manifest: CinnaAgentManifest, text: string, attachedSlots: ReadonlySet<string> = new Set()): EnvImportPlan {
@@ -102,25 +104,31 @@ export function planEnvImport(manifest: CinnaAgentManifest, text: string, attach
   const declared = (Array.isArray(manifest.credentials) ? manifest.credentials : [])
     .filter((slot): slot is CredentialSlot => slot !== null && typeof slot === 'object' && typeof slot.name === 'string' && slot.name.trim() !== '')
   const imported = new Set<string>()
-  const reasons = new Map<string, CredentialsEnvUnmappedReason>()
-  const why = (name: string, reason: CredentialsEnvUnmappedReason): void => { if (!reasons.has(name)) reasons.set(name, reason) }
-  const detail = new Map<string, { slot: string; unknownFields: string[] }>()
+  const reasons = new Map<string, CredentialsOutsideReason>()
+  // The first slot to give a name a reason names it too (every reason but `undeclared` has one).
+  const detail = new Map<string, { slot: string; unknownFields?: string[] }>()
+  const why = (name: string, reason: CredentialsOutsideReason, slot: string, unknownFields?: string[]): void => {
+    if (reasons.has(name)) return
+    reasons.set(name, reason)
+    detail.set(name, { slot, ...(unknownFields ? { unknownFields } : {}) })
+  }
   const slots: EnvImportSlot[] = []
   for (const slot of declared) {
     const prefix = slotEnvPrefix(slot)
     if (prefix === null) continue
     const under = [...values.keys()].filter((key) => key.startsWith(prefix) && key.length > prefix.length)
     if (under.length === 0) continue
+    const slotName = slot.name.trim()
     // A slot with a credential attached is the broker's while locked: a second record would compete with it.
-    if (attachedSlots.has(slot.name)) { under.forEach((key) => why(key, 'already_attached')); continue }
+    if (attachedSlots.has(slot.name)) { under.forEach((key) => why(key, 'already_attached', slotName)); continue }
     const local = (LOCAL_CREDENTIAL_TYPES as readonly string[]).includes(slot.type)
-    if (!local) { under.forEach((key) => why(key, 'unsupported_type')); continue }
+    if (!local) { under.forEach((key) => why(key, 'unsupported_type', slotName)); continue }
     const fields = localCredentialFields(slot.type)
     // Once a record covers the slot the kit reads no `<prefix>*` name for it: a name the
     // record cannot keep would be lost, so such a slot is not imported at all.
     const unknownFields = under.filter((key) => !fields.includes(key.slice(prefix.length).toLowerCase())).sort()
     if (unknownFields.length > 0) {
-      under.forEach((key) => { if (!reasons.has(key)) { reasons.set(key, 'unknown_field'); detail.set(key, { slot: slot.name.trim(), unknownFields }) } })
+      under.forEach((key) => why(key, 'unknown_field', slotName, unknownFields))
       continue
     }
     const envNames = [...under].sort()
@@ -129,11 +137,11 @@ export function planEnvImport(manifest: CinnaAgentManifest, text: string, attach
       const field = key.slice(prefix.length).toLowerCase()
       slotValues[field] = coerce(field, values.get(key)!)
     }
-    if (slot.type === 'api_token' && !apiTokenHeader(slotValues)) { envNames.forEach((key) => why(key, 'incomplete')); continue }
-    if (!localComplete(slot.type, slotValues)) { envNames.forEach((key) => why(key, 'incomplete')); continue }
+    if (slot.type === 'api_token' && !apiTokenHeader(slotValues)) { envNames.forEach((key) => why(key, 'incomplete', slotName)); continue }
+    if (!localComplete(slot.type, slotValues)) { envNames.forEach((key) => why(key, 'incomplete', slotName)); continue }
     envNames.forEach((key) => imported.add(key))
     slots.push({
-      name: slot.name.trim(),
+      name: slotName,
       type: slot.type as LocalCredentialType,
       serviceUri: typeof slot.service_uri === 'string' && slot.service_uri ? slot.service_uri : null,
       envNames,
@@ -143,7 +151,7 @@ export function planEnvImport(manifest: CinnaAgentManifest, text: string, attach
   const unmapped = [...values.keys()]
     .filter((key) => !imported.has(key))
     .sort()
-    .map((name) => ({ name, reason: reasons.get(name) ?? ('no_slot' as const), ...detail.get(name) }))
+    .map((name) => ({ name, reason: reasons.get(name) ?? ('undeclared' as const), ...detail.get(name) }))
   return { slots, unmapped }
 }
 

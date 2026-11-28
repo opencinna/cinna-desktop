@@ -39,7 +39,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { runtimeHost } from '../../host/runtimeHost'
 import { publishEvent } from '../../host/events'
-import { turnLock } from '../localAgents/turnLock'
+import { CREDENTIALS_PROTECT_OWNER, turnLock } from '../localAgents/turnLock'
 import { agentCredentialKey } from '../serviceCredentials/files'
 import { createLogger } from '../../logger/logger'
 import { scheduledLockMisses } from './scheduledLockMisses'
@@ -163,7 +163,8 @@ function expire(agentId: string): void {
   const s = states.get(agentId)
   if (!s || !s.unlocked) return
   s.timer = null
-  if (turnLock.sharedOrigins(agentId).length > 0) {
+  // Cinna's own protection hold runs no agent code: it does not keep the window open.
+  if (turnLock.sharedOrigins(agentId, CREDENTIALS_PROTECT_OWNER).length > 0) {
     // Re-armed while the agent is held, and counted afresh once it is free.
     arm(agentId, s)
     if (!s.awaitingFree) {
@@ -362,16 +363,22 @@ export const credentialsLockService = {
   },
 
   /**
-   * Ask for presence outside a read (turning the lock off, a longer window), after any sheet up
+   * Ask for presence outside a read (turning the lock off, a longer window, Reveal), after any sheet up
    * for the agent. `reason`: the host prompt's words (Phase 1). Phase 2 asks the helper, which
    * words it from `action` and the agent's name; `needsKey` (turning the lock off while sealed
    * records are attached) makes it the helper's unlock instead, so the records can be opened
    * with that one prompt. The caller drops the key afterwards ({@link dropKeyIfIdle}).
    */
-  confirm(agentId: string, ask_: { action: 'lock-off' | 'lock-longer'; agentName: string; reason: string; lockAfterMs?: number; needsKey?: boolean }): Promise<boolean> {
+  confirm(agentId: string, ask_: { action: 'lock-off' | 'lock-longer' | 'reveal'; agentName: string; reason: string; lockAfterMs?: number; needsKey?: boolean; credentialName?: string }): Promise<boolean> {
     return sheet(entry(agentId), async () => {
       if (!credentialsSealing.enabled() || await credentialsSealing.state() !== 'on') return ask(ask_.reason)
       const promptId = credentialsSealing.newPromptId()
+      // Reveal (Protected values) reads a value: the helper's unlock for a read, which also brings
+      // the lock key into memory so a sealed record opens. Always the unlock: the helper's approve
+      // knows only the setter's actions.
+      if (ask_.action === 'reveal') {
+        return credentialsSealing.unlock({ purpose: 'read', agentName: ask_.agentName, names: ask_.credentialName ? [ask_.credentialName] : [], promptId })
+      }
       if (ask_.action === 'lock-off' && ask_.needsKey && !credentialsSealing.holdsKey()) {
         return credentialsSealing.unlock({ purpose: 'lock-off', agentName: ask_.agentName, names: [], promptId })
       }

@@ -396,7 +396,14 @@ function folderSystemPrompt(
         ownSkills = 'pointer'
       }
     }
-    return assembleAgentPrompt(agent.path, agent.manifest, { ...context, ownSkills })
+    // Credentials Lock (R6): read per plan, so a lock turned on or off reaches the next session.
+    let credentialsLocked = false
+    try {
+      credentialsLocked = !!desktopStateService.read(agent.path, agent.kind).credentialsLock
+    } catch {
+      /* the section without the locked line rather than no prompt */
+    }
+    return assembleAgentPrompt(agent.path, agent.manifest, { ...context, ownSkills, ...(credentialsLocked ? { credentialsLocked } : {}) })
   }
 }
 

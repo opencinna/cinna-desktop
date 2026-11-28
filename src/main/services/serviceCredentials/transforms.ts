@@ -32,6 +32,37 @@ export function localComplete(type: string, values: Record<string, unknown>): bo
   return (required[type] ?? []).every(k => values[k] !== undefined && values[k] !== '') &&
     !(type === 'api_token' && values.api_token_type === 'custom' && !values.api_token_template)
 }
+const secret: Record<string, string[]> = {
+  api_token: ['api_token'], email_imap: ['password'], email_smtp: ['password'], odoo: ['api_token'],
+  google_service_account: ['private_key', 'private_key_id']
+}
+/** The fields of a local record of `type` that are secret (a form masks them). */
+export function localSecretFields(type: string): readonly string[] { return Object.hasOwn(secret, type) ? secret[type] : [] }
+/**
+ * A local record's fields as {@link validateLocal} took them, read back from its stored bundle
+ * (Credentials Lock: Replace merges over them, Reveal shows them). Main only: these are values.
+ * An `api_token` keeps only the header it renders, so it reads back as the token behind
+ * `Authorization: Bearer`, or else as a `custom` template `<Header>: {TOKEN}` whose token is the
+ * header's value; either renders the same header again through {@link localBundle}.
+ */
+export function localFieldsOf(bundle: ServiceCredentialBundle): Record<string, unknown> {
+  const type = bundle.entry.type
+  const keep = localCredentialFields(type)
+  const pick = (source: Record<string, unknown> | null | undefined): Record<string, unknown> => {
+    const out: Record<string, unknown> = {}
+    for (const key of keep) if (source && source[key] !== undefined && source[key] !== null) out[key] = source[key]
+    return out
+  }
+  if (type === 'google_service_account') return pick(bundle.service_account_file)
+  if (type === 'api_token') {
+    const data = bundle.entry.credential_data ?? {}
+    const name = typeof data.http_header_name === 'string' ? data.http_header_name : 'Authorization'
+    const value = typeof data.http_header_value === 'string' ? data.http_header_value : ''
+    if (name === 'Authorization' && value.startsWith('Bearer ')) return { api_token: value.slice('Bearer '.length) }
+    return { api_token: value, api_token_type: 'custom', api_token_template: `${name}: {TOKEN}` }
+  }
+  return pick(bundle.entry.credential_data)
+}
 /** Pinned to Core's environment whitelist and token/SA transforms. */
 export function localBundle(id: string, input: ServiceCredentialInput, values: Record<string, unknown>): ServiceCredentialBundle {
   let data = { ...values }

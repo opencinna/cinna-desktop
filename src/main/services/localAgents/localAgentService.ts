@@ -1536,10 +1536,17 @@ export const localAgentService = {
    * Values are never logged and never returned: the answer is the slots'
    * states as the rescan reads them, names only.
    *
+   * **Credentials Lock on: `.env` is never written** (round 2, R2). The values
+   * go into the lock instead (`autoProtect.saveSetupValues`): each slot's
+   * local record is made or updated and attached, and refused whole
+   * (`invalid_input`) when the slot would not be complete. A lock turned off
+   * while that save waited saves nothing there, and the values go to `.env`
+   * as for an agent without the lock.
+   *
    * @throws LocalAgentError `not_found`, `invalid_input`, `turn_in_progress`,
    *   `invalid_path`, `write_failed`
    */
-  setEnvValues(userId: string, agentId: string, values: unknown): LocalAgentCredentialState[] {
+  async setEnvValues(userId: string, agentId: string, values: unknown): Promise<LocalAgentCredentialState[]> {
     // A bare agent declares no slots, so every name it could be sent is refused below.
     const agent = this.get(userId, agentId)
     if (values === null || typeof values !== 'object' || Array.isArray(values)) {
@@ -1561,6 +1568,16 @@ export const localAgentService = {
     }
 
     const { root, agentDir } = this.locate(userId, agentId)
+    if (desktopStateService.read(agentDir, kindOf(root)).credentialsLock) {
+      const { autoProtect } = await import('../credentialsLock/autoProtect')
+      // `lock_off`: the lock was turned off meanwhile and nothing was saved; `.env` takes the values below.
+      if (await autoProtect.saveSetupValues(agentId, agentDir, clean) === 'saved') {
+        scannerService.markRootDirty(root.id)
+        const locked = this.reindexAgent(userId, root, agentDir) ?? scannerService.scanAgentFolder(agentDir, root)
+        logger.info('credential values saved into Credentials Lock', { agentId, keys: Object.keys(clean) })
+        return locked.credentials
+      }
+    }
     // Shared, like a turn: a running turn does not block filling its slots (the
     // write is one atomic rename, and the next tool call reads the new values),
     // while the desktop's own exclusive folder writes still keep this out.
@@ -2520,6 +2537,8 @@ export const localAgentService = {
     }
     desktopStateService.setCredentialsLock(agentDir, next)
     if (!!current !== !!next) serviceCredentialService.credentialsLockChanged(agentId)
+    // Lock on: what `.env` holds for the declared slots moves under the lock (round 2, P3 is the confirmation).
+    if (next && !current) void import('../credentialsLock/autoProtect').then(({ autoProtect }) => autoProtect.lockTurnedOn(agentId)).catch(() => undefined)
     else if (next && credentialsLockService.isUnlocked(agentId)) {
       // A new window counts from now; an unlocked agent keeps its unlock.
       credentialsLockService.touch(agentId, { name, lockAfterMs: next.lockAfterMs, scratch: credentialsScratchDir(agentDir) })

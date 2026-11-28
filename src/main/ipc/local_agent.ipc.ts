@@ -378,15 +378,16 @@ export function registerLocalAgentHandlers(): void {
   )
 
   /**
-   * Fill values into `credentials/.env` from the Finish setup dialog. Only the
-   * names the manifest declares; answers the slots' states, never a value. An
-   * outcome, so `turn_in_progress` / `invalid_input` reach the dialog.
+   * Fill values into `credentials/.env` from the Finish setup dialog, or, with
+   * Credentials Lock on, into the lock (never the file). Only the names the
+   * manifest declares; answers the slots' states, never a value. An outcome,
+   * so `turn_in_progress` / `invalid_input` reach the dialog.
    */
   ipcHandle(
     'local-agent:set-env-values',
-    (_event, agentId: string, values: unknown): LocalAgentOutcome<LocalAgentCredentialState[]> => {
+    (_event, agentId: string, values: unknown): Promise<LocalAgentOutcome<LocalAgentCredentialState[]>> => {
       userActivation.requireActivated()
-      return withCode(() => localAgentService.setEnvValues(getSettingsScopeUserId(), agentId, values))
+      return withCodeAsync(() => localAgentService.setEnvValues(getSettingsScopeUserId(), agentId, values))
     }
   )
 

@@ -1,0 +1,182 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ServiceCredentialRow } from '../../db/serviceCredentials'
+
+/**
+ * Credentials Lock round 2, R3 for values: the Protected values list, Replace, Reveal (behind
+ * the E2E fake presence), Remove, the notice's Dismiss and the lock-on preview, as
+ * `credentialsLockApi` answers them. Mocks as `autoProtect.test.ts`.
+ */
+const world = vi.hoisted(() => ({ home: '', agents: [] as any[], rows: new Map<string, any>() }))
+vi.mock('../../host/runtimeHost', async () => {
+  const { createFakePresence } = await import('../../host/desktop/credlockFakePresence')
+  return { runtimeHost: { getPath: () => world.home, shell: { openExternal: async () => {} }, keystore: {
+    isEncryptionAvailable: () => true,
+    isSecureStorageAvailable: () => true,
+    encryptString: async (s: string) => Buffer.from([...Buffer.from(s)].map(b => b ^ 0x93)),
+    decryptString: async (b: Buffer) => Buffer.from([...b].map(v => v ^ 0x93)).toString()
+  }, get presence() { return createFakePresence(() => world.home, {}) } } }
+})
+vi.mock('../../host/events', () => ({ publishEvent: vi.fn() }))
+vi.mock('../../auth/scope', () => ({ getProfileScopeUserId: () => '__default__' }))
+vi.mock('../../auth/cinna-tokens', () => ({ getStoredCinnaSubject: async (id: string) => id }))
+vi.mock('../../db/credentialAccounts', () => {
+  const recorded = new Map<string, any>(), refs = new Map<string, any>()
+  return { credentialAccountRepo: { list: () => new Map(recorded), set: (k: string, r: any) => recorded.set(k, r), remove: (k: string) => recorded.delete(k) },
+    credentialRefRepo: { list: () => new Map([...refs].map(([k, v]) => [k, new Map(v)])), set: (k: string, v: Map<string, any>) => { if (v.size) refs.set(k, new Map(v)); else refs.delete(k) } } }
+})
+vi.mock('../../db/users', () => ({ userRepo: { get: (id: string) => ({ id, type: 'local_user', cinnaServerUrl: null, displayName: id, username: id, passwordHash: null }), list: () => [] } }))
+vi.mock('../../db/serviceCredentials', () => ({ credentialDto: (r: ServiceCredentialRow) => { const m = JSON.parse(r.metadata); return { ...m, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, id: r.id, origin: r.origin, cloudId: r.cloud_id, hasValues: !!r.payload_enc, expiresAt: r.expires_at } }, serviceCredentialRepo: {
+  list: (id: string) => [...world.rows.values()].filter(r => r.user_id === id), get: (id: string) => world.rows.get(id), put: (r: any) => world.rows.set(r.id, r), remove: (id: string) => world.rows.delete(id), clearProfile: () => {}
+} }))
+vi.mock('../localAgents/localAgentService', () => ({ localAgentService: {
+  list: () => ({ agents: world.agents, roots: [], homeAccess: 'ready', homeMissing: false }),
+  get: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return a },
+  locate: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return { root: { id: 'root' }, agentDir: a.path } }
+} }))
+vi.mock('../localAgents/scannerService', () => ({ markAllRootsDirty() {} }))
+vi.mock('../../shell/env', () => ({ getShellEnv: async () => process.env, usableTool: async (bin: string) => bin }))
+vi.mock('../serviceCredentials/cloud', () => ({ serviceCredentialCloud: { list: async () => ({ items: [] }), materialize: async () => ({ items: [], refused: [] }), provisionLocal: async () => ({ slots: [] }) } }))
+import { credentialsLockApi } from './credentialsLockApi'
+import { credentialsLockService } from './credentialsLockService'
+import { autoProtect, autoProtectTiming } from './autoProtect'
+import { serviceCredentialService as service } from '../serviceCredentials/service'
+import { desktopStateService } from '../localAgents/desktopStateService'
+import { turnLock } from '../localAgents/turnLock'
+import { credentialStates } from '../localAgents/agentFolderText'
+import { readManifest, manifestPath } from '../../kit/manifestIo'
+import { resetVaultAgentsForTest } from '../../vault/isVaultAgent'
+import { publishEvent } from '../../host/events'
+import { CREDENTIALS_LOCK_CHANGED } from '../../../shared/credentialsLock'
+
+const U = '__default__'
+const sleep = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms))
+const answer = (value: 'approve' | 'deny') => writeFileSync(join(world.home, 'credlock-fake.json'), JSON.stringify({ answer: value }))
+const prompts = (): { reason: string }[] => { const p = join(world.home, 'credlock-fake-prompts.jsonl'); return existsSync(p) ? readFileSync(p, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [] }
+
+beforeEach(async () => {
+  world.home = mkdtempSync(join(tmpdir(), 'cinna-protected-')); world.rows.clear(); world.agents = []
+  resetVaultAgentsForTest([])
+  service.installUnlockCheck(() => false)
+  await service.activate(U)
+  vi.mocked(publishEvent).mockClear()
+})
+afterEach(async () => {
+  autoProtect.stop()
+  vi.restoreAllMocks(); service.retire(); world.agents = []; turnLock.releaseAll(); credentialsLockService.reset(); await service.closeTokenServer(); await sleep()
+  resetVaultAgentsForTest(); rmSync(world.home, { recursive: true, force: true })
+})
+
+function addKitAgent(slug = 'kit', lock = true, env?: string) {
+  const path = join(world.home, slug); mkdirSync(join(path, 'credentials'), { recursive: true })
+  mkdirSync(join(path, 'scripts')); copyFileSync(join(process.cwd(), 'resources/cinna-agent-kit/templates/agent/scripts/cinna_credentials.py'), join(path, 'scripts', 'cinna_credentials.py'))
+  writeFileSync(join(path, 'cinna-agent.json'), JSON.stringify({ name: 'Ledger', credentials: [
+    { name: 'Vendor API', type: 'api_token' },
+    { name: 'Work mail', type: 'email_imap', env_prefix: 'MAIL_', service_uri: 'work-mail' }
+  ] }))
+  if (env !== undefined) writeFileSync(join(path, 'credentials', '.env'), env)
+  const a: any = { id: `folder:${slug}`, kind: 'kit', path, name: 'Ledger', skills: [] }
+  // As the scanner judges the slots: by the attached records.
+  Object.defineProperty(a, 'credentials', { enumerable: true, get: () => credentialStates(readManifest(manifestPath(path)), new Set(), service.metadataForPath(path)) })
+  world.agents.push(a)
+  if (lock) desktopStateService.setCredentialsLock(path, { lockAfterMs: 300_000 })
+  return a as { id: string; kind: string; path: string }
+}
+const attached = (a: { path: string }) => (desktopStateService.read(a.path, 'kit').serviceCredentials?.local ?? []).map(v => v.ref)
+async function settle(a: { id: string }) { await sleep(); for (let i = 0; i < 200 && turnLock.isLocked(a.id); i++) await sleep(10) }
+async function protectedMail(a: { id: string }) {
+  const own = await service.save({ name: 'Work mail', type: 'email_imap', serviceUri: 'work-mail', values: { host: 'imap.example.com', port: 993, login: 'me', password: 'pw-secret-1' } })
+  await service.setAttachments(a.id, 'local', [...attached(a as never), own.id]); await settle(a)
+  return own
+}
+
+describe('Protected values', () => {
+  it('lists the agent’s local records with their slot and field names, never a value', async () => {
+    const a = addKitAgent()
+    const own = await protectedMail(a)
+    const listed = credentialsLockApi.protectedList(U, a.id)
+    expect(listed).toEqual({ ok: true, rows: [{ ref: own.id, kind: 'value', slot: 'Work mail', name: 'Work mail', type: 'email_imap', serviceUri: 'work-mail', protectedAt: expect.any(Number),
+      fields: ['host', 'port', 'login', 'password', 'is_ssl'], secretFields: ['password'] }] })
+    expect(JSON.stringify(listed)).not.toMatch(/pw-secret|imap\.example/)
+    expect(credentialsLockApi.protectedList(U, 'folder:missing')).toEqual({ ok: false, code: 'not_found' })
+    resetVaultAgentsForTest(['vault:x'])
+    expect(credentialsLockApi.protectedList(U, 'vault:x')).toEqual({ ok: false, code: 'vault_agent' })
+  })
+
+  it('Reveal asks for presence first: approved, the fields as text; denied, nothing', async () => {
+    const a = addKitAgent()
+    const own = await protectedMail(a)
+    answer('deny')
+    expect(await credentialsLockApi.reveal(U, a.id, own.id)).toEqual({ ok: false, code: 'denied' })
+    answer('approve')
+    expect(await credentialsLockApi.reveal(U, a.id, own.id)).toEqual({ ok: true, values: { host: 'imap.example.com', port: '993', login: 'me', password: 'pw-secret-1' } })
+    expect(prompts()).toHaveLength(2)
+    expect(prompts()[0].reason).toBe('Show Work mail for Ledger')
+    // A record the agent does not have is not revealed, and no prompt is raised for it.
+    expect(await credentialsLockApi.reveal(U, a.id, 'other')).toEqual({ ok: false, code: 'not_found' })
+    expect(prompts()).toHaveLength(2)
+  })
+
+  it('Replace merges over the stored fields, must stay complete, and takes only the type’s fields', async () => {
+    const a = addKitAgent()
+    const own = await protectedMail(a)
+    expect(await credentialsLockApi.replace(U, a.id, own.id, { password: 'pw-new' })).toEqual({ ok: true })
+    expect(await service.localFields(own.id)).toEqual({ host: 'imap.example.com', port: 993, login: 'me', password: 'pw-new' })
+    expect(prompts()).toHaveLength(0)
+    expect(vi.mocked(publishEvent)).toHaveBeenCalledWith(CREDENTIALS_LOCK_CHANGED, { agentId: a.id })
+    for (const values of [{}, null, ['x'], { password: '' }, { password: 7 }, { nope: 'x' }, { password: 'a\0b' }]) {
+      expect(await credentialsLockApi.replace(U, a.id, own.id, values)).toMatchObject({ ok: false, code: 'invalid_input' })
+    }
+    expect(await credentialsLockApi.replace(U, a.id, 'other', { password: 'x' })).toEqual({ ok: false, code: 'not_found' })
+    expect(await service.localFields(own.id)).toEqual({ host: 'imap.example.com', port: 993, login: 'me', password: 'pw-new' })
+  })
+
+  it('Replace of an api_token keeps its header shape', async () => {
+    const a = addKitAgent()
+    const own = await service.save({ name: 'Vendor API', type: 'api_token', values: { api_token: 'old', api_token_type: 'custom', api_token_template: 'X-Key: {TOKEN}' } })
+    await service.setAttachments(a.id, 'local', [own.id]); await settle(a)
+    expect(await credentialsLockApi.replace(U, a.id, own.id, { api_token: 'new-token' })).toEqual({ ok: true })
+    expect(await service.localFields(own.id)).toEqual({ api_token: 'new-token', api_token_type: 'custom', api_token_template: 'X-Key: {TOKEN}' })
+  })
+
+  it('Remove detaches; the record goes only when no other agent attaches it', async () => {
+    const a = addKitAgent('one'), b = addKitAgent('two')
+    const own = await protectedMail(a)
+    await service.setAttachments(b.id, 'local', [own.id]); await settle(b)
+    expect(await credentialsLockApi.remove(U, a.id, own.id)).toEqual({ ok: true })
+    expect(attached(a)).toEqual([])
+    expect(world.rows.has(own.id)).toBe(true)
+    expect(await credentialsLockApi.remove(U, b.id, own.id)).toEqual({ ok: true })
+    expect(attached(b)).toEqual([])
+    expect(world.rows.has(own.id)).toBe(false)
+    expect(await credentialsLockApi.remove(U, b.id, own.id)).toEqual({ ok: false, code: 'not_found' })
+  })
+
+  it('Remove runs beside a running turn', async () => {
+    const a = addKitAgent()
+    const own = await protectedMail(a)
+    const turn = turnLock.acquireShared(a.id, 'turn')
+    try { expect(await credentialsLockApi.remove(U, a.id, own.id)).toEqual({ ok: true }) } finally { turn.release() }
+    expect(world.rows.has(own.id)).toBe(false)
+  })
+
+  it('the lock-on preview names what would move, with the lock off; Dismiss takes only the current notice', async () => {
+    const a = addKitAgent('kit', false, 'VENDOR_API_API_TOKEN=tok-secret\nSTRAY=1\nMAIL_HOST=x\n')
+    expect(credentialsLockApi.lockOnPreview(U, a.id)).toEqual({ ok: true, values: { names: ['VENDOR_API_API_TOKEN'] } })
+    expect((await credentialsLockApi.status(U, a.id))).toMatchObject({ enabled: false, outside: [], protectedNotice: null })
+    // Turned on, the same names move.
+    desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 })
+    autoProtectTiming.stableMs = 30
+    autoProtect.start({ onCredentialsDirChanged: () => () => {} })
+    autoProtect.schedule(a.id)
+    for (let i = 0; i < 200 && !autoProtect.notice(a.id); i++) await sleep(10)
+    const notice = (await credentialsLockApi.status(U, a.id)).protectedNotice!
+    expect(notice.names).toEqual(['VENDOR_API_API_TOKEN'])
+    expect(credentialsLockApi.dismissProtected(U, a.id, 'not-it')).toEqual({ ok: false, code: 'not_found' })
+    expect(credentialsLockApi.dismissProtected(U, a.id, notice.id)).toEqual({ ok: true })
+    expect((await credentialsLockApi.status(U, a.id)).protectedNotice).toBeNull()
+    expect(credentialsLockApi.lockOnPreview(U, a.id)).toEqual({ ok: true, values: { names: [] } })
+  })
+})

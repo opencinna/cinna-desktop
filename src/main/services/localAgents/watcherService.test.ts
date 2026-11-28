@@ -13,7 +13,7 @@ vi.mock('../../logger/logger', () => ({
 }))
 vi.mock('../../index', () => ({ getMainWindow: () => null }))
 
-const { classifyEvent, classifyExternalEvent, externalFallbackDirs, watcherService } =
+const { classifyEvent, classifyExternalEvent, credentialsAgentDir, externalFallbackDirs, watcherService } =
   await import('./watcherService')
 const { turnLock } = await import('./turnLock')
 
@@ -583,4 +583,46 @@ describe('externalFallbackDirs', () => {
     const dirs = externalFallbackDirs('/root', ['/root/a/one', '/root/a/two', '/root/a/three'])
     expect(new Set(dirs).size).toBe(dirs.length)
   })
+})
+
+/** Credentials Lock auto-protection's hook: changes under an agent's `credentials/`, and the start. */
+describe('onCredentialsDirChanged', () => {
+  it('names the agent folder that holds the first credentials segment, from the watched directory', () => {
+    expect(credentialsAgentDir('/w', '/w/Local', 'alpha/credentials/.env')).toBe(join('/w', 'Local', 'alpha'))
+    // A per-directory watcher on `credentials/` names the bare file.
+    expect(credentialsAgentDir('/w', '/w/Local/alpha/credentials', '.env')).toBe(join('/w', 'Local', 'alpha'))
+    expect(credentialsAgentDir('/w', '/w/Local/alpha', 'credentials')).toBe(join('/w', 'Local', 'alpha'))
+    // An external root that is itself the agent.
+    expect(credentialsAgentDir('/w', '/w', 'credentials/.env')).toBe('/w')
+    expect(credentialsAgentDir('/w', '/w/Local', 'alpha/docs/WORKFLOW_PROMPT.md')).toBeNull()
+    expect(credentialsAgentDir('/w', '/w/Local', null)).toBeNull()
+    expect(credentialsAgentDir('/w', '/w/Local', '../../elsewhere/credentials/.env')).toBeNull()
+  })
+
+  it('tells the listener about every agent when a root starts being watched, and about a credentials change', async () => {
+    const workshop = mkdtempSync(join(tmpdir(), 'cinna-watch-cred-'))
+    const agentDir = join(workshop, 'Local', 'alpha')
+    mkdirSync(join(agentDir, 'credentials'), { recursive: true })
+    writeFileSync(join(agentDir, 'cinna-agent.json'), '{}\n')
+    const seen: string[] = []
+    const off = watcherService.onCredentialsDirChanged((id) => seen.push(id))
+    watcherService.configure({ rescanAgent: vi.fn(), rescanRoot: vi.fn(), agentIdForPath: (dir) => (dir === agentDir ? 'folder:alpha' : null), agentIdsForRoot: () => ['folder:alpha', 'folder:beta'] })
+    try {
+      watcherService.watchRoot({ id: 'r1', userId: '__default__', path: workshop, label: 'Agents', isDefault: true, kind: 'workshop', createdAt: new Date() } as never)
+      expect(seen).toEqual(['folder:alpha', 'folder:beta'])
+      seen.length = 0
+      // Repeated, as above: a platform watcher takes a moment to arm.
+      const deadline = Date.now() + 12_000
+      while (Date.now() < deadline && !seen.includes('folder:alpha')) {
+        writeFileSync(join(agentDir, 'credentials', '.env'), `A=${Date.now()}\n`)
+        await new Promise((resolve) => setTimeout(resolve, 300))
+      }
+      expect(seen).toContain('folder:alpha')
+      expect(seen.every((id) => id === 'folder:alpha')).toBe(true)
+    } finally {
+      off()
+      watcherService.stopAll()
+      rmSync(workshop, { recursive: true, force: true })
+    }
+  }, 20_000)
 })

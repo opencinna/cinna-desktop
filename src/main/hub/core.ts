@@ -8,6 +8,7 @@ import { installCommandCredentialPreparation } from '../services/localAgents/com
 import { serviceCredentialService } from '../services/serviceCredentials/service'
 import { credentialsLockService } from '../services/credentialsLock/credentialsLockService'
 import { credentialsSealing } from '../services/credentialsLock/sealing'
+import { autoProtect } from '../services/credentialsLock/autoProtect'
 import { runtimeHost } from '../host/runtimeHost'
 import { stopPeriodicSync } from '../agents/remote-sync'
 import { libraryService } from '../services/libraryService'
@@ -144,6 +145,10 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
   // listener, bearer and held rule), and quitting locks every agent and removes its scratch files.
   serviceCredentialService.registerTokenRoute('/credentials/all', serviceCredentialService.brokerRoute)
   runtimeHost.onShutdown(() => credentialsLockService.lockAll('quit'))
+  // Round 2 auto-protection: what lands in a locked kit agent's `credentials/.env` for a declared
+  // slot moves under the lock once the file holds still (the watcher's credentials hook).
+  autoProtect.start(watcherService)
+  runtimeHost.onShutdown(() => autoProtect.stop())
   // Phase 2: the vault helper's own system-lock event (screen lock, sleep, user switch, logout)
   // locks every agent too, so a renderer or main listener that missed it cannot keep one open.
   credentialsSealing.onSystemLocked((why) => credentialsLockService.lockAll(why))
