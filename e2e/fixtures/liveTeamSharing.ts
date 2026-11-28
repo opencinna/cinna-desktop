@@ -143,7 +143,9 @@ export class PersonApp {
     readonly label: AnyPersonLabel,
     readonly person: SharingPerson,
     readonly sandbox: Sandbox,
-    private readonly fixture: TeamFixtureBase
+    private readonly fixture: TeamFixtureBase,
+    /** Environment the app reads at startup (`CINNA_CREDLOCK_FAKE`), on every start. */
+    private readonly env: Readonly<Record<string, string>> = {}
   ) {}
 
   /** The fixture this person came from. */
@@ -162,7 +164,7 @@ export class PersonApp {
   }
 
   async start(): Promise<void> {
-    this.current = await launch(this.sandbox)
+    this.current = await launch(this.sandbox, [], this.env)
   }
 
   async close(): Promise<void> {
