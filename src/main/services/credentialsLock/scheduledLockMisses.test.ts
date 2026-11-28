@@ -95,6 +95,35 @@ describe('scheduled lock misses', () => {
     expect(misses.take('r3')?.reason).toBe('refused')
   })
 
+  it('a scheduled prompt run’s turn (its chat shows it: no chatless, its job run id) is recorded like a command; with a chat turn beside it, or approved, it is not', async () => {
+    const turn = turnLock.acquireShared('a1', 'turn', { userId: 'u1', runId: 'job-run-1' })
+    const refused = lock.request('a1', agent(), ['Gmail'])
+    answer(false)
+    expect(await refused).toBe(false)
+    expect(await lock.request('a1', agent(), ['Odoo'])).toBe(false) // nobody answered: joins, then times out
+    turn.release()
+    expect(misses.take('job-run-1')).toMatchObject({ credentialNames: ['Gmail', 'Odoo'], reason: 'timeout' })
+
+    const again = turnLock.acquireShared('a1', 'turn', { userId: 'u1', runId: 'job-run-2' })
+    const chat = turnLock.acquireShared('a1', 'turn', { userId: 'u1' })
+    const shared = lock.request('a1', agent(), ['Gmail'])
+    answer(false)
+    await shared
+    chat.release()
+    const approved = lock.request('a1', agent(), ['Gmail'])
+    answer(true)
+    expect(await approved).toBe(true)
+    again.release()
+    expect(misses.take('job-run-2')).toBeNull()
+  })
+
+  it('a read already past its deadline counts as timed out for the run', async () => {
+    const turn = turnLock.acquireShared('a1', 'turn', { userId: 'u1', runId: 'job-run-3' })
+    expect(await lock.request('a1', agent(), ['Gmail'], undefined, Date.now() - 1)).toBe(false)
+    turn.release()
+    expect(misses.take('job-run-3')?.reason).toBe('timeout')
+  })
+
   it('raises one Inbox item per agent and schedule, per profile, until dismissed', () => {
     const miss = { agentName: 'Ledger', credentialNames: ['Gmail'], reason: 'timeout' as const, at: 1000 }
     const first = misses.raise('u1', { agentId: 'a1', scheduleName: 'Daily', miss })

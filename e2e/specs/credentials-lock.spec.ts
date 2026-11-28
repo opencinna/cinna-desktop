@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join, relative } from 'node:path'
 import { test, expect, type CinnaApp } from '../fixtures/app'
+import { installFakeAcpEngine } from '../fixtures/fakeAcpEngine'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import type { LocalAgentDto } from '../../src/shared/localAgents'
 import { MANIFEST_FILE } from '../../src/shared/kit/manifest'
@@ -38,6 +41,10 @@ import { MANIFEST_FILE } from '../../src/shared/kit/manifest'
  *   hold ends.
  * - A scheduled command whose read nobody unlocks fails with the lock's
  *   reason and raises the Inbox card.
+ * - A scheduled prompt's turn (on the scriptable fake ACP engine, no model)
+ *   gets the broker env and no file; a read under that turn that nobody
+ *   unlocks is 423, and once the turn has completed the Inbox card says the
+ *   schedule ran while the credentials stayed locked.
  * - With the slot declared and its token in `credentials/.env`, the Security
  *   row counts the file's values; Import… lists the slot and the name that
  *   stays; Cancel changes nothing; Import leaves the name as a `# moved into
@@ -372,6 +379,71 @@ test('a scheduled command whose read nobody unlocks fails, and the Inbox says so
   await expect(card).toContainText(`“${schedule}” failed while they stayed locked: nobody confirmed the unlock within 90 s. It asked for ${CREDENTIAL}.`)
   await card.getByRole('button', { name: 'Dismiss', exact: true }).click()
   await expect(card.getByRole('status')).toHaveText('Dismissed.')
+})
+
+/** A model catalogue for the OpenCode launcher (it refuses a turn without a model); no model is ever called. */
+async function catalogue(): Promise<{ host: string; close(): Promise<void> }> {
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json')
+    if (req.url === '/api/tags') { res.end(JSON.stringify({ models: [{ name: 'qwen3:8b', model: 'qwen3:8b', details: { family: 'qwen3', parameter_size: '8.2B' } }] })); return }
+    if (req.url === '/api/version') { res.end(JSON.stringify({ version: '0.6.2' })); return }
+    res.statusCode = 404; res.end('{}')
+  })
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
+  return { host: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    async close() { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())) } }
+}
+
+test('a scheduled prompt run whose read nobody unlocks raises the Inbox card once its turn has ended', async ({ cinna }) => {
+  test.setTimeout(240_000)
+  const models = await catalogue()
+  try {
+    const arranged = await arrange(cinna)
+    // The turn stays open long enough for a read under it to run out its hold, then completes.
+    const acp = await installFakeAcpEngine(cinna, { prompt: { delayMs: 12_000, emit: [
+      { kind: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Ledger checked.' } } }
+    ] } })
+    await cinna.page.evaluate(async (host) => {
+      const provider = await window.api.providers.upsert({ type: 'ollama', name: 'Credentials Lock fixture', baseUrl: host, enabled: true })
+      await window.api.chatModes.upsert({ name: 'Default', providerId: provider.id, modelId: 'qwen3:8b', isDefault: true })
+    }, models.host)
+    await lockOverIpc(cinna, arranged)
+    answer(cinna, 'hang')
+    const schedule = 'Morning ledger'
+    const saved = await cinna.page.evaluate(async ({ agentId, name }) => {
+      const me = await window.api.auth.getCurrent()
+      const editor = await window.api.localSchedules.editor(agentId)
+      await window.api.localSchedules.save({ profileUserId: me!.id, agentId, expectedStamp: editor.stamp, name, executionType: 'static_prompt',
+        prompt: 'Check the ledger.', cron: '* * * * *', timezone: 'UTC', enabled: true })
+      return (await window.api.localSchedules.list(agentId)).find((item) => item.name === name)!
+    }, { agentId: arranged.agent.id, name: schedule })
+    expect(saved.binding?.enabled).toBe(true)
+
+    // The scheduled turn reached the engine: its env names the broker, never a file.
+    await expect.poll(() => acp.received('session/prompt').length, { message: 'the scheduled turn prompts', timeout: 80_000, intervals: [500] }).toBe(1)
+    // Only this occurrence: the next minute would start a second turn.
+    await cinna.page.evaluate((id) => window.api.localSchedules.disable(id), saved.binding!.id)
+    const env = acp.log().filter((entry) => entry.dir === 'start').at(-1)!.env!
+    expect(env.CINNA_CREDENTIALS_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/credentials\/all$/)
+    expect(env.CINNA_CREDENTIALS_PATH).toBeUndefined()
+    expectNothingOnDisk(cinna, arranged)
+
+    // A read under the scheduled turn, as a script the engine ran would make it: nobody unlocks.
+    const read = await fetch(env.CINNA_CREDENTIALS_URL, { method: 'POST', headers: { authorization: `Bearer ${env.CINNA_CREDENTIALS_TOKEN}`, 'content-type': 'application/json' }, body: '{}' })
+    expect(read.status).toBe(423)
+    expect(prompts(cinna).map((p) => p.reason)).toEqual([REASON])
+
+    const last = () => cinna.page.evaluate(async ({ agentId, name }) =>
+      (await window.api.localSchedules.list(agentId)).find((item) => item.name === name)?.binding?.last ?? null, { agentId: arranged.agent.id, name: schedule })
+    await expect.poll(async () => (await last())?.status ?? 'none', { message: 'the occurrence completes', timeout: 60_000, intervals: [500] }).toBe('completed')
+    expectNothingOnDisk(cinna, arranged)
+
+    await cinna.page.getByRole('button', { name: /^Inbox/ }).click()
+    const card = cinna.page.getByRole('article', { name: `${AGENT}’s credentials stayed locked during a scheduled run`, exact: true })
+    await expect(card).toBeVisible({ timeout: 15_000 })
+    await expect(card).toContainText(`“${schedule}” ran while they stayed locked: nobody confirmed the unlock within 90 s. It asked for ${CREDENTIAL}.`)
+    await expect(card).toHaveCount(1)
+  } finally { await models.close() }
 })
 
 test('Import… moves the .env values for a declared slot into Cinna, and the next locked read gets them from the broker', async ({ cinna }) => {

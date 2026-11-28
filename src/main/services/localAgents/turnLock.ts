@@ -58,8 +58,10 @@ export interface HoldOrigin {
   /** A kit command or a scheduled run no chat shows; absent for a chat's turn or `/run:`. */
   chatless?: 'command' | 'schedule'
   /**
-   * A scheduled run's own id (its occurrence), so what happens under this hold — a
-   * Credentials Lock refusal (`scheduledLockMisses`) — is attributed to that run only.
+   * A scheduled run's own id — a scheduled command's occurrence id, or the job run id of a
+   * turn a scheduled prompt started (that turn's chat shows it, so it has no `chatless`) — so
+   * what happens under this hold, a Credentials Lock refusal (`scheduledLockMisses`), is
+   * attributed to that run only. Set on no other hold.
    */
   runId?: string
 }

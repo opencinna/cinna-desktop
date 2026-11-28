@@ -888,7 +888,8 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
         }, input.queueWhenBusy ? input.signal : undefined, input.signal,
         // The profile this turn runs for (a chat shared across profiles is owned by the default
         // one, so never the chat row's owner): the GitHub loopback serves that profile's sign-in.
-        { userId: input.runScope?.profileUserId ?? null })
+        // A scheduled run's turn records its run, for Credentials Lock attribution (`scheduledLockMisses`).
+        { userId: input.runScope?.profileUserId ?? null, ...(input.scheduledRunId ? { runId: input.scheduledRunId } : {}) })
       } catch (err) {
         // `turnLock.acquire` throws rather than queueing, and its message is
         // already user-facing ("This agent is busy right now…"). Letting it

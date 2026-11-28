@@ -62,6 +62,13 @@ describe('the Credentials Lock card — a scheduled run that could not unlock', 
     expect(useUIStore.getState().activeLocalAgentId).toBe('folder:ledger')
   })
 
+  it('a scheduled prompt’s run says it ran, not that it failed (its turn may have finished)', async () => {
+    listMock.mockResolvedValue(snapshot([{ ...ITEM, runKind: 'prompt', reason: 'refused' }]))
+    render(createElement(InboxView), { wrapper })
+    const card = await screen.findByRole('article', { name: TITLE })
+    expect(within(card).getByText('“Daily invoices” ran while they stayed locked: the unlock was declined. It asked for Gmail (work).')).toBeTruthy()
+  })
+
   it('Dismiss dismisses it in main and the card stays, saying so', async () => {
     listMock.mockResolvedValue(snapshot([ITEM]))
     render(createElement(InboxView), { wrapper })

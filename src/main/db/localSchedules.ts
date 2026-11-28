@@ -51,6 +51,10 @@ export const localScheduleRepo = {
     return getDb().select().from(localScheduleOccurrences).where(and(eq(localScheduleOccurrences.userId, userId),
       eq(localScheduleOccurrences.bindingId, bindingId), eq(localScheduleOccurrences.civilKey, civilKey))).get()
   },
+  /** The occurrence that launched job run `runId` (a scheduled prompt), if any. */
+  occurrenceByRun(userId: string, runId: string): ScheduleOccurrenceRow | undefined {
+    return getDb().select().from(localScheduleOccurrences).where(and(eq(localScheduleOccurrences.userId, userId), eq(localScheduleOccurrences.runId, runId))).get()
+  },
   insertOccurrence(row: ScheduleOccurrenceRow): void {
     getDb().insert(localScheduleOccurrences).values(row).run()
   },

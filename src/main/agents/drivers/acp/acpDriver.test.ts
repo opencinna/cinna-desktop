@@ -121,6 +121,7 @@ interface World {
     registerSteer?: (steer: SteerFn | null) => void
     registerSnapshot?: RunInput['registerSnapshot']
     runScope?: RunInput['runScope']
+    scheduledRunId?: string
     wireContent?: string
     turnContext?: string | null
     guidedBuild?: boolean
@@ -248,7 +249,8 @@ function makeWorld(options: WorldOptions = {}): World {
         onEvent: overrides.onEvent ?? ((event) => void events.push(event)),
         ...(overrides.registerSteer ? { registerSteer: overrides.registerSteer } : {}),
         ...(overrides.registerSnapshot ? { registerSnapshot: overrides.registerSnapshot } : {}),
-        ...(overrides.runScope ? { runScope: overrides.runScope } : {})
+        ...(overrides.runScope ? { runScope: overrides.runScope } : {}),
+        ...(overrides.scheduledRunId ? { scheduledRunId: overrides.scheduledRunId } : {})
       }),
     cleanup: () => {
       void deps.pool.shutdown()
@@ -4718,6 +4720,16 @@ describe('concurrent turns on one agent', () => {
     } } })
     expect((await w.run({ runScope: { profileUserId: 'profile-a', settingsUserId: USER_ID } })).error).toBeUndefined()
     expect(origins).toEqual([{ userId: 'profile-a' }, { userId: 'profile-a' }])
+  })
+
+  it('a scheduled run’s turn records its run id with the hold (Credentials Lock attribution)', async () => {
+    const origins: unknown[] = []
+    const w = world({ script: SAYS_HELLO, deps: { withLock: (agentId, owner, fn, _queued, signal, origin) => {
+      origins.push(origin)
+      return turnLock.withSharedLock(agentId, owner, fn, signal, origin)
+    } } })
+    expect((await w.run({ runScope: { profileUserId: 'profile-a', settingsUserId: USER_ID }, scheduledRunId: 'job-run-1' })).error).toBeUndefined()
+    expect(origins).toEqual([{ userId: 'profile-a', runId: 'job-run-1' }])
   })
 
   it('refuses a turn while an exclusive folder write holds the agent', async () => {

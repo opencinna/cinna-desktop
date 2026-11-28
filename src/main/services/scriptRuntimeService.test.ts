@@ -4,12 +4,22 @@ import type { LLMAdapter, StreamParams, StreamResult } from '../llm/types'
 import type { AgentDriver } from '../agents/drivers/driver'
 import type { AgentRow } from '../db/agents'
 
-const state = vi.hoisted(() => ({ database: null as TestDatabase | null, deviceId: null as string | null, agents: [] as AgentRow[] }))
+const state = vi.hoisted(() => ({ database: null as TestDatabase | null, deviceId: null as string | null, agents: [] as AgentRow[],
+  /** Every job run reads as launched by this agent schedule (Credentials Lock attribution), or none. */
+  schedule: null as { agentId: string; name: string; executionType?: 'static_prompt' | 'script_trigger' } | null }))
 const stream = vi.hoisted(() => vi.fn<(input: StreamParams) => Promise<StreamResult>>())
 const resolveModel = vi.hoisted(() => vi.fn())
 vi.mock('./taskModelConfig', () => ({ resolveTaskModelConfig: resolveModel }))
 const driverRun = vi.hoisted(() => vi.fn<AgentDriver['run']>())
 vi.mock('../db/client', () => ({ getDb: () => state.database!.db, getRawSqlite: () => state.database!.sqlite }))
+vi.mock('../db/localSchedules', async (original) => {
+  const actual = (await original()) as typeof import('../db/localSchedules')
+  return { localScheduleRepo: { ...actual.localScheduleRepo,
+    occurrenceByRun: (userId: string, runId: string) => state.schedule
+      ? { id: 'occ', userId, runId, definition: { manifestId: 'm', agentId: state.schedule.agentId, agentName: 'Writer', name: state.schedule.name, cron: '* * * * *', timezone: 'UTC',
+        ...(state.schedule.executionType === 'script_trigger' ? { executionType: 'script_trigger', command: '/run:x', resolvedCommand: 'x', commandRevision: 'r' } : { prompt: 'Go' }) } }
+      : actual.localScheduleRepo.occurrenceByRun(userId, runId) } }
+})
 vi.mock('../db/sync', () => ({ syncRepo: { getState: () => state.deviceId ? { deviceId: state.deviceId } : null } }))
 vi.mock('../logger/logger', () => ({ createLogger: () => ({ info() {}, debug() {}, warn() {}, error() {} }) }))
 vi.mock('../auth/scope', () => ({ getSettingsScopeUserId: () => '__default__', getAgentLookupScope: () => ['__default__'] }))
@@ -51,6 +61,7 @@ const { chatRunResultRepo } = await import('../db/chatRunResults')
 const { taskRunnersByChat } = await import('./taskRunnerState')
 const { activeRunsByChat } = await import('./runExecutionState')
 const { appSettingsRepo } = await import('../db/appSettings')
+const { scheduledLockMisses } = await import('./credentialsLock/scheduledLockMisses')
 const USER = '__default__'
 const scope = { profileUserId: USER, settingsUserId: USER }
 const runConductor: AgentDriver['run'] = async (_owner, _agent, input) => {
@@ -65,6 +76,8 @@ const runConductor: AgentDriver['run'] = async (_owner, _agent, input) => {
 beforeEach(() => {
   state.database = createTestDatabase()
   state.deviceId = null
+  state.schedule = null
+  scheduledLockMisses.reset()
   resolveModel.mockReset().mockResolvedValue({ modeId: 'mode', providerId: 'provider', modelId: 'model', mcpIds: [], assertCurrent() {} })
   stream.mockReset().mockRejectedValue(new Error('Scripts must not invoke a model'))
   driverRun.mockReset().mockImplementation(async (_owner, row) => ({ text: `${row.name} result`, parts: [], notices: [], taskState: 'completed' }))
@@ -507,5 +520,75 @@ describe('script runtime', () => {
     expect(chatRepo.list(USER)).toEqual([])
     expect(jobRunsRepo.listByJob(USER, missing.id)).toEqual([])
     expect(driverRun).not.toHaveBeenCalled()
+  })
+})
+
+describe('a scheduled prompt run and Credentials Lock', () => {
+  /** The driver as the ACP driver holds the agent: shared, with the run id it was given; `read` runs inside. */
+  const holding = (read: (agentId: string) => void) => driverRun.mockImplementation(async (_owner, row, input) => {
+    const hold = turnLock.acquireShared(row.id, 'turn', { userId: USER, ...(input.scheduledRunId ? { runId: input.scheduledRunId } : {}) })
+    try { read(row.id) } finally { hold.release() }
+    return completed('Done')
+  })
+
+  it('a refused read raises the Inbox card once per run, even though the turn completed', async () => {
+    state.schedule = { agentId: 'writer', name: 'Morning digest' }
+    holding((agentId) => {
+      scheduledLockMisses.record(agentId, 'Writer', ['Gmail (work)'], 'refused')
+      scheduledLockMisses.record(agentId, 'Writer', ['Odoo'], 'timeout')
+    })
+    const { taskId, runId } = start([{ id: 'run', agent: 'writer', prompt: '{{goal}}' }])
+    await vi.waitFor(() => expect(taskService.getById(USER, taskId).status).toBe('completed'))
+    await vi.waitFor(() => expect(scheduledLockMisses.list(USER)).toHaveLength(1))
+    expect(driverRun.mock.calls[0][2].scheduledRunId).toBe(runId)
+    expect(scheduledLockMisses.list(USER)[0]).toMatchObject({ kind: 'credentials_locked', agentId: 'writer', agentName: 'Writer', scheduleName: 'Morning digest', runKind: 'prompt',
+      credentialNames: ['Gmail (work)', 'Odoo'], reason: 'timeout' })
+    expect(scheduledLockMisses.take(runId)).toBeNull() // taken: no second card for this run
+  })
+
+  it('a scheduled command’s follow-up inspection run is not a prompt run: no run id on its hold, no card', async () => {
+    state.schedule = { agentId: 'writer', name: 'Nightly check', executionType: 'script_trigger' }
+    holding((agentId) => scheduledLockMisses.record(agentId, 'Writer', ['Gmail (work)'], 'refused'))
+    const { taskId } = start([{ id: 'run', agent: 'writer', prompt: '{{goal}}' }])
+    await vi.waitFor(() => expect(taskService.getById(USER, taskId).status).toBe('completed'))
+    expect(driverRun.mock.calls[0][2].scheduledRunId).toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(scheduledLockMisses.list(USER)).toEqual([])
+  })
+
+  it('a run waiting on an Inbox answer raises nothing yet; its end raises the card once', async () => {
+    state.schedule = { agentId: 'writer', name: 'Morning digest' }
+    holding((agentId) => scheduledLockMisses.record(agentId, 'Writer', ['Gmail (work)'], 'refused'))
+    const { taskId } = start([{ id: 'write', agent: 'writer', prompt: '{{goal}}' }, { id: 'gate', after: ['write'], ask_user: 'Publish?' }])
+    await vi.waitFor(() => expect(scriptRuntimeRepo.get(USER, taskId)?.state).toBe('waiting'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(scheduledLockMisses.list(USER)).toEqual([])
+    scriptRuntimeService.cancel(USER, taskId)
+    await vi.waitFor(() => expect(taskService.getById(USER, taskId).status).toBe('cancelled'))
+    await vi.waitFor(() => expect(scheduledLockMisses.list(USER)).toHaveLength(1))
+    expect(scheduledLockMisses.list(USER)[0]).toMatchObject({ scheduleName: 'Morning digest', runKind: 'prompt', reason: 'refused' })
+  })
+
+  it('no card when a chat turn held the agent too, for a job no schedule launched, or with no refused read', async () => {
+    state.schedule = { agentId: 'writer', name: 'Morning digest' }
+    holding((agentId) => {
+      const chat = turnLock.acquireShared(agentId, 'turn', { userId: USER })
+      try { scheduledLockMisses.record(agentId, 'Writer', ['Gmail (work)'], 'refused') } finally { chat.release() }
+    })
+    const shared = start([{ id: 'run', agent: 'writer', prompt: '{{goal}}' }])
+    await vi.waitFor(() => expect(taskService.getById(USER, shared.taskId).status).toBe('completed'))
+
+    state.schedule = null
+    holding((agentId) => scheduledLockMisses.record(agentId, 'Writer', ['Gmail (work)'], 'refused'))
+    const manual = start([{ id: 'run', agent: 'writer', prompt: '{{goal}}' }])
+    await vi.waitFor(() => expect(taskService.getById(USER, manual.taskId).status).toBe('completed'))
+    expect(driverRun.mock.calls[1][2].scheduledRunId).toBeUndefined()
+
+    state.schedule = { agentId: 'writer', name: 'Morning digest' }
+    holding(() => {})
+    const approved = start([{ id: 'run', agent: 'writer', prompt: '{{goal}}' }])
+    await vi.waitFor(() => expect(taskService.getById(USER, approved.taskId).status).toBe('completed'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(scheduledLockMisses.list(USER)).toEqual([])
   })
 })

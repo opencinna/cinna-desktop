@@ -153,7 +153,8 @@ export type CredentialsLockMissReason = 'refused' | 'timeout' | 'locked'
 
 /**
  * "<Agent>'s credentials stayed locked during a scheduled run": a scheduled
- * command one of whose broker reads was answered `locked`, and which then failed.
+ * command one of whose broker reads was answered `locked`, and which then failed,
+ * or a scheduled prompt's turn one of whose reads was, however the turn ended.
  */
 export interface CredentialsLockedInboxItem {
   kind: 'credentials_locked'
@@ -161,8 +162,10 @@ export interface CredentialsLockedInboxItem {
   id: string
   agentId: string
   agentName: string
-  /** The schedule whose occurrence failed. */
+  /** The schedule whose occurrence failed (a command) or ran (a prompt). */
   scheduleName: string
+  /** What the schedule ran: a command, which failed, or a prompt, whose turn may have finished. Absent: a command. */
+  runKind?: 'command' | 'prompt'
   /** The credentials the run asked for, as the prompt named them. */
   credentialNames: string[]
   reason: CredentialsLockMissReason

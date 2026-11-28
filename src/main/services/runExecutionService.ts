@@ -292,6 +292,11 @@ export const runExecutionService = {
     inputOrigin?: TurnInputOrigin
     /** Wait for the agent's turn lock instead of refusing while it is held. */
     queueWhenBusy?: boolean
+    /**
+     * Internal: the scheduled run (its job run id) this turn works for, recorded on the turn's
+     * hold so a Credentials Lock refusal is attributed to that run (`scheduledLockMisses`).
+     */
+    scheduledRunId?: string
   }): RunHandle {
     if (options.handbackEligible && (!options.runnerTaskId || !options.agentId || options.coordinator)) {
       throw new Error('Handback requires a handed-off agent owned by a task runner.')
@@ -474,7 +479,8 @@ export const runExecutionService = {
       inputOrigin: options.inputOrigin,
       runnerOwned: !!options.runnerTaskId,
       queueWhenBusy: options.queueWhenBusy,
-      handbackEligible: options.handbackEligible
+      handbackEligible: options.handbackEligible,
+      scheduledRunId: options.scheduledRunId
     }).catch((error) => {
       const message = error instanceof Error ? error.message : String(error)
       if (context) observe(context, { type: 'error', error: message })
@@ -493,6 +499,7 @@ interface RunLifecycle {
   handbackEligible?: boolean
   runnerOwned: boolean
   queueWhenBusy?: boolean
+  scheduledRunId?: string
   inputOrigin?: TurnInputOrigin
   observe: RunObserver
   finish: TurnCompletion
@@ -550,6 +557,7 @@ async function resolveAndRun(
     includeToolResults: lifecycle.runnerOwned,
     runnerOwned: lifecycle.runnerOwned,
     queueWhenBusy: lifecycle.runnerOwned || !!lifecycle.queueWhenBusy,
+    scheduledRunId: lifecycle.scheduledRunId,
     handbackEligible: lifecycle.handbackEligible,
     nested: lifecycle.nested,
     toolCallBudget: lifecycle.toolCallBudget,
@@ -589,6 +597,8 @@ interface AgentTurnInput {
   /** A task runner owns this turn's outcome, and its checkpoint is the in-flight record. */
   runnerOwned?: boolean
   queueWhenBusy?: boolean
+  /** The scheduled run this turn works for (`RunInput.scheduledRunId`). */
+  scheduledRunId?: string
   includeToolResults?: boolean
   inputOrigin?: TurnInputOrigin
   chatId: string
@@ -707,6 +717,7 @@ async function runAgentTurnBody(port: StreamPort, input: AgentTurnInput): Promis
     // stores a system row instead, so it sends none.
     messageId: isDesktopAuthored(input.inputOrigin) ? undefined : userMessageId,
     queueWhenBusy: input.queueWhenBusy,
+    ...(input.scheduledRunId ? { scheduledRunId: input.scheduledRunId } : {}),
     handbackEligible: input.handbackEligible,
     nested: input.nested,
         toolCallBudget: input.toolCallBudget,
@@ -953,6 +964,7 @@ function bindTurn(input: {
   fileIds?: string[]
   messageId?: string
   queueWhenBusy?: boolean
+  scheduledRunId?: string
   handbackEligible?: boolean
   registerSteer?: (steer: SteerFn | null) => void
   /** Wire-only turn context, in front of the catch-up packet (`RunInput.turnContext`). */
@@ -992,6 +1004,7 @@ function bindTurn(input: {
         signal: io.signal,
         flush: io.flush,
         ...(input.queueWhenBusy ? { queueWhenBusy: true } : {}),
+        ...(input.scheduledRunId ? { scheduledRunId: input.scheduledRunId } : {}),
         ...(input.handbackEligible ? { handbackEligible: true } : {}),
         ...(input.registerSteer ? { registerSteer: input.registerSteer } : {}),
         ...(io.registerSnapshot ? { registerSnapshot: io.registerSnapshot } : {}),

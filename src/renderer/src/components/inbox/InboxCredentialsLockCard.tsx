@@ -9,7 +9,8 @@ export const CREDENTIALS_LOCK_INBOX_TEXT = {
   title: credentialsLockedInboxTitle,
   body: (item: CredentialsLockedInboxItem): string => {
     const asked = item.credentialNames.length ? ` It asked for ${item.credentialNames.join(', ')}.` : ''
-    return `“${item.scheduleName}” failed while they stayed locked: ${credentialsLockMissText(item.reason)}${asked}`
+    // A prompt run's turn may have finished without them: it ran, not necessarily failed.
+    return `“${item.scheduleName}” ${item.runKind === 'prompt' ? 'ran' : 'failed'} while they stayed locked: ${credentialsLockMissText(item.reason)}${asked}`
   },
   badge: 'Credentials Lock',
   dismiss: 'Dismiss',
@@ -25,7 +26,8 @@ const LINK = 'font-medium text-[var(--color-accent)] transition-colors hover:tex
 /**
  * "<Agent>’s credentials stayed locked during a scheduled run": a scheduled command's
  * read of a locked agent's credentials was refused, missed its hold or was cut by a
- * lock, and the run then failed with nobody watching (Credentials Lock, L4). In the GitHub
+ * lock, and the run then failed with nobody watching, or a scheduled prompt's turn had such
+ * a read however it ended (Credentials Lock, L4). In the GitHub
  * card's shell: the agent's name opens its page, the body line says which schedule and
  * why, on one line whatever it says, and Dismiss puts it away. A refusal to dismiss
  * goes on its own line under the button (rule 6); a dismissed card stays, saying so,

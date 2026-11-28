@@ -51,6 +51,12 @@ export interface RunInput {
   handbackEligible?: boolean
   /** Internal autonomous admission; interactive turns keep immediate busy refusal. */
   queueWhenBusy?: boolean
+  /**
+   * Internal: a scheduled run's id (its job run), set only on a turn that schedule started.
+   * Recorded with the turn's hold (`HoldOrigin.runId`) so a Credentials Lock refusal is
+   * attributed to that run; never consulted by the lock itself.
+   */
+  scheduledRunId?: string
   chatId: string
   /** What the user sent, as the transcript row holds it. */
   wireContent: string

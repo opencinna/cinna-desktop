@@ -23,6 +23,8 @@ import type { ScriptStep } from '../../shared/taskScript'
 import type { RequestResolution } from '../../shared/localAgentRequests'
 import type { InboxAnswerResult } from '../../shared/inbox'
 import { createLogger } from '../logger/logger'
+import { localScheduleRepo } from '../db/localSchedules'
+import { scheduledLockMisses } from './credentialsLock/scheduledLockMisses'
 
 const logger = createLogger('script-runtime')
 const keyOf = (userId: string, taskId: string): string => JSON.stringify([userId, taskId])
@@ -190,6 +192,8 @@ function finish(userId: string, taskId: string, state: 'completed' | 'error' | '
     if (active) active.snapshot = saved
     else { releaseReservations(userId, taskId); retained.delete(key) }
   } finally { mutating.delete(key) }
+  // The run has ended (also a cancel while it waited on an Inbox answer, with no drive running).
+  raiseScheduledLockMiss(userId, taskId)
 }
 function interrupt(userId: string, taskId: string, reason: string): void {
   write(userId, taskId, (saved) => {
@@ -217,6 +221,39 @@ function interrupt(userId: string, taskId: string, reason: string): void {
       if (!wasInterrupted) chatRunResultRepo.record(saved.chatId, nanoid(), 'needs_input')
     }
   })
+  raiseScheduledLockMiss(userId, taskId)
+}
+
+/**
+ * The agent schedule whose *prompt* occurrence launched this job run, or null for a job started
+ * any other way — including a scheduled command's follow-up inspection, which carries its
+ * occurrence's run too but is not a prompt run. Its turns carry the run id on their hold, for
+ * Credentials Lock.
+ */
+function scheduledRunOf(userId: string, jobRunId: string): { agentId: string; scheduleName: string } | null {
+  try {
+    const row = localScheduleRepo.occurrenceByRun(userId, jobRunId)
+    // An agent's schedule only: a Job's own schedule names no agent.
+    // Missing executionType is the original prompt format; a Job's own schedule names no agent.
+    return row && 'agentId' in row.definition && (row.definition.executionType ?? 'static_prompt') === 'static_prompt'
+      ? { agentId: row.definition.agentId, scheduleName: row.definition.name } : null
+  } catch { return null }
+}
+/**
+ * Credentials Lock: a read of this scheduled run's turn that was refused or ran out while the
+ * run alone held the agent becomes the Inbox card once the run has ended (completed, failed,
+ * cancelled or interrupted), however it ended. Taken, so once per run.
+ */
+const SETTLED_RUN_STATES: ReadonlySet<string> = new Set(['completed', 'error', 'cancelled', 'interrupted'])
+function raiseScheduledLockMiss(userId: string, taskId: string): void {
+  try {
+    const saved = scriptRuntimeRepo.get(userId, taskId)
+    // Only once the run has ended: a run waiting on an Inbox answer keeps its record for later.
+    if (!saved || !SETTLED_RUN_STATES.has(saved.state)) return
+    const miss = scheduledLockMisses.take(saved.jobRunId)
+    const scheduled = miss ? scheduledRunOf(userId, saved.jobRunId) : null
+    if (miss && scheduled) scheduledLockMisses.raise(userId, { agentId: scheduled.agentId, scheduleName: scheduled.scheduleName, miss, runKind: 'prompt' })
+  } catch (error) { logger.warn('a scheduled run\'s Credentials Lock miss was not raised', { taskId, error: String(error) }) }
 }
 
 async function runStep(userId: string, taskId: string, definition: ScriptStep, execution: Execution): Promise<void> {
@@ -258,8 +295,10 @@ async function runStep(userId: string, taskId: string, definition: ScriptStep, e
         scriptRuntimeRepo.save(userId, taskId, saved)
         taskService.applyRunState(userId, step.taskId, 'working')
       })
+      const scheduled = scheduledRunOf(userId, current.jobRunId)
       const handle = runExecutionService.start(scopeFor(userId, current), { chatId: step.chatId, content: prompt }, {
         runnerTaskId: step.taskId, agentId: target.agentId, inputOrigin: step.promptOrigin,
+        ...(scheduled && scheduled.agentId === target.agentId ? { scheduledRunId: current.jobRunId } : {}),
         onAccepted: () => assertCurrent(userId, taskId, execution, stepId),
         observe: (context, event) => {
           inboxService.recordRunEvent(context, event)
