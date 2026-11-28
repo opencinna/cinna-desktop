@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Eye, EyeOff, Loader2, Trash2 } from 'lucide-react'
+import { Eye, EyeOff, FileUp, Loader2, Save, Trash2 } from 'lucide-react'
 import type { CredentialsLockResult, ProtectedCredentialDto } from '../../../../../../shared/credentialsLock'
 import type { LocalCredentialType } from '../../../../../../shared/serviceCredentials'
 import {
   credentialsLockErrorText,
   credentialsLockResultText,
+  credentialsProtectedKey,
   replaceProtected,
+  replaceProtectedFile,
   revealProtected,
+  saveProtectedCopy,
   useRemoveProtected
 } from '../../../../hooks/useCredentialsLock'
 import { useRelativeNow } from '../../../../hooks/useRelativeNow'
 import { formatAgo } from '../../../../utils/telemetryFormat'
+import { secretFileSizeText } from '../../../../utils/secretFile'
 import { AnimatedCollapse } from '../../../ui/AnimatedCollapse'
 import { CredentialRow } from '../../../settings/CredentialRow'
 import { credentialOwnership } from '../../../settings/credentialPresentation'
@@ -36,12 +40,21 @@ function revealMs(): number {
 export const PROTECTED_TEXT = {
   title: 'Protected values',
   denied: 'You did not confirm, so nothing was shown.',
-  revealing: 'Waiting for your confirmation…'
+  copyDenied: 'You did not confirm, so nothing was saved.',
+  revealing: 'Waiting for your confirmation…',
+  saved: 'Saved.',
+  saveCopy: 'Save a copy…',
+  replaceFile: 'Replace…'
 } as const
 
 /** "Hides in 24 s": how long revealed values stay, counted down where they are shown. */
 export function protectedHidesInText(ms: number): string {
   return `Hides in ${Math.max(0, Math.ceil(ms / 1000))} s`
+}
+
+/** "Binary file · 12.3 KB · SHA-256 <hash>": what Reveal says of a file that is not text (its bytes never reach the window). */
+export function protectedBinaryText(size: number, sha256: string): string {
+  return `Binary file · ${secretFileSizeText(size)} · SHA-256 ${sha256}`
 }
 
 /** The ownership glyph a local record wears in Settings → Local credentials. */
@@ -54,6 +67,17 @@ export function protectedRemoveText(name: string, agentName: string): string {
 
 type Mode = 'replace' | 'remove' | 'reveal'
 
+/** What Reveal put on screen: a value record's fields, a text file's text (both timed), or a binary file's facts. */
+type Revealed =
+  | { ref: string; kind: 'values'; values: Record<string, string>; hideAt: number }
+  | { ref: string; kind: 'text'; filename: string; text: string; hideAt: number }
+  | { ref: string; kind: 'binary'; filename: string; size: number; sha256: string }
+
+/** A row's name on screen: a Secret file is named by its filename (§3.3), every other record by its name. */
+function rowLabel(row: ProtectedCredentialDto): string {
+  return row.kind === 'file' && row.file ? row.file.filename : row.name
+}
+
 /**
  * Security → Credentials Lock → Protected values (round 2, R3): the local records the lock keeps
  * for this agent, drawn as the same record is in Settings → Local credentials (rule 13:
@@ -62,6 +86,12 @@ type Mode = 'replace' | 'remove' | 'reveal'
  * naming the row, the confirm inside the card). The header opens **Replace…**, a write-only form
  * with Settings' own fields; the eye is **Reveal**, which main gates on presence, and the trash
  * is **Remove** with its own confirm.
+ *
+ * A Secret file (`kind: 'file'`) is named by its filename, with its size and short SHA-256 in
+ * the header. Its Replace… is main's file picker (the bytes never pass through here; a closed
+ * picker says nothing); its Reveal shows a text file's text, timed like values, or for a binary
+ * file only its size and SHA-256 with **Save a copy…**, which main writes through its own
+ * dialog after the same presence check.
  *
  * Revealed values live only in this component's state, never in a query cache: they are masked
  * again after {@link protectedRevealTiming} (counted down beside them) and dropped when the row
@@ -83,10 +113,12 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
   // A closing row keeps showing what it showed while it animates shut.
   const shownMode = useRef(new Map<string, Mode>())
   if (open) shownMode.current.set(open.ref, open.mode)
-  const [revealed, setRevealed] = useState<{ ref: string; values: Record<string, string>; hideAt: number } | null>(null)
+  const [revealed, setRevealed] = useState<Revealed | null>(null)
   const [revealing, setRevealing] = useState<string | null>(null)
-  /** One row's own line: a refused Reveal or Remove. */
-  const [message, setMessage] = useState<{ ref: string; text: string } | null>(null)
+  /** The Save a copy… in flight, by row. */
+  const [copying, setCopying] = useState<string | null>(null)
+  /** One row's own line: a refused Reveal or Remove, or a copy saved. */
+  const [message, setMessage] = useState<{ ref: string; text: string; tone: 'error' | 'ok' } | null>(null)
   const maskTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mounted = useRef(true)
 
@@ -111,7 +143,7 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
 
   if (rows.length === 0) return null
   const replacePending = !!replacing?.pending
-  const pending = replacePending || remove.isPending
+  const pending = replacePending || remove.isPending || copying !== null
   const formOpen = open?.mode === 'replace'
   const openRow = (ref: string, mode: Mode): void => {
     if (pending) return
@@ -132,6 +164,22 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
       if (mounted.current) setReplacing({ ref: row.ref, pending: false, failure: credentialsLockErrorText(error) })
     }
   }
+  /** Replace… for a file: main's picker; a closed picker is no answer, and says nothing. */
+  const replaceFile = async (row: ProtectedCredentialDto): Promise<void> => {
+    setReplacing({ ref: row.ref, pending: true, failure: null })
+    try {
+      const result = await replaceProtectedFile(agentId, row.ref)
+      if (result.ok) {
+        void queryClient.invalidateQueries({ queryKey: ['service-credentials'] })
+        void queryClient.invalidateQueries({ queryKey: credentialsProtectedKey(agentId) })
+      }
+      if (!mounted.current) return
+      if (result.ok) { setReplacing(null); setOpen(null) }
+      else setReplacing(result.code === 'cancelled' ? null : { ref: row.ref, pending: false, failure: credentialsLockResultText(result) })
+    } catch (error) {
+      if (mounted.current) setReplacing({ ref: row.ref, pending: false, failure: credentialsLockErrorText(error) })
+    }
+  }
   const reveal = async (row: ProtectedCredentialDto): Promise<void> => {
     if (revealed?.ref === row.ref) { mask(); return }
     mask()
@@ -141,19 +189,43 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
       const result = await revealProtected(agentId, row.ref)
       if (!mounted.current) return
       if (!result.ok) {
-        setMessage({ ref: row.ref, text: result.code === 'denied' && !result.message ? PROTECTED_TEXT.denied : credentialsLockResultText(result) })
+        setMessage({ ref: row.ref, tone: 'error', text: result.code === 'denied' && !result.message ? PROTECTED_TEXT.denied : credentialsLockResultText(result) })
         return
       }
-      // A Secret file's reveal (`text` / `binary`) is the renderer's next step (R2-D2).
-      if (result.kind !== 'values') return
+      if (result.kind === 'binary') {
+        // Size and SHA-256 only, which say nothing secret: shown until hidden, with Save a copy….
+        setRevealed({ ref: row.ref, kind: 'binary', filename: result.filename, size: result.size, sha256: result.sha256 })
+        setOpen({ ref: row.ref, mode: 'reveal' })
+        return
+      }
       const ms = revealMs()
-      setRevealed({ ref: row.ref, values: result.values, hideAt: Date.now() + ms })
+      setRevealed(result.kind === 'text'
+        ? { ref: row.ref, kind: 'text', filename: result.filename, text: result.text, hideAt: Date.now() + ms }
+        : { ref: row.ref, kind: 'values', values: result.values, hideAt: Date.now() + ms })
       setOpen({ ref: row.ref, mode: 'reveal' })
       maskTimer.current = setTimeout(mask, ms)
     } catch (error) {
-      if (mounted.current) setMessage({ ref: row.ref, text: credentialsLockErrorText(error) })
+      if (mounted.current) setMessage({ ref: row.ref, tone: 'error', text: credentialsLockErrorText(error) })
     } finally {
       if (mounted.current) setRevealing(null)
+    }
+  }
+  /** Save a copy…: main prompts and writes it; a closed save dialog says nothing, a saved copy says so. */
+  const saveCopy = async (row: ProtectedCredentialDto): Promise<void> => {
+    if (copying) return
+    setMessage(null)
+    setCopying(row.ref)
+    try {
+      const result = await saveProtectedCopy(agentId, row.ref)
+      if (!mounted.current) return
+      if (result.ok) setMessage({ ref: row.ref, tone: 'ok', text: PROTECTED_TEXT.saved })
+      else if (result.code !== 'cancelled') {
+        setMessage({ ref: row.ref, tone: 'error', text: result.code === 'denied' && !result.message ? PROTECTED_TEXT.copyDenied : credentialsLockResultText(result) })
+      }
+    } catch (error) {
+      if (mounted.current) setMessage({ ref: row.ref, tone: 'error', text: credentialsLockErrorText(error) })
+    } finally {
+      if (mounted.current) setCopying(null)
     }
   }
 
@@ -162,16 +234,19 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
       <h4 className="text-[12px] font-semibold text-[var(--color-text-muted)]">{PROTECTED_TEXT.title}</h4>
       {rows.map((row) => {
         const isOpen = open?.ref === row.ref
-        const shown = revealed?.ref === row.ref
+        const shown = revealed?.ref === row.ref ? revealed : null
+        const label = rowLabel(row)
+        const isFile = row.kind === 'file'
         // "Protected <time>" is the status glyph's sentence (its tooltip), not a sub-line.
         const since = `${formatAgo(row.protectedAt, now.getTime())} (${new Date(row.protectedAt).toLocaleString()})`
         return (
-          <div key={row.ref} data-protected-row={row.name}>
+          <div key={row.ref} data-protected-row={row.name} data-protected-kind={row.kind}>
             <CredentialRow
-              name={row.name}
+              name={label}
               type={row.type}
               serviceUri={row.serviceUri}
-              slot={row.slot && row.slot !== row.name ? { name: row.slot, title: `For the slot ${row.slot}` } : null}
+              slot={row.slot && row.slot !== label ? { name: row.slot, title: `For the slot ${row.slot}` } : null}
+              file={isFile && row.file ? { size: row.file.size, sha256: row.file.sha256 } : null}
               health={{ tone: 'ok', label: `Protected by Credentials Lock ${since}` }}
               ownership={LOCAL_OWNERSHIP}
               expandable={{ expanded: isOpen && open?.mode === 'replace', onToggle: () => openRow(row.ref, 'replace'), disabled: pending || (formOpen && !isOpen) }}
@@ -179,8 +254,8 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
                 <>
                   <SettingsIconButton
                     disabled={pending || formOpen || (revealing !== null && revealing !== row.ref)}
-                    title={shown ? `Hide ${row.name}` : `Reveal ${row.name}`}
-                    aria-label={shown ? `Hide ${row.name}` : `Reveal ${row.name}`}
+                    title={shown ? `Hide ${label}` : `Reveal ${label}`}
+                    aria-label={shown ? `Hide ${label}` : `Reveal ${label}`}
                     onClick={() => { if (revealing !== row.ref) void reveal(row) }}
                   >
                     {revealing === row.ref ? <Loader2 size={14} className="animate-spin" /> : shown ? <EyeOff size={14} /> : <Eye size={14} />}
@@ -188,8 +263,8 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
                   <SettingsIconButton
                     danger
                     disabled={pending || formOpen}
-                    title={`Remove ${row.name}`}
-                    aria-label={`Remove ${row.name}`}
+                    title={`Remove ${label}`}
+                    aria-label={`Remove ${label}`}
                     onClick={() => openRow(row.ref, 'remove')}
                   >
                     <Trash2 size={14} />
@@ -201,7 +276,7 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
                 <div className="border-t border-[var(--color-border)] px-4 py-3">
                   {shownMode.current.get(row.ref) === 'remove' ? (
                     <RemoveConfirm
-                      row={row}
+                      name={label}
                       agentName={agentName}
                       pending={remove.isPending}
                       result={remove.variables?.ref === row.ref ? remove.data : undefined}
@@ -213,7 +288,19 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
                       }}
                     />
                   ) : shownMode.current.get(row.ref) === 'reveal' ? (
-                    shown ? <RevealedValues row={row} values={revealed!.values} hideAt={revealed!.hideAt} /> : null
+                    shown?.kind === 'values' ? <RevealedValues row={row} values={shown.values} hideAt={shown.hideAt} />
+                      : shown?.kind === 'text' ? <RevealedText name={label} text={shown.text} hideAt={shown.hideAt} />
+                        : shown?.kind === 'binary' ? (
+                          <RevealedBinary size={shown.size} sha256={shown.sha256} pending={copying === row.ref} disabled={pending && copying !== row.ref} onSaveCopy={() => { void saveCopy(row) }} />
+                        ) : null
+                  ) : isFile ? (
+                    <FileReplacePanel
+                      row={row}
+                      pending={replacing?.ref === row.ref && replacing.pending}
+                      failure={replacing?.ref === row.ref ? replacing.failure : null}
+                      onCancel={() => { if (!replacePending) { setReplacing(null); setOpen(null) } }}
+                      onReplace={() => { if (!replacePending) void replaceFile(row) }}
+                    />
                   ) : (
                     <ReplaceForm
                       key={isOpen ? 'open' : 'closed'}
@@ -229,13 +316,111 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
               </AnimatedCollapse>
               {/* Only when there is one, last in the card: it moves nothing above it (rule 1). */}
               {message?.ref === row.ref && (
-                <p role="alert" data-protected-message className="border-t border-[var(--color-border)] px-4 py-2 text-[13px] text-[var(--color-danger)]">{message.text}</p>
+                <p
+                  role={message.tone === 'error' ? 'alert' : 'status'}
+                  data-protected-message={message.tone}
+                  className={`border-t border-[var(--color-border)] px-4 py-2 text-[13px] ${message.tone === 'error' ? 'text-[var(--color-danger)]' : 'text-[var(--color-text-secondary)]'}`}
+                >
+                  {message.text}
+                </p>
               )}
             </CredentialRow>
           </div>
         )
       })}
     </section>
+  )
+}
+
+/** The countdown line above revealed content, filled while it is shown. */
+function useHidesIn(hideAt: number): string {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1_000)
+    return () => clearInterval(timer)
+  }, [])
+  return protectedHidesInText(hideAt - now)
+}
+
+/**
+ * A text file's content, for as long as it is shown: a fixed-height, scrollable monospace block,
+ * so a long file scrolls inside it rather than lengthening the card. Selectable, never logged.
+ */
+function RevealedText({ name, text, hideAt }: { name: string; text: string; hideAt: number }): React.JSX.Element {
+  const hides = useHidesIn(hideAt)
+  return (
+    <div className="space-y-2">
+      <p data-protected-hides aria-live="off" className="h-5 text-[12px] leading-5 tabular-nums text-[var(--color-text-muted)]">{hides}</p>
+      <pre
+        data-protected-revealed-text
+        aria-label={`${name} content`}
+        tabIndex={0}
+        className="h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-2 font-mono text-[12px] leading-5 text-[var(--color-text)]"
+      >
+        {text}
+      </pre>
+    </div>
+  )
+}
+
+/** A binary file's Reveal: its size and SHA-256 (never its bytes), and **Save a copy…**. */
+function RevealedBinary({ size, sha256, pending, disabled, onSaveCopy }: {
+  size: number
+  sha256: string
+  pending: boolean
+  disabled: boolean
+  onSaveCopy: () => void
+}): React.JSX.Element {
+  return (
+    <div className="flex items-center gap-3">
+      <p data-protected-binary className="min-w-0 flex-1 break-all text-[13px] text-[var(--color-text-secondary)]">
+        Binary file · {secretFileSizeText(size)} · SHA-256 <code className="font-mono text-[12px]">{sha256}</code>
+      </p>
+      <SettingsButton disabled={disabled || pending} aria-busy={pending || undefined} onClick={onSaveCopy}>
+        <Save size={14} aria-hidden="true" />
+        {/* As wide as its widest label, so the swap moves nothing (rule 19). */}
+        <span className="inline-grid">
+          <span aria-hidden={pending || undefined} className={`col-start-1 row-start-1 ${pending ? 'invisible' : ''}`}>{PROTECTED_TEXT.saveCopy}</span>
+          <span aria-hidden={!pending || undefined} className={`col-start-1 row-start-1 ${pending ? '' : 'invisible'}`}>Saving…</span>
+        </span>
+      </SettingsButton>
+    </div>
+  )
+}
+
+/**
+ * A Secret file's Replace…: what is kept (filename, size, the whole SHA-256, selectable) and the
+ * button that opens main's file picker. Nothing of the file's content is here.
+ */
+function FileReplacePanel({ row, pending, failure, onCancel, onReplace }: {
+  row: ProtectedCredentialDto
+  pending: boolean
+  failure: string | null
+  onCancel: () => void
+  onReplace: () => void
+}): React.JSX.Element {
+  const file = row.file
+  return (
+    <div role="group" aria-label={`Replace ${rowLabel(row)}`} className="space-y-3">
+      {file && (
+        <dl data-protected-file className="grid grid-cols-[minmax(0,6rem)_minmax(0,1fr)] gap-x-2 gap-y-1 text-[13px]">
+          <dt className="text-[var(--color-text-muted)]">File</dt>
+          <dd className="min-w-0 truncate font-mono text-[12px]" title={file.filename}>{file.filename}</dd>
+          <dt className="text-[var(--color-text-muted)]">Size</dt>
+          <dd className="tabular-nums">{secretFileSizeText(file.size)}</dd>
+          <dt className="text-[var(--color-text-muted)]">SHA-256</dt>
+          <dd className="min-w-0 break-all font-mono text-[12px]">{file.sha256}</dd>
+        </dl>
+      )}
+      <div className="flex justify-end gap-2 pt-1">
+        <SettingsButton disabled={pending} onClick={onCancel}>Cancel</SettingsButton>
+        <SettingsButton disabled={pending} aria-busy={pending || undefined} onClick={onReplace}>
+          <FileUp size={14} aria-hidden="true" />
+          {pending ? 'Replacing…' : PROTECTED_TEXT.replaceFile}
+        </SettingsButton>
+      </div>
+      {failure && <p role="alert" className="text-[13px] text-[var(--color-danger)]">{failure}</p>}
+    </div>
   )
 }
 
@@ -247,15 +432,11 @@ function resultFailure(result: CredentialsLockResult | undefined, error: Error |
 
 /** The values as text, for as long as they are shown; selectable, never logged. The countdown keeps its own line. */
 function RevealedValues({ row, values, hideAt }: { row: ProtectedCredentialDto; values: Record<string, string>; hideAt: number }): React.JSX.Element {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [])
+  const hides = useHidesIn(hideAt)
   const fields = [...row.fields.filter((field) => field in values), ...Object.keys(values).filter((field) => !row.fields.includes(field))]
   return (
     <div className="space-y-2">
-      <p data-protected-hides aria-live="off" className="h-5 text-[12px] leading-5 tabular-nums text-[var(--color-text-muted)]">{protectedHidesInText(hideAt - now)}</p>
+      <p data-protected-hides aria-live="off" className="h-5 text-[12px] leading-5 tabular-nums text-[var(--color-text-muted)]">{hides}</p>
       <dl data-protected-revealed aria-label={`${row.name} values`} className="space-y-1.5">
         {fields.map((field) => (
           <div key={field} className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] gap-2">
@@ -313,8 +494,8 @@ function ReplaceForm({ row, pending, failure, onCancel, onSave, onInvalid }: {
   )
 }
 
-function RemoveConfirm({ row, agentName, pending, result, error, onCancel, onConfirm }: {
-  row: ProtectedCredentialDto
+function RemoveConfirm({ name, agentName, pending, result, error, onCancel, onConfirm }: {
+  name: string
   agentName: string
   pending: boolean
   result: CredentialsLockResult | undefined
@@ -329,7 +510,7 @@ function RemoveConfirm({ row, agentName, pending, result, error, onCancel, onCon
     <div
       ref={groupRef}
       role="group"
-      aria-label={`Remove ${row.name}`}
+      aria-label={`Remove ${name}`}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.stopPropagation()
@@ -337,7 +518,7 @@ function RemoveConfirm({ row, agentName, pending, result, error, onCancel, onCon
         }
       }}
     >
-      <p className="mb-3 text-[13px]">{protectedRemoveText(row.name, agentName)}</p>
+      <p className="mb-3 text-[13px]">{protectedRemoveText(name, agentName)}</p>
       <div className="flex gap-2">
         <SettingsButton disabled={pending} onClick={onConfirm} aria-busy={pending || undefined}>{pending ? 'Removing…' : 'Remove'}</SettingsButton>
         <CancelButton disabled={pending} onClick={onCancel} />

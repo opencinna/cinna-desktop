@@ -18,6 +18,49 @@ export function useCredentialHelperStatus(agentId: string, enabled: boolean) {
   })
 }
 
+/** The label of the update, wherever it is offered. */
+export const UPDATE_CREDENTIAL_HELPER_LABEL = 'Update credential helper'
+
+/**
+ * The update itself, for a button of any size: the Settings-scale button below and the composer's
+ * notice row (a file the old helper cannot serve, P4). `enabled` reads the helper's state (its
+ * stamp) only where it is offered. `failure` is the last run's refusal, cleared by the next run;
+ * the helper's and the lock's status are read again after every run.
+ */
+export function useUpdateCredentialHelper(agentId: string, enabled = true): {
+  ready: boolean
+  pending: boolean
+  failure: string | null
+  run: (hooks?: { onStart?: () => void; onFinish?: (error: string | null) => void }) => Promise<void>
+} {
+  const queryClient = useQueryClient()
+  const helper = useCredentialHelperStatus(agentId, enabled)
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+  const stamp = helper.data?.stamp ?? null
+  const run = async (hooks?: { onStart?: () => void; onFinish?: (error: string | null) => void }): Promise<void> => {
+    if (!stamp || pending) return
+    setPending(true)
+    setFailure(null)
+    hooks?.onStart?.()
+    let error: string | null = null
+    try {
+      credentialResult(await window.api.serviceCredentials.updateHelper(agentId, stamp))
+    } catch (e) {
+      error = unwrapIpcError(e)
+    } finally {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: credentialHelperKey(agentId) }),
+        queryClient.invalidateQueries({ queryKey: credentialsLockKey(agentId) })
+      ])
+      setPending(false)
+      setFailure(error)
+      hooks?.onFinish?.(error)
+    }
+  }
+  return { ready: !!stamp, pending, failure, run }
+}
+
 /**
  * **Update credential helper**: replaces a kit agent's `scripts/cinna_credentials.py`
  * with the bundled reader. One button for the Credentials tab and the Security tab's
@@ -36,34 +79,14 @@ export function UpdateCredentialHelperButton({
   onStart?: () => void
   onFinish?: (error: string | null) => void
 }): React.JSX.Element {
-  const queryClient = useQueryClient()
-  const helper = useCredentialHelperStatus(agentId, true)
-  const [pending, setPending] = useState(false)
-  const stamp = helper.data?.stamp ?? null
+  const update = useUpdateCredentialHelper(agentId, true)
   return (
     <SettingsButton
-      disabled={disabled || pending || !stamp}
-      aria-busy={pending || undefined}
-      onClick={async () => {
-        if (!stamp) return
-        setPending(true)
-        onStart?.()
-        let failure: string | null = null
-        try {
-          credentialResult(await window.api.serviceCredentials.updateHelper(agentId, stamp))
-        } catch (e) {
-          failure = unwrapIpcError(e)
-        } finally {
-          await Promise.all([
-            queryClient.invalidateQueries({ queryKey: credentialHelperKey(agentId) }),
-            queryClient.invalidateQueries({ queryKey: credentialsLockKey(agentId) })
-          ])
-          setPending(false)
-          onFinish?.(failure)
-        }
-      }}
+      disabled={disabled || update.pending || !update.ready}
+      aria-busy={update.pending || undefined}
+      onClick={() => { void update.run({ onStart, onFinish }) }}
     >
-      Update credential helper
+      {UPDATE_CREDENTIAL_HELPER_LABEL}
     </SettingsButton>
   )
 }

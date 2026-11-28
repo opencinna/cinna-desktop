@@ -6,6 +6,7 @@ import { DEVELOPMENT_RUNTIME_NAMES } from '../../../../shared/developmentSession
 import { useLocalAgent } from '../../hooks/useLocalAgents'
 import { useVaultStatus } from '../../hooks/useVault'
 import { useCredentialsLockStatus } from '../../hooks/useCredentialsLock'
+import { outsideCountNoun } from '../../utils/credentialsLockText'
 import type { CredentialsLockStatusDto } from '../../../../shared/credentialsLock'
 import type { LocalAgentDto } from '../../../../shared/localAgents'
 import { formatVaultCountdown } from '../../../../shared/vault/types'
@@ -71,8 +72,8 @@ export function credentialsRowState(status: CredentialsLockStatusDto | undefined
 
 function CredentialsRow({ status, state }: { status: CredentialsLockStatusDto | undefined; state: CredentialsRowState }): React.JSX.Element {
   const now = useNow(state === 'unlocked')
-  const outside = status?.outside?.length ?? 0
-  const text = state === 'outside' ? `Protected · ${outside === 1 ? '1 value' : `${outside} values`} outside the lock`
+  // "values" while only .env names stay out; "items" once a file is among them (§3.5).
+  const text = state === 'outside' ? `Protected · ${outsideCountNoun(status?.outside ?? [])} outside the lock`
     : state === 'locked' ? 'Protected · Locked'
     : state === 'unlocked-until-quit' ? 'Protected · Unlocked until Cinna quits'
     : state === 'files' ? 'Stored as files in this folder'

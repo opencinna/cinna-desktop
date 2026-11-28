@@ -130,9 +130,13 @@ describe('useCredentialsLockNotice', () => {
 
 describe('useCredentialsProtectionNotice', () => {
   const dismissProtected = vi.fn(async (): Promise<CredentialsLockResult> => ({ ok: true }))
+  const serviceCredentials = {
+    helper: vi.fn(async () => ({ ok: true, value: { needsUpdate: true, stamp: { mtimeMs: 1, size: 2, hash: 'h' } } })),
+    updateHelper: vi.fn(async (): Promise<{ ok: true; value: undefined } | { ok: false; code: string; message: string }> => ({ ok: true, value: undefined }))
+  }
   let told: string[]
   function renderProtection(f: LocalAgentDto = folder()): void {
-    ;(window as unknown as { api: unknown }).api = { credentialsLock: { ...credentialsLock, dismissProtected } }
+    ;(window as unknown as { api: unknown }).api = { credentialsLock: { ...credentialsLock, dismissProtected }, serviceCredentials }
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     function Harness(): React.JSX.Element {
       useCredentialsLockWatch()
@@ -193,6 +197,68 @@ describe('useCredentialsProtectionNotice', () => {
     renderProtection()
     expect((await line('outside')).textContent).toBe('2 values stay in credentials/.env outside the lock')
     expect(screen.getByRole('button', { name: /Tell the agent/ })).toBeTruthy()
+  })
+
+  it('a protected file: its name and how scripts read it; Tell the agent names credential_file_path', async () => {
+    status = { ...LOCKED, protectedNotice: { id: 'n4', names: ['signing.pem'], files: ['signing.pem'], at: 1 } }
+    renderProtection()
+    const el = await line('protected')
+    expect(el.textContent).toBe('Protected signing.pem — scripts read it with credential_file_path("signing.pem")')
+    expect(document.querySelector('[title=\'Protected signing.pem — scripts read it with credential_file_path("signing.pem")\']')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Tell the agent/ }))
+    expect(told).toEqual([tellAgentProtectedMessage({ names: ['signing.pem'], files: ['signing.pem'] })])
+    expect(told[0]).toContain('credential_file_path("signing.pem")')
+    expect(told[0]).not.toContain('`')
+  })
+
+  it('values and a file together: "Protected VENDOR_API_TOKEN and signing.pem — …"', async () => {
+    status = { ...LOCKED, protectedNotice: { id: 'n5', names: ['VENDOR_API_TOKEN', 'signing.pem'], files: ['signing.pem'], at: 1 } }
+    renderProtection()
+    expect((await line('protected')).textContent).toBe('Protected VENDOR_API_TOKEN and signing.pem — scripts read it with credential_file_path("signing.pem")')
+  })
+
+  it('a file outside: its name and reason in credentials/, and Tell the agent asks for a smaller file', async () => {
+    status = { ...LOCKED, outside: [{ name: 'signing.bin', where: 'file', reason: 'too_large' }] }
+    renderProtection()
+    expect((await line('outside')).textContent).toBe('signing.bin stays in credentials/: it is over 1 MiB')
+    fireEvent.click(screen.getByRole('button', { name: /Tell the agent/ }))
+    expect(told).toEqual([tellAgentOutsideMessage({ name: 'signing.bin', where: 'file', reason: 'too_large' })])
+    expect(told[0]).toContain('Please use a smaller file')
+    expect(screen.queryByRole('button', { name: 'Update credential helper' })).toBeNull()
+  })
+
+  it.each([
+    ['symlink', 'key.pem stays in credentials/: it is a link, which Cinna never follows'],
+    ['total_too_large', 'big.p12 stays in credentials/: this agent’s secret files would pass 10 MB'],
+    ['invalid_filename', 'my key stays in credentials/: Cinna can’t keep a file with this name']
+  ] as const)('a file outside for %s: the reason, with Tell agent', async (reason, text) => {
+    const name = text.split(' stays')[0]
+    status = { ...LOCKED, outside: [{ name, where: 'file', reason }] }
+    renderProtection()
+    expect((await line('outside')).textContent).toBe(text)
+    expect(screen.getByRole('button', { name: /Tell the agent/ })).toBeTruthy()
+  })
+
+  it('a file the old helper cannot serve: Update helper instead of Tell agent, even beside a fixable item; a failure is said in the sentence', async () => {
+    status = { ...LOCKED, outside: [{ name: 'signing.pem', where: 'file', reason: 'helper_outdated' }] }
+    renderProtection()
+    expect((await line('outside')).textContent).toBe('signing.pem stays in credentials/: the credential helper is too old to serve files')
+    const update = screen.getByRole('button', { name: 'Update credential helper' })
+    // StableLabel keeps the pending label beside it, invisible, for its width.
+    expect(update.textContent).toMatch(/^Update helper/)
+    expect(screen.queryByRole('button', { name: /Tell the agent/ })).toBeNull()
+    await waitFor(() => expect(serviceCredentials.helper).toHaveBeenCalledWith('folder:ledger'))
+    await waitFor(() => expect(update.getAttribute('aria-disabled')).toBeNull())
+    serviceCredentials.updateHelper.mockResolvedValueOnce({ ok: false, code: 'stale', message: 'The helper changed on disk.' })
+    fireEvent.click(update)
+    await waitFor(() => expect(serviceCredentials.updateHelper).toHaveBeenCalledWith('folder:ledger', { mtimeMs: 1, size: 2, hash: 'h' }))
+    expect((await line('outside')).textContent).toBe('signing.pem stays in credentials/: the credential helper is too old to serve files. Couldn\'t update the credential helper — The helper changed on disk.')
+    cleanup()
+    status = { ...LOCKED, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }, { name: 'signing.pem', where: 'file', reason: 'helper_outdated' }] }
+    renderProtection()
+    expect((await line('outside')).textContent).toBe('2 items stay outside the lock')
+    expect(screen.getByRole('button', { name: 'Update credential helper' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Tell the agent/ })).toBeNull()
   })
 
   it('nothing with the lock off, nothing to say, or a vault agent', async () => {

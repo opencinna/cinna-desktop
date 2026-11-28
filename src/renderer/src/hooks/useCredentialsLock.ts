@@ -76,7 +76,13 @@ export function credentialsLockResultText(result: { ok: false; code: Credentials
     invalid_input: 'That is not a setting this app knows.',
     turn_in_progress: 'This agent is running. Nothing was changed; try again when the turn ends.',
     import_failed: 'Nothing was changed.',
-    record_sealed: 'This credential is sealed: unlock it first, or enter every field it needs.'
+    record_sealed: 'This credential is sealed: unlock it first, or enter every field it needs.',
+    cancelled: 'Nothing was chosen.',
+    not_supported: 'This needs Cinna’s desktop app.',
+    file_too_large: 'The file is over 1 MiB. A secret file can be at most 1 MiB.',
+    invalid_file_content: 'That file is empty or could not be read.',
+    invalid_filename: 'Cinna can’t keep a file with this name.',
+    file_credentials_total_too_large: 'An agent using it would have more than 10 MB of secret files.'
   }
   // `denied` is the user's answer, said as one; main's own sentence wins for the rest.
   if (result.code === 'denied') return byCode.denied!
@@ -152,6 +158,24 @@ export async function replaceProtected(agentId: string, ref: string, values: Rec
   const api = lockApi()
   if (!api) throw new Error('Credentials Lock is not part of this build.')
   return api.replace(agentId, ref, values)
+}
+
+/**
+ * Replace… for a protected Secret file: main opens the file picker and reads the file itself, so
+ * no byte passes through the window (`cancelled` when the picker closed). No prompt. A plain call:
+ * the caller (the list) owns its pending and error state.
+ */
+export async function replaceProtectedFile(agentId: string, ref: string): Promise<CredentialsLockResult> {
+  const api = lockApi()
+  if (!api) throw new Error('Credentials Lock is not part of this build.')
+  return api.replaceFile(agentId, ref)
+}
+
+/** Save a copy… of a protected Secret file: main prompts, then writes it through its save dialog. The content never reaches the window. */
+export async function saveProtectedCopy(agentId: string, ref: string): Promise<CredentialsLockResult> {
+  const api = lockApi()
+  if (!api) throw new Error('Credentials Lock is not part of this build.')
+  return api.saveCopy(agentId, ref)
 }
 
 /** Remove a protected record: detached here, deleted unless another agent attaches it. */

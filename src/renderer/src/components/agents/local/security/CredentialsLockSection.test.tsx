@@ -39,6 +39,8 @@ const credentialsLock = {
   listProtected: vi.fn(async (): Promise<CredentialsProtectedResult> => ({ ok: true, rows: protectedRows })),
   reveal: vi.fn((): Promise<CredentialsRevealResult> => revealAnswer()),
   replace: vi.fn(async (): Promise<CredentialsLockResult> => ({ ok: true })),
+  replaceFile: vi.fn(async (): Promise<CredentialsLockResult> => ({ ok: true })),
+  saveCopy: vi.fn(async (): Promise<CredentialsLockResult> => ({ ok: true })),
   remove: vi.fn(async (): Promise<CredentialsLockResult> => ({ ok: true })),
   onChanged: vi.fn((cb: (event: CredentialsLockChangedEvent) => void) => {
     changed = cb
@@ -58,6 +60,13 @@ const OFF: CredentialsLockStatusDto = {
 const VENDOR: ProtectedCredentialDto = {
   ref: 'rec-1', kind: 'value', slot: 'Vendor API', name: 'Vendor API', type: 'api_token', serviceUri: null, protectedAt: Date.now() - 5.5 * 60_000,
   fields: ['api_token', 'api_token_type', 'api_token_template'], secretFields: ['api_token']
+}
+
+const SHA = 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12'
+const SIGNING: ProtectedCredentialDto = {
+  ref: 'rec-file', kind: 'file', slot: null, name: 'signing.pem', type: 'file', serviceUri: null, protectedAt: Date.now() - 60_000,
+  fields: ['filename', 'content_base64', 'mime_type'], secretFields: ['content_base64'],
+  file: { filename: 'signing.pem', size: 1_234, sha256: SHA, mimeType: null, text: true }
 }
 
 beforeEach(() => {
@@ -312,6 +321,22 @@ describe('CredentialsLockSection', () => {
     })
   })
 
+  it('P3 lists files too: values and files, or files alone', async () => {
+    previewResult = { ok: true, values: { names: ['A_TOKEN', 'B_TOKEN'] }, files: { names: ['signing.pem'] } }
+    renderSection()
+    await waitFor(() => expect(lockSwitch().disabled).toBe(false))
+    fireEvent.click(lockSwitch())
+    let dialog = await screen.findByRole('dialog', { name: 'Turn on Credentials Lock?' })
+    expect(dialog.querySelector('[data-credentials-lock-moving]')!.textContent).toBe('2 values and 1 file move into Cinna: A_TOKEN, B_TOKEN and signing.pem')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    previewResult = { ok: true, values: { names: [] }, files: { names: ['signing.pem'] } }
+    fireEvent.click(lockSwitch())
+    dialog = await screen.findByRole('dialog', { name: 'Turn on Credentials Lock?' })
+    expect(dialog.querySelector('[data-credentials-lock-moving]')!.textContent).toBe('1 file in credentials/ moves into Cinna: signing.pem')
+    expect(credentialsLock.set).not.toHaveBeenCalled()
+  })
+
   it('the (?) says a value written into .env is plain text for 2–3 seconds (P5)', async () => {
     renderSection()
     fireEvent.click(screen.getByRole('button', { name: 'About Lock this agent’s credentials' }))
@@ -338,6 +363,30 @@ describe('CredentialsLockSection', () => {
       renderSection()
       await screen.findByText('Locked')
       expect(document.querySelector('[data-credentials-lock-outside]')).toBeNull()
+    })
+
+    it('files count as items, and a file the old helper cannot serve puts Update credential helper on the line', async () => {
+      status = { ...OFF, enabled: true, outside: [
+        { name: 'STRAY', where: 'env', reason: 'undeclared' },
+        { name: 'signing.pem', where: 'file', reason: 'helper_outdated' }
+      ] }
+      renderSection()
+      const line = await waitFor(() => {
+        const el = document.querySelector('[data-credentials-lock-outside]')
+        expect(el).toBeTruthy()
+        return el!
+      })
+      expect(line.textContent).toBe('2 items stay outside the lock')
+      expect(line.getAttribute('title')).toContain('`signing.pem` stays in credentials/: the credential helper is too old to serve files')
+      const update = await screen.findByRole('button', { name: 'Update credential helper' })
+      await waitFor(() => expect((update as HTMLButtonElement).disabled).toBe(false))
+      fireEvent.click(update)
+      await waitFor(() => expect(serviceCredentials.updateHelper).toHaveBeenCalledWith('folder:alpha', { mtimeMs: 1, size: 2, hash: 'h' }))
+      cleanup()
+      status = { ...OFF, enabled: true, outside: [{ name: 'signing.bin', where: 'file', reason: 'too_large' }] }
+      renderSection()
+      await waitFor(() => expect(document.querySelector('[data-credentials-lock-outside]')?.textContent).toBe('1 item stays outside the lock'))
+      expect(screen.queryByRole('button', { name: 'Update credential helper' })).toBeNull()
     })
   })
 
@@ -499,6 +548,110 @@ describe('CredentialsLockSection', () => {
       expect(document.activeElement?.textContent).toBe('Cancel')
       fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }))
       await waitFor(() => expect(credentialsLock.remove).toHaveBeenCalledWith('folder:alpha', 'rec-1'))
+    })
+
+    describe('a Secret file', () => {
+      const onFile = (over: Partial<ProtectedCredentialDto> = {}): void => { status = { ...OFF, enabled: true }; protectedRows = [{ ...SIGNING, ...over }] }
+      const fileRow = (): HTMLElement => document.querySelector('[data-protected-row="signing.pem"]') as HTMLElement
+
+      it('is named by its filename, with the Secret file badge, its size and its short SHA-256 (the whole hash in the title)', async () => {
+        onFile({ name: 'Signing key' })
+        renderSection()
+        await screen.findByRole('region', { name: 'Protected values' })
+        const row = document.querySelector('[data-protected-kind="file"]') as HTMLElement
+        expect(within(row).getByText('signing.pem')).toBeTruthy()
+        expect(within(row).getByText('Secret file')).toBeTruthy()
+        expect(row.querySelector('[data-credential-file-size]')!.textContent).toBe('1.2 KB')
+        const sha = row.querySelector('[data-credential-sha256]')!
+        expect(sha.textContent).toBe('ab12cd34ef56…')
+        expect(sha.getAttribute('title')).toBe(`SHA-256 ${SHA}`)
+        expect(within(row).getByRole('img', { name: /^Protected by Credentials Lock / })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Reveal signing.pem' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Remove signing.pem' })).toBeTruthy()
+      })
+
+      it('Reveal of a text file shows its text in a scrolling block, and clears it when the time is up', async () => {
+        onFile()
+        revealAnswer = async () => ({ ok: true, kind: 'text', filename: 'signing.pem', text: '-----BEGIN KEY-----\nsecret-body\n-----END KEY-----' })
+        renderSection()
+        const reveal = await screen.findByRole('button', { name: 'Reveal signing.pem' })
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        fireEvent.click(reveal)
+        const block = await waitFor(() => {
+          const el = fileRow().querySelector('[data-protected-revealed-text]')
+          expect(el).toBeTruthy()
+          return el as HTMLElement
+        })
+        expect(credentialsLock.reveal).toHaveBeenCalledWith('folder:alpha', 'rec-file')
+        expect(block.tagName).toBe('PRE')
+        expect(block.textContent).toContain('secret-body')
+        expect(block.className).toContain('h-40')
+        expect(block.className).toContain('overflow-auto')
+        expect(fileRow().querySelector('[data-protected-hides]')!.textContent).toBe('Hides in 30 s')
+        await act(async () => { vi.advanceTimersByTime(29_000) })
+        expect(screen.getByText(/secret-body/)).toBeTruthy()
+        await act(async () => { vi.advanceTimersByTime(1_500) })
+        expect(screen.queryByText(/secret-body/)).toBeNull()
+        expect(document.body.textContent).not.toContain('secret-body')
+        expect(screen.getByRole('button', { name: 'Reveal signing.pem' })).toBeTruthy()
+      })
+
+      it('Reveal of a binary file shows its size and SHA-256 only, and Save a copy… saves through main', async () => {
+        onFile({ file: { ...SIGNING.file!, text: false } })
+        revealAnswer = async () => ({ ok: true, kind: 'binary', filename: 'signing.pem', size: 1_234, sha256: SHA })
+        renderSection()
+        fireEvent.click(await screen.findByRole('button', { name: 'Reveal signing.pem' }))
+        const line = await waitFor(() => {
+          const el = fileRow().querySelector('[data-protected-binary]')
+          expect(el).toBeTruthy()
+          return el as HTMLElement
+        })
+        expect(line.textContent).toBe(`Binary file · 1.2 KB · SHA-256 ${SHA}`)
+        expect(fileRow().querySelector('[data-protected-revealed-text]')).toBeNull()
+        const save = within(fileRow()).getByRole('button', { name: 'Save a copy…' })
+        credentialsLock.saveCopy.mockResolvedValueOnce({ ok: false, code: 'cancelled' })
+        fireEvent.click(save)
+        await waitFor(() => expect(credentialsLock.saveCopy).toHaveBeenCalledWith('folder:alpha', 'rec-file'))
+        await waitFor(() => expect((within(fileRow()).getByRole('button', { name: 'Save a copy…' }) as HTMLButtonElement).disabled).toBe(false))
+        // A closed save dialog says nothing.
+        expect(fileRow().querySelector('[data-protected-message]')).toBeNull()
+        fireEvent.click(within(fileRow()).getByRole('button', { name: 'Save a copy…' }))
+        expect(await within(fileRow()).findByText('Saved.')).toBeTruthy()
+        expect(fileRow().querySelector('[data-protected-message]')!.getAttribute('role')).toBe('status')
+        credentialsLock.saveCopy.mockResolvedValueOnce({ ok: false, code: 'denied' })
+        fireEvent.click(within(fileRow()).getByRole('button', { name: 'Save a copy…' }))
+        expect(await within(fileRow()).findByText('You did not confirm, so nothing was saved.')).toBeTruthy()
+      })
+
+      it('a refused Reveal says so on the row', async () => {
+        onFile()
+        revealAnswer = async () => ({ ok: false, code: 'denied' })
+        renderSection()
+        fireEvent.click(await screen.findByRole('button', { name: 'Reveal signing.pem' }))
+        expect(await within(fileRow()).findByText('You did not confirm, so nothing was shown.')).toBeTruthy()
+      })
+
+      it('Replace… opens main’s file picker from the row; a closed picker says nothing, a refusal stays beside it', async () => {
+        onFile()
+        renderSection()
+        await screen.findByRole('button', { name: 'Reveal signing.pem' })
+        fireEvent.click(within(fileRow()).getByRole('button', { expanded: false }))
+        const panel = await screen.findByRole('group', { name: 'Replace signing.pem' })
+        // What is kept, never the content: the filename, size and the whole hash.
+        expect(panel.querySelector('[data-protected-file]')!.textContent).toBe(`Filesigning.pemSize1.2 KBSHA-256${SHA}`)
+        credentialsLock.replaceFile.mockResolvedValueOnce({ ok: false, code: 'cancelled' })
+        fireEvent.click(within(panel).getByRole('button', { name: 'Replace…' }))
+        await waitFor(() => expect(credentialsLock.replaceFile).toHaveBeenCalledWith('folder:alpha', 'rec-file'))
+        await waitFor(() => expect((within(panel).getByRole('button', { name: 'Replace…' }) as HTMLButtonElement).disabled).toBe(false))
+        expect(within(panel).queryByRole('alert')).toBeNull()
+        credentialsLock.replaceFile.mockResolvedValueOnce({ ok: false, code: 'file_too_large', message: 'The file is larger than 1 MB (1,048,576 bytes). Use a smaller file.' })
+        fireEvent.click(within(panel).getByRole('button', { name: 'Replace…' }))
+        expect(await within(panel).findByText('The file is larger than 1 MB (1,048,576 bytes). Use a smaller file.')).toBeTruthy()
+        fireEvent.click(within(panel).getByRole('button', { name: 'Replace…' }))
+        await waitFor(() => expect(fileRow().querySelector('button[aria-expanded="false"]')).toBeTruthy())
+        expect(credentialsLock.replace).not.toHaveBeenCalled()
+        expect(credentialsLock.reveal).not.toHaveBeenCalled()
+      })
     })
   })
 })

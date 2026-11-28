@@ -78,6 +78,20 @@ describe('AgentConnectionDetails Credentials row', () => {
     expect(credentialsRowState({ ...status, outside: [status.outside[0], status.outside[0]] }, { credentials: [] })).toBe('outside')
   })
 
+  it('files among what stays outside count as items (§3.5); values alone keep "values"', async () => {
+    status = { ...OFF, enabled: true, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }, { name: 'signing.bin', where: 'file', reason: 'too_large' }] }
+    renderDetails()
+    expect((await row()).textContent).toBe('Protected · 2 items outside the lock')
+    cleanup()
+    status = { ...OFF, enabled: true, outside: [{ name: 'signing.bin', where: 'file', reason: 'too_large' }] }
+    renderDetails()
+    expect((await row()).textContent).toBe('Protected · 1 item outside the lock')
+    cleanup()
+    status = { ...OFF, enabled: true, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }, { name: 'BAR', where: 'env', reason: 'undeclared' }] }
+    renderDetails()
+    expect((await row()).textContent).toBe('Protected · 2 values outside the lock')
+  })
+
   it('lock off with credentials: stored as files, muted', async () => {
     renderDetails()
     const el = await row()

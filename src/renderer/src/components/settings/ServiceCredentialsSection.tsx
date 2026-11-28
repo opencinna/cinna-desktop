@@ -66,9 +66,9 @@ export function ServiceCredentialsSection({ cloud = false }: { cloud?: boolean }
   </div> : undefined}>
     {reference && <p className="flex text-[13px] text-[var(--color-text-muted)]"><AccountReferenceLabel reference={reference} onError={setError} /></p>}
     {items.map(c => cloud
-      ? <CredentialRow key={c.id} name={c.name} type={c.type} serviceUri={c.serviceUri} account={c.grantedUserEmail} typeTitle={credentialTypeTitle(c)} health={credentialHealth(c)} ownership={credentialOwnership(c)}
+      ? <CredentialRow key={c.id} name={c.name} type={c.type} serviceUri={c.serviceUri} file={c.file} account={c.grantedUserEmail} typeTitle={credentialTypeTitle(c)} health={credentialHealth(c)} ownership={credentialOwnership(c)}
         actions={(() => { const url = credentialManageUrl(c.cloudId, profile?.cinnaServerUrl); return url ? <ManageCredentialButton name={c.name} url={url} onError={setError} /> : null })()} />
-      : <CredentialRow key={c.id} name={c.name} type={c.type} serviceUri={c.serviceUri} health={credentialHealth(c)} ownership={credentialOwnership(c)}
+      : <CredentialRow key={c.id} name={c.name} type={c.type} serviceUri={c.serviceUri} file={c.file} health={credentialHealth(c)} ownership={credentialOwnership(c)}
         expandable={{ expanded: open?.id === c.id, onToggle: () => openRow(c.id, 'edit'), disabled: formOpen && open?.id !== c.id }}
         actions={<SettingsIconButton danger disabled={pending || formOpen} title={`Delete ${c.name}`} aria-label={`Delete ${c.name}`} onClick={() => openRow(c.id, 'delete')}><Trash2 size={14} /></SettingsIconButton>}>
         <AnimatedCollapse open={open?.id === c.id}>

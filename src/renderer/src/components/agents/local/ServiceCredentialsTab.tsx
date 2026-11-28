@@ -140,7 +140,7 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
         const reconnecting = flowRecord === a ? flow : null
         // Only the owner can sign a record in again: a shared one's health names whom to ask instead.
         const canReconnect = !reconnecting && (a.state === 'pending_authorization' || a.state === 'reauth_required') && a.credential?.relation === 'owned'
-        return <li key={`${a.group}:${a.ref}`}><CredentialRow name={name} type={a.credential?.type} typeTitle={a.credential ? credentialTypeTitle(a.credential) : undefined} serviceUri={a.credential?.serviceUri}
+        return <li key={`${a.group}:${a.ref}`}><CredentialRow name={name} type={a.credential?.type} typeTitle={a.credential ? credentialTypeTitle(a.credential) : undefined} serviceUri={a.credential?.serviceUri} file={a.credential?.file}
           account={a.credential?.grantedUserEmail} health={reconnecting ? oauthFlowHealth(reconnecting)
             : group.held ? { tone: 'warning', label: unavailableAccountLabel(group.held) } : credentialHealth(a.credential, a.state)}
           ownership={a.credential ? credentialOwnership(a.credential) : a.origin === 'local' ? credentialOwnership({ origin: 'local', relation: 'owned', ownerEmail: null }) : null}

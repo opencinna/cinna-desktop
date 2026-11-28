@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServiceCredentialDto } from '../../../../shared/serviceCredentials'
 import { useAuthStore } from '../../stores/auth.store'
 import { ServiceCredentialsSection } from './ServiceCredentialsSection'
@@ -262,4 +262,87 @@ it('names a Google record’s granted account in place of a type badge that woul
   // No Reconnect here, so the label promises none (rule 12).
   expect(screen.getByRole('img', { name: 'Google access expired' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /Reconnect/ })).toBeNull()
+})
+
+describe('a Secret file', () => {
+  const pickFile = (file: File) => fireEvent.change(screen.getByLabelText('Secret file'), { target: { files: [file] } })
+  const openForm = async () => {
+    show(null)
+    await screen.findByText('Local token')
+    fireEvent.click(screen.getByRole('button', { name: 'Add Credential' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Secret file/ }))
+  }
+
+  it('is offered by Add Credential; its form is a file picker that shows filename, size and SHA-256, never the content, and sends base64', async () => {
+    await openForm()
+    expect(screen.getByRole('heading', { name: 'New Secret file' })).toBeTruthy()
+    const line = document.querySelector('[data-secret-file]')!
+    expect(line.textContent).toContain('No file chosen')
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Choose file…' })).toBeTruthy()
+    pickFile(new File(['hello'], 'signing.pem', { type: 'application/x-pem-file' }))
+    await waitFor(() => expect(line.querySelector('[data-secret-file-name]')?.textContent).toBe('signing.pem'))
+    // SHA-256 of "hello", computed here.
+    const sha = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'
+    expect(line.querySelector('[data-secret-file-size]')!.textContent).toBe('5 bytes')
+    expect(line.querySelector('[data-secret-file-sha256]')!.getAttribute('data-secret-file-sha256')).toBe(sha)
+    expect(line.querySelector('[data-secret-file-sha256]')!.getAttribute('title')).toBe(`SHA-256 ${sha}`)
+    expect(document.body.textContent).not.toContain('hello')
+    // The name follows the file until the user names it; Replace… picks again.
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('signing.pem')
+    expect(screen.getByRole('button', { name: 'Replace…' })).toBeTruthy()
+    save.mockResolvedValue({ ok: true, value: local })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'signing.pem', type: 'file', values: { filename: 'signing.pem', content_base64: 'aGVsbG8=', mime_type: 'application/x-pem-file' }
+    })))
+  })
+
+  it('refuses a bad name, an empty file or one over 1 MiB beside the picker, before anything is sent', async () => {
+    await openForm()
+    pickFile(new File(['x'], 'my key.pem'))
+    expect((await screen.findByRole('alert')).textContent).toBe('Cinna can’t keep a file with this name. Use 1 to 128 letters, digits, dots, dashes or underscores.')
+    pickFile(new File([], 'empty.pem'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('This file is empty or could not be read. Choose the file itself, not a link to it.'))
+    pickFile(new File([new Uint8Array(1_048_577)], 'big.bin'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('This file is over 1 MiB. A secret file can be at most 1 MiB (1,048,576 bytes).'))
+    expect(document.querySelector('[data-secret-file]')!.textContent).toContain('No file chosen')
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['file_too_large', 'The file is larger than 1 MB.', 'This file is over 1 MiB. A secret file can be at most 1 MiB (1,048,576 bytes).'],
+    ['invalid_file_content', 'The file is empty or its content could not be read.', 'This file is empty or could not be read. Choose the file itself, not a link to it.'],
+    ['invalid_filename', 'The file name must be…', 'Cinna can’t keep a file with this name. Use 1 to 128 letters, digits, dots, dashes or underscores.'],
+    ['file_credentials_total_too_large', 'Secret files attached to agent "Ledger" would total 10.2 MB; the limit is 10 MB per agent.', 'Secret files attached to agent "Ledger" would total 10.2 MB; the limit is 10 MB per agent.']
+  ])('main’s %s refusal is said beside the picker, and the form stays open', async (code, message, text) => {
+    await openForm()
+    pickFile(new File(['hello'], 'signing.pem'))
+    await waitFor(() => expect(document.querySelector('[data-secret-file-name]')).toBeTruthy())
+    save.mockResolvedValue({ ok: false, code, message })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const alert = await waitFor(() => {
+      const el = document.querySelector('[data-secret-file-error]')
+      expect(el).toBeTruthy()
+      return el!
+    })
+    expect(alert.textContent).toBe(text)
+    expect(screen.getByRole('heading', { name: 'New Secret file' })).toBeTruthy()
+  })
+
+  it('a stored file shows its facts in the list and its form; Save without a new pick keeps the file', async () => {
+    const stored: ServiceCredentialDto = { ...local, id: 'f1', name: 'Signing key', type: 'file', file: { filename: 'signing.pem', size: 2_048, sha256: 'ab'.repeat(32), mimeType: null } }
+    list.mockResolvedValue({ ok: true, value: { items: [stored], lastSync: 1, error: null, secureStorage: true } })
+    render(<QueryClientProvider client={queryClient}><ServiceCredentialsSection /></QueryClientProvider>)
+    const toggle = await screen.findByRole('button', { name: /^Signing key/ })
+    expect(toggle.textContent).toContain('Secret file')
+    expect(toggle.querySelector('[data-credential-file-size]')!.textContent).toBe('2.0 KB')
+    expect(toggle.querySelector('[data-credential-sha256]')!.textContent).toBe('abababababab…')
+    fireEvent.click(toggle)
+    expect(document.querySelector('[data-secret-file-name]')!.textContent).toBe('signing.pem')
+    expect(screen.queryByLabelText('Replace stored values')).toBeNull()
+    save.mockResolvedValue({ ok: true, value: stored })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: 'f1', type: 'file', values: undefined })))
+  })
 })

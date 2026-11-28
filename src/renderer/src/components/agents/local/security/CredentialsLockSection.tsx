@@ -23,7 +23,7 @@ import {
   useProtectedCredentials,
   useSetCredentialsLock
 } from '../../../../hooks/useCredentialsLock'
-import { outsideCountText, outsideDetailsTitle } from '../../../../utils/credentialsLockText'
+import { needsHelperUpdate, outsideCountText, outsideDetailsTitle } from '../../../../utils/credentialsLockText'
 import {
   SettingsButton,
   SettingsLabel,
@@ -76,9 +76,15 @@ export function credentialsLockSealingText(sealing: CredentialsLockSealing, fres
   return null
 }
 
-/** P3's lead: "3 values in credentials/.env move into Cinna:" (the names follow, in code). */
-export function lockOnMoveText(count: number): string {
-  return `${count === 1 ? '1 value' : `${count} values`} in credentials/.env ${count === 1 ? 'moves' : 'move'} into Cinna:`
+/**
+ * P3's lead, the names following in code: "3 values in credentials/.env move into Cinna:", "1 file
+ * in credentials/ moves into Cinna:", and with both "2 values and 1 file move into Cinna:".
+ */
+export function lockOnMoveText(values: number, files = 0): string {
+  const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`
+  if (files === 0) return `${count(values, 'value')} in credentials/.env ${values === 1 ? 'moves' : 'move'} into Cinna:`
+  if (values === 0) return `${count(files, 'file')} in credentials/ ${files === 1 ? 'moves' : 'move'} into Cinna:`
+  return `${count(values, 'value')} and ${count(files, 'file')} move into Cinna:`
 }
 
 /** Ticks once a second while `active`, for the countdown. */
@@ -136,7 +142,7 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
   const [helperError, setHelperError] = useState<string | null>(null)
   // P3: turning the lock on reads first what it would move, so the confirm opens filled.
   const preview = useLockOnPreview()
-  const [moving, setMoving] = useState<string[] | null>(null)
+  const [moving, setMoving] = useState<{ values: string[]; files: string[] } | null>(null)
   const protectedRows = useProtectedCredentials(!agent.vault && status?.enabled ? agent.id : null)
   if (agent.vault) return null
 
@@ -188,7 +194,8 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
                 }
                 preview.mutateAsync(agent.id).then((result) => {
                   if (!result.ok) return
-                  if (result.values.names.length > 0) setMoving(result.values.names)
+                  const files = result.files?.names ?? []
+                  if (result.values.names.length > 0 || files.length > 0) setMoving({ values: result.values.names, files })
                   else turnOn()
                 }, () => {})
               }}
@@ -231,7 +238,10 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
             {/* Only while something stays outside: the one thing here that needs the user (rule 2). */}
             {outside.length > 0 && (
               <SettingsRow>
-                <OutsideRow items={outside} />
+                <OutsideRow
+                  items={outside}
+                  action={needsHelperUpdate(outside) ? <UpdateCredentialHelperButton agentId={agent.id} onStart={clear} onFinish={setHelperError} /> : undefined}
+                />
               </SettingsRow>
             )}
           </>
@@ -253,9 +263,9 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
           onConfirm={() => { set.reset(); turnOn() }}
         >
           <p data-credentials-lock-moving>
-            {lockOnMoveText(moving.length)}{' '}
-            {moving.map((name, index) => (
-              <span key={name}>{index > 0 && (index === moving.length - 1 ? ' and ' : ', ')}<code className="font-mono">{name}</code></span>
+            {lockOnMoveText(moving.values.length, moving.files.length)}{' '}
+            {[...moving.values, ...moving.files].map((name, index, all) => (
+              <span key={`${index}:${name}`}>{index > 0 && (index === all.length - 1 ? ' and ' : ', ')}<code className="font-mono">{name}</code></span>
             ))}
           </p>
           <p>{CREDENTIALS_LOCK_TEXT.lockOnAfter}</p>
@@ -267,13 +277,15 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
 
 /**
  * What stays in `credentials/` outside the lock (round 2), in one warning line (rule 12): how
- * many, with each name and why in the line's `title`.
+ * many, with each name and why in the line's `title`. A file the old credential helper cannot
+ * serve (P4) puts **Update credential helper** on the line, the fact beside its fix (rule 12).
  */
-function OutsideRow({ items }: { items: readonly CredentialsOutsideItem[] }): React.JSX.Element {
-  const label = outsideCountText(items.length)
+function OutsideRow({ items, action }: { items: readonly CredentialsOutsideItem[]; action?: ReactNode }): React.JSX.Element {
+  const label = outsideCountText(items)
   return (
     <SettingsStatusRow
       tone="warning"
+      action={action}
       label={<span data-credentials-lock-outside={items.length} className="block truncate" title={`${label}:\n${outsideDetailsTitle(items)}`}>{label}</span>}
       detail={<span className="block truncate" title={items.map((item) => item.name).join(', ')}>{items.map((item) => item.name).join(', ')}</span>}
     />

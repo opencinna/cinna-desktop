@@ -1,4 +1,4 @@
-import { AlertTriangle, Loader2, Lock, LockOpen, MessageSquare, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Loader2, Lock, LockOpen, MessageSquare, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Fragment, useState, type ReactNode } from 'react'
 import type { LocalAgentDto } from '../../../../shared/localAgents'
 import type { CredentialsLockStatusDto, CredentialsOutsideItem } from '../../../../shared/credentialsLock'
@@ -11,15 +11,19 @@ import {
 } from '../../hooks/useCredentialsLock'
 import {
   agentCanFix,
+  credentialFileCall,
   namesList,
+  needsHelperUpdate,
   outsideCountText,
   outsideDetailsTitle,
   outsideItemText,
   outsideReasonText,
+  outsideWhere,
   shownNames,
   tellAgentOutsideItemsMessage,
   tellAgentProtectedMessage
 } from '../../utils/credentialsLockText'
+import { UPDATE_CREDENTIAL_HELPER_LABEL, useUpdateCredentialHelper } from '../agents/local/UpdateCredentialHelperButton'
 import { NoticeButton, StableLabel, type ComposerNotice } from './ComposerNoticePanel'
 
 /** "Waiting for you to unlock Ledger’s credentials" (plan §3.2 step 3). */
@@ -121,9 +125,35 @@ export const TELL_AGENT_LABEL = 'Tell agent'
 export function outsideNoticeText(items: readonly CredentialsOutsideItem[]): { text: ReactNode; title: string } {
   if (items.length === 1) {
     const item = items[0]
-    return { text: <><Name>{item.name}</Name> stays in credentials/.env: {outsideReasonText(item)}</>, title: outsideItemText(item) }
+    return { text: <><Name>{item.name}</Name> stays in {outsideWhere(item)}: {outsideReasonText(item)}</>, title: outsideItemText(item) }
   }
-  return { text: outsideCountText(items.length), title: `${outsideCountText(items.length)}:\n${outsideDetailsTitle(items)}` }
+  const count = outsideCountText(items)
+  return { text: count, title: `${count}:\n${outsideDetailsTitle(items)}` }
+}
+
+/** The composer row's label for the helper update (rule 20: a verb and one short word); named in full for the pointer and a screen reader. */
+export const UPDATE_HELPER_LABEL = 'Update helper'
+
+/** The composer's way to update the credential helper (P4): {@link useUpdateCredentialHelper}'s state, offered only where a file needs it. */
+export interface NoticeHelperUpdate {
+  ready: boolean
+  pending: boolean
+  failure: string | null
+  run: () => void
+}
+
+/** "… Couldn't update the credential helper — <why>": a failed update said in the row's own sentence (rule 19). */
+function withHelperFailure(text: ReactNode, title: string, failure: string | null): { text: ReactNode; title: string } {
+  if (!failure) return { text, title }
+  const tail = `. Couldn't update the credential helper — ${failure}`
+  return { text: <>{text}{tail}</>, title: `${title}${tail}` }
+}
+
+/** "— scripts read it with credential_file_path("signing.pem")": what a protected Secret file adds to the sentence. */
+function fileReadText(files: readonly string[]): { node: ReactNode; plain: string } {
+  const call = files.length === 1 ? credentialFileCall(files[0]) : 'credential_file_path("<filename>")'
+  const them = files.length === 1 ? 'it' : 'them'
+  return { node: <> — scripts read {them} with <Name>{call}</Name></>, plain: ` — scripts read ${them} with ${call}` }
 }
 
 /**
@@ -135,19 +165,25 @@ export function outsideNoticeText(items: readonly CredentialsOutsideItem[]): { t
  *
  * **Tell agent** hands `tellAgent` a ready-made message, which the composer sends as the
  * user's next message (or puts after a draft): offered where the agent can fix the cause (a slot
- * to declare, complete or fix) and after a protection; not for a slot that already has a
- * credential or a type Cinna does not store, which the agent cannot change.
+ * to declare, complete or fix; a file to shrink, rename or put in place of a link) and after a
+ * protection; not for a slot that already has a credential or a type Cinna does not store, which
+ * the agent cannot change. A file the old credential helper cannot serve (P4) offers **Update
+ * helper** instead, which wins over Tell agent when both apply: until it runs, nothing the agent
+ * does gets that file protected.
  */
 export function credentialsProtectionNotice(
   status: CredentialsLockStatusDto | null | undefined,
   tellAgent: ((text: string) => void) | null,
-  onDismissProtected: (id: string) => void
+  onDismissProtected: (id: string) => void,
+  helper: NoticeHelperUpdate | null = null
 ): ComposerNotice | null {
   if (!status?.enabled) return null
   const outside = status.outside ?? []
   if (outside.length > 0) {
-    const { text, title } = outsideNoticeText(outside)
     const fixable = outside.some(agentCanFix)
+    const update = needsHelperUpdate(outside) && helper ? helper : null
+    const base = outsideNoticeText(outside)
+    const { text, title } = withHelperFailure(base.text, base.title, update?.failure ?? null)
     return {
       key: 'credentials-lock-outside',
       tone: 'warning',
@@ -155,20 +191,39 @@ export function credentialsProtectionNotice(
       text: <span data-credentials-lock-notice="outside">{text}</span>,
       title,
       singleLine: true,
-      action: fixable && tellAgent
-        ? <TellAgentButton title="Tell the agent: send it a message asking it to fix this" onClick={() => tellAgent(tellAgentOutsideItemsMessage(outside))} />
-        : undefined
+      action: update
+        ? (
+          <NoticeButton
+            data-credentials-lock-update-helper
+            title={UPDATE_CREDENTIAL_HELPER_LABEL}
+            aria-label={UPDATE_CREDENTIAL_HELPER_LABEL}
+            aria-disabled={update.pending || !update.ready || undefined}
+            aria-busy={update.pending}
+            onClick={() => { if (!update.pending && update.ready) update.run() }}
+          >
+            <StableLabel
+              pending={update.pending}
+              label={<><RefreshCw size={12} aria-hidden="true" />{UPDATE_HELPER_LABEL}</>}
+              pendingLabel={<><Loader2 size={12} className="animate-spin" aria-hidden="true" />Updating…</>}
+            />
+          </NoticeButton>
+        )
+        : fixable && tellAgent
+          ? <TellAgentButton title="Tell the agent: send it a message asking it to fix this" onClick={() => tellAgent(tellAgentOutsideItemsMessage(outside))} />
+          : undefined
     }
   }
   const notice = status.protectedNotice
   if (!notice || notice.names.length === 0) return null
-  const title = `Protected ${namesList(notice.names)}`
+  const files = (notice.files ?? []).filter((name) => notice.names.includes(name))
+  const read = files.length > 0 ? fileReadText(files) : null
+  const title = `Protected ${namesList(notice.names)}${read?.plain ?? ''}`
   return {
     key: 'credentials-lock-protected',
     tone: 'accent',
     icon: ShieldCheck,
     panelLabel: 'Credentials Lock',
-    text: <span data-credentials-lock-notice="protected">Protected {namesNode(notice.names)}</span>,
+    text: <span data-credentials-lock-notice="protected">Protected {namesNode(notice.names)}{read?.node}</span>,
     title,
     singleLine: true,
     action: tellAgent
@@ -188,6 +243,12 @@ export function useCredentialsProtectionNotice(folder: LocalAgentDto | null, tel
   const agentId = folder && !folder.vault ? folder.id : null
   const { data: status } = useCredentialsLockStatus(agentId)
   const dismiss = useDismissProtectedNotice()
+  // The helper's state is read only while a file waits on it (P4).
+  const wantsHelper = !!agentId && !!status?.enabled && needsHelperUpdate(status.outside ?? [])
+  const update = useUpdateCredentialHelper(agentId ?? '', wantsHelper)
   if (!agentId) return null
-  return credentialsProtectionNotice(status, tellAgent, (id) => dismiss.mutate({ agentId, id }))
+  const helper: NoticeHelperUpdate | null = wantsHelper
+    ? { ready: update.ready, pending: update.pending, failure: update.failure, run: () => { void update.run() } }
+    : null
+  return credentialsProtectionNotice(status, tellAgent, (id) => dismiss.mutate({ agentId, id }), helper)
 }

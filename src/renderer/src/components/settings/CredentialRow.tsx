@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronDown, ExternalLink, Laptop, User, Users, XCircle } from 'lucide-react'
 import { unwrapIpcError } from '../../utils/ipcError'
+import { secretFileSizeText, shortSha256 } from '../../utils/secretFile'
 import { credentialTypeIcon, credentialTypeName } from './LocalCredentialForm'
 import { SettingsBadge, SettingsIconButton } from './SettingsLayout'
 import type { AccountReference, CredentialHealth, CredentialOwnership } from './credentialPresentation'
@@ -84,7 +85,7 @@ export function ManageCredentialButton({ name, url, onError, disabled }: { name:
  * form). The toggle is a real button for keyboard use; the whole header also
  * takes the click, and `actions` stop their clicks from reaching it.
  */
-export function CredentialRow({ name, type, typeTitle, serviceUri, account, slot, health, ownership, actions, expandable, compact = false, children }: {
+export function CredentialRow({ name, type, typeTitle, serviceUri, account, slot, file, health, ownership, actions, expandable, compact = false, children }: {
   name: string
   type?: string
   /** Tooltip and accessible name of the type icon, when it says more than the badge. */
@@ -94,6 +95,8 @@ export function CredentialRow({ name, type, typeTitle, serviceUri, account, slot
   account?: string | null
   /** The declared slot the record serves (Protected values), as inline code in the account's place; `title` says more. */
   slot?: { name: string; title?: string } | null
+  /** A Secret file's facts (never its content): its size, and its SHA-256 as short code with the whole hash in `title`. */
+  file?: { size: number; sha256: string } | null
   health: CredentialHealth
   ownership?: CredentialOwnership | null
   actions?: ReactNode
@@ -117,6 +120,10 @@ export function CredentialRow({ name, type, typeTitle, serviceUri, account, slot
     {type && typeName !== name && <SettingsBadge title={titled ? typeTitle : undefined}>{typeName}</SettingsBadge>}
     {account && <span title={account} className={`min-w-0 shrink-[2] truncate text-[var(--color-text-muted)] ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{account}</span>}
     {slot && <code data-credential-slot title={slot.title ?? slot.name} className={`min-w-0 shrink-[2] truncate font-mono text-[var(--color-text-muted)] ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{slot.name}</code>}
+    {file && <>
+      <span data-credential-file-size className={`shrink-0 tabular-nums text-[var(--color-text-muted)] ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{secretFileSizeText(file.size)}</span>
+      <code data-credential-sha256={file.sha256} title={`SHA-256 ${file.sha256}`} className={`min-w-0 shrink-[2] truncate font-mono text-[var(--color-text-muted)] ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{shortSha256(file.sha256)}</code>
+    </>}
     <CredentialStatusGlyph health={health} size={compact ? 12 : 14} />
     {ownership && <CredentialOwnershipGlyph ownership={ownership} size={compact ? 12 : 14} />}
     {serviceUri && <code title={`Service URI: ${serviceUri}`} className={`min-w-0 shrink-[2] truncate rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[var(--color-text-secondary)] ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{serviceUri}</code>}

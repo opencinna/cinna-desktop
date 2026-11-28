@@ -1,8 +1,9 @@
-import { useId, useState } from 'react'
-import { ArrowLeft, CalendarDays, Database, FileKey, HardDrive, KeyRound, ListTodo, Mail, PlugZap, Search, Send, Video, type LucideIcon } from 'lucide-react'
-import type { LocalCredentialType, ServiceCredentialDto } from '../../../../shared/serviceCredentials'
+import { useId, useRef, useState } from 'react'
+import { ArrowLeft, CalendarDays, Database, FileKey, FileLock2, HardDrive, KeyRound, ListTodo, Mail, PlugZap, Search, Send, Video, type LucideIcon } from 'lucide-react'
+import type { LocalCredentialType, ServiceCredentialDto, ServiceCredentialFileInfo } from '../../../../shared/serviceCredentials'
 import { credentialResult } from '../../hooks/useServiceCredentials'
 import { unwrapIpcError } from '../../utils/ipcError'
+import { SECRET_FILE_REFUSAL_TEXT, readSecretFile, secretFileSizeText, shortSha256, type PickedSecretFile } from '../../utils/secretFile'
 import { SettingsButton, SettingsCard, SettingsLabel, settingsInputClass } from './SettingsLayout'
 
 const credentialTypes: { type: LocalCredentialType; name: string; description: string; icon: LucideIcon }[] = [
@@ -10,7 +11,8 @@ const credentialTypes: { type: LocalCredentialType; name: string; description: s
   { type: 'email_imap', name: 'Email · IMAP', description: 'Read mail from an email account', icon: Mail },
   { type: 'email_smtp', name: 'Email · SMTP', description: 'Send mail through an email server', icon: Send },
   { type: 'odoo', name: 'Odoo', description: 'Connect to an Odoo database', icon: Database },
-  { type: 'google_service_account', name: 'Google service account', description: 'Use a service account JSON key', icon: FileKey }
+  { type: 'google_service_account', name: 'Google service account', description: 'Use a service account JSON key', icon: FileKey },
+  { type: 'file', name: 'Secret file', description: 'A key, certificate or other file a script reads', icon: FileLock2 }
 ]
 /** Types that only arrive from a Cinna account: named and drawn like the rest, never offered by Add Credential. */
 const cloudCredentialTypes: { type: string; name: string; icon: LucideIcon }[] = [
@@ -57,7 +59,7 @@ const fields: Record<LocalCredentialType, Field[]> = {
   email_smtp: [{ key: 'host', label: 'Mail server', placeholder: 'smtp.example.com' }, { key: 'port', label: 'Port', type: 'number' }, { key: 'username', label: 'Username' }, { key: 'password', label: 'Password', type: 'password' }, { key: 'from_email', label: 'Sender email' }, { key: 'use_tls', label: 'Use STARTTLS', type: 'checkbox' }, { key: 'use_ssl', label: 'Use SSL', type: 'checkbox' }],
   odoo: [{ key: 'url', label: 'Odoo URL', placeholder: 'https://odoo.example.com' }, { key: 'database_name', label: 'Database name' }, { key: 'login', label: 'Login' }, { key: 'api_token', label: 'API token', type: 'password' }],
   google_service_account: [],
-  // A Secret file has no text fields; its upload form is not built yet and the picker does not offer it.
+  // A Secret file has no text fields: its form is a file picker (SecretFilePicker).
   file: []
 }
 function defaults(type: LocalCredentialType): Record<string, string | boolean> {
@@ -78,11 +80,20 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
   const [values, setValues] = useState<Record<string, string | boolean>>(() => defaults(type))
   const [replace, setReplace] = useState(!record)
   const [error, setError] = useState(''), [pending, setPending] = useState(false)
+  // A Secret file: the file picked (its bytes go to main on Save, never on screen) and a refusal said beside the picker.
+  const [picked, setPicked] = useState<PickedSecretFile | null>(null)
+  const [fileError, setFileError] = useState<string | null>(null)
+  const isFile = type === 'file'
   const form = <form className="space-y-3" onSubmit={async e => {
-      e.preventDefault(); setPending(true); setError('')
+      e.preventDefault()
+      if (isFile && !record && !picked) return
+      setPending(true); setError(''); setFileError(null)
       try {
         let data: Record<string, unknown> | undefined
-        if (replace) {
+        if (isFile) {
+          // Unchanged unless a file was picked: the record keeps its file.
+          if (picked) data = { filename: picked.filename, content_base64: picked.contentBase64, ...(picked.mimeType ? { mime_type: picked.mimeType } : {}) }
+        } else if (replace) {
           if (type === 'google_service_account') {
             try { data = JSON.parse(String(values.service_account_json ?? '{}')) } catch { throw new Error('Enter valid service account JSON.') }
           } else {
@@ -90,16 +101,27 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
             if (type === 'api_token' && values.api_token_type !== 'custom') delete data.api_token_template
           }
         }
-        credentialResult(await window.api.serviceCredentials.save({ id: record?.id, name, type, serviceUri: serviceUri.trim(), notes, values: data }))
-        setValues({}); onClose()
+        const result = await window.api.serviceCredentials.save({ id: record?.id, name, type, serviceUri: serviceUri.trim(), notes, values: data })
+        // A refusal of the file itself is said beside the picker (rule 6); main's sentence for the total names the agent.
+        if (!result.ok && isFile && Object.hasOwn(SECRET_FILE_REFUSAL_TEXT, result.code)) {
+          setFileError(result.code === 'file_credentials_total_too_large' && result.message ? result.message : SECRET_FILE_REFUSAL_TEXT[result.code])
+          return
+        }
+        credentialResult(result)
+        setValues({}); setPicked(null); onClose()
       } catch (err) { setError(unwrapIpcError(err)) } finally { setPending(false) }
     }}>
       {framed && <div className="flex items-center gap-2"><h3 className="flex-1 text-[14px] font-medium">{record ? 'Edit' : 'New'} {credentialTypeName(type)}</h3>{onBack && <SettingsButton disabled={pending} onClick={onBack}><ArrowLeft size={14} />Change type</SettingsButton>}</div>}
       <fieldset disabled={pending} className="space-y-3">
         <div className="space-y-1"><SettingsLabel htmlFor={`${id}-name`}>Name</SettingsLabel><input id={`${id}-name`} required autoFocus className={settingsInputClass} value={name} onChange={e => setName(e.target.value)} /></div>
         <div className="space-y-1"><SettingsLabel htmlFor={`${id}-service-uri`} info={serviceUriHelp}>Service URI</SettingsLabel><input id={`${id}-service-uri`} className={settingsInputClass} placeholder="e.g. slack.com or work-mail" value={serviceUri} onChange={e => setServiceUri(e.target.value)} /></div>
-        {record && <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />Replace stored values</label>}
-        {replace && <>
+        {isFile && <SecretFilePicker id={`${id}-file`} shown={picked ?? record?.file ?? null} error={fileError} onPicked={file => {
+          setPicked(file); setFileError(null)
+          // A new record is named after its file until the user names it.
+          if (!record && !name.trim()) setName(file.filename)
+        }} onRefused={text => { setPicked(null); setFileError(text) }} />}
+        {record && !isFile && <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />Replace stored values</label>}
+        {replace && !isFile && <>
           {fields[type].map(field => <div key={field.key} className="space-y-1">
             {field.type === 'checkbox' ? <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" checked={values[field.key] === true} onChange={e => setValues(v => ({ ...v, [field.key]: e.target.checked }))} />{field.label}</label>
               : <><SettingsLabel htmlFor={`${id}-${field.key}`}>{field.label}</SettingsLabel><input id={`${id}-${field.key}`} className={settingsInputClass} autoComplete="off" type={field.type ?? 'text'} placeholder={field.placeholder} value={String(values[field.key] ?? '')} onChange={e => setValues(v => ({ ...v, [field.key]: e.target.value }))} /></>}
@@ -112,10 +134,54 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
         </>}
         <details><summary className="cursor-pointer text-[13px] font-medium text-[var(--color-accent)]">More options</summary><div className="mt-3 space-y-1"><SettingsLabel htmlFor={`${id}-notes`}>Notes</SettingsLabel><textarea id={`${id}-notes`} className={settingsInputClass} value={notes} onChange={e => setNotes(e.target.value)} /></div></details>
       </fieldset>
-      <div className="flex justify-end gap-2 pt-1"><SettingsButton disabled={pending} onClick={onClose}>Cancel</SettingsButton><button type="submit" disabled={pending || !name.trim()} className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-[14px] font-medium text-white transition-colors hover:bg-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-30">{pending ? 'Saving…' : 'Save'}</button></div>
+      <div className="flex justify-end gap-2 pt-1"><SettingsButton disabled={pending} onClick={onClose}>Cancel</SettingsButton><button type="submit" disabled={pending || !name.trim() || (isFile && !record && !picked)} className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-[14px] font-medium text-white transition-colors hover:bg-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-30">{pending ? 'Saving…' : 'Save'}</button></div>
       {error && <p role="alert" className="text-[var(--color-danger)] text-[13px]">{error}</p>}
     </form>
   return framed ? <SettingsCard>{form}</SettingsCard> : form
+}
+
+/**
+ * A Secret file's control: the file kept or picked, as filename, size and short SHA-256 (the whole
+ * hash in its title), never its content, and **Choose file…** / **Replace…** to pick one. The line
+ * is filled in every state ("No file chosen"), so picking moves nothing (rule 1); a refusal is
+ * said under it, beside the control (rule 6). The file is read here, as the user chose it, and
+ * its bytes leave only as base64 on Save.
+ */
+function SecretFilePicker({ id, shown, error, onPicked, onRefused }: {
+  id: string
+  shown: Pick<ServiceCredentialFileInfo, 'filename' | 'size' | 'sha256'> | null
+  error: string | null
+  onPicked: (file: PickedSecretFile) => void
+  onRefused: (text: string) => void
+}) {
+  const input = useRef<HTMLInputElement>(null)
+  const [reading, setReading] = useState(false)
+  return <div className="space-y-1">
+    <SettingsLabel htmlFor={id}>File</SettingsLabel>
+    <div data-secret-file className="flex h-9 items-center gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-bg-secondary)] px-3">
+      <FileLock2 size={15} aria-hidden className="shrink-0 text-[var(--color-accent)]" />
+      {shown
+        ? <span className="flex min-w-0 flex-1 items-center gap-2">
+          <code data-secret-file-name title={shown.filename} className="min-w-0 truncate font-mono text-[13px]">{shown.filename}</code>
+          <span data-secret-file-size className="shrink-0 tabular-nums text-[12px] text-[var(--color-text-muted)]">{secretFileSizeText(shown.size)}</span>
+          <code data-secret-file-sha256={shown.sha256} title={`SHA-256 ${shown.sha256}`} className="min-w-0 shrink-[2] truncate font-mono text-[12px] text-[var(--color-text-muted)]">SHA-256 {shortSha256(shown.sha256)}</code>
+        </span>
+        : <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-text-muted)]">No file chosen</span>}
+      <SettingsButton disabled={reading} aria-busy={reading || undefined} onClick={() => input.current?.click()}>{shown ? 'Replace…' : 'Choose file…'}</SettingsButton>
+    </div>
+    <input ref={input} id={id} type="file" aria-label="Secret file" tabIndex={-1} className="sr-only" onChange={async e => {
+      const file = e.target.files?.[0]
+      e.target.value = ''
+      if (!file) return
+      setReading(true)
+      try {
+        const read = await readSecretFile(file)
+        if (read.ok) onPicked(read.file)
+        else onRefused(SECRET_FILE_REFUSAL_TEXT[read.code])
+      } catch { onRefused(SECRET_FILE_REFUSAL_TEXT.invalid_file_content) } finally { setReading(false) }
+    }} />
+    {error && <p role="alert" data-secret-file-error className="text-[13px] text-[var(--color-danger)]">{error}</p>}
+  </div>
 }
 
 /** What a write-only field shows while empty: the stored value is kept. */
