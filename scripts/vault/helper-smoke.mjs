@@ -14,6 +14,12 @@
 // unlock, holds capped, one flock per data.img, unlock refused while the screen
 // is locked, the pinned SecureAgents dir, the single-file vault.json with its
 // pending/current digest slots, and a failed formatted:true write stopping the vault.
+// Credentials Lock Phase 2 (no vault involved): credentials.availability, createKey
+// (the lock key pair, its private half ECIES-wrapped by the test "SE" key), unlock
+// (key back, checked against the public half, sealing round trip in Node), its
+// refusals, cancel (a prompt up, and one cancelled before it showed), approve,
+// SIGUSR1 → the system.locked event failing a prompt in flight, and another Mac's
+// key (CINNA_VAULT_TEST_CREDLOCK_SEED) refusing the wrapped key as tampered.
 //
 //   sh scripts/vault/build-helper.sh            # FLAVOR=test (default)
 //   node scripts/vault/helper-smoke.mjs [--keep] [--no-net]
@@ -33,6 +39,8 @@ import { fileURLToPath } from 'node:url'
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 // The canonical details main computes (Node strips the types); the helper must agree.
 const { approvalDetail } = await import(join(ROOT, 'src/shared/vault/protocol.ts'))
+// Main's record sealing (Credentials Lock Phase 2), to check an unlocked key really opens what main seals.
+const { sealTo, openWith, publicKeyOf } = await import(join(ROOT, 'src/main/services/credentialsLock/sealCrypto.ts'))
 const HELPER = join(ROOT, 'resources/vault/VaultHelper.app/Contents/MacOS/VaultHelper')
 const ROOTFS = process.env.VAULT_ROOTFS ?? join(ROOT, 'build/vault-guest/rootfs.img')
 const KEEP = process.argv.includes('--keep')
@@ -285,6 +293,12 @@ if (process.argv.includes('--keychain')) {
     writeFileSync(p, orig)
     check((await call('vault.list', { dir: secureAgents })).vaults[0]?.state === 'stopped', 'original bytes verify again')
   }
+  // Credentials Lock Phase 2 wrap path (no prompt: availability looks the SE key up, createKey wraps).
+  const cav = await call('credentials.availability').catch((e) => e)
+  check(cav?.ok === true && cav.flavor === hello.flavor && /^[0-9a-f]{64}$/.test(cav.seKeyId ?? ''), 'credentials.availability with the Secure Enclave key', JSON.stringify(cav))
+  const lk = await call('credentials.createKey').catch((e) => e)
+  check(Buffer.from(lk?.publicKey ?? '', 'base64').length === 65 && Buffer.from(lk?.wrapped ?? '', 'base64').length === 124 && lk?.seKeyId === cav?.seKeyId,
+    'credentials.createKey wraps a lock key with the Secure Enclave key, no prompt', lk?.message ?? '')
   // --presence: the real Touch ID / password prompts, a person at the Mac.
   // Four prompts: unlock (cold boot), unlock again (resume after a lock), an
   // export approval, and the destroy approval (which also removes this run's
@@ -707,6 +721,87 @@ try {
   const screen = await step('helper with a locked screen', () => otherHelper({ CINNA_VAULT_TEST_SCREEN_LOCKED: '1' }))
   check(screen?.error?.code === 'denied' && /screen is locked/.test(screen.error.message), 'D40: unlock refused while the screen is locked', JSON.stringify(screen?.error))
   check((await call('vault.status', { vaultId: third })).state === 'unlocked', 'the first helper\'s vault is unaffected')
+
+  // ---- Credentials Lock Phase 2 ---------------------------------------------
+  const cav = await step('credentials.availability', () => call('credentials.availability'))
+  check(cav?.ok === true && cav.flavor === 'test' && /^[0-9a-f]{64}$/.test(cav.seKeyId ?? ''), 'credentials.availability ok, with the test SE key id', JSON.stringify(cav))
+  const lk = await step('credentials.createKey', () => call('credentials.createKey'))
+  const lkPub = Buffer.from(lk?.publicKey ?? '', 'base64'), lkWrapped = Buffer.from(lk?.wrapped ?? '', 'base64')
+  check(lkPub.length === 65 && lkPub[0] === 4 && lkWrapped.length === 124 && lk?.seKeyId === cav?.seKeyId && lk?.flavor === 'test',
+    'lock key: X9.63 public half in the clear, private half wrapped (124-byte ECIES), by this SE key', `${lkPub.length}/${lkWrapped.length}`)
+  const lk2 = await call('credentials.createKey')
+  check(lk2.publicKey !== lk?.publicKey && lk2.wrapped !== lk?.wrapped, 'every createKey is a new key pair')
+  const unlockParams = (over = {}) => ({ wrapped: lk.wrapped, promptId: `p-${Math.random().toString(16).slice(2)}`, purpose: 'read', agentName: "Smoke Agent's (v1.0)", credentialName: 'Gmail (work)', more: 2, ...over })
+  const opened = await step('credentials.unlock', () => call('credentials.unlock', unlockParams()))
+  const lkPriv = Buffer.from(opened?.key ?? '', 'base64')
+  check(lkPriv.length === 32 && publicKeyOf(lkPriv).equals(lkPub), 'unlock answers the private half, matching the stored public half')
+  if (lkPriv.length === 32) {
+    const record = Buffer.from('{"entry":{"credential_data":{"api_token":"smoke-secret"}}}')
+    check(openWith(lkPriv, sealTo(lkPub, record)).equals(record), 'what main seals to the public half opens with the unlocked key')
+  }
+  const badPurpose = await call('credentials.unlock', unlockParams({ purpose: 'steal' })).catch((e) => e)
+  check(badPurpose.code === 'invalid', 'unlock refuses an unknown purpose', badPurpose.message)
+  const flipped = Buffer.from(lkWrapped); flipped[100] ^= 1
+  const tamperedLk = await call('credentials.unlock', unlockParams({ wrapped: flipped.toString('base64') })).catch((e) => e)
+  check(tamperedLk.code === 'tampered', 'a wrapped key changed by one bit does not open', `${tamperedLk.code}: ${tamperedLk.message}`)
+  const shortLk = await call('credentials.unlock', unlockParams({ wrapped: lkWrapped.subarray(0, 100).toString('base64') })).catch((e) => e)
+  check(shortLk.code === 'tampered', 'a malformed wrapped key is refused before any prompt', shortLk.code)
+
+  await step('credentials.cancel takes a prompt that is up down', async () => {
+    const params = unlockParams()
+    const up = call('credentials.unlock', params).then((r) => r, (e) => e)
+    await new Promise((r) => setTimeout(r, UNLOCK_DELAY_MS / 3))
+    const c = await call('credentials.cancel', { promptId: params.promptId })
+    const r = await up
+    check(c.cancelled === true && r.code === 'denied' && !r.key, 'a cancelled prompt answers denied, never a key', `${JSON.stringify(c)} ${r.code}: ${r.message}`)
+  })
+  await step('credentials.cancel before the prompt shows', async () => {
+    const params = unlockParams()
+    const c = await call('credentials.cancel', { promptId: params.promptId })
+    const t = Date.now()
+    const r = await call('credentials.unlock', params).catch((e) => e)
+    check(c.cancelled === false && r.code === 'denied' && Date.now() - t < UNLOCK_DELAY_MS, 'a prompt cancelled while queued never shows', `${r.code} in ${Date.now() - t} ms`)
+  })
+  const appr = await step('credentials.approve lock-longer', () => call('credentials.approve', { action: 'lock-longer', agentName: 'Smoke Agent', promptId: 'a-1', lockAfterMs: 0 }))
+  check(appr !== undefined && Object.keys(appr).length === 0, 'approve answers {} once confirmed (test flavor: no prompt)')
+  const badMs = await call('credentials.approve', { action: 'lock-longer', agentName: 'Smoke Agent', promptId: 'a-2', lockAfterMs: 12345 }).catch((e) => e)
+  const badAction = await call('credentials.approve', { action: 'export', agentName: 'Smoke Agent', promptId: 'a-3' }).catch((e) => e)
+  check(badMs.code === 'invalid' && badAction.code === 'invalid', 'approve refuses a window it does not offer and an unknown action', `${badMs.code}/${badAction.code}`)
+  await step('SIGUSR1 (screen lock) → system.locked, and the prompt in flight fails', async () => {
+    const sys = waitEvent((e) => e.event === 'system.locked', 10_000)
+    const up = call('credentials.unlock', unlockParams()).then((r) => r, (e) => e)
+    await new Promise((r) => setTimeout(r, UNLOCK_DELAY_MS / 3))
+    helper.kill('SIGUSR1')
+    const ev = await sys
+    const r = await up
+    check(/screen lock stand-in/.test(ev.why ?? ''), 'system.locked carries why', JSON.stringify(ev))
+    check((r.code === 'denied' || r.code === 'locked') && !r.key, 'a credentials prompt up when the Mac locks never answers a key', `${r.code}: ${r.message}`)
+  })
+  const afterLock = await call('credentials.unlock', unlockParams()).catch((e) => e)
+  check(Buffer.from(afterLock.key ?? '', 'base64').length === 32, 'the next unlock after a system lock works again')
+  // Another Mac (another SE key): its helper reads the stored key as tampered, and says so before any prompt.
+  const otherMac = await step('helper with another SE key', async () => {
+    const h = spawn(HELPER, [], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...helperEnv, CINNA_VAULT_TEST_CREDLOCK_SEED: 'another-mac' } })
+    let out = Buffer.alloc(0)
+    const waiting = new Map()
+    h.stdout.on('data', (d) => {
+      out = Buffer.concat([out, d])
+      while (out.length >= 4 && out.length >= 4 + out.readUInt32BE(0)) {
+        const n = out.readUInt32BE(0), m = JSON.parse(out.subarray(9, 4 + n).toString()); out = out.subarray(4 + n)
+        if (m.id !== undefined) waiting.get(m.id)?.(m)
+      }
+    })
+    h.stderr.on('data', () => {})
+    let id = 0
+    const rpc = (method, params) => new Promise((r) => { const i = ++id; waiting.set(i, r); h.stdin.write(frame(T.ctl, 0, Buffer.from(JSON.stringify({ id: i, method, params })))) })
+    const av = await rpc('credentials.availability', {})
+    const un = await rpc('credentials.unlock', unlockParams())
+    h.stdin.end()
+    await new Promise((res) => h.on('exit', res))
+    return { av, un }
+  })
+  check(otherMac?.av?.result?.seKeyId && otherMac.av.result.seKeyId !== cav?.seKeyId, 'another Mac reports another SE key id (main tells Other build from it)', JSON.stringify(otherMac?.av))
+  check(otherMac?.un?.error?.code === 'tampered', 'another Mac cannot open this install\'s lock key', JSON.stringify(otherMac?.un?.error))
 } catch (e) {
   failures++
   say('FAIL', e.stack)

@@ -21,6 +21,7 @@ import { createLogger } from '../../logger/logger'
 import { isVaultAgent } from '../../vault/isVaultAgent'
 import { credentialsLockService, credentialsScratchDir, type CredentialsLockAgent } from './credentialsLockService'
 import { countEnvValues, planEnvImport, rewriteEnvImport } from './envImport'
+import { credentialsSealing } from './sealing'
 import {
   CREDENTIALS_LOCK_CHANGED,
   DEFAULT_CREDENTIALS_LOCK_AFTER_MS,
@@ -120,18 +121,26 @@ function helperOutdated(agentId: string): boolean {
 }
 
 export const credentialsLockApi = {
-  status(userId: string, agentId: string): CredentialsLockStatusDto {
+  /**
+   * With the lock on, also whether this install seals (Phase 2): that asks the vault helper
+   * once per session, so it is awaited only for an agent whose lock is on.
+   */
+  async status(userId: string, agentId: string): Promise<CredentialsLockStatusDto> {
     const located = locate(userId, agentId)
-    const live = credentialsLockService.status(agentId)
     if (!located?.setting) {
+      const live = credentialsLockService.status(agentId)
       return { enabled: false, lockAfterMs: DEFAULT_CREDENTIALS_LOCK_AFTER_MS, state: 'locked', until: null, method: live.method, pending: null,
-        helperOutdated: located ? helperOutdated(agentId) : false, envValues: { count: 0, importable: false } }
+        helperOutdated: located ? helperOutdated(agentId) : false, envValues: { count: 0, importable: false }, sealing: 'unavailable', sealingNew: false }
     }
+    const sealing = await credentialsSealing.state().catch(() => 'unavailable' as const)
+    // Read after the await: the window may have moved meanwhile.
+    const live = credentialsLockService.status(agentId)
     const env = readEnv(located, agentId)
     let importable = false
     if (env?.text != null) { try { importable = planFor(located, env.text).slots.length > 0 } catch { /* no manifest: nothing to import */ } }
     return { enabled: true, lockAfterMs: located.setting.lockAfterMs, ...live, helperOutdated: helperOutdated(agentId),
-      envValues: { count: env ? countEnvValues(env.loose) : 0, importable } }
+      envValues: { count: env ? countEnvValues(env.loose) : 0, importable },
+      sealing, sealingNew: sealing === 'on' && credentialsSealing.keyCreatedThisSession() }
   },
 
   /** What Import… would do, for its confirm: names only, and a token for the file as read. */
@@ -206,6 +215,18 @@ export const credentialsLockApi = {
     if (!located.setting) return { ok: false, code: 'not_enabled' }
     credentialsLockService.lock(agentId, 'lock now')
     return { ok: true }
+  },
+
+  /**
+   * Unseal… (Phase 2) on an agent without the lock whose attached records are still sealed: the
+   * helper's prompt, then they are unsealed and delivered. `denied` when not confirmed (or this
+   * build cannot open them).
+   */
+  async unseal(userId: string, agentId: string): Promise<CredentialsLockResult> {
+    if (typeof agentId !== 'string' || isVaultAgent(agentId)) return { ok: false, code: 'vault_agent' }
+    try { localAgentService.get(userId, agentId) } catch { return { ok: false, code: 'not_found' } }
+    try { return await serviceCredentialService.unsealFor(agentId) ? { ok: true } : { ok: false, code: 'denied' } }
+    catch (error) { return { ok: false, code: 'denied', message: error instanceof Error ? error.message : undefined } }
   },
 
   /** The notice's Unlock: raise the prompt for what is held, or unlock up front. */

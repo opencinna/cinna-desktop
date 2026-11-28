@@ -138,7 +138,7 @@ describe('credentials lock service', () => {
 
   it('shows one sheet at a time per agent: the setter waits for a read’s prompt, and a read waits for the setter', async () => {
     const read = lock.request('a1', agent(), ['Gmail'])
-    const setter = lock.confirm('a1', 'Turn off Credentials Lock for Ledger')
+    const setter = lock.confirm('a1', { action: 'lock-off', agentName: 'Ledger', reason: 'Turn off Credentials Lock for Ledger' })
     await flush()
     expect(host.prompts).toEqual(['Ledger wants to use Gmail'])
     answer(false)
@@ -155,7 +155,7 @@ describe('credentials lock service', () => {
     answer(true)
     expect(await next).toBe(true)
     // Another agent's sheet is not held up by this one's.
-    const other = lock.confirm('a2', 'Keep Other\'s credentials unlocked longer')
+    const other = lock.confirm('a2', { action: 'lock-longer', agentName: 'Other', reason: 'Keep Other\'s credentials unlocked longer' })
     await flush()
     expect(host.prompts.at(-1)).toBe('Keep Other\'s credentials unlocked longer')
     answer(true); expect(await other).toBe(true)

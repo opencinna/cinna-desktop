@@ -68,6 +68,11 @@ export interface ServiceCredentialAttachmentDto {
 export type ServiceCredentialAttachmentState = 'ready' | 'missing' | 'incomplete' | 'local_use_not_allowed' | 'not_cached' | 'expired' | 'account_unavailable' | 'key_unavailable'
   /** Google OAuth: consent not finished yet, or Google rejected the grant and the owner must reconnect. */
   | 'pending_authorization' | 'reauth_required'
+  /**
+   * Credentials Lock Phase 2: sealed to the lock key (only locked agents used it) and attached to
+   * an agent without the lock, which it delivers nothing to until it is unsealed (an unlock).
+   */
+  | 'sealed'
 /**
  * One agent's Google connect in progress (New in Attach credential, or Reconnect), owned by main so it
  * survives the modal closing. `waiting`: the browser was opened and main polls Core's list. `failed`:

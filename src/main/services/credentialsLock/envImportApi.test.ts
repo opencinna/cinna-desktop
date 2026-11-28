@@ -92,7 +92,7 @@ async function plan(a: { id: string }) {
 describe('Credentials Lock .env import', () => {
   it('counts the values, plans by slot, imports, attaches and rewrites the file in place', async () => {
     const a = addKitAgent()
-    expect(credentialsLockApi.status('__default__', a.id).envValues).toEqual({ count: 6, importable: true })
+    expect((await credentialsLockApi.status('__default__', a.id)).envValues).toEqual({ count: 6, importable: true })
     const p = await plan(a)
     expect(p.slots).toEqual([
       { name: 'Vendor API', type: 'api_token', envNames: ['VENDOR_API_API_TOKEN'] },
@@ -123,7 +123,7 @@ describe('Credentials Lock .env import', () => {
     // Encrypted like every local record: the value is not in the stored row.
     for (const row of world.rows.values()) expect(Buffer.from(row.payload_enc).toString()).not.toMatch(/secret/)
     // STRAY is left, and no slot can take it: counted, not importable.
-    expect(credentialsLockApi.status('__default__', a.id).envValues).toEqual({ count: 1, importable: false })
+    expect((await credentialsLockApi.status('__default__', a.id)).envValues).toEqual({ count: 1, importable: false })
     expect(vi.mocked(publishEvent)).toHaveBeenCalledWith(CREDENTIALS_LOCK_CHANGED, { agentId: a.id })
   })
 
@@ -145,7 +145,7 @@ describe('Credentials Lock .env import', () => {
 
   it('refuses with the lock off, for a vault agent, and over a stamp that is not a stamp', async () => {
     const a = addKitAgent(ENV, false)
-    expect(credentialsLockApi.status('__default__', a.id).envValues).toEqual({ count: 0, importable: false })
+    expect((await credentialsLockApi.status('__default__', a.id)).envValues).toEqual({ count: 0, importable: false })
     expect(credentialsLockApi.envImportPlan('__default__', a.id)).toEqual({ ok: false, code: 'not_enabled' })
     expect(await credentialsLockApi.envImport('__default__', a.id, { mtimeMs: 1, size: 1, hash: 'x' })).toEqual({ ok: false, code: 'not_enabled' })
     desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 })
@@ -173,7 +173,7 @@ describe('Credentials Lock .env import', () => {
     const bytes = Buffer.concat([Buffer.from(ENV), Buffer.from([0xff, 0xfe, 0x0a])])
     writeFileSync(join(a.path, 'credentials', '.env'), bytes)
     expect(credentialsLockApi.envImportPlan('__default__', a.id)).toEqual({ ok: false, code: 'import_failed', message: 'credentials/.env is not UTF-8 text, so nothing was imported.' })
-    expect(credentialsLockApi.status('__default__', a.id).envValues.importable).toBe(false)
+    expect((await credentialsLockApi.status('__default__', a.id)).envValues.importable).toBe(false)
     expect(readFileSync(join(a.path, 'credentials', '.env')).equals(bytes)).toBe(true)
     expect(world.rows.size).toBe(0)
   })
@@ -252,7 +252,7 @@ describe('Credentials Lock .env import', () => {
     writeFileSync(join(path, 'credentials', '.env'), 'A=1\n')
     world.agents.push({ id: 'folder:bare', kind: 'bare', path, name: 'Bare' })
     desktopStateService.setCredentialsLock(path, { lockAfterMs: 300_000 })
-    expect(credentialsLockApi.status('__default__', 'folder:bare').envValues).toEqual({ count: 0, importable: false })
+    expect((await credentialsLockApi.status('__default__', 'folder:bare')).envValues).toEqual({ count: 0, importable: false })
     expect(credentialsLockApi.envImportPlan('__default__', 'folder:bare')).toEqual({ ok: false, code: 'nothing_to_import' })
   })
 })

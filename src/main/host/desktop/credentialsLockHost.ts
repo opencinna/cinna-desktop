@@ -12,11 +12,17 @@
  * No system check: anyone at the keyboard can confirm.
  *
  * `CINNA_CREDLOCK_FAKE=1` in an unpackaged build swaps in {@link createFakePresence}.
+ *
+ * Phase 2 (sealed storage) runs through the vault helper's session, not here: this module
+ * only turns it on where it can apply ({@link installCredentialsSealing}). Where the helper
+ * answers `credentials.availability` ok, the helper raises the read's prompt instead of
+ * `promptTouchID`; everywhere else the presence below is used as it was.
  */
 import { app, BrowserWindow, dialog, powerMonitor, systemPreferences } from 'electron'
 import type { RuntimeHost } from '../runtimeHost'
 import { createLogger } from '../../logger/logger'
 import { createFakePresence } from './credlockFakePresence'
+import { credentialsSealing } from '../../services/credentialsLock/sealing'
 
 const logger = createLogger('credentials-lock-host')
 
@@ -81,4 +87,15 @@ export function installCredentialsLockSystemEvents(lockAll: (why: string) => voi
   powerMonitor.on('suspend', () => lockAll('sleep'))
   powerMonitor.on('user-did-resign-active', () => lockAll('user switched'))
   powerMonitor.on('shutdown', () => lockAll('logout'))
+}
+
+/**
+ * Phase 2 on Apple silicon macOS, unless the E2E hook (`CINNA_CREDLOCK_FAKE=1`, unpackaged) is
+ * on: that keeps the fake presence and never touches the helper. Whether the helper can seal
+ * here (macOS 15+, a trusted parent, a Secure Enclave) is asked on first use, not now.
+ */
+export function installCredentialsSealing(): void {
+  if (process.env['CINNA_CREDLOCK_FAKE'] === '1' && !app.isPackaged) return
+  if (process.platform !== 'darwin' || process.arch !== 'arm64') return
+  credentialsSealing.enable()
 }

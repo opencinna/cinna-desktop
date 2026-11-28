@@ -45,7 +45,7 @@ const serviceCredentials = {
 const localSchedules = { list: vi.fn(async () => schedules) }
 
 const OFF: CredentialsLockStatusDto = {
-  enabled: false, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, envValues: { count: 0, importable: false }
+  enabled: false, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, envValues: { count: 0, importable: false }, sealing: 'unavailable', sealingNew: false
 }
 
 const TOKEN = 'plan-token-1'
@@ -124,6 +124,25 @@ describe('CredentialsLockSection', () => {
     expect(document.querySelector('[data-credentials-lock-after-value]')?.textContent).toBe('Also locks when this Mac locks or sleeps')
     expect(screen.queryByRole('button', { name: /Lock now/ })).toBeNull()
     expect(screen.queryByText('Scheduled runs will wait for you to unlock')).toBeNull()
+  })
+
+  it('Phase 2 in the state row: sealed (once with the move sentence), another build’s, and nothing where it is unavailable', async () => {
+    status = { ...OFF, enabled: true, sealing: 'on', sealingNew: true }
+    renderSection()
+    await screen.findByText('Locked')
+    const line = (): string | null | undefined => document.querySelector('[data-credentials-lock-sealing]')?.textContent
+    expect(line()).toBe('Sealed by this Mac’s Secure Enclave. Sealed local credentials don’t move to another Mac: enter them again there')
+    status = { ...status, sealingNew: false }
+    await push()
+    await waitFor(() => expect(line()).toBe('Sealed by this Mac’s Secure Enclave'))
+    status = { ...status, sealing: 'other-build' }
+    await push()
+    await waitFor(() => expect(line()).toBe('Sealed by another build: enter this agent’s local credentials again here'))
+    expect(document.querySelector('[data-credentials-lock-sealing]')?.getAttribute('data-credentials-lock-sealing')).toBe('other-build')
+    status = { ...status, sealing: 'unavailable' }
+    await push()
+    await waitFor(() => expect(document.querySelector('[data-credentials-lock-sealing]')).toBeNull())
+    expect(screen.getByText('Unlocks with Touch ID or your Mac password')).toBeTruthy()
   })
 
   it('says the in-app method where there is no system check', async () => {

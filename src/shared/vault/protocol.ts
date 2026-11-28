@@ -169,13 +169,54 @@ export interface HelperRequestMap {
   'vault.resize': { params: { vaultId: string; sizeBytes: number; token: string }; result: Record<string, never> }
   'vault.destroy': { params: { vaultId: string; token: string }; result: Record<string, never> }
   'channel.open': { params: { vaultId: string }; result: { channel: number } }
+  // Credentials Lock, Phase 2 (sealed storage): no vault, no guest image involved.
+  /** Can this helper seal credentials here: trusted parent, arm64, macOS 15+, a Secure Enclave. */
+  'credentials.availability': { params: Record<string, never>; result: CredentialsSealAvailability }
+  /** A new lock key pair: the public half (X9.63, base64) in the clear, the private half wrapped by the SE key. No prompt. */
+  'credentials.createKey': { params: Record<string, never>; result: CredentialsLockKeyCreated }
+  /**
+   * Opens the wrapped private half with the SE key, which raises the presence prompt the helper
+   * words itself from these fields; answers it (base64, 32 bytes). `more`: how many other
+   * credentials the read waits for. `promptId`: what `credentials.cancel` names.
+   */
+  'credentials.unlock': {
+    params: { wrapped: string; promptId: string; purpose: CredentialsUnlockPurpose; agentName: string; credentialName?: string; more?: number }
+    result: { key: string }
+  }
+  /** A presence confirm for a looser setting (no key involved). `lockAfterMs`: the longer window asked for. */
+  'credentials.approve': {
+    params: { action: CredentialsApproveAction; agentName: string; promptId: string; lockAfterMs?: number }
+    result: Record<string, never>
+  }
+  /** Invalidates the prompt `promptId` if it is up, or keeps it from showing if it is queued. */
+  'credentials.cancel': { params: { promptId: string }; result: { cancelled: boolean } }
 }
 export type HelperMethod = keyof HelperRequestMap
+
+/** Why a read, turning the lock off, or giving a sealed record to an agent without the lock, needs the key. */
+export type CredentialsUnlockPurpose = 'read' | 'lock-off' | 'attach'
+export type CredentialsApproveAction = 'lock-off' | 'lock-longer'
+
+export type CredentialsSealAvailability =
+  /** `seKeyId`: hex SHA-256 of the SE public key (X9.63), null while this helper has made none. */
+  | { ok: true; flavor: HelperFlavor; seKeyId: string | null }
+  | { ok: false; reason: string; detail?: string }
+
+export interface CredentialsLockKeyCreated {
+  /** X9.63 uncompressed P-256 point (65 bytes), base64. */
+  publicKey: string
+  /** ECIES blob (124 bytes), base64. */
+  wrapped: string
+  seKeyId: string
+  flavor: HelperFlavor
+}
 
 export type HelperEvent =
   | { event: 'vault.state'; vaultId: string; state: VaultState; until?: number | null; lockAfterMs?: number; error?: string }
   | { event: 'egress'; vaultId: string; host: string; verdict: 'allowed' | 'denied' }
   | { event: 'log'; level: 'debug' | 'info' | 'warn' | 'error'; message: string }
+  /** Screen lock, sleep, user switch or logout, seen by the helper (vault or not): lock every agent's credentials. */
+  | { event: 'system.locked'; why: string }
 
 /** Error codes the helper returns in `{error: {code, message}}`. */
 export type HelperErrorCode =

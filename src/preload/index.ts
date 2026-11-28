@@ -591,6 +591,8 @@ const api = {
     lockNow: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:lock-now', agentId),
     /** Prompts: unlocks for the window and answers any read waiting for it. */
     unlock: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:unlock', agentId),
+    /** Credentials Lock Phase 2: unseal the records still sealed for an agent without the lock (prompts). */
+    unseal: (agentId: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:unseal', agentId),
     /** What Import… would move out of credentials/.env (names only), with the file's stamp. */
     envImportPlan: (agentId: string): Promise<CredentialsEnvImportPlanResult> => ipcRenderer.invoke('credentials-lock:env-import-plan', agentId),
     /** Moves credentials/.env's values into encrypted local credentials; refused if the file changed since the plan `token` was read. */

@@ -2508,12 +2508,17 @@ export const localAgentService = {
     }
     if (current?.lockAfterMs === next?.lockAfterMs && !!current === !!next) return { ok: true }
     const loosening = current !== null && (next === null || credentialsLockWindowRank(next.lockAfterMs) > credentialsLockWindowRank(current.lockAfterMs))
+    const { serviceCredentialService } = await import('../serviceCredentials/service')
     if (loosening) {
       const reason = next === null ? `Turn off Credentials Lock for ${name}` : `Keep ${name}'s credentials unlocked longer`
-      if (!await credentialsLockService.confirm(agentId, reason)) return { ok: false, code: 'denied' }
+      // Phase 2: turning it off opens the records sealed for it, so that confirm is the helper's unlock.
+      const needsKey = next === null && serviceCredentialService.hasSealedAttached(agentId)
+      const confirmed = await credentialsLockService.confirm(agentId, next === null
+        ? { action: 'lock-off', agentName: name, reason, needsKey }
+        : { action: 'lock-longer', agentName: name, reason, lockAfterMs: next.lockAfterMs })
+      if (!confirmed) { credentialsLockService.dropKeyIfIdle(); return { ok: false, code: 'denied' } }
     }
     desktopStateService.setCredentialsLock(agentDir, next)
-    const { serviceCredentialService } = await import('../serviceCredentials/service')
     if (!!current !== !!next) serviceCredentialService.credentialsLockChanged(agentId)
     else if (next && credentialsLockService.isUnlocked(agentId)) {
       // A new window counts from now; an unlocked agent keeps its unlock.

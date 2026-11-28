@@ -25,6 +25,17 @@ export function credentialsLockWindowRank(lockAfterMs: CredentialsLockAfterMs): 
 /** How an unlock is confirmed: the system's own prompt (Touch ID or password), or a dialog in Cinna. */
 export type CredentialsLockMethod = 'system' | 'in-app'
 
+/**
+ * Phase 2, sealed storage (Apple silicon, macOS 15+, through the vault helper): `on` — records
+ * only locked agents use are sealed to this install's lock key, which the Secure Enclave keeps;
+ * `unavailable` — the lock is a policy Cinna enforces (Phase 1), nothing is sealed;
+ * `other-build` — a lock key is stored that this build cannot open (another build or Mac, a
+ * restored backup): nothing new is sealed, and sealed local records must be entered again;
+ * `temporarily-unavailable` — a lock key is stored but the vault helper is not answering now:
+ * nothing is dropped, sealed records wait, and it is asked again shortly.
+ */
+export type CredentialsLockSealing = 'on' | 'unavailable' | 'other-build' | 'temporarily-unavailable'
+
 export interface CredentialsLockStatusDto {
   enabled: boolean
   /** The setting's window; the default when the lock is off. */
@@ -44,6 +55,13 @@ export interface CredentialsLockStatusDto {
    * `importable`: at least one declared slot can be imported from them (Import… is offered).
    */
   envValues: { count: number; importable: boolean }
+  /** Phase 2 for this install ({@link CredentialsLockSealing}); `unavailable` with the lock off. */
+  sealing: CredentialsLockSealing
+  /**
+   * The lock key was made in this app session (the lock was first turned on with sealing):
+   * the section says once that sealed local records do not move to another Mac.
+   */
+  sealingNew: boolean
 }
 
 export type CredentialsLockErrorCode =

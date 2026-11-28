@@ -159,6 +159,39 @@ export function createAppleVzBackend(options: AppleVzBackendOptions): VaultBacke
     destroy: async (vaultId, token) => { await (await session()).request('vault.destroy', { vaultId, token }, { timeoutMs: PROMPT_TIMEOUT_MS }) },
     open: async (vaultId) => (await session()).openChannel(vaultId),
 
+    // Credentials Lock, Phase 2 (L11): the same helper session, started on first use.
+    credentials: {
+      async availability() {
+        if (!existsSync(options.helperPath)) return { ok: false, reason: 'helper-missing' }
+        try {
+          return await (await session()).request('credentials.availability', {})
+        } catch (error) {
+          if (untrusted) return { ok: false, reason: 'helper-untrusted', detail: untrusted }
+          const message = error instanceof Error ? error.message : String(error)
+          // An untrusted parent is told only that (`unavailable: helper-untrusted`).
+          if (error instanceof VaultBackendError && error.code === 'unavailable' && message === 'helper-untrusted') return { ok: false, reason: 'helper-untrusted' }
+          return { ok: false, reason: 'helper-missing', detail: message }
+        }
+      },
+      createKey: async () => (await session()).request('credentials.createKey', {}),
+      async unlock(input) {
+        // The base64 string itself is an immutable JS string and cannot be zeroed; the bytes can.
+        const { key } = await (await session()).request('credentials.unlock', input, { timeoutMs: PROMPT_TIMEOUT_MS })
+        const bytes = Buffer.from(key, 'base64')
+        if (bytes.length !== 32) {
+          bytes.fill(0)
+          throw new VaultBackendError('tampered', 'The vault helper answered a lock key of the wrong size.')
+        }
+        return bytes
+      },
+      approve: async (input) => { await (await session()).request('credentials.approve', input, { timeoutMs: PROMPT_TIMEOUT_MS }) },
+      async cancel(promptId) {
+        // Never starts the helper just to cancel: with none running, no prompt is up.
+        if (!current) return
+        await (await session()).request('credentials.cancel', { promptId })
+      }
+    },
+
     onEvent(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)

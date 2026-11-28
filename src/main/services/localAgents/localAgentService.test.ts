@@ -84,13 +84,13 @@ vi.mock('../../logger/logger', () => ({
 vi.mock('../../index', () => ({ getMainWindow: () => null }))
 /** Credentials Lock: what turning it on or off queued (the materialization itself is the service's test). */
 const lockChanged = vi.hoisted(() => vi.fn<(id: string) => void>())
-vi.mock('../serviceCredentials/service', () => ({ serviceCredentialService: { credentialsLockChanged: lockChanged } }))
+vi.mock('../serviceCredentials/service', () => ({ serviceCredentialService: { credentialsLockChanged: lockChanged, hasSealedAttached: () => false } }))
 /** Credentials Lock presence: answered by the test, every reason recorded. */
 const presence = vi.hoisted(() => ({ answer: true, reasons: [] as string[] }))
 vi.mock('../credentialsLock/credentialsLockService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../credentialsLock/credentialsLockService')>()
   return { ...actual, credentialsLockService: { ...actual.credentialsLockService,
-    confirm: async (_agentId: string, reason: string) => { presence.reasons.push(reason); return presence.answer } } }
+    confirm: async (_agentId: string, ask: { reason: string }) => { presence.reasons.push(ask.reason); return presence.answer } } }
 })
 vi.mock('../../db/client', () => ({
   getDb: () => {

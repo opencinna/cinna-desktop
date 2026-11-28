@@ -36,6 +36,8 @@ process.stdin.on('data', (chunk) => {
     else if (msg.method === 'availability') send({ id: msg.id, result: { ok: true } })
     else if (msg.method === 'vault.unlock') { send({ event: 'vault.state', vaultId: msg.params.vaultId, state: 'unlocked', until: 1 }); send({ id: msg.id, result: { state: 'unlocked' } }) }
     else if (msg.method === 'vault.status') process.exit(3)
+    else if (msg.method === 'credentials.availability') send({ id: msg.id, result: { ok: true, flavor: process.env.FLAVOR, seKeyId: null } })
+    else if (msg.method === 'credentials.unlock') { send({ event: 'system.locked', why: 'screen locked' }); send({ id: msg.id, result: { key: Buffer.alloc(msg.params.agentName === 'short' ? 16 : 32, 7).toString('base64') } }) }
     else send({ id: msg.id, error: { code: 'denied', message: 'no' } })
   }
 })
@@ -114,6 +116,21 @@ describe('Apple VZ backend', () => {
     expect(await backend.unlock('v1', 'chat')).toBe('unlocked')
     expect(events).toEqual([{ event: 'vault.state', vaultId: 'v1', state: 'unlocked', until: 1 }])
     await expect(backend.approve('v1', 'export', 'x')).rejects.toMatchObject({ code: 'denied' })
+  })
+
+  it('speaks the Credentials Lock methods on the same session: availability, a 32-byte key, the system.locked event, no start just to cancel', async () => {
+    const backend = make('test', false)
+    await backend.credentials!.cancel('p0')
+    expect(startCount()).toBe(0)
+    const events: HelperEvent[] = []
+    backend.onEvent((event) => events.push(event))
+    expect(await backend.credentials!.availability()).toEqual({ ok: true, flavor: 'test', seKeyId: null })
+    const key = await backend.credentials!.unlock({ wrapped: 'w', promptId: 'p1', purpose: 'read', agentName: 'Ledger' })
+    expect(key.equals(Buffer.alloc(32, 7))).toBe(true)
+    expect(events).toContainEqual({ event: 'system.locked', why: 'screen locked' })
+    await expect(backend.credentials!.unlock({ wrapped: 'w', promptId: 'p2', purpose: 'read', agentName: 'short' })).rejects.toMatchObject({ code: 'tampered' })
+    await expect(backend.credentials!.approve({ action: 'lock-off', agentName: 'Ledger', promptId: 'p3' })).rejects.toMatchObject({ code: 'denied' })
+    expect(startCount()).toBe(1)
   })
 
   it('restarts the helper once after a crash, reports error for running vaults, then stays broken', async () => {

@@ -163,6 +163,45 @@ enum KeyCustody {
     return k
   }
 
+  /// The SE key's public half without a prompt: nil when there is none and `create` is false
+  /// (Credentials Lock asks this for its availability, which must not create anything).
+  static func sePublicKey(create: Bool) throws -> P256.KeyAgreement.PublicKey? {
+    if !create {
+      var q = keyQuery()
+      q[kSecReturnRef as String] = true
+      let ctx = LAContext()
+      ctx.interactionNotAllowed = true
+      q[kSecUseAuthenticationContext as String] = ctx
+      var item: CFTypeRef?
+      let st = SecItemCopyMatching(q as CFDictionary, &item)
+      if st == errSecItemNotFound { return nil }
+      guard st == errSecSuccess else { throw CustodyError(code: "internal", message: "vault key lookup failed (OSStatus \(st))") }
+    }
+    return try publicKey()
+  }
+
+  /// ECIES-opens `blob` (ephemeral X‖Y ‖ nonce ‖ ciphertext ‖ tag) with the SE key under `info`,
+  /// raising the presence prompt through `context` (whose reason the caller set). Never call on main.
+  static func seOpen(blob: Data, info: Data, context: LAContext) throws -> Data {
+    let priv = try privateKey(context: context, create: false)
+    var ephRaw = Data([0x04]); ephRaw.append(blob.prefix(64))
+    var err: Unmanaged<CFError>?
+    guard let ephPub = SecKeyCreateWithData(ephRaw as CFData, [
+      kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPublic,
+    ] as CFDictionary, &err) else { throw CustodyError(code: "tampered", message: "wrapped key malformed") }
+    // The Touch ID / password prompt is raised here.
+    guard var shared = SecKeyCopyKeyExchangeResult(priv, .ecdhKeyExchangeStandard, ephPub, [:] as CFDictionary, &err) as Data? else {
+      throw mapAuthError(err!.takeRetainedValue())
+    }
+    defer { zeroData(&shared) }
+    let wrapKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: shared), salt: Data(), info: info, outputByteCount: 32)
+    do {
+      return try AES.GCM.open(AES.GCM.SealedBox(combined: blob.dropFirst(64)), using: wrapKey)
+    } catch {
+      throw CustodyError(code: "tampered", message: "wrapped key does not open with this Mac's vault key")
+    }
+  }
+
   private static func publicKey() throws -> P256.KeyAgreement.PublicKey {
     let ctx = LAContext()
     ctx.interactionNotAllowed = true

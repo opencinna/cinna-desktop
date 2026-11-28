@@ -57,6 +57,15 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
     return run
   }
   const attach = (group: string, ref: string): Promise<void> => update(group, refs => refs.includes(ref) ? refs : [...refs, ref])
+  // Credentials Lock: a record still sealed for this agent (it has no lock) is unsealed after the prompt main raises.
+  const unseal = async () => {
+    setPending(true); setError('')
+    try {
+      const result = await window.api.credentialsLock.unseal(agent.id)
+      if (!result.ok) setError(result.message ?? 'Not unsealed: the confirmation was not given.')
+      await attached.refetch()
+    } catch (e) { setError(unwrapIpcError(e)) } finally { setPending(false) }
+  }
   const edit = (group: string, change: (refs: string[]) => string[]) => {
     setPending(true); setError('')
     update(group, change).catch(e => setError(unwrapIpcError(e))).finally(() => setPending(false))
@@ -139,6 +148,8 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
             {reconnecting && a.credential && flowActions(reconnecting, a.credential.name)}
             {canReconnect && a.credential &&
               <SettingsButton disabled={pending} aria-label={`Reconnect ${a.credential.name}`} title="Sign in to Google again" onClick={() => void reconnect(group.key, a.ref)}>Reconnect</SettingsButton>}
+            {a.state === 'sealed' && a.credential &&
+              <SettingsButton disabled={pending} aria-label={`Unseal ${a.credential.name}`} title="Confirm with Touch ID or your Mac password to give it to this agent" onClick={() => void unseal()}>Unseal…</SettingsButton>}
             {manage && a.credential && <ManageCredentialButton name={a.credential.name} url={manage} onError={setError} />}
             <SettingsIconButton disabled={pending} title={`Detach ${detachName}`} aria-label={`Detach ${detachName}`} onClick={() => edit(group.key, refs => refs.filter(r => r !== a.ref))}><Unlink size={14} /></SettingsIconButton>
           </>} /></li>

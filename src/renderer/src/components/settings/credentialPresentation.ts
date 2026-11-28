@@ -24,7 +24,9 @@ const attachmentHealth: Record<ServiceCredentialAttachmentState, CredentialHealt
   key_unavailable: { tone: 'error', label: 'Unavailable — open it on the remote for details' },
   pending_authorization: { tone: 'warning', label: 'Waiting for Google sign-in' },
   // No "reconnect" here: only the agent tab offers it, beside the label (rule 12).
-  reauth_required: { tone: 'error', label: 'Google access expired' }
+  reauth_required: { tone: 'error', label: 'Google access expired' },
+  // Unseal… beside it asks for Touch ID or the password, then this agent gets it.
+  sealed: { tone: 'warning', label: 'Sealed by Credentials Lock — not delivered here until unsealed' }
 }
 
 /**

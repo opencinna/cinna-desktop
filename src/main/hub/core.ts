@@ -7,6 +7,7 @@ import { installCommandCredentialPreparation } from '../services/localAgents/com
  */
 import { serviceCredentialService } from '../services/serviceCredentials/service'
 import { credentialsLockService } from '../services/credentialsLock/credentialsLockService'
+import { credentialsSealing } from '../services/credentialsLock/sealing'
 import { runtimeHost } from '../host/runtimeHost'
 import { stopPeriodicSync } from '../agents/remote-sync'
 import { libraryService } from '../services/libraryService'
@@ -142,6 +143,9 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
   // listener, bearer and held rule), and quitting locks every agent and removes its scratch files.
   serviceCredentialService.registerTokenRoute('/credentials/all', serviceCredentialService.brokerRoute)
   runtimeHost.onShutdown(() => credentialsLockService.lockAll('quit'))
+  // Phase 2: the vault helper's own system-lock event (screen lock, sleep, user switch, logout)
+  // locks every agent too, so a renderer or main listener that missed it cannot keep one open.
+  credentialsSealing.onSystemLocked((why) => credentialsLockService.lockAll(why))
   // The managed gh (G5): a completed sign-in starts its background install when the user's PATH
   // has no gh of its own; a gh wrapper call that found no gh starts it outright (the wrapper's PATH
   // is the authority) and is told whether an install is running, so it says "still installing"

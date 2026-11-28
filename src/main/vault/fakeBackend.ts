@@ -34,7 +34,7 @@ import {
   type VaultSummary
 } from '../../shared/vault/protocol'
 import { readApprovalToken, sha256Hex, signApprovalToken } from './approvalTokens'
-import { VaultBackendError, type VaultBackend, type VaultChannel, type VaultCreateSpec, type VaultHello } from './backend'
+import { VaultBackendError, unavailableCredentialsSeal, type VaultBackend, type VaultChannel, type VaultCreateSpec, type VaultHello } from './backend'
 
 /** `vault.json` of a fake vault. Unsigned: the fake guards nothing. */
 interface FakeVaultFile {
@@ -427,6 +427,9 @@ export function createFakeBackend(options: FakeBackendOptions): VaultBackend {
       await (vault.starting ?? Promise.resolve())
       return socketChannel(await connectOnce(vault.socket))
     },
+
+    // No Secure Enclave behind the fake: Credentials Lock stays on Phase 1 (its own fake presence).
+    credentials: unavailableCredentialsSeal('fake', 'The fake vault backend has no Secure Enclave.'),
 
     // vaultd in fake mode runs over `<vault>/fake-root`, so its agent folder is on this disk.
     guestAgentPath: (vaultId) => join(need(vaultId).dir, vaultId, 'fake-root', 'agent'),

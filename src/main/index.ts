@@ -11,7 +11,7 @@ import { installEventPublisher } from './host/events'
 import { installAgentDetailsLocalFiles } from './services/agentDetails/agentDetails'
 import { agentFileService } from './host/desktop/agentFiles'
 import { createDesktopHost, desktopEventPublisher } from './host/desktop/runtimeHost'
-import { installCredentialsLockSystemEvents } from './host/desktop/credentialsLockHost'
+import { installCredentialsLockSystemEvents, installCredentialsSealing } from './host/desktop/credentialsLockHost'
 import { credentialsLockService } from './services/credentialsLock/credentialsLockService'
 import { installDesktopVaultBackend } from './host/desktop/vault/installVaultBackend'
 import { vaultService } from './vault/vaultService'
@@ -523,6 +523,8 @@ function startup(): void {
 
   // The vault backend core will use: VZ helper, the E2E fake, or none (with why).
   installDesktopVaultBackend()
+  // Credentials Lock Phase 2 (sealed storage) rides that backend's helper session.
+  installCredentialsSealing()
   initializeHubCore()
   // Credentials Lock: screen lock, sleep, user switch and logout lock every agent's credentials.
   installCredentialsLockSystemEvents((why) => credentialsLockService.lockAll(why))

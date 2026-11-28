@@ -56,7 +56,8 @@ final class VaultEntry {
 final class VaultManager {
   static let shared = VaultManager()
   private var vaults: [String: VaultEntry] = [:]
-  private let promptQueue = DispatchQueue(label: "vault.prompt")
+  /// One presence prompt at a time, vault and Credentials Lock prompts alike.
+  let promptQueue = DispatchQueue(label: "vault.prompt")
   /// D40: bumped by every lock-all.
   private var lockGeneration = 0
   /// M5: the SecureAgents dir, fixed by the first vault.list / vault.create.
@@ -158,6 +159,17 @@ final class VaultManager {
         try destroy(e, token: try params.str("token")) { reply([String: Any](), nil) }
       case "channel.open":
         openChannel(try entry(params), reply: reply)
+      // Credentials Lock, Phase 2 (Credentials.swift): no vault and no guest image involved.
+      case "credentials.availability":
+        reply(CredentialsLock.availability(), nil)
+      case "credentials.createKey":
+        reply(try CredentialsLock.createKey(), nil)
+      case "credentials.unlock":
+        try CredentialsLock.unlock(params, queue: promptQueue, reply: reply)
+      case "credentials.approve":
+        try CredentialsLock.approve(params, queue: promptQueue, reply: reply)
+      case "credentials.cancel":
+        reply(try CredentialsLock.cancel(params), nil)
       default:
         throw HelperError.invalid("unknown method \(sanitizeForPrompt(method, max: 60))")
       }

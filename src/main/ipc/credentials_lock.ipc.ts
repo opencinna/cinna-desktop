@@ -12,7 +12,7 @@ import type { CredentialsEnvImportPlanResult, CredentialsEnvImportResult, Creden
  * Changes are pushed on `credentials-lock:changed` with `{ agentId }`.
  */
 export function registerCredentialsLockHandlers(): void {
-  ipcHandle('credentials-lock:status', (_event, agentId: string): CredentialsLockStatusDto => {
+  ipcHandle('credentials-lock:status', (_event, agentId: string): Promise<CredentialsLockStatusDto> => {
     userActivation.requireActivated()
     return credentialsLockApi.status(getSettingsScopeUserId(), agentId)
   })
@@ -30,6 +30,11 @@ export function registerCredentialsLockHandlers(): void {
   ipcHandle('credentials-lock:unlock', (_event, agentId: string): Promise<CredentialsLockResult> => {
     userActivation.requireActivated()
     return credentialsLockApi.unlock(getSettingsScopeUserId(), agentId)
+  })
+
+  ipcHandle('credentials-lock:unseal', (_event, agentId: string): Promise<CredentialsLockResult> => {
+    userActivation.requireActivated()
+    return credentialsLockApi.unseal(getSettingsScopeUserId(), agentId)
   })
 
   /** What Import… would move out of `credentials/.env`, with the file's stamp to hand back. */

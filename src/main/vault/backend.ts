@@ -9,6 +9,10 @@
  * secrets, transcripts) is the guest protocol's (`vaultdClient.ts`).
  */
 import type {
+  CredentialsApproveAction,
+  CredentialsLockKeyCreated,
+  CredentialsSealAvailability,
+  CredentialsUnlockPurpose,
   EgressPolicy,
   GatedAction,
   HelperEvent,
@@ -50,8 +54,23 @@ export interface VaultCreateSpec {
   rootfsPath: string
 }
 
-/** Events a backend pushes: the helper's `vault.state`, `egress` and `log`. */
+/** Events a backend pushes: the helper's `vault.state`, `egress`, `log` and `system.locked`. */
 export type VaultBackendEvent = HelperEvent
+
+/**
+ * Credentials Lock, Phase 2 (sealed storage, plans/credentials-lock §6): the same helper session
+ * (L11) wraps and opens the install's lock key with its Secure Enclave key and raises the presence
+ * prompts, worded by the helper. Independent of VZ and the guest image. Rejections carry
+ * {@link VaultBackendError} codes (`denied`, `locked`, `tampered`, `unavailable`, …).
+ */
+export interface CredentialsSealBackend {
+  availability(): Promise<CredentialsSealAvailability>
+  createKey(): Promise<CredentialsLockKeyCreated>
+  /** The lock key's private half (32 bytes) once the user confirmed. */
+  unlock(input: { wrapped: string; promptId: string; purpose: CredentialsUnlockPurpose; agentName: string; credentialName?: string; more?: number }): Promise<Buffer>
+  approve(input: { action: CredentialsApproveAction; agentName: string; promptId: string; lockAfterMs?: number }): Promise<void>
+  cancel(promptId: string): Promise<void>
+}
 
 export interface VaultBackend {
   readonly kind: VaultBackendKind
@@ -97,6 +116,8 @@ export interface VaultBackend {
    * (`createGuestFileAccess`); `vaultService.files()` picks.
    */
   files?(): VaultFileAccess
+  /** Credentials Lock's sealed storage, where this backend offers it (absent: Phase 1 only). */
+  readonly credentials?: CredentialsSealBackend
   /** Subscribe to backend events; returns the unsubscribe. */
   onEvent(listener: (event: VaultBackendEvent) => void): () => void
   /** Stops the helper (and with it every VM). */
@@ -115,6 +136,20 @@ export class VaultBackendError extends Error {
 }
 
 const NO_CAPABILITIES: VaultCapabilities = { separateKernel: false, hardwareKey: false, perActionPresence: false, lockTimeouts: [], idleTouch: false }
+
+/** Sealed storage that is never available (the fake backend's, and an unavailable backend's). */
+export function unavailableCredentialsSeal(reason: string, detail?: string): CredentialsSealBackend {
+  const refuse = async (): Promise<never> => {
+    throw new VaultBackendError('unavailable', detail ?? `Sealed credential storage is unavailable (${reason}).`)
+  }
+  return {
+    availability: async () => ({ ok: false, reason, ...(detail ? { detail } : {}) }),
+    createKey: refuse,
+    unlock: refuse,
+    approve: refuse,
+    cancel: async () => {}
+  }
+}
 
 /** A backend that answers every call with the reason it cannot serve vaults. */
 export function unavailableBackend(reason: VaultUnavailableReason, detail?: string): VaultBackend {
@@ -141,6 +176,7 @@ export function unavailableBackend(reason: VaultUnavailableReason, detail?: stri
     resize: refuse,
     destroy: refuse,
     open: refuse,
+    credentials: unavailableCredentialsSeal(reason, detail),
     onEvent: () => () => {},
     shutdown: async () => {}
   }

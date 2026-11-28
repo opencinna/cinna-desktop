@@ -10,6 +10,7 @@ import {
   type CredentialsLockErrorCode,
   type CredentialsLockMethod,
   type CredentialsLockResult,
+  type CredentialsLockSealing,
   type CredentialsLockStatusDto
 } from '../../../../../../shared/credentialsLock'
 import { formatVaultCountdown } from '../../../../../../shared/vault/types'
@@ -57,6 +58,21 @@ export const CREDENTIALS_LOCK_TEXT = {
   envReading: 'Reading…',
   envDetail: 'Scripts read them from the file without asking you.'
 } as const
+
+/**
+ * Phase 2 in words, under the unlock method (plan §6). Phase 1 says nothing about it. `fresh`:
+ * the key was made this session, so it is said once that sealed records stay on this Mac.
+ */
+export function credentialsLockSealingText(sealing: CredentialsLockSealing, fresh: boolean): string | null {
+  if (sealing === 'on') {
+    return fresh
+      ? 'Sealed by this Mac’s Secure Enclave. Sealed local credentials don’t move to another Mac: enter them again there'
+      : 'Sealed by this Mac’s Secure Enclave'
+  }
+  if (sealing === 'other-build') return 'Sealed by another build: enter this agent’s local credentials again here'
+  if (sealing === 'temporarily-unavailable') return 'Sealed credentials can’t be opened right now: the vault helper isn’t answering'
+  return null
+}
 
 /** The `.env` row's sentence (plan §3.1): how many values the lock does not cover. */
 export function envOutsideText(count: number): string {
@@ -293,6 +309,7 @@ function LockStateRow({ status, hasSchedules, pending, onLockNow }: {
     CREDENTIALS_LOCK_TEXT.unlockedUntilQuit
   )
   const method = CREDENTIALS_LOCK_METHOD_TEXT[status.method]
+  const sealing = credentialsLockSealingText(status.sealing ?? 'unavailable', status.sealingNew ?? false)
   return (
     <SettingsStatusRow
       tone={unlocked ? 'neutral' : 'ok'}
@@ -300,6 +317,7 @@ function LockStateRow({ status, hasSchedules, pending, onLockNow }: {
       detail={
         <>
           <span className="block truncate" title={method}>{method}</span>
+          {sealing && <span data-credentials-lock-sealing={status.sealing} className="block truncate" title={sealing}>{sealing}</span>}
           {hasSchedules && <span data-credentials-lock-scheduled className="block truncate">{CREDENTIALS_LOCK_TEXT.scheduled}</span>}
         </>
       }

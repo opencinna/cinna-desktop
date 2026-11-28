@@ -17,6 +17,7 @@ import { createLocalScheduleScheduler } from '../localScheduleScheduler'
 import { rememberCredentialSecrets } from '../../security/serviceCredentialRedaction'
 import { checkCredentialPaths, collectOrphanBareCredentials, compareGeneration, removeCredentials, renderBrokerFiles, renderFiles, writeCredentials } from './files'
 import { credentialsLockService, credentialsScratchDir, type CredentialsLockAgent } from '../credentialsLock/credentialsLockService'
+import { credentialsSealing, SealedRecordError } from '../credentialsLock/sealing'
 import { credentialHelper } from './helper'
 import type { CredentialsLockSetting } from '../../../shared/credentialsLock'
 import { serviceCredentialCloud } from './cloud'
@@ -81,19 +82,78 @@ const provisioned = new Map<string, SkillProvisionSlot[]>()
 const PROVISION_OUTCOMES: readonly SkillProvisionOutcome[] = ['shared', 'already_shared', 'user_provides', 'not_shareable', 'not_allowed_locally']
 const emptyAttachments = (): ServiceCredentialAttachments => ({ local: [], accounts: {} })
 function secure(): void { if (!runtimeHost.keystore.isSecureStorageAvailable()) throw new Error('Secure storage is unavailable. Unlock the system keychain before using credentials.') }
-async function encrypt(value: unknown, previous?: Buffer | null): Promise<Buffer> {
-  secure(); const bytes = JSON.stringify(value)
-  if (previous && await runtimeHost.keystore.decryptString(previous) === bytes) return previous
-  return runtimeHost.keystore.encryptString(bytes)
+/**
+ * A row's payload as written: keystore-encrypted, and (Credentials Lock Phase 2) sealed to the
+ * lock key inside that when `seal`. A sealed write carries the bundle's fingerprint, so the
+ * generation stays computable while it cannot be opened. An unsealed payload that did not
+ * change keeps its old bytes (callers compare them to see a write in between).
+ */
+async function pack(rowId: string, bundle: unknown, previous: Pick<ServiceCredentialRow, 'payload_enc' | 'sealed'> | null | undefined, seal: boolean): Promise<{ payload_enc: Buffer; sealed: number; fingerprint: string | null }> {
+  secure(); const bytes = JSON.stringify(bundle)
+  if (seal) {
+    const fingerprint = JSON.stringify(await shapeOf(bundle as ServiceCredentialBundle))
+    return { payload_enc: await runtimeHost.keystore.encryptString(credentialsSealing.seal(bytes, rowId)), sealed: 1, fingerprint }
+  }
+  if (previous?.payload_enc && previous.sealed !== 1 && await runtimeHost.keystore.decryptString(previous.payload_enc) === bytes) return { payload_enc: previous.payload_enc, sealed: 0, fingerprint: null }
+  return { payload_enc: await runtimeHost.keystore.encryptString(bytes), sealed: 0, fingerprint: null }
 }
+const UNDECRYPTABLE = 'Stored credential values could not be decrypted. Replace the local values or sync again.'
+/** @throws SealedRecordError for a sealed row while the lock key is not in memory. */
 async function decrypt(row: ServiceCredentialRow): Promise<ServiceCredentialBundle | null> {
   if (!row.payload_enc) return null
   secure()
+  let text: string
+  try { text = await runtimeHost.keystore.decryptString(row.payload_enc) }
+  catch { throw new Error(UNDECRYPTABLE) }
+  if (credentialsSealing.isSealed(text)) {
+    if (!credentialsSealing.holdsKey()) throw new SealedRecordError()
+    try { text = credentialsSealing.open(text, row.id) }
+    catch (error) { if (error instanceof SealedRecordError) throw error; throw new Error('A sealed credential could not be opened with this install\u2019s lock key. Replace the local values or sync again.') }
+  }
   let bundle: ServiceCredentialBundle
-  try { bundle = JSON.parse(await runtimeHost.keystore.decryptString(row.payload_enc)) as ServiceCredentialBundle }
-  catch { throw new Error('Stored credential values could not be decrypted. Replace the local values or sync again.') }
+  try { bundle = JSON.parse(text) as ServiceCredentialBundle }
+  catch { throw new Error(UNDECRYPTABLE) }
   rememberCredentialSecrets(bundle)
   return bundle
+}
+/**
+ * A bundle as the generation sees it: the entry's non-secret shape (what the effective set is
+ * chosen by) and a keyed MAC of the bundle with a Google record's token fields and revision
+ * stripped — a renewal alone must not change the generation and respawn the engine. Stored with
+ * a sealed row; computed from the bundle for any other.
+ */
+interface BundleShape { v: 1; id: string; type: string; serviceUri: string | null; name: string; filled: boolean; mac: string }
+function stripTokens(b: ServiceCredentialBundle): ServiceCredentialBundle {
+  if (!isGoogleOAuthType(b.entry.type) || b.entry.unavailable_reason) return b
+  const { access_token: _token, expires_at: _expiry, token_type: _kind, ...data } = b.entry.credential_data
+  return { ...b, revision: '', entry: { ...b.entry, credential_data: data } }
+}
+async function shapeOf(b: ServiceCredentialBundle): Promise<BundleShape> {
+  return { v: 1, id: b.entry.id, type: b.entry.type, serviceUri: b.entry.service_uri ?? null, name: b.entry.name,
+    filled: b.entry.is_placeholder === false && !b.entry.unavailable_reason, mac: await credentialsSealing.fingerprint(JSON.stringify(stripTokens(b))) }
+}
+function storedShape(row: ServiceCredentialRow): BundleShape | null {
+  if (!row.fingerprint) return null
+  try {
+    const shape = JSON.parse(row.fingerprint) as Partial<BundleShape>
+    return shape.v === 1 && typeof shape.id === 'string' && typeof shape.type === 'string' && typeof shape.name === 'string' && typeof shape.mac === 'string' && typeof shape.filled === 'boolean'
+      ? { v: 1, id: shape.id, type: shape.type, serviceUri: typeof shape.serviceUri === 'string' ? shape.serviceUri : null, name: shape.name, filled: shape.filled, mac: shape.mac } : null
+  } catch { return null }
+}
+/** A row's bundle and shape; a sealed row without the key in memory gives its stored shape and no bundle. */
+async function openRow(row: ServiceCredentialRow): Promise<{ bundle: ServiceCredentialBundle | null; shape: BundleShape } | null> {
+  if (row.sealed === 1 && !credentialsSealing.holdsKey()) {
+    const shape = storedShape(row)
+    return shape ? { bundle: null, shape } : null
+  }
+  let bundle: ServiceCredentialBundle | null
+  try { bundle = await decrypt(row) }
+  catch (error) {
+    if (!(error instanceof SealedRecordError)) throw error
+    const shape = storedShape(row)
+    return shape ? { bundle: null, shape } : null
+  }
+  return bundle ? { bundle, shape: await shapeOf(bundle) } : null
 }
 /**
  * Cached metadata as stored. `keyStub` keeps an issued key's non-secret file fields (main only,
@@ -240,7 +300,135 @@ credentialsLockService.onLocked(agentId => {
   const set = brokerSets.get(agentId)
   if (set) brokerSets.set(agentId, { ...set, files: null })
 })
-const servedNames = (entries: ServiceCredentialEntry[]): string[] =>
+/**
+ * Credentials Lock Phase 2 (L12): a record is sealed while every agent attaching it is locked.
+ * One an agent without the lock also uses is in that agent's files anyway, so sealing it would
+ * buy nothing and would make every one of that agent's materializations need the key.
+ */
+function attachersOf(agents: LocalAgentDto[]): Map<string, LocalAgentDto[]> {
+  const out = new Map<string, LocalAgentDto[]>()
+  for (const a of agents) for (const v of resolve(a)) if (v.row) { const list = out.get(v.row.id) ?? []; if (!list.includes(a)) list.push(a); out.set(v.row.id, list) }
+  return out
+}
+function lockedOnly(list: LocalAgentDto[] | undefined): boolean { return !!list?.length && list.every(a => !!lockSetting(a)) }
+/** Whether a write of `rowId`'s bundle is sealed: sealing is on here and only locked agents attach it. Never prompts. */
+async function sealDecision(rowId: string): Promise<boolean> {
+  if (!credentialsSealing.enabled() || !lockedOnly(attachersOf(allAgents()).get(rowId))) return false
+  return await credentialsSealing.ensureKey() && credentialsSealing.canSealNow()
+}
+let reconciling: Promise<void> = Promise.resolve()
+/**
+ * Brings every row's seal in line with the rule: seals what only locked agents attach (no
+ * prompt), unseals what an agent without the lock attaches or nothing attaches any more once
+ * the lock key is in memory (an unlock, a lock-off, an attach brought it; otherwise it waits
+ * for the next). With a key this build cannot open, sealed cloud rows drop their cached values
+ * so Core delivers them again. One pass at a time; never rejects.
+ */
+function reconcileSeals(): Promise<void> {
+  const run = reconciling.then(reconcileNow).catch(error => logger.warn('Credential seals were not brought in line', { error: error instanceof Error ? error.message : String(error) }))
+  reconciling = run
+  return run
+}
+async function reconcileNow(): Promise<void> {
+  if (!credentialsSealing.enabled() || suspended) return
+  const agents = allAgents()
+  const rows = repo.listWithValues()
+  const anyLocked = agents.some(a => !!lockSetting(a))
+  // Nothing locked and nothing sealed: the helper is not even asked.
+  if (!anyLocked && !rows.some(r => r.sealed === 1)) return
+  // The key a lock-off or an attach brought stays for this pass (a system lock still zeroes it:
+  // what is left sealed then is handled below as without the key, and again at the next unlock).
+  const unpin = credentialsSealing.pin()
+  const touched = new Set<string>(), refetch = new Set<string>()
+  try {
+    const sealing = await credentialsSealing.state()
+    const attachers = attachersOf(agents)
+    /** A cloud row's sealed values go; Core delivers them again, unsealed unless only locked agents use it. No prompt. */
+    const dropCloud = (row: ServiceCredentialRow, why: string): void => {
+      const current = repo.get(row.id)
+      if (!current?.payload_enc || !current.payload_enc.equals(row.payload_enc!)) return
+      repo.put({ ...current, payload_enc: null, payload_fetched_at: null, sealed: 0, fingerprint: null, updated_at: Date.now() })
+      touched.add(row.id); refetch.add(row.user_id)
+      logger.info(why, { cloud_id: row.cloud_id })
+    }
+    const reseal = async (row: ServiceCredentialRow, want: boolean): Promise<boolean> => {
+      let bundle: ServiceCredentialBundle | null
+      try { bundle = await decrypt(row) } catch (error) {
+        if (!(error instanceof SealedRecordError)) logger.warn('A credential was not resealed: its values could not be read', { error: error instanceof Error ? error.message : String(error) })
+        return false
+      }
+      if (!bundle) return false
+      const packed = await pack(row.id, bundle, row, want)
+      // The keystore awaited: write only over the row as it was read (a newer write decided for itself).
+      const current = repo.get(row.id)
+      if (!current?.payload_enc || !current.payload_enc.equals(row.payload_enc!) || current.metadata !== row.metadata) return true
+      repo.put({ ...current, ...packed })
+      if (!want) touched.add(row.id)
+      logger.info(want ? 'Sealed a credential only locked agents use' : 'Unsealed a credential', { id: row.id })
+      return true
+    }
+    for (const row of rows) {
+      if (row.sealed !== 1) continue
+      if (sealing === 'other-build') {
+        if (row.origin === 'cloud') dropCloud(row, 'A cloud credential sealed by another build is fetched again')
+        continue
+      }
+      const list = attachers.get(row.id) ?? []
+      if (lockedOnly(list)) continue
+      // Unsealing needs only the key, not the helper.
+      if (credentialsSealing.holdsKey() && await reseal(row, false)) continue
+      // Without the key, an agent without the lock attaching it (a background attach, a lock-off the
+      // helper could not open for): a cloud row is fetched again; a local one reads `sealed` to that
+      // agent, with Unseal, and is unsealed at the next unlock. One nothing attaches waits for a key.
+      if (list.length && row.origin === 'cloud') dropCloud(row, 'A sealed cloud credential an agent without Credentials Lock uses is fetched again')
+    }
+    if (sealing === 'on' && anyLocked && await credentialsSealing.ensureKey()) {
+      for (const row of rows) {
+        if (row.sealed === 1 || !lockedOnly(attachers.get(row.id)) || !credentialsSealing.canSealNow()) continue
+        await reseal(row, true)
+      }
+    }
+  } finally { unpin() }
+  // What an agent without the lock can now read (or must fetch again) is written for it.
+  if (touched.size) regenerate(a => !lockSetting(a) && resolve(a).some(v => !!v.row && touched.has(v.row.id)))
+  for (const userId of refetch) { const account = accountOf(userId); if (account) void syncAccount(account).catch(() => undefined) }
+}
+credentialsSealing.onKeyAvailable(() => { void reconcileSeals() })
+/**
+ * L12: giving a sealed record to an agent without the lock opens it, so it asks for presence
+ * first (the helper's unlock, worded by the helper) unless the key is in memory. Refused
+ * (`sealed_denied`) when the user does not confirm; nothing is attached then.
+ */
+async function confirmSealedAttach(id: string, group: string, refsOf: (before: ServiceCredentialAttachmentRef[]) => string[]): Promise<void> {
+  if (!credentialsSealing.enabled() || typeof group !== 'string') return
+  const a = agent(id)
+  if (lockSetting(a)) return
+  const s = state(a), before = group === 'local' ? s.local : s.accounts[group] ?? []
+  const refs = refsOf(before)
+  if (!Array.isArray(refs)) return
+  const account = group === 'local' ? undefined : accounts.get(group)
+  const rows = account ? repo.list(account.userId).filter(r => r.origin === 'cloud') : group === 'local' ? repo.list(LOCAL).filter(r => r.origin === 'local') : []
+  const sealed = refs.filter(ref => !before.some(v => v.ref === ref)).flatMap(ref => {
+    const row = rows.find(r => (account ? r.cloud_id : r.id) === ref)
+    return row?.payload_enc && row.sealed === 1 ? [row] : []
+  })
+  if (!sealed.length || credentialsSealing.holdsKey() || await credentialsSealing.state() !== 'on') return
+  const names = sealed.map(r => credentialDto(r).name)
+  if (!await credentialsSealing.unlock({ purpose: 'attach', agentName: a.name || a.id, names, promptId: credentialsSealing.newPromptId() })) {
+    throw coded('sealed_denied', `${names[0]} is sealed by Credentials Lock, so giving it to ${a.name || a.id} needs your confirmation. Nothing was attached.`)
+  }
+}
+/**
+ * An attachment change the user made: a sealed record given to an agent without the lock is
+ * confirmed first ({@link confirmSealedAttach}), then unsealed, and the key dropped unless an
+ * unlocked agent needs it. Where nothing can be sealed, exactly `writeAttachments`.
+ */
+async function sealAwareAttach(id: string, group: string, refsOf: (before: ServiceCredentialAttachmentRef[]) => string[]): Promise<ServiceCredentialAttachmentDto[]> {
+  if (!credentialsSealing.enabled()) return writeAttachments(id, group, refsOf)
+  await confirmSealedAttach(id, group, refsOf)
+  try { return await writeAttachments(id, group, refsOf) } finally { await reconcileSeals(); credentialsLockService.dropKeyIfIdle() }
+}
+const servedNames = (entries: { type: string; name: string }[]): string[] =>
   entries.filter(e => e.type !== 'current_user' && e.type !== 'owner_identity_token').map(e => e.name)
 interface Resolved { ref: string; group: string; origin: 'local' | 'cloud'; account?: Account; available: boolean; row?: ServiceCredentialRow }
 /** Every stored attachment. Ones whose account is not eligible are kept but never delivered. */
@@ -258,13 +446,20 @@ function resolveState(s: ServiceCredentialAttachments): Resolved[] {
 }
 function attachedAccounts(a: Pick<LocalAgentDto, 'path' | 'kind'>): Account[] { return attachedAccountsOf(state(a)) }
 function attachedAccountsOf(s: ServiceCredentialAttachments): Account[] { return ordered().filter(acc => s.accounts[acc.key]?.length) }
-function attachmentState(row?: ServiceCredentialRow): Exclude<ServiceCredentialAttachmentDto['state'], 'account_unavailable'> {
+/**
+ * `withoutLock`: judged for an agent without Credentials Lock, to which a record still sealed (its
+ * key not in memory) delivers nothing: `sealed`, until an unlock unseals it.
+ */
+function attachmentState(row?: ServiceCredentialRow, withoutLock = false): Exclude<ServiceCredentialAttachmentDto['state'], 'account_unavailable'> {
   if (!row) return 'missing'
   const m = credentialDto(row)
   if (rowKeyUnavailable(row)) return 'key_unavailable'
   if (!m.localUseAllowed) return 'local_use_not_allowed'
   if (oauthUnavailable(m)) return m.oauthStatus === 'reauth_required' ? 'reauth_required' : 'pending_authorization'
   if (!row.payload_enc) return m.isPlaceholder || m.status !== 'complete' ? 'incomplete' : 'not_cached'
+  // Sealed by a lock key this build cannot open (another build or Mac): its values must be entered again.
+  if (row.sealed === 1 && credentialsSealing.stateNow() === 'other-build') return 'incomplete'
+  if (withoutLock && row.sealed === 1 && !credentialsSealing.holdsKey()) return 'sealed'
   // A Google record's expiry is its access token's: the entry stays, and the skill runtime asks the token endpoint for a new one.
   if ((m.relation === 'shared' && (row.payload_fetched_at ?? 0) + SHARED_TTL <= Date.now()) || (!isOAuth(m) && row.expires_at && row.expires_at <= Date.now())) return 'expired'
   if (m.isPlaceholder || m.status !== 'complete') return 'incomplete'
@@ -345,13 +540,14 @@ async function fetchValues(account: Account, selected: ServiceCredentialRow[], g
         // The token endpoint may have stored a newer Google token while this delivery was in flight: keep it.
         if (isOAuth(m) && typeof expiry === 'number' && current.expires_at !== null && current.expires_at > expiry * 1000) continue
         if (blocked) { repo.put({ ...row, metadata: JSON.stringify(m), payload_enc: null, payload_fetched_at: null, updated_at: Date.now() }); continue }
-        const payload = await encrypt(item, row.payload_enc)
+        // A delivery for a record only locked agents use arrives sealed (Credentials Lock Phase 2).
+        const packed = await pack(row.id, item, row, await sealDecision(row.id))
         // Encrypting awaited: re-check the account, the row and a newer Google token as above.
         check(g)
         const again = repo.get(row.id)
         if (!again || again.metadata !== row.metadata || !deliverable(again)) continue
         if (isOAuth(m) && typeof expiry === 'number' && again.expires_at !== null && again.expires_at > expiry * 1000) continue
-        repo.put({ ...row, metadata: JSON.stringify(m), payload_enc: payload, payload_fetched_at: Date.now(),
+        repo.put({ ...row, metadata: JSON.stringify(m), ...packed, payload_fetched_at: Date.now(),
           expires_at: typeof expiry === 'number' ? expiry * 1000 : keyed ? row.expires_at : null, updated_at: Date.now() })
       } else throw new Error('Incomplete credential delivery response.')
     }
@@ -386,22 +582,26 @@ async function boundedSync(account: Account, fresh = false): Promise<void> {
   try { await Promise.race([running.catch(() => undefined), new Promise<void>(resolve => { timer = setTimeout(resolve, TURN_SYNC_BUDGET) })]) }
   finally { clearTimeout(timer) }
 }
-/** What a generation consists of: the entries in attachment order, the identity entry and the fingerprint. */
-async function candidate(attached: Resolved[]): Promise<{ bundles: ServiceCredentialBundle[]; identity: ServiceCredentialEntry[]; generation: string }> {
-  const bundles = (await Promise.all(attached.map(async v => {
+/**
+ * What a generation consists of: the entries in attachment order, the identity entry and the fingerprint.
+ * A sealed row whose lock key is not in memory takes part by its stored shape only: the generation and the
+ * served names are the same as with it open, and `complete` is false (its bundle is missing from `bundles`).
+ */
+async function candidate(attached: Resolved[]): Promise<{ bundles: ServiceCredentialBundle[]; shapes: BundleShape[]; identity: ServiceCredentialEntry[]; generation: string; complete: boolean }> {
+  const pieces = (await Promise.all(attached.map(async v => {
     const status = attachmentState(v.row)
-    if (v.row && status === 'key_unavailable') return [{ bundle: unavailableBundle(v.row), account: v.account }]
-    if (v.row && (status === 'pending_authorization' || status === 'reauth_required')) return [{ bundle: oauthUnavailableBundle(v.row), account: v.account }]
+    const synthetic = async (bundle: ServiceCredentialBundle) => [{ bundle: bundle as ServiceCredentialBundle | null, shape: await shapeOf(bundle), account: v.account }]
+    if (v.row && status === 'key_unavailable') return synthetic(unavailableBundle(v.row))
+    if (v.row && (status === 'pending_authorization' || status === 'reauth_required')) return synthetic(oauthUnavailableBundle(v.row))
     if (!v.row || !['ready', 'incomplete'].includes(status)) return []
-    const bundle = await decrypt(v.row)
-    return bundle ? [{ bundle, account: v.account }] : []
+    const opened = await openRow(v.row)
+    return opened ? [{ ...opened, account: v.account }] : []
   }))).flat()
   // A filled duplicate slot wins without field-level merging; a token-less key entry is never "filled".
   // Preserve attachment order otherwise. One Core record attached under two accounts is written once
   // (first group wins): duplicate entry ids would also collide on the service-account side file.
-  const filled = (e: ServiceCredentialEntry) => e.is_placeholder === false && !e.unavailable_reason
-  const effective = bundles.filter(({ bundle: b }) => filled(b.entry) || !bundles.some(({ bundle: other }) => filled(other.entry) && other.entry.type === b.entry.type && other.entry.service_uri === b.entry.service_uri))
-    .filter((v, i, all) => all.findIndex(o => o.bundle.entry.id === v.bundle.entry.id) === i)
+  const effective = pieces.filter(({ shape: b }) => b.filled || !pieces.some(({ shape: other }) => other.filled && other.type === b.type && other.serviceUri === b.serviceUri))
+    .filter((v, i, all) => all.findIndex(o => o.shape.id === v.shape.id) === i)
   // Only ready rows contribute, so an unavailable key does not make its account count.
   const contributing = ordered().filter(account => attached.some(v => v.account === account && v.row && attachmentState(v.row) === 'ready'))
   // `current_user` is the only synthetic identity entry (an issued key carries its identity in the key),
@@ -411,17 +611,14 @@ async function candidate(attached: Resolved[]): Promise<{ bundles: ServiceCreden
   const keys = contributing.map(account => account.key)
   // A single account fingerprints as its bare key, so upgraded single-account runtimes stay stable.
   // A Google access token is renewed about hourly (and Core's revision moves with it); the file is rewritten
-  // in place and read fresh, so a renewal alone must not change the fingerprint and respawn the engine.
-  const fingerprint = (b: ServiceCredentialBundle): ServiceCredentialBundle => {
-    if (!isGoogleOAuthType(b.entry.type) || b.entry.unavailable_reason) return b
-    const { access_token: _token, expires_at: _expiry, token_type: _kind, ...data } = b.entry.credential_data
-    return { ...b, revision: '', entry: { ...b.entry, credential_data: data } }
-  }
-  const generation = effective.length ? createHash('sha256').update(JSON.stringify([keys.length === 0 ? null : keys.length === 1 ? keys[0] : keys, effective.map(v => fingerprint(v.bundle)), identity])).digest('hex') : 'empty'
-  return { bundles: effective.map(v => v.bundle), identity, generation }
+  // in place and read fresh, so a renewal alone must not change the fingerprint and respawn the engine
+  // (`shapeOf` strips those fields). Each bundle counts by its keyed MAC, the same sealed or open.
+  const generation = effective.length ? createHash('sha256').update(JSON.stringify([keys.length === 0 ? null : keys.length === 1 ? keys[0] : keys, effective.map(v => v.shape.mac), identity])).digest('hex') : 'empty'
+  return { bundles: effective.flatMap(v => v.bundle ? [v.bundle] : []), shapes: effective.map(v => v.shape), identity, generation, complete: effective.every(v => v.bundle !== null) }
 }
-function promptState(row: ServiceCredentialRow): string {
-  const state = attachmentState(row)
+function promptState(row: ServiceCredentialRow, withoutLock = false): string {
+  const state = attachmentState(row, withoutLock)
+  if (state === 'sealed') return 'unavailable — sealed by Credentials Lock; the user can unseal it in this agent’s Credentials tab'
   if (state === 'pending_authorization') return 'unavailable — the Google account is not connected yet'
   if (state === 'reauth_required') return 'unavailable — Google needs the account reconnected'
   if (state !== 'key_unavailable') return state
@@ -459,11 +656,13 @@ async function materializeNow(a: LocalAgentDto, refresh: boolean): Promise<{ pat
     if (refresh && attached.length) secure()
     return { generation: 'empty', prompt: '' }
   }
-  const { bundles, identity, generation } = await candidate(attached)
+  const { bundles, identity, generation, complete } = await candidate(attached)
   check(g)
+  // A sealed record only a lock key could open (attached here before it was unsealed): left out until then.
+  if (!complete) logger.warn('A sealed credential is left out of an agent without Credentials Lock until it is unsealed', { agentId: a.id })
   const path = await writeCredentials(a.path, a.kind, bundles, identity, generation, () => check(g))
   check(g)
-  return { path, generation, prompt: attached.length ? '\nAttached credentials (values are private):\n' + attached.map(v => v.row ? `${credentialDto(v.row).name} (${credentialDto(v.row).type}; slot ${credentialDto(v.row).serviceUri ?? 'none'}): ${promptState(v.row)}` : `Missing credential: ${v.ref}`).join('\n') : '' }
+  return { path, generation, prompt: attached.length ? '\nAttached credentials (values are private):\n' + attached.map(v => v.row ? `${credentialDto(v.row).name} (${credentialDto(v.row).type}; slot ${credentialDto(v.row).serviceUri ?? 'none'}): ${promptState(v.row, true)}` : `Missing credential: ${v.ref}`).join('\n') : '' }
 }
 /**
  * A locked agent's materialization: every file a generation owns goes (and nothing is
@@ -477,11 +676,12 @@ async function materializeLocked(a: LocalAgentDto, attached: Resolved[], refresh
     if (refresh && attached.length) secure()
     return { generation: 'empty', prompt: '', locked: true }
   }
-  const { bundles, identity, generation } = await candidate(attached)
+  const { bundles, shapes, identity, generation } = await candidate(attached)
   check(g)
   // Held in memory only while unlocked (re-read after the decrypt awaited: a lock may have landed).
+  // While locked a sealed row is not opened at all: its stored shape names it.
   brokerSets.set(a.id, { files: credentialsLockService.isUnlocked(a.id) ? renderBrokerFiles(bundles, identity) : null,
-    generation, names: servedNames(bundles.map(b => b.entry)) })
+    generation, names: servedNames(shapes) })
   return { generation, locked: true, prompt: attached.length ? '\nAttached credentials (values are private):\n' + attached.map(v => v.row ? `${credentialDto(v.row).name} (${credentialDto(v.row).type}; slot ${credentialDto(v.row).serviceUri ?? 'none'}): ${promptState(v.row)}` : `Missing credential: ${v.ref}`).join('\n') : '' }
 }
 /** Same key set either way, compared field by field (Core's and Desktop's entries need not share key order). */
@@ -536,10 +736,10 @@ function writeKeyChanges(a: LocalAgentDto): Promise<boolean> {
     if (!writable()) return false
     const g = guard(attachedAccounts(a))
     check(g)
-    const { bundles, identity, generation } = await candidate(resolve(a).filter(v => v.available))
+    const { bundles, identity, generation, complete } = await candidate(resolve(a).filter(v => v.available))
     // Decrypting awaited: the turn may have ended or the account changed meanwhile.
     check(g)
-    if (!writable()) return false
+    if (!writable() || !complete) return false
     if (lockSetting(a)) {
       // Locked: the same rule, in memory. Nothing is written.
       const current = brokerSets.get(a.id), next = renderBrokerFiles(bundles, identity)
@@ -942,6 +1142,8 @@ async function syncPass(account: Account, g: Guard, light = false): Promise<void
       }
       const expiry = keyed ? expiresAt(item.expires_at) ?? expiresAt(facts?.expires_at) : typeof item.expires_at === 'number' ? item.expires_at * 1000 : null
       const next = { id, user_id: userId, origin: 'cloud' as const, cloud_id: item.id, server_origin: origin, metadata: JSON.stringify(metadata), payload_enc: usable ? old?.payload_enc ?? null : null,
+        // A kept payload keeps its seal and fingerprint with it.
+        sealed: usable ? old?.sealed ?? 0 : 0, fingerprint: usable ? old?.fingerprint ?? null : null,
         payload_fetched_at: usable && old && credentialDto(old).revision === item.revision ? old.payload_fetched_at : null,
         expires_at: expiry, created_at: old?.created_at ?? Date.now(), updated_at: Date.now() }
       if (!old || old.metadata !== next.metadata || !!old.payload_enc !== !!next.payload_enc || old.payload_fetched_at !== next.payload_fetched_at || old.expires_at !== next.expires_at) dirty = true
@@ -969,10 +1171,10 @@ async function syncPass(account: Account, g: Guard, light = false): Promise<void
   // A light pass that changed nothing (rows nor error) regenerates and announces nothing.
   if (live(g) && (!light || dirty || account.syncError !== errorBefore)) { updatePolling(account); regenerate(a => !!state(a).accounts[account.key]?.length); changed() }
 }
-function toAttachmentDto(v: Resolved): ServiceCredentialAttachmentDto {
+function toAttachmentDto(v: Resolved, withoutLock = false): ServiceCredentialAttachmentDto {
   const account = v.group === 'local' ? undefined : accounts.get(v.group)
   return { ref: v.ref, origin: v.origin, group: v.group, groupLabel: v.group === 'local' ? 'This computer' : account?.label ?? 'Signed-out account',
-    credential: v.available && v.row ? credentialDto(v.row) : null, state: v.available ? attachmentState(v.row) : 'account_unavailable',
+    credential: v.available && v.row ? credentialDto(v.row) : null, state: v.available ? attachmentState(v.row, withoutLock) : 'account_unavailable',
     serverUrl: account?.serverUrl ?? null, account: account ? { name: account.name, email: account.email } : null }
 }
 
@@ -992,7 +1194,12 @@ function envFilled(slot: LocalAgentCredentialState): boolean {
 /** The scanner's verdict on a slot, restated: what Finish setup shows and auto-attach skips. */
 function slotState(slot: LocalAgentCredentialState): CredentialSetupSlot['state'] {
   // Held by an account that cannot supply it now: not missing, so nothing attaches a duplicate unasked.
-  if (slot.attachment) return slot.attachment.state === 'ready' ? 'connected' : slot.attachment.state === ACCOUNT_UNAVAILABLE ? ACCOUNT_UNAVAILABLE : 'missing'
+  // A sealed record is attached and only waits for an unseal (Credentials tab): connected, so
+  // auto-attach never adds a second record for the slot.
+  if (slot.attachment) {
+    const s = slot.attachment.state
+    return s === 'ready' || s === 'sealed' ? 'connected' : s === ACCOUNT_UNAVAILABLE ? ACCOUNT_UNAVAILABLE : 'missing'
+  }
   return envFilled(slot) ? 'env' : 'missing'
 }
 /**
@@ -1043,6 +1250,8 @@ async function writeAttachments(id: string, group: string, refsOf: (before: Serv
     await materialize(a, true)
   })
   if (account) updatePolling(account)
+  // Seals follow the attachment (Phase 2); the interactive callers await it themselves.
+  void reconcileSeals()
   changed(); return serviceCredentialService.attachments(id)
 }
 
@@ -1102,7 +1311,8 @@ function unusedAutoEntries(a: LocalAgentDto): Map<string, Set<string>> | null {
 }
 /** Every available attachment as metadata with its state: what the scanner judges slots by. */
 function attachedMetadata(a: Pick<LocalAgentDto, 'path' | 'kind'>): (ServiceCredentialDto & { state: ServiceCredentialAttachmentDto['state'] })[] {
-  return resolve(a).flatMap(v => v.available && v.row ? [{ ...credentialDto(v.row), state: attachmentState(v.row) }] : [])
+  const withoutLock = !lockSetting(a)
+  return resolve(a).flatMap(v => v.available && v.row ? [{ ...credentialDto(v.row), state: attachmentState(v.row, withoutLock) }] : [])
 }
 function withoutState(record: ServiceCredentialDto & { state: string }): ServiceCredentialDto {
   const { state: _state, ...dto } = record
@@ -1403,13 +1613,13 @@ async function issueAccessToken({ agentId, credentialId, minTtl, knownExpiresAt,
       const bundle = await decrypt(current)
       if (bundle) {
         bundle.entry.credential_data = { ...bundle.entry.credential_data, ...token }
-        const payload = await encrypt(bundle, current.payload_enc)
+        const packed = await pack(rowId, bundle, current, await sealDecision(rowId))
         // Re-checked after the keystore awaits: the account, and a row nobody rewrote or revoked meanwhile.
         const again = repo.get(rowId)
         if (!live(g) || !again || again.updated_at !== current.updated_at || again.metadata !== current.metadata || !again.payload_enc?.equals(current.payload_enc) || !deliverable(again)) {
           throw new Error('The cached record changed while the token was stored')
         }
-        repo.put({ ...current, payload_enc: payload, expires_at: token.expires_at * 1000, updated_at: Date.now() })
+        repo.put({ ...current, ...packed, expires_at: token.expires_at * 1000, updated_at: Date.now() })
         // Waits for the calling agent's file at most `replyWaitMs`: a turn's preparation can hold the per-path
         // chain for up to ~30 s, longer than the skill's request lives. The write lands later either way.
         const written = writeKeyChanges(a).then(wrote => { if (!wrote) queue(a) })
@@ -1570,12 +1780,13 @@ export const serviceCredentialService = {
     const metadata: ServiceCredentialDto = { id, origin: 'local', cloudId: null, name: bundle.entry.name, type: input.type, serviceUri: bundle.entry.service_uri, notes: bundle.entry.notes,
       status: bundle.entry.is_placeholder ? 'incomplete' : 'complete', isPlaceholder: bundle.entry.is_placeholder,
       relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null }
-    const payload = await encrypt(bundle, old?.payload_enc)
+    // New values for a record only locked agents use are sealed again at once: no prompt (L13).
+    const packed = await pack(id, bundle, old, old ? await sealDecision(id) : false)
     // Encrypting awaited: refuse to overwrite (or bring back) a record changed or removed meanwhile.
     const again = repo.get(id)
     if (old ? !again || again.updated_at !== old.updated_at || again.metadata !== old.metadata : again) throw new Error('The credential changed while it was being saved. Try again.')
     const now = Date.now()
-    repo.put({ id, user_id: LOCAL, origin: 'local', cloud_id: null, server_origin: null, metadata: JSON.stringify(metadata), payload_enc: payload, payload_fetched_at: now, expires_at: null, created_at: old?.created_at ?? now, updated_at: now })
+    repo.put({ id, user_id: LOCAL, origin: 'local', cloud_id: null, server_origin: null, metadata: JSON.stringify(metadata), ...packed, payload_fetched_at: now, expires_at: null, created_at: old?.created_at ?? now, updated_at: now })
     regenerate(); changed(); return metadata
   },
   remove(id: string): void {
@@ -1583,7 +1794,10 @@ export const serviceCredentialService = {
     if (!row || row.origin !== 'local') throw new Error('Only local records can be deleted.')
     repo.remove(id); regenerate(); changed()
   },
-  attachments(id: string): ServiceCredentialAttachmentDto[] { return resolve(agent(id)).map(toAttachmentDto) },
+  attachments(id: string): ServiceCredentialAttachmentDto[] {
+    const a = agent(id), withoutLock = !lockSetting(a)
+    return resolve(a).map(v => toAttachmentDto(v, withoutLock))
+  },
   /**
    * What can be attached to one agent: local records, then each eligible account's cache. Records the owner
    * keeps off this computer are omitted, and so are dead issued keys and pending Google records unless this agent
@@ -1600,8 +1814,8 @@ export const serviceCredentialService = {
         }) }))
     ] }
   },
-  async setAttachments(id: string, group: string, refs: string[]): Promise<ServiceCredentialAttachmentDto[]> {
-    return writeAttachments(id, group, () => refs)
+  setAttachments(id: string, group: string, refs: string[]): Promise<ServiceCredentialAttachmentDto[]> {
+    return sealAwareAttach(id, group, () => refs)
   },
   /**
    * Credentials Lock `.env` import (L8), under one exclusive hold of the agent (refused,
@@ -1642,7 +1856,7 @@ export const serviceCredentialService = {
   /** Add one record to an agent's group, keeping what is there (the Finish setup dialog's Use this). */
   async attach(id: string, group: string, ref: string): Promise<ServiceCredentialAttachmentDto[]> {
     if (typeof ref !== 'string') throw new Error('Invalid attachment references.')
-    return writeAttachments(id, group, before => [...before.map(v => v.ref), ref])
+    return sealAwareAttach(id, group, before => [...before.map(v => v.ref), ref])
   },
   /**
    * D1: after a Get, an Update or Use the team's version, attach the active profile's
@@ -1818,7 +2032,7 @@ export const serviceCredentialService = {
       return {
         name: slot.name, type: slot.type, optional: slot.optional, envPrefix: slot.envPrefix,
         state: verdict,
-        attached: judged ? { credential: attachedDto!, state: attachmentState(judged.row) } : null,
+        attached: judged ? { credential: attachedDto!, state: attachmentState(judged.row, !lockSetting(a)) } : null,
         expectedKeys: slot.expectedKeys, presentKeys: slot.presentKeys,
         options,
         notReady,
@@ -1865,11 +2079,41 @@ export const serviceCredentialService = {
   /** `POST /credentials/all` (Credentials Lock), registered on the token endpoint by the hub. */
   brokerRoute,
   /** Credentials Lock was turned on or off for `id`: its files go (or come back) at the next exclusive hold. */
-  credentialsLockChanged(id: string): void {
+  credentialsLockChanged(id: string): Promise<void> {
     let a: LocalAgentDto
-    try { a = agent(id) } catch { return }
+    try { a = agent(id) } catch { return Promise.resolve() }
+    // Phase 2: lock-on seals what only locked agents use; lock-off unseals with the key its confirm
+    // brought, which the lock below must not zero before that is done.
+    const unpin = credentialsSealing.pin()
     if (!lockSetting(a)) { brokerSets.delete(a.id); credentialsLockService.forget(a.id) }
     queue(a)
+    return reconcileSeals().finally(() => { unpin(); credentialsLockService.dropKeyIfIdle() })
+  },
+  /** Credentials Lock Phase 2: whether a record attached to `id` is sealed (turning its lock off must open it). */
+  hasSealedAttached(id: string): boolean {
+    try { return resolve(agent(id)).some(v => !!v.row?.payload_enc && v.row.sealed === 1) } catch { return false }
+  },
+  /** Bring every record's seal in line with the rule now (tests; the hub reconciles on each change). */
+  reconcileSeals,
+  /**
+   * Unseal… on an agent without the lock whose attached records are still sealed (a background
+   * attach, a lock-off that could not open them): the helper's unlock, then the records are
+   * unsealed and the key dropped unless an unlocked agent needs it. False when the user did not
+   * confirm or this build cannot open them; true with nothing to do.
+   */
+  async unsealFor(id: string): Promise<boolean> {
+    const a = agent(id)
+    if (lockSetting(a)) return true
+    const sealed = resolve(a).flatMap(v => v.row?.payload_enc && v.row.sealed === 1 ? [v.row] : [])
+    if (!sealed.length) return true
+    if (!credentialsSealing.holdsKey()) {
+      if (await credentialsSealing.state() !== 'on') return false
+      if (!await credentialsSealing.unlock({ purpose: 'attach', agentName: a.name || a.id, names: sealed.map(r => credentialDto(r).name), promptId: credentialsSealing.newPromptId() })) return false
+    }
+    const unpin = credentialsSealing.pin()
+    try { await reconcileSeals() } finally { unpin(); credentialsLockService.dropKeyIfIdle() }
+    changed()
+    return !resolve(a).some(v => v.row?.payload_enc && v.row.sealed === 1)
   },
   /**
    * Agent Vault: the credential attachments of a folder agent as its desktop state holds them, captured
@@ -1905,8 +2149,9 @@ export const serviceCredentialService = {
     check(g)
     if (!attached.length) return { files: new Map(), generation: 'empty' }
     secure()
-    const { bundles, identity, generation } = await candidate(attached)
+    const { bundles, identity, generation, complete } = await candidate(attached)
     check(g)
+    if (!complete) throw new Error('Some of these credentials are sealed by Credentials Lock. Unlock the agent\u2019s credentials first, then try again.')
     return { files: renderFiles(directory, 'bare', bundles, identity), generation }
   },
   /** New in Attach credential: a Google record of `type` in account `group`, attached once Core reports it ready. */

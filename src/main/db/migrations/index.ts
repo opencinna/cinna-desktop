@@ -1,4 +1,5 @@
 import { migrateServiceCredentials } from './service-credentials'
+import { migrateServiceCredentialsSealing } from './service-credentials-sealing'
 import { migrateConductorSessions } from './conductor-sessions'
 import type Database from 'better-sqlite3'
 import { migrateProviders } from './providers'
@@ -81,6 +82,8 @@ export function runAllMigrations(sqlite: Database.Database): void {
   // chat-modes. FK enforcement is off during migrations (see initDatabase), so
   // this ordering is belt-and-suspenders, not the sole guard.
   migrateServiceCredentials(sqlite)
+  // `service_credentials.sealed` + `fingerprint` (Credentials Lock Phase 2); columns only, no DML.
+  migrateServiceCredentialsSealing(sqlite)
   migrateProviders(sqlite)
   migrateMcp(sqlite)
   // `mcp_providers.registry_ref`: a nullable column on the table just created; no DML.

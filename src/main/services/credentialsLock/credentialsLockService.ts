@@ -25,7 +25,15 @@
  * A held read answered `locked` while a scheduled run holds the agent is recorded in
  * `scheduledLockMisses`, so the run's failure can say why in the Inbox.
  *
- * Core module: no Electron. Presence is the host's optional `runtimeHost.presence`.
+ * Phase 2 (sealed storage, `sealing.ts`): where the vault helper seals records, a read's
+ * presence is the helper's `credentials.unlock`, which also brings the lock key into memory;
+ * the setter's confirms are its `credentials.approve` (or an unlock, when turning the lock off
+ * must open sealed records). A hold that ends with nobody approving takes the helper's sheet
+ * down (`credentials.cancel`), so L10's late approval cannot happen there. The key is zeroed
+ * once no agent is unlocked ({@link credentialsLockService.dropKeyIfIdle}).
+ *
+ * Core module: no Electron. Presence is the host's optional `runtimeHost.presence`, or the
+ * helper's in Phase 2.
  */
 import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -35,6 +43,7 @@ import { turnLock } from '../localAgents/turnLock'
 import { agentCredentialKey } from '../serviceCredentials/files'
 import { createLogger } from '../../logger/logger'
 import { scheduledLockMisses } from './scheduledLockMisses'
+import { credentialsSealing } from './sealing'
 import type { CredentialsLockMissReason } from '../../../shared/inbox'
 import { CREDENTIALS_LOCK_CHANGED, type CredentialsLockMethod, type CredentialsLockStatusDto } from '../../../shared/credentialsLock'
 
@@ -65,6 +74,10 @@ interface AgentState {
   sheet: Promise<unknown> | null
   waiters: Set<Waiter>
   pendingSince: number | null
+  /** Phase 2: the helper prompt id of the read's prompt in flight, which a hold's end cancels. */
+  sealedPrompt: string | null
+  /** That prompt was raised by Unlock (the user asked for it): a read's hold ending leaves it up. */
+  buttonPrompt: boolean
 }
 
 const states = new Map<string, AgentState>()
@@ -74,7 +87,7 @@ const lockedListeners: Array<(agentId: string) => void> = []
 function entry(agentId: string, agent?: CredentialsLockAgent): AgentState {
   let s = states.get(agentId)
   if (!s) {
-    s = { unlocked: false, until: null, lockAfterMs: 300_000, scratch: null, name: agentId, timer: null, awaitingFree: false, prompt: null, sheet: null, waiters: new Set(), pendingSince: null }
+    s = { unlocked: false, until: null, lockAfterMs: 300_000, scratch: null, name: agentId, timer: null, awaitingFree: false, prompt: null, sheet: null, waiters: new Set(), pendingSince: null, sealedPrompt: null, buttonPrompt: false }
     states.set(agentId, s)
   }
   if (agent) { s.name = agent.name; s.lockAfterMs = agent.lockAfterMs; s.scratch = agent.scratch }
@@ -166,10 +179,24 @@ function settleWaiters(s: AgentState, unlocked: boolean, why?: LockedWhy): void 
   for (const waiter of waiters) waiter.settle(unlocked, why)
 }
 
+/** Phase 2: a read's helper prompt nobody waits on any more is taken down. */
+function cancelSealedPrompt(s: AgentState, force = false): void {
+  if (!s.sealedPrompt || (s.buttonPrompt && !force)) return
+  const id = s.sealedPrompt
+  s.sealedPrompt = null
+  credentialsSealing.cancel(id)
+}
+
+/** The lock key leaves memory once no agent is unlocked (Phase 2). */
+function dropKeyIfIdle(): void {
+  if (![...states.values()].some(s => s.unlocked)) credentialsSealing.forgetKey()
+}
+
 function lockState(agentId: string, s: AgentState, why: string): void {
   const was = s.unlocked
   s.unlocked = false; s.until = null
   clearTimer(s)
+  cancelSealedPrompt(s, true)
   removeScratch(s.scratch)
   const held = s.waiters.size
   settleWaiters(s, false, 'locked')
@@ -177,6 +204,7 @@ function lockState(agentId: string, s: AgentState, why: string): void {
   for (const listener of lockedListeners) {
     try { listener(agentId) } catch (error) { logger.warn('A lock listener failed', { error: error instanceof Error ? error.message : String(error) }) }
   }
+  dropKeyIfIdle()
   changed(agentId)
 }
 
@@ -192,24 +220,40 @@ function pendingNames(s: AgentState): string[] {
 }
 
 /**
- * One system sheet at a time per agent: `reason` is asked once the sheet before it (a read's
+ * One system sheet at a time per agent: `question` is asked once the sheet before it (a read's
  * or the setter's) has been answered. The macOS sheet cannot be cancelled, so two would stack.
  */
-function sheet(s: AgentState, reason: () => string): Promise<boolean> {
+function sheet(s: AgentState, question: () => Promise<boolean>): Promise<boolean> {
   // Asked at once when no sheet is up; otherwise once the one before it has been answered.
-  const next = s.sheet ? s.sheet.catch(() => undefined).then(() => ask(reason())) : ask(reason())
+  const next = s.sheet ? s.sheet.catch(() => undefined).then(question) : question()
   s.sheet = next
   void next.finally(() => { if (s.sheet === next) s.sheet = null })
   return next
+}
+
+/**
+ * A read's (or Unlock's) presence. Phase 2: the helper's unlock, worded by the helper from the
+ * agent and credential names, which brings the lock key into memory; elsewhere the host's prompt.
+ */
+function askUnlock(s: AgentState, names: string[]): Promise<boolean> {
+  // Where Phase 2 cannot apply the host's prompt is raised at once, as it always was.
+  if (!credentialsSealing.enabled()) return ask(credentialsLockReason(s.name, names))
+  return credentialsSealing.state().then(async sealing => {
+    if (sealing !== 'on') return ask(credentialsLockReason(s.name, names))
+    const promptId = credentialsSealing.newPromptId()
+    s.sealedPrompt = promptId
+    try { return await credentialsSealing.unlock({ purpose: 'read', agentName: s.name, names, promptId }) }
+    finally { if (s.sealedPrompt === promptId) { s.sealedPrompt = null; s.buttonPrompt = false } }
+  })
 }
 
 /** Raise the agent's prompt unless one is in flight. Its answer settles every held request. */
 function raise(agentId: string, s: AgentState, names: string[]): Promise<boolean> {
   if (s.prompt) return s.prompt
   // Worded when the sheet shows, with every read held by then.
-  const prompt = sheet(s, () => credentialsLockReason(s.name, s.waiters.size ? pendingNames(s) : names)).then(approved => {
-    if (s.prompt === prompt) s.prompt = null
-    if (states.get(agentId) !== s) return approved
+  const prompt = sheet(s, () => askUnlock(s, s.waiters.size ? pendingNames(s) : names)).then(approved => {
+    if (s.prompt === prompt) { s.prompt = null; s.buttonPrompt = false }
+    if (states.get(agentId) !== s) { dropKeyIfIdle(); return approved }
     if (approved) {
       // A late approval (after the hold ended) still unlocks: it is real presence.
       unlockState(agentId, s)
@@ -251,7 +295,11 @@ export const credentialsLockService = {
           clearTimeout(timer)
           signal?.removeEventListener('abort', abort)
           s.waiters.delete(waiter)
-          if (!s.waiters.size) s.pendingSince = null
+          if (!s.waiters.size) {
+            s.pendingSince = null
+            // The hold ended with nobody approving: the helper's sheet goes with it (Phase 2).
+            if (!unlocked) cancelSealedPrompt(s)
+          }
           // A scheduled run's refused read: its completion turns a failure into an Inbox item.
           if (!unlocked && why) scheduledLockMisses.record(agentId, s.name, names, why)
           resolve(unlocked)
@@ -284,11 +332,34 @@ export const credentialsLockService = {
     const s = entry(agentId, agent)
     if (s.unlocked) { arm(agentId, s); changed(agentId); return 'unlocked' }
     if (s.prompt) return 'prompt_open'
-    return (await raise(agentId, s, pendingNames(s))) ? 'unlocked' : 'denied'
+    const prompt = raise(agentId, s, pendingNames(s))
+    s.buttonPrompt = true
+    return (await prompt) ? 'unlocked' : 'denied'
   },
 
-  /** Ask for presence outside a read (turning the lock off, a longer window), after any sheet up for the agent. */
-  confirm(agentId: string, reason: string): Promise<boolean> { return sheet(entry(agentId), () => reason) },
+  /**
+   * Ask for presence outside a read (turning the lock off, a longer window), after any sheet up
+   * for the agent. `reason`: the host prompt's words (Phase 1). Phase 2 asks the helper, which
+   * words it from `action` and the agent's name; `needsKey` (turning the lock off while sealed
+   * records are attached) makes it the helper's unlock instead, so the records can be opened
+   * with that one prompt. The caller drops the key afterwards ({@link dropKeyIfIdle}).
+   */
+  confirm(agentId: string, ask_: { action: 'lock-off' | 'lock-longer'; agentName: string; reason: string; lockAfterMs?: number; needsKey?: boolean }): Promise<boolean> {
+    return sheet(entry(agentId), async () => {
+      if (!credentialsSealing.enabled() || await credentialsSealing.state() !== 'on') return ask(ask_.reason)
+      const promptId = credentialsSealing.newPromptId()
+      if (ask_.action === 'lock-off' && ask_.needsKey && !credentialsSealing.holdsKey()) {
+        return credentialsSealing.unlock({ purpose: 'lock-off', agentName: ask_.agentName, names: [], promptId })
+      }
+      return credentialsSealing.approve({ action: ask_.action, agentName: ask_.agentName, promptId, ...(ask_.lockAfterMs !== undefined ? { lockAfterMs: ask_.lockAfterMs } : {}) })
+    })
+  },
+
+  /** Whether any agent is unlocked now. */
+  anyUnlocked(): boolean { return [...states.values()].some(s => s.unlocked) },
+
+  /** Zero the lock key unless an unlocked agent still needs it (after a lock-off or an attach used it). */
+  dropKeyIfIdle(): void { dropKeyIfIdle() },
 
   /** Called with the agent's id whenever it locks (a lock, lockAll, the window ending, the setting going off). */
   onLocked(listener: (agentId: string) => void): void { lockedListeners.push(listener) },
@@ -301,7 +372,9 @@ export const credentialsLockService = {
 
   /** Lock every agent (quit, screen lock, sleep, user switch, logout). */
   lockAll(why: string): void {
-    for (const [agentId, s] of states) if (s.unlocked || s.waiters.size) lockState(agentId, s, why)
+    for (const [agentId, s] of states) if (s.unlocked || s.waiters.size || s.sealedPrompt) lockState(agentId, s, why)
+    // Also a key held for a lock-off or an attach still at work: a system lock wins.
+    credentialsSealing.forgetKey({ force: true })
   },
 
   /** The setting went off (or the agent left): lock it and forget its state. */
