@@ -606,7 +606,7 @@ export const autoProtect = {
         const given = Object.keys(values).filter((key) => key.startsWith(prefix) && key.length > prefix.length)
         if (given.length === 0) continue
         const slotName = slot.name.trim()
-        if (!(LOCAL_CREDENTIAL_TYPES as readonly string[]).includes(slot.type)) refuse(`${slotName} is a credential type Cinna cannot keep under the lock. Nothing was saved.`)
+        if (slot.type === 'file' || !(LOCAL_CREDENTIAL_TYPES as readonly string[]).includes(slot.type)) refuse(`${slotName} is a credential type Cinna cannot keep under the lock. Nothing was saved.`)
         const type = slot.type as LocalCredentialType
         const fields = localCredentialFields(type)
         for (const key of given) {

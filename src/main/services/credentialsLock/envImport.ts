@@ -124,7 +124,8 @@ export function planEnvImport(manifest: CinnaAgentManifest, text: string, attach
     const slotName = slot.name.trim()
     // A slot with a credential attached is the broker's while locked: a second record would compete with it.
     if (attachedSlots.has(slot.name)) { under.forEach((key) => why(key, 'already_attached', slotName)); continue }
-    const local = (LOCAL_CREDENTIAL_TYPES as readonly string[]).includes(slot.type)
+    // A secret file is never a `.env` value: its slot's names are not imported (files are protected by their own path).
+    const local = slot.type !== 'file' && (LOCAL_CREDENTIAL_TYPES as readonly string[]).includes(slot.type)
     if (!local) { under.forEach((key) => why(key, 'unsupported_type', slotName)); continue }
     const fields = localCredentialFields(slot.type)
     // Once a record covers the slot the kit reads no `<prefix>*` name for it: a name the

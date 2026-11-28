@@ -1,6 +1,6 @@
 /** Service values are write-only. Renderer reads metadata and attachment state. */
 export const SERVICE_CREDENTIALS_CHANGED = 'service-credentials:changed'
-export const LOCAL_CREDENTIAL_TYPES = ['api_token', 'email_imap', 'email_smtp', 'odoo', 'google_service_account'] as const
+export const LOCAL_CREDENTIAL_TYPES = ['api_token', 'email_imap', 'email_smtp', 'odoo', 'google_service_account', 'file'] as const
 export type LocalCredentialType = typeof LOCAL_CREDENTIAL_TYPES[number]
 /**
  * The fields a local record of each type keeps (main's `validateLocal` drops the rest): the
@@ -11,8 +11,21 @@ export const LOCAL_CREDENTIAL_FIELDS: Readonly<Record<LocalCredentialType, reado
   email_smtp: ['host', 'port', 'username', 'password', 'from_email', 'use_tls', 'use_ssl'],
   odoo: ['url', 'database_name', 'login', 'api_token'],
   google_service_account: ['type', 'project_id', 'private_key_id', 'private_key', 'client_email', 'client_id', 'auth_uri', 'token_uri', 'auth_provider_x509_cert_url', 'client_x509_cert_url', 'universe_domain'],
-  api_token: ['api_token', 'api_token_type', 'api_token_template']
+  api_token: ['api_token', 'api_token_type', 'api_token_template'],
+  file: ['filename', 'content_base64', 'mime_type']
 }
+/**
+ * A `file` credential (a Secret file, kit contract 1.30.0): one file kept whole under its own
+ * `filename` (a basename, {@link SECRET_FILE_NAME_RE}, never `.` or `..`), its decoded content at
+ * most {@link SECRET_FILE_MAX_BYTES} and never empty. Core's limits, mirrored.
+ */
+export const SECRET_FILE_MAX_BYTES = 1_048_576
+/** Decoded content of every `file` record one agent attaches, together (Core's per-agent total). */
+export const SECRET_FILES_AGENT_TOTAL_MAX_BYTES = 10_485_760
+export const SECRET_FILE_NAME_RE = /^[A-Za-z0-9._-]{1,128}$/
+export const isSecretFileName = (name: unknown): name is string => typeof name === 'string' && SECRET_FILE_NAME_RE.test(name) && name !== '.' && name !== '..'
+/** A `file` record's non-secret facts, derived in main from the bytes (never taken from input). */
+export interface ServiceCredentialFileInfo { filename: string; size: number; sha256: string; mimeType: string | null }
 /**
  * Core's nine Google OAuth types (Google Tasks has no `_readonly` variant). Core holds the refresh token; Desktop only ever sees a short-lived
  * access token (in `credential_data.access_token` / `expires_at`) and gets a new one from Core.
@@ -45,6 +58,8 @@ export interface ServiceCredentialDto {
   oauthStatus: OAuthCredentialStatus | null
   /** The Google account a Google OAuth record was authorized for; null before consent and for other types. */
   grantedUserEmail: string | null
+  /** A `file` record: its file's name, size and SHA-256 (never the content); a cloud record's from its last delivery, null when none came. Absent for other types and before a delivery. */
+  file?: ServiceCredentialFileInfo | null
 }
 export interface ServiceCredentialInput {
   id?: string; name: string; type: LocalCredentialType; serviceUri?: string; notes?: string
@@ -122,9 +137,13 @@ export interface ServiceCredentialEntry {
   /** Set on a token-less issued-key entry: `key_revoked` | `key_expired` | `key_paused`. */
   unavailable_reason?: string; key_status?: string
 }
+/** A `file` credential's content as Core's bundle and the broker carry it: never in `credential_data`. */
+export interface ServiceCredentialSecretFile { filename: string; content_base64: string }
 export interface ServiceCredentialBundle {
   id: string; revision: string; entry: ServiceCredentialEntry
   service_account_file: Record<string, unknown> | null; ssh_key: null
+  /** A `file` credential's content (Core 1.30.0+); absent from an older Core's items and from every other type. */
+  secret_file?: ServiceCredentialSecretFile | null
 }
 /**
  * A credential the Finish setup dialog offers for a slot: a record in the active profile's account,

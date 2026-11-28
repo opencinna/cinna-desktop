@@ -7,7 +7,9 @@
  *
  * 1. a slot with a `service_uri` takes records with that `serviceUri`;
  * 2. a slot without one takes records named like the slot, then records whose
- *    `serviceUri` is the slot's name.
+ *    `serviceUri` is the slot's name;
+ * 3. a `file` slot that names a `filename` then takes records holding a file of
+ *    that name (the kit reader's next step, after the slot's own tiers).
  *
  * Within a tier, records the user owns come before records shared with them —
  * a tie-break among records the scanner would count anyway. Those are the
@@ -23,9 +25,11 @@ export interface SlotSpec {
   name: string
   type: string
   serviceUri?: string | null
+  /** A `file` slot's `filename`: the file a record must hold to fit its last tier. */
+  filename?: string | null
 }
 
-type Record_ = Pick<ServiceCredentialDto, 'name' | 'type' | 'serviceUri' | 'relation' | 'localUseAllowed' | 'keyStatus'>
+type Record_ = Pick<ServiceCredentialDto, 'name' | 'type' | 'serviceUri' | 'relation' | 'localUseAllowed' | 'keyStatus' | 'file'>
 
 /** Revoked, removed, expired or unknown issued key: no use attaching it. Paused keys recover. */
 export function isDeadKey(m: Pick<ServiceCredentialDto, 'type' | 'keyStatus'>): boolean {
@@ -41,8 +45,9 @@ export function fitsSlot(slot: SlotSpec, m: Record_): boolean {
 export function slotTiers<T extends Record_>(slot: SlotSpec, records: T[]): T[][] {
   const fit = records.filter((m) => fitsSlot(slot, m))
   const split = (group: T[]): T[][] => [group.filter((m) => m.relation === 'owned'), group.filter((m) => m.relation !== 'owned')]
-  if (slot.serviceUri) return split(fit.filter((m) => m.serviceUri === slot.serviceUri))
-  return [...split(fit.filter((m) => m.name === slot.name)), ...split(fit.filter((m) => m.serviceUri === slot.name))]
+  const byFile = slot.type === 'file' && slot.filename ? split(fit.filter((m) => m.file?.filename === slot.filename)) : []
+  if (slot.serviceUri) return [...split(fit.filter((m) => m.serviceUri === slot.serviceUri)), ...byFile]
+  return [...split(fit.filter((m) => m.name === slot.name)), ...split(fit.filter((m) => m.serviceUri === slot.name)), ...byFile]
 }
 
 /** The one record to attach without asking, or null when there is none or the choice is not clear. */

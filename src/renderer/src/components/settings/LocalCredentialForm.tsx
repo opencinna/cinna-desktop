@@ -56,7 +56,9 @@ const fields: Record<LocalCredentialType, Field[]> = {
   email_imap: [{ key: 'host', label: 'Mail server', placeholder: 'imap.example.com' }, { key: 'port', label: 'Port', type: 'number' }, { key: 'login', label: 'Login' }, { key: 'password', label: 'Password', type: 'password' }, { key: 'is_ssl', label: 'Use SSL', type: 'checkbox' }],
   email_smtp: [{ key: 'host', label: 'Mail server', placeholder: 'smtp.example.com' }, { key: 'port', label: 'Port', type: 'number' }, { key: 'username', label: 'Username' }, { key: 'password', label: 'Password', type: 'password' }, { key: 'from_email', label: 'Sender email' }, { key: 'use_tls', label: 'Use STARTTLS', type: 'checkbox' }, { key: 'use_ssl', label: 'Use SSL', type: 'checkbox' }],
   odoo: [{ key: 'url', label: 'Odoo URL', placeholder: 'https://odoo.example.com' }, { key: 'database_name', label: 'Database name' }, { key: 'login', label: 'Login' }, { key: 'api_token', label: 'API token', type: 'password' }],
-  google_service_account: []
+  google_service_account: [],
+  // A Secret file has no text fields; its upload form is not built yet and the picker does not offer it.
+  file: []
 }
 function defaults(type: LocalCredentialType): Record<string, string | boolean> {
   if (type === 'api_token') return { api_token_type: 'bearer' }

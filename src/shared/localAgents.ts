@@ -325,6 +325,8 @@ export interface LocalAgentCredentialState {
   envPrefix: string | null
   /** The slot's `service_uri`, when it declares one: what a cloud credential is matched by. */
   serviceUri?: string | null
+  /** A `file` slot's `filename`, when it declares one: a record holding that file fits it last. */
+  filename?: string | null
   /** `<envPrefix><FIELD>` names the slot declares; empty when it declares no `fields`. */
   expectedKeys: string[]
   /**

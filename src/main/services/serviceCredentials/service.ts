@@ -15,7 +15,7 @@ import { desktopStateService } from '../localAgents/desktopStateService'
 import { CREDENTIALS_PROTECT_OWNER, turnLock } from '../localAgents/turnLock'
 import { createLocalScheduleScheduler } from '../localScheduleScheduler'
 import { rememberCredentialSecrets } from '../../security/serviceCredentialRedaction'
-import { checkCredentialPaths, collectOrphanBareCredentials, compareGeneration, removeCredentials, renderBrokerFiles, renderFiles, writeCredentials } from './files'
+import { checkCredentialPaths, collectOrphanBareCredentials, compareGeneration, removeCredentials, renderBrokerFiles, renderFiles, sameBytes, writeCredentials, type GeneratedBytes } from './files'
 import { credentialsLockService, credentialsScratchDir, type CredentialsLockAgent } from '../credentialsLock/credentialsLockService'
 import { credentialsSealing, SealedRecordError } from '../credentialsLock/sealing'
 import { credentialHelper } from './helper'
@@ -23,7 +23,7 @@ import type { CredentialsLockSetting } from '../../../shared/credentialsLock'
 import { serviceCredentialCloud } from './cloud'
 import { createCredentialTokenServer, type CredentialTokenAnswer, type CredentialTokenRequest, type TokenServerRoute } from './tokenServer'
 import type { CinnaSendResult } from '../cinna-http'
-import { localBundle, localFieldsOf, validateLocal } from './transforms'
+import { localBundle, localFieldsOf, secretFileInfo, secretFileOf, secretFilesOverTotal, secretFilesTotalRefusal, validateLocal } from './transforms'
 import { autoMatch, isDeadKey, slotCandidates, type SlotSpec } from './slotMatch'
 import { collectSkillSlots, judgeSkillSlot, skillSlotSpec, slotClaimed, type SkillSlot } from './skillSlots'
 import { AGENT_API_KEY_PAUSED_STATUSES, SERVICE_CREDENTIALS_CHANGED, isGoogleOAuthType, type OAuthConnectFlow, type OAuthCredentialStatus, type SlotOAuthAction, type AutoAttachedCredential, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type SkillProvisionOutcome, type UnavailableCredentialAccount, type SkillProvisionSlot, type ServiceCredentialAttachOptions, type ServiceCredentialAttachments, type ServiceCredentialAttachmentRef, type ServiceCredentialAttachmentDto, type ServiceCredentialBundle, type ServiceCredentialDto, type ServiceCredentialEntry, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
@@ -470,6 +470,8 @@ function attachmentState(row?: ServiceCredentialRow, withoutLock = false): Exclu
   if (!row.payload_enc) return m.isPlaceholder || m.status !== 'complete' ? 'incomplete' : 'not_cached'
   // Sealed by a lock key this build cannot open (another build or Mac): its values must be entered again.
   if (row.sealed === 1 && credentialsSealing.stateNow() === 'other-build') return 'incomplete'
+  // A Secret file whose delivery held no file (an older Core, an empty draft): nothing to read.
+  if (m.type === 'file' && !m.file) return 'incomplete'
   if (withoutLock && row.sealed === 1 && !credentialsSealing.holdsKey()) return 'sealed'
   // A Google record's expiry is its access token's: the entry stays, and the skill runtime asks the token endpoint for a new one.
   if ((m.relation === 'shared' && (row.payload_fetched_at ?? 0) + SHARED_TTL <= Date.now()) || (!isOAuth(m) && row.expires_at && row.expires_at <= Date.now())) return 'expired'
@@ -532,8 +534,14 @@ async function fetchValues(account: Account, selected: ServiceCredentialRow[], g
         repo.put({ ...row, metadata: JSON.stringify(m), payload_enc: null, payload_fetched_at: null, updated_at: Date.now() })
       } else if (item && item.entry?.id === row.cloud_id && item.entry.type === credentialDto(row).type && item.ssh_key === null && typeof item.revision === 'string') {
         tokenBackoff.delete(row.id)
+        // A Secret file's content is kept (encrypted with the rest of the bundle) only when it is
+        // usable; an older Core's item has none and an empty draft carries null, rendered as a placeholder.
+        if (item.entry.type === 'file') item.secret_file = secretFileOf(item) ? item.secret_file : null
+        else delete item.secret_file
         rememberCredentialSecrets(item)
         const m = stored(row); m.revision = item.revision
+        // What the delivered file is (null: none came), so readiness never calls a file-less record ready.
+        if (m.type === 'file') m.file = secretFileInfo(item)
         const keyed = isKey(m)
         let blocked = false
         if (keyed) {
@@ -723,11 +731,11 @@ function sameFields(x: Record<string, unknown>, y: Record<string, unknown>, igno
  * (`access_token`, `expires_at`, `token_type`) or its entry is now token-less. Same files, same
  * entries in the same order, every other field equal.
  */
-function keyOnlyChange(current: Map<string, string>, next: Map<string, string>): boolean {
+function keyOnlyChange(current: Map<string, GeneratedBytes>, next: Map<string, GeneratedBytes>): boolean {
   if (current.size !== next.size || [...next.keys()].some(name => !current.has(name))) return false
-  for (const [name, bytes] of next) if (name !== 'credentials.json' && current.get(name) !== bytes) return false
+  for (const [name, bytes] of next) if (name !== 'credentials.json' && !sameBytes(current.get(name), bytes)) return false
   const before = current.get('credentials.json'), after = next.get('credentials.json')
-  if (!before || !after || before === after) return false
+  if (typeof before !== 'string' || typeof after !== 'string' || !before || !after || before === after) return false
   let old: ServiceCredentialEntry[], now: ServiceCredentialEntry[]
   try { old = JSON.parse(before); now = JSON.parse(after) } catch { return false }
   if (!Array.isArray(old) || !Array.isArray(now) || old.length !== now.length) return false
@@ -1163,6 +1171,8 @@ async function syncPass(account: Account, g: Guard, light = false): Promise<void
         isPlaceholder: item.is_placeholder, relation: item.relation, ownerEmail: item.owner_email, localUseAllowed: allowed, revision: item.revision, hasValues: false, expiresAt: null,
         keyStatus, agentApi: facts ? { producerName: text(facts.producer_name), issuerEmail: text(facts.issuer_email) } : null,
         oauthStatus, grantedUserEmail: oauth ? text(item.granted_user_email)?.slice(0, 320) ?? null : null }
+      // A Secret file's facts come from its last delivery (the list carries none); the next delivery replaces them.
+      if (item.type === 'file' && previous?.file !== undefined) metadata.file = previous.file
       if (keyed) {
         // The list's non-secret facts win; the last delivery's fill the gaps (label). Never the token.
         const listed = keyStub({ ...facts })
@@ -1214,7 +1224,7 @@ function activeAccount(): Account | undefined {
   if (currentUser === LOCAL || currentUser !== getProfileScopeUserId()) return undefined
   return accountOf(currentUser)
 }
-function spec(slot: LocalAgentCredentialState) { return { name: slot.name, type: slot.type, serviceUri: slot.serviceUri ?? null } }
+function spec(slot: LocalAgentCredentialState): SlotSpec { return { name: slot.name, type: slot.type, serviceUri: slot.serviceUri ?? null, filename: slot.filename ?? null } }
 /**
  * `.env` fills the slot as the scanner judges it: every expected name has a value, or, for a slot
  * that declares no `fields` (no expected names), some name under its prefix does.
@@ -1240,6 +1250,16 @@ function slotState(slot: LocalAgentCredentialState): CredentialSetupSlot['state'
  * already holds the agent (Credentials Lock protection: exclusive, or shared beside a turn for a locked agent). A ref that
  * survives keeps its entry as it was (its `auto` mark with it); `autoOf` marks a newly added one.
  */
+/** A local `file` record's decoded size, from its metadata (derived in main at save); 0 for any other record. */
+function localFileSize(row: ServiceCredentialRow | undefined): number {
+  if (!row || row.origin !== 'local') return 0
+  const m = credentialDto(row)
+  return m.type === 'file' ? m.file?.size ?? 0 : 0
+}
+/** The secret files of these local references together, `except` one record (being replaced). */
+function localFilesTotal(refs: string[], except?: string): number {
+  return [...new Set(refs)].filter(ref => ref !== except).reduce((sum, ref) => sum + localFileSize(repo.get(ref)), 0)
+}
 async function writeAttachments(id: string, group: string, refsOf: (before: ServiceCredentialAttachmentRef[]) => string[], queue: boolean | 'held' = true,
   autoOf: (ref: string) => ServiceCredentialAttachmentRef['auto'] = () => undefined): Promise<ServiceCredentialAttachmentDto[]> {
   const a = agent(id)
@@ -1267,6 +1287,11 @@ async function writeAttachments(id: string, group: string, refsOf: (before: Serv
       const row = available.find(r => (account ? r.cloud_id : r.id) === ref)
       if (!row) throw new Error('Credential is no longer available.')
       if (!credentialDto(row).localUseAllowed) throw new Error('The owner has not allowed use on this computer.')
+    }
+    if (group === 'local') {
+      // Core's per-agent cap on secret files; only a change that grows an agent's total past it is refused.
+      const total = localFilesTotal(refs), was = localFilesTotal(before.map(v => v.ref))
+      if (secretFilesOverTotal(total) && total > was) throw secretFilesTotalRefusal([{ agentName: a.name || a.id, total }], false)
     }
     const next = [...new Set(refs)].map(ref => {
       const kept = before.find(v => v.ref === ref), auto = kept ? undefined : autoOf(ref)
@@ -1860,9 +1885,19 @@ export const serviceCredentialService = {
       bundle = localBundle(id, input, values)
     }
     rememberCredentialSecrets(bundle)
+    const file = input.type === 'file' ? secretFileInfo(bundle) : null
+    if (old && file && file.size > localFileSize(old)) {
+      // A larger file must not take an agent that attaches this record past the per-agent total.
+      const over = serviceCredentialService.localAttachers(id).flatMap(agentId => {
+        const holder = agent(agentId), total = file.size + localFilesTotal(state(holder).local.map(v => v.ref), id)
+        return secretFilesOverTotal(total) ? [{ agentName: holder.name || holder.id, total }] : []
+      })
+      if (over.length) throw secretFilesTotalRefusal(over, true)
+    }
     const metadata: ServiceCredentialDto = { id, origin: 'local', cloudId: null, name: bundle.entry.name, type: input.type, serviceUri: bundle.entry.service_uri, notes: bundle.entry.notes,
       status: bundle.entry.is_placeholder ? 'incomplete' : 'complete', isPlaceholder: bundle.entry.is_placeholder,
-      relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null }
+      relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null,
+      ...(input.type === 'file' ? { file } : {}) }
     // New values for a record only locked agents use are sealed again at once: no prompt (L13).
     const packed = await pack(id, bundle, old, old ? await sealDecision(id) : false)
     // Encrypting awaited: refuse to overwrite (or bring back) a record changed or removed meanwhile.
@@ -2319,7 +2354,9 @@ export const serviceCredentialService = {
     const { bundles, identity, generation, complete } = await candidate(attached)
     check(g)
     if (!complete) throw new Error('Some of these credentials are sealed by Credentials Lock. Unlock the agent\u2019s credentials first, then try again.')
-    return { files: renderFiles(directory, 'bare', bundles, identity), generation }
+    // A vault takes text files only: a secret file is not delivered into a vault (its entry is a placeholder).
+    const files = renderFiles(directory, 'bare', bundles.map(b => b.entry.type === 'file' ? { ...b, secret_file: null } : b), identity)
+    return { files: new Map([...files].flatMap(([name, bytes]) => typeof bytes === 'string' ? [[name, bytes] as const] : [])), generation }
   },
   /** New in Attach credential: a Google record of `type` in account `group`, attached once Core reports it ready. */
   createOAuth(id: string, group: string, type: string): Promise<OAuthConnectFlow> { return startFlow(id, group, type, null) },

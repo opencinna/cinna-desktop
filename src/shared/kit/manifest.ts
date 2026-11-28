@@ -22,6 +22,8 @@ export interface CredentialSlot {
   env_prefix?: string
   fields?: string[]
   optional?: boolean
+  /** A `file` slot's file name (`^[A-Za-z0-9._-]{1,128}$`), for matching a Secret file by it. */
+  filename?: string
   [key: string]: unknown
 }
 

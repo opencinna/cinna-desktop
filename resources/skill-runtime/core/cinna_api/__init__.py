@@ -19,7 +19,7 @@ reads it fresh on every call.
 Supported here: ``credentials`` (``all``, ``get``, ``by_type``,
 ``all_by_type``, ``by_slot``, ``require_slot``, ``agent_api_session``,
 ``access_token``, refreshed through Cinna Desktop's token endpoint,
-``service_account_file_path``), ``CredentialMissing``, ``CredentialError`` and
+``service_account_file_path``, ``credential_file_path``, ``credential_file_bytes``), ``CredentialMissing``, ``CredentialError`` and
 ``CredentialLocked`` (Credentials Lock: read from Cinna Desktop's broker; both
 are ``CredentialMissing``) and ``CredentialRefreshError``. Not supported: the agent REST API SDK (``api``,
 ``caller``, ``Caller``, ``error`` and the FastAPI / Pydantic re-exports),

@@ -54,6 +54,16 @@ desktop agent. The differences:
   removed at exit by the process that wrote it. Unlike the kit reader, it never
   makes the scratch directory itself (Desktop makes it at unlock and removes it
   at lock): with it gone this raises :class:`CredentialLocked`.
+- :meth:`_Credentials.credential_file_path` / :meth:`_Credentials.credential_file_bytes`
+  (kit contract 1.30.0) give a ``file`` credential's secret file. ``name`` is the
+  slot (``service_uri``), else the credential id, else the file's ``filename``, as
+  in core's env reader; two usable matches at one step raise. Unlocked, the file
+  Desktop wrote (it must resolve under the folder holding the credentials file);
+  locked, the broker's inline ``secret_file`` (bytes: nothing is written; path:
+  written now to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>/<filename>``, ``0700`` /
+  ``0600``, removed at exit). The messages are the kit reader's; the failures are
+  :class:`CredentialError` with reason ``file_missing`` (a :class:`CredentialMissing`,
+  as core's env reader raises), the broker's and scratch's as above.
 
 Slots
 -----
@@ -70,6 +80,8 @@ stdlib ``urllib``.
 from __future__ import annotations
 
 import atexit
+import base64
+import binascii
 import http.client
 import json
 import logging
@@ -220,8 +232,14 @@ _BROKER_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _broker_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 #: scratch path -> pid that wrote it; a forked child never removes its parent's.
 _scratch_files: dict[Path, int] = {}
+#: Per-credential directories (``<pid>/<id>/``) holding secret files; removed with
+#: their last file, and the ``<pid>/`` above them with it when that empties.
+_scratch_id_dirs: set[Path] = set()
 _scratch_cleanup_registered = False
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+#: A secret file's name: a basename only (the platform enforces the same rule).
+_SAFE_FILENAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_FILE_TYPE = "file"
 
 
 def _broker_url() -> str | None:
@@ -316,49 +334,64 @@ def _remove_scratch_files() -> None:
         except OSError:
             pass
         _scratch_files.pop(path, None)
-        try:
-            path.parent.rmdir()  # only when empty
-        except OSError:
-            pass
+        parents = [path.parent]
+        if path.parent in _scratch_id_dirs:
+            parents.append(path.parent.parent)  # <pid>/<id>/<filename>
+        for directory in parents:
+            try:
+                directory.rmdir()  # only when empty
+            except OSError:
+                break
+            _scratch_id_dirs.discard(directory)
 
 
-def _write_scratch_file(label: str | None, entry_id: str, content: dict) -> Path:
-    """Write ``content`` to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json``
-    (directory ``0700``, file ``0600``), removed again at exit.
+def _safe_filename(filename: object) -> bool:
+    return isinstance(filename, str) and bool(_SAFE_FILENAME.fullmatch(filename)) \
+        and filename not in (".", "..")
+
+
+def _scratch_dir(label: str | None, entry_id: str, what: str, reason: str) -> Path:
+    """``$CINNA_CREDENTIALS_SCRATCH/<pid>/`` (``0700``), made now.
 
     The scratch directory itself is Desktop's: made at unlock, removed at lock.
     When it is gone the agent is locked, so this raises :class:`CredentialLocked`
-    rather than make it again (a deliberate difference from the kit reader)."""
-    global _scratch_cleanup_registered
+    rather than make it again. ``what`` names the file for the error text,
+    ``reason`` is the :class:`CredentialError` reason when scratch is not set."""
     root = os.environ.get(SCRATCH_ENV, "").strip()
     if not root:
         raise CredentialError(
-            label, "no_key_file",
-            f"{SCRATCH_ENV} is not set, so no key file can be written for a locked "
+            label, reason,
+            f"{SCRATCH_ENV} is not set, so no {what} can be written for a locked "
             f"agent. Update Cinna Desktop.",
         )
     if not _SAFE_ID.match(entry_id) or ".." in entry_id:
         raise CredentialError(label, "broker_error", "the credential broker sent an entry id that is not a safe file name.")
+    relocked = _locked_message(label, f"Cinna locked them again before the {what} was written")
     if not Path(root).is_dir():
-        raise CredentialLocked(label, _locked_message(label, "Cinna locked them again before the key file was written"))
+        raise CredentialLocked(label, relocked)
     directory = Path(root) / str(os.getpid())
     try:
         directory.mkdir(mode=0o700, exist_ok=True)
     except FileNotFoundError:
         # Removed between the check and the mkdir: locked meanwhile.
-        raise CredentialLocked(label, _locked_message(label, "Cinna locked them again before the key file was written")) from None
+        raise CredentialLocked(label, relocked) from None
     os.chmod(directory, 0o700)
-    target = directory / f"{entry_id}.json"
+    return directory
+
+
+def _write_scratch(directory: Path, target: Path, data: bytes) -> Path:
+    """Write ``data`` to ``target`` (``0600``) atomically; removed again at exit."""
+    global _scratch_cleanup_registered
     if not _scratch_cleanup_registered:
         atexit.register(_remove_scratch_files)
         _scratch_cleanup_registered = True
     _scratch_files[target] = os.getpid()
     # mkstemp creates the file 0600 with a unique name, so threads never collide.
-    fd, temp_name = tempfile.mkstemp(dir=directory, prefix=f".{entry_id}.", suffix=".tmp")
+    fd, temp_name = tempfile.mkstemp(dir=directory, prefix=f".{target.name}.", suffix=".tmp")
     temp = Path(temp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(content, handle)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
     except BaseException:
         try:
             temp.unlink()
@@ -367,6 +400,31 @@ def _write_scratch_file(label: str | None, entry_id: str, content: dict) -> Path
         raise
     os.replace(temp, target)
     return target
+
+
+def _write_scratch_file(label: str | None, entry_id: str, content: dict) -> Path:
+    """Write ``content`` to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json``
+    (directory ``0700``, file ``0600``), removed again at exit."""
+    directory = _scratch_dir(label, entry_id, "key file", "no_key_file")
+    return _write_scratch(directory, directory / f"{entry_id}.json", json.dumps(content).encode("utf-8"))
+
+
+def _write_scratch_bytes(label: str | None, entry_id: str, filename: str, data: bytes) -> Path:
+    """Write a secret file to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>/<filename>``
+    (directories ``0700``, file ``0600``), removed again at exit with its
+    directories. Same rules as :func:`_write_scratch_file`."""
+    if not _safe_filename(filename):
+        raise CredentialError(label, "broker_error", "the credential broker sent a file name that is not a safe file name.")
+    pid_dir = _scratch_dir(label, entry_id, "secret file", "file_missing")
+    directory = pid_dir / entry_id
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+    except FileNotFoundError:
+        raise CredentialLocked(label, _locked_message(
+            label, "Cinna locked them again before the secret file was written")) from None
+    os.chmod(directory, 0o700)
+    _scratch_id_dirs.add(directory)
+    return _write_scratch(directory, directory / filename, data)
 
 
 _REFRESH_ERROR_MESSAGES = {
@@ -752,6 +810,117 @@ class _Credentials:
         if not path.resolve().is_file():
             raise CredentialError(slot, "no_key_file", f"credential {slot!r}: its key file {named!r} is missing.")
         return str(path.resolve())
+
+    def credential_file_path(self, name: str) -> str:
+        """
+        A path to the secret file of a ``file`` credential.
+
+        ``name`` is the slot (``service_uri``), the credential id, or the file's
+        original name, in that order; two usable matches at one step raise
+        rather than guess. Unlocked, the file Desktop wrote beside the
+        credentials. Locked (``CINNA_CREDENTIALS_URL`` set), the broker's inline
+        file is written now to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>/<filename>``
+        and removed at exit; without ``CINNA_CREDENTIALS_SCRATCH`` this raises
+        rather than write anywhere else. Prefer :meth:`credential_file_bytes`
+        when the library takes bytes.
+
+        Raises :class:`CredentialMissing` like :meth:`require_slot`, or
+        :class:`CredentialError` (``file_missing``) when there is no usable file.
+        """
+        entry = self._file_entry(self._load(name), name)
+        if _broker_url():
+            filename, data = self._inline_file(name, entry)
+            return str(_write_scratch_bytes(name, str(entry.get("id") or ""), filename, data))
+        return str(self._disk_file(name, entry))
+
+    def credential_file_bytes(self, name: str) -> bytes:
+        """
+        The bytes of a ``file`` credential's secret file; never writes a file.
+
+        Resolves ``name`` and raises like :meth:`credential_file_path`.
+        """
+        entry = self._file_entry(self._load(name), name)
+        if _broker_url():
+            return self._inline_file(name, entry)[1]
+        path = self._disk_file(name, entry)
+        try:
+            return path.read_bytes()
+        except OSError:
+            raise CredentialError(name, "file_missing", f"credential {name!r}: its file could not be read.") from None
+
+    @staticmethod
+    def _entry_filename(entry: dict) -> str | None:
+        data = entry.get("credential_data")
+        filename = data.get("filename") if isinstance(data, dict) else None
+        if not isinstance(filename, str):
+            inline = entry.get("secret_file")
+            filename = inline.get("filename") if isinstance(inline, dict) else None
+        return filename if isinstance(filename, str) and filename else None
+
+    @classmethod
+    def _file_entry(cls, entries: list[dict], name: str) -> dict:
+        """The one usable ``file`` entry ``name`` resolves to (slot, then id, then
+        filename; ``file`` entries only); raises otherwise."""
+        if not isinstance(name, str) or not name:
+            raise CredentialMissing(str(name), "not_linked")
+        candidates = [e for e in entries if isinstance(e, dict) and e.get("type") == _FILE_TYPE]
+        rules = (
+            lambda e: e.get("service_uri") == name,
+            lambda e: str(e.get("id")) == name,
+            lambda e: cls._entry_filename(e) == name,
+        )
+        for matches in rules:
+            group = [e for e in candidates if matches(e)]
+            if not group:
+                continue
+            usable = [e for e in group if e.get("is_placeholder") is not True and not e.get("unavailable_reason")]
+            if len(usable) > 1:
+                ids = ", ".join(repr(str(e.get("id") or "?")) for e in usable)
+                raise CredentialError(
+                    name, "file_missing",
+                    f"credential {name!r} matches several secret files ({ids}). Ask for it by credential id.",
+                )
+            if usable:
+                return usable[0]
+            unavailable = next((e for e in group if e.get("unavailable_reason")), None)
+            if unavailable is not None:
+                raise CredentialMissing(name, str(unavailable["unavailable_reason"]), unavailable.get("key_status"))
+            raise CredentialMissing(name, "not_configured")
+        raise CredentialMissing(name, "not_linked")
+
+    @staticmethod
+    def _inline_file(name: str, entry: dict) -> tuple[str, bytes]:
+        """The broker's inline ``secret_file``: its name and decoded bytes."""
+        inline = entry.get("secret_file")
+        filename = inline.get("filename") if isinstance(inline, dict) else None
+        content = inline.get("content_base64") if isinstance(inline, dict) else None
+        if not isinstance(filename, str) or not isinstance(content, str):
+            raise CredentialError(name, "file_missing", f"credential {name!r} has no secret file.")
+        try:
+            return filename, base64.b64decode(content, validate=True)
+        except (binascii.Error, ValueError):
+            raise CredentialError(
+                name, "broker_error",
+                f"credential {name!r}: the credential broker sent a secret file that is not valid base64.",
+            ) from None
+
+    @staticmethod
+    def _disk_file(name: str, entry: dict) -> Path:
+        """The delivered file, which must stay under the folder holding the
+        credentials file (a kit agent's ``credentials/``, a bare one's Desktop
+        storage). A kit entry names it relative to the agent folder, a bare one's
+        absolutely."""
+        data = entry.get("credential_data")
+        named = data.get("file_path") if isinstance(data, dict) else None
+        source = _credentials_path()
+        if not isinstance(named, str) or not named or source is None:
+            raise CredentialError(name, "file_missing", f"credential {name!r} has no secret file.")
+        path = (Path(named) if Path(named).is_absolute() else source.parent.parent / named).resolve()
+        if not path.is_relative_to(source.parent.resolve()):
+            raise CredentialError(name, "file_missing", f"credential {name!r}: its file {named!r} is outside credentials/.")
+        if not path.is_file():
+            raise CredentialError(name, "file_missing", f"credential {name!r}: its file {named!r} is missing.")
+        return path
 
     def by_type(self, credential_type: str) -> dict | None:
         """Return the first credential of the given ``type``, or None."""

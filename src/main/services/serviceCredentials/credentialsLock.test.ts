@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile, execFileSync } from 'node:child_process'
@@ -42,6 +42,7 @@ import { turnLock } from '../localAgents/turnLock'
 import { desktopStateService } from '../localAgents/desktopStateService'
 import { credentialsLockService, CREDENTIALS_LOCK_DEADLINE_MS } from '../credentialsLock/credentialsLockService'
 import { agentCredentialKey } from './files'
+import { secretFileValues } from './transforms'
 import { credentialHelper } from './helper'
 import { clearCredentialRedaction, redactCredentialText } from '../../security/serviceCredentialRedaction'
 
@@ -625,3 +626,207 @@ print(json.dumps(out))
     })
   }
 })
+
+/** Secret files (kit contract 1.30.0): storage, delivery, the per-agent total and both readers. */
+const CERT = Buffer.from('-----BEGIN CERTIFICATE-----\nfile-fixture-cert-ZZZ\n-----END CERTIFICATE-----\n\u0000ÿ')
+async function localFile(name: string, filename: string, bytes: Buffer = CERT, serviceUri?: string) {
+  const c = await service.save({ name, type: 'file', ...(serviceUri ? { serviceUri } : {}), values: secretFileValues(filename, bytes) }); await sleep()
+  return c
+}
+function cloudFileWorld(items: Record<string, unknown>[]) {
+  world.metadata = items.map(item => ({ id: item.id, name: item.name ?? 'Vendor keystore', type: 'file', notes: null, service_uri: null, status: 'complete', is_placeholder: false, relation: 'owned', owner_email: null, local_use_allowed: true, revision: 'r1' }))
+  world.fetch.mockImplementation(async (_user: string, ids: string[]) => ({ items: ids.map(id => {
+    const { item } = items.find(v => v.id === id) as { item: Record<string, unknown> }
+    return { id, revision: 'r1', service_account_file: null, ssh_key: null, ...item,
+      entry: { id, name: 'Vendor keystore', type: 'file', notes: null, service_uri: null, is_placeholder: false, credential_data: {}, ...(item.entry as object) } }
+  }), refused: [], current_user: null, owner_identity: null }))
+}
+async function cloudAccount() {
+  world.users.set('account-a', { id: 'account-a', type: 'cinna_user', cinnaServerUrl: 'http://localhost:8000', displayName: 'account-a', username: 'account-a', passwordHash: null })
+  world.user = 'account-a'; await service.activate('account-a'); await service.sync(); await sleep()
+}
+
+describe('secret files', () => {
+  it('a local record carries its file facts in the DTO, never the content, and its payload is encrypted', async () => {
+    const c = await localFile('Client cert', 'client.pem')
+    expect(c.file).toEqual({ filename: 'client.pem', size: CERT.length, sha256: createHash('sha256').update(CERT).digest('hex'), mimeType: null })
+    expect(c.status).toBe('complete')
+    expect(JSON.stringify(service.list())).not.toContain(CERT.toString('base64'))
+    expect(world.rows.get(c.id).payload_enc.toString('latin1')).not.toContain(CERT.toString('base64'))
+  })
+
+  it('refuses an attach or a larger replace that would take an agent over 10 MiB of secret files, as data with Core’s code', async () => {
+    const a = addAgent('kit')
+    const MiB = Buffer.alloc(1_048_576, 7)
+    const ids: string[] = []
+    for (let i = 0; i < 11; i++) ids.push((await localFile(`f${i}`, `f${i}.pem`, MiB)).id)
+    await service.setAttachments(a.id, 'local', ids.slice(0, 10)); await settle(a.id)
+    const refused = await service.setAttachments(a.id, 'local', ids).then(() => null, (e: Error & { code?: string }) => e)
+    expect(refused?.code).toBe('file_credentials_total_too_large')
+    expect(refused?.message).toBe('Secret files attached to agent "Ledger" would total 11.0 MB; the limit is 10 MB per agent. Detach a secret file from this agent or use a smaller file.')
+    expect(service.attachments(a.id)).toHaveLength(10)
+    // Exactly 10 MiB is within the limit; a larger replace that crosses it is refused, the same size is fine.
+    const almost = await localFile('almost', 'almost.pem', Buffer.alloc(1_048_576 - 10, 3))
+    const small = await localFile('small', 'small.pem', Buffer.from('tiny'))
+    await service.setAttachments(a.id, 'local', [...ids.slice(0, 9), almost.id, small.id]); await settle(a.id)
+    expect(service.attachments(a.id)).toHaveLength(11)
+    const grown = await service.save({ id: small.id, name: 'small', type: 'file', values: secretFileValues('small.pem', Buffer.alloc(1_048_576, 1)) }).catch(e => e)
+    expect(grown.code).toBe('file_credentials_total_too_large')
+    expect(grown.message).toMatch(/^This file would take 1 attached agent\(s\) over the 10 MB limit/)
+    await expect(service.save({ id: ids[0], name: 'f0', type: 'file', values: secretFileValues('f0.pem', Buffer.alloc(1_048_576, 2)) })).resolves.toMatchObject({ file: { size: 1_048_576 } })
+   }, 60_000)
+
+  it('a cloud bundle’s secret file is stored with the bundle, written to the desktop path, and inline under the broker', async () => {
+    cloudFileWorld([{ id: 'cf-1', item: { secret_file: { filename: 'vendor.p12', content_base64: CERT.toString('base64') },
+      entry: { credential_data: { filename: 'vendor.p12', mime_type: null, size: CERT.length, sha256: 'core', file_path: 'credentials/files/cf-1/vendor.p12' } } } }])
+    await cloudAccount()
+    const a = addAgent('kit')
+    await service.setAttachments(a.id, accountKey, ['cf-1']); await settle(a.id)
+    const open = await prepare(a.id)
+    expect(service.attachments(a.id).map(v => [v.state, v.credential?.file?.filename])).toEqual([['ready', 'vendor.p12']])
+    const [entry] = JSON.parse(readFileSync(open.path!, 'utf8'))
+    expect(entry.credential_data.file_path).toBe('credentials/cf-1/vendor.p12')
+    expect(readFileSync(join(a.path, 'credentials/cf-1/vendor.p12')).equals(CERT)).toBe(true)
+    const row = [...world.rows.values()].find(r => r.cloud_id === 'cf-1')
+    expect(row.payload_enc.toString('latin1')).not.toContain(CERT.toString('base64'))
+    await lockOn(a)
+    const p = await prepare(a.id)
+    noFiles(a)
+    answer('approve')
+    const turn = turnLock.acquireShared(a.id, 'turn')
+    try {
+      const body = await (await broker(p.broker!.url, p.broker!.token)).json() as { credentials: any[] }
+      expect(body.credentials[0].secret_file).toEqual({ filename: 'vendor.p12', content_base64: CERT.toString('base64') })
+      expect(body.credentials[0].credential_data).not.toHaveProperty('file_path')
+    } finally { turn.release() }
+  })
+
+  it('W10: an older Core’s item without secret_file and an empty draft are delivered as placeholders, without a crash', async () => {
+    cloudFileWorld([{ id: 'old-1', item: { entry: { credential_data: { filename: 'x.pem', file_path: 'credentials/files/old-1/x.pem' } } } },
+      { id: 'draft-1', item: { secret_file: null, entry: { credential_data: {} } } }])
+    await cloudAccount()
+    const a = addAgent('kit')
+    await service.setAttachments(a.id, accountKey, ['old-1', 'draft-1']); await settle(a.id)
+    const p = await prepare(a.id)
+    const entries = JSON.parse(readFileSync(p.path!, 'utf8'))
+    expect(entries.map((e: any) => [e.id, e.is_placeholder, 'file_path' in e.credential_data])).toEqual([['old-1', true, false], ['draft-1', true, false]])
+    // Readiness agrees: no file came, so neither is ready, and a list pass keeps that.
+    expect(service.attachments(a.id).map(v => v.state)).toEqual(['incomplete', 'incomplete'])
+    await service.sync(); await sleep()
+    expect(service.attachments(a.id).map(v => v.state)).toEqual(['incomplete', 'incomplete'])
+    expect(readdirSync(join(a.path, 'credentials')).sort()).toEqual(['.gitignore', 'credentials.json'])
+  })
+})
+
+describe.skipIf(!hasPython)('both readers and a secret file', () => {
+  type Op = ['path' | 'bytes', string] | ['strip_inline'] | ['tamper', string] | ['rmscratch'] | ['exit_now']
+  const script = (scripts: string) => `
+import json, os, sys, base64
+reader, ops = sys.argv[1], json.loads(sys.argv[2])
+if reader == 'kit':
+    sys.path.insert(0, ${JSON.stringify(scripts)})
+    import cinna_credentials as m
+    from cinna_credentials import credential_file_path as fpath, credential_file_bytes as fbytes, CredentialLocked, CredentialError
+else:
+    sys.path.insert(0, ${JSON.stringify(fork)})
+    import core.cinna_api.credentials; m = sys.modules['core.cinna_api.credentials']
+    from core.cinna_api import credentials, CredentialLocked, CredentialMissing as CredentialError
+    fpath, fbytes = credentials.credential_file_path, credentials.credential_file_bytes
+out = []
+for op in ops:
+    try:
+        if op[0] == 'path':
+            p = fpath(op[1])
+            out.append(['ok', p, oct(os.stat(p).st_mode & 0o777), oct(os.stat(os.path.dirname(p)).st_mode & 0o777), base64.b64encode(open(p, 'rb').read()).decode()])
+        elif op[0] == 'bytes': out.append(['ok', base64.b64encode(fbytes(op[1])).decode()])
+        elif op[0] == 'strip_inline':
+            for _, entries in m._broker_cache.values():
+                for e in entries: e.pop('secret_file', None)
+            out.append(['ok'])
+        elif op[0] == 'tamper':
+            path = os.environ.get('CINNA_CREDENTIALS_PATH')
+            entries = json.load(open(path))
+            for e in entries:
+                if e.get('type') == 'file':
+                    if op[1] == '-': e['credential_data'].pop('file_path', None)
+                    else: e['credential_data']['file_path'] = op[1]
+            json.dump(entries, open(path, 'w')); out.append(['ok'])
+        elif op[0] == 'rmscratch':
+            import shutil; shutil.rmtree(os.environ['CINNA_CREDENTIALS_SCRATCH']); out.append(['ok'])
+        elif op[0] == 'exit_now':
+            print(json.dumps(out)); sys.stdout.flush(); os._exit(0)
+    except CredentialLocked as e: out.append(['locked', str(e)])
+    except CredentialError as e: out.append(['error', str(e)])
+print(json.dumps(out))
+`
+  const py = async (reader: 'kit' | 'fork', scripts: string, env: Record<string, string>, ops: Op[]) =>
+    JSON.parse((await run('python3', ['-I', '-B', '-c', script(scripts), reader, JSON.stringify(ops)], { env: { PATH: process.env.PATH ?? '', ...env } })).stdout.trim()) as unknown[][]
+  const b64 = CERT.toString('base64')
+  /** A kit agent whose manifest declares a file slot by filename, with A (Service URI `vendor`, `client.pem`) and B (`other.p12`). */
+  async function filesAgent() {
+    const a = addAgent('kit')
+    writeFileSync(join(a.path, 'cinna-agent.json'), JSON.stringify({ name: 'Ledger', credentials: [{ name: 'client-cert', type: 'file', filename: 'client.pem' }] }))
+    const A = await localFile('Client cert', 'client.pem', CERT, 'vendor')
+    const B = await localFile('Other', 'other.p12', Buffer.from('other-bytes'))
+    await service.setAttachments(a.id, 'local', [A.id, B.id]); await settle(a.id)
+    return { a, A, B, scripts: join(a.path, 'scripts') }
+  }
+  for (const reader of ['kit', 'fork'] as const) {
+    const slot = reader === 'kit' ? 'client-cert' : 'vendor'
+    describe(reader, () => {
+      it('on disk: by slot, id and filename; the path’s content and modes; ambiguity; missing; outside credentials/; no file', async () => {
+        const { a, A, B, scripts } = await filesAgent()
+        const env = engineCredentialEnv({}, { ...(await prepare(a.id)), skillRuntime: false })
+        const [bySlot, byId, byName, bytes] = await py(reader, scripts, env, [['path', slot], ['path', B.id], ['bytes', 'other.p12'], ['bytes', A.id]])
+        expect(bySlot).toEqual(['ok', join(realDir(a.path), 'credentials', A.id, 'client.pem'), '0o600', '0o700', b64])
+        expect(byId[0]).toBe('ok'); expect(byId[4]).toBe(Buffer.from('other-bytes').toString('base64'))
+        expect(byName).toEqual(['ok', Buffer.from('other-bytes').toString('base64')])
+        expect(bytes).toEqual(['ok', b64])
+        // A second record holding client.pem: the filename (and the kit slot's filename) now names two.
+        const C = await localFile('Copy', 'client.pem', CERT)
+        await service.setAttachments(a.id, 'local', [A.id, B.id, C.id]); await settle(a.id)
+        const env2 = engineCredentialEnv({}, { ...(await prepare(a.id)), skillRuntime: false })
+        const ambiguous = await py(reader, scripts, env2, [['path', 'client.pem'], ...(reader === 'kit' ? [['bytes', 'client-cert'] as Op] : [])])
+        for (const result of ambiguous) expect(result[0]).toBe('error'), expect(String(result[1])).toMatch(/matches several secret files \('.+', '.+'\)\. Ask for it by credential id\.$/)
+        rmSync(join(a.path, 'credentials', B.id, 'other.p12'))
+        const broken = await py(reader, scripts, env2, [['path', B.id], ['tamper', '../cinna-agent.json'], ['bytes', A.id], ['tamper', '-'], ['path', A.id]])
+        expect(broken[0]).toEqual(['error', `credential '${B.id}': its file 'credentials/${B.id}/other.p12' is missing.`])
+        expect(broken[2]).toEqual(['error', `credential '${A.id}': its file '../cinna-agent.json' is outside credentials/.`])
+        expect(broken[4]).toEqual(['error', `credential '${A.id}' has no secret file.`])
+      })
+
+      it('the broker: bytes write nothing; a path goes to scratch/<pid>/<id>/<filename> (0700/0600) and is removed at exit', async () => {
+        const { a, A, scripts } = await filesAgent()
+        await lockOn(a)
+        const p = await prepare(a.id)
+        noFiles(a)
+        const env = engineCredentialEnv({}, { ...p, skillRuntime: false })
+        answer('approve')
+        const turn = turnLock.acquireShared(a.id, 'turn')
+        try {
+          const [bytes] = await py(reader, scripts, env, [['bytes', slot]])
+          expect(bytes).toEqual(['ok', b64])
+          expect(readdirSync(p.broker!.scratch)).toEqual([])
+          const [path] = await py(reader, scripts, env, [['path', A.id]])
+          expect(path[0]).toBe('ok')
+          expect(String(path[1])).toMatch(new RegExp(`^${p.broker!.scratch}/\\d+/${A.id}/client\\.pem$`))
+          expect(path.slice(2)).toEqual(['0o600', '0o700', b64])
+          // The reader's own exit removed the file, its <id>/ and <pid>/ folders.
+          expect(readdirSync(p.broker!.scratch)).toEqual([])
+          noFiles(a)
+          const [kept] = await py(reader, scripts, env, [['path', A.id], ['exit_now']])
+          expect(statSync(String(kept[1])).isFile()).toBe(true)
+          // Scratch unset; the entry without its inline file; scratch removed (a lock): locked.
+          const { CINNA_CREDENTIALS_SCRATCH: _s, ...unset } = env
+          const [noScratch] = await py(reader, scripts, unset, [['path', A.id]])
+          expect(noScratch).toEqual(['error', 'CINNA_CREDENTIALS_SCRATCH is not set, so no secret file can be written for a locked agent. Update Cinna Desktop.'])
+          const out = await py(reader, scripts, env, [['bytes', A.id], ['strip_inline'], ['path', A.id], ['bytes', A.id]])
+          expect(out.slice(2)).toEqual([['error', `credential '${A.id}' has no secret file.`], ['error', `credential '${A.id}' has no secret file.`]])
+          const gone = await py(reader, scripts, env, [['bytes', A.id], ['rmscratch'], ['path', A.id]])
+          expect(gone[2]).toEqual(['locked', `credential '${A.id}' locked: Cinna locked them again before the secret file was written.`])
+        } finally { turn.release() }
+      })
+    })
+  }
+})
+function realDir(path: string): string { return execFileSync('python3', ['-I', '-c', 'import os,sys; print(os.path.realpath(sys.argv[1]))', path], { encoding: 'utf8' }).trim() }

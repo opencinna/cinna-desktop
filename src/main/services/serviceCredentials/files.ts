@@ -5,7 +5,8 @@ import { runtimeHost } from '../../host/runtimeHost'
 import { handoverGit } from '../handoverGit'
 import { isIgnoredPath } from '../../kit/validator'
 import type { LocalAgentKind } from '../../../shared/localAgents'
-import type { ServiceCredentialBundle, ServiceCredentialEntry } from '../../../shared/serviceCredentials'
+import type { ServiceCredentialBundle, ServiceCredentialEntry, ServiceCredentialSecretFile } from '../../../shared/serviceCredentials'
+import { secretFileOf } from './transforms'
 
 export function agentCredentialKey(path: string): string { return createHash('sha256').update(realpathSync(path)).digest('hex').slice(0, 32) }
 function secureDir(path: string): void {
@@ -13,15 +14,36 @@ function secureDir(path: string): void {
   else mkdirSync(path, { recursive: true, mode: 0o700 })
   chmodSync(path, 0o700)
 }
-export function atomicSecret(path: string, bytes: string): void {
+/** A generated file's bytes: JSON text, or a secret file's raw content. */
+export type GeneratedBytes = string | Buffer
+/** Byte equality of two generated files (a string is its UTF-8). */
+export function sameBytes(a: GeneratedBytes | undefined, b: GeneratedBytes | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return typeof a === 'string' && typeof b === 'string' ? a === b : Buffer.from(a).equals(Buffer.from(b))
+}
+export function atomicSecret(path: string, bytes: GeneratedBytes): void {
   if (existsSync(path)) {
     if (lstatSync(path).isSymbolicLink() || !lstatSync(path).isFile()) throw new Error('Credential storage must be a regular file.')
-    if (readFileSync(path, 'utf8') === bytes) { chmodSync(path, 0o600); return }
+    if (sameBytes(readFileSync(path), bytes)) { chmodSync(path, 0o600); return }
   }
   const temp = `${path}.${randomUUID()}.tmp`
   const fd = openSync(temp, 'wx', 0o600)
   try { writeFileSync(fd, bytes); fsyncSync(fd) } finally { closeSync(fd) }
   try { renameSync(temp, path) } finally { if (existsSync(temp)) unlinkSync(temp) }
+}
+/**
+ * The ignore file Cinna writes in a kit agent's `credentials/<id>/` beside a secret file, whose
+ * name the kit's own ignore rules may not cover (they name `*.pem`, `*.key`, `*.p12`, …). It
+ * ignores itself too. Inventory-owned like the secret file; an authored one is never replaced.
+ */
+export const SECRET_FILE_IGNORE = '# Managed by Cinna Desktop: this folder holds a secret file and is never committed.\n*\n'
+const IGNORE_NAME = '.gitignore'
+/** `credentials/<id>/<name>` is covered by Cinna's own ignore file in `<id>/` (it exists, with exactly that text). */
+function cinnaIgnored(folder: string, name: string): boolean {
+  const parts = name.split('/')
+  if (parts.length !== 2) return false
+  const path = join(folder, parts[0], IGNORE_NAME)
+  try { return !lstatSync(path).isSymbolicLink() && !lstatSync(dirname(path)).isSymbolicLink() && readFileSync(path, 'utf8') === SECRET_FILE_IGNORE } catch { return false }
 }
 export async function checkCredentialPaths(agentDir: string, names = ['credentials.json']): Promise<void> {
   const folder = join(agentDir, 'credentials')
@@ -32,15 +54,18 @@ export async function checkCredentialPaths(agentDir: string, names = ['credentia
     const rel = `credentials/${name}`
     const check = await handoverGit.check(agentDir, rel)
     if (check.result === 'tracked') throw new Error(`${rel} is tracked by git. Run git rm --cached ${rel} in the agent folder, then attach again.`)
-    if (!isIgnoredPath(agentDir, rel) || !['ignored', 'not_a_repo'].includes(check.result)) throw new Error(`${rel} must be covered by the agent’s git ignore rules before credentials are written there.`)
+    // git itself must say ignored; the static rules may be Cinna's own `<id>/.gitignore` instead of the kit's.
+    if (!(isIgnoredPath(agentDir, rel) || cinnaIgnored(folder, name)) || !['ignored', 'not_a_repo'].includes(check.result)) throw new Error(`${rel} must be covered by the agent’s git ignore rules before credentials are written there.`)
   }
 }
 /**
  * Names a generation may own: `credentials.json`, a kit side file `<id>/credentials.json`,
- * or a bare side file `<id>.json` (also what kit side files were called before, so an
- * older inventory can still be cleaned up).
+ * a bare side file `<id>.json` (also what kit side files were called before, so an
+ * older inventory can still be cleaned up), or a secret file `<id>/<filename>` (kit and
+ * bare alike; the filename a safe basename, never `.` or `..`). Only names an inventory
+ * lists are ever deleted, so an authored file beside them is never touched.
  */
-const OWNED_NAME = /^(credentials\.json|[a-zA-Z0-9_-]{1,128}\.json|[a-zA-Z0-9_-]{1,128}\/credentials\.json)$/
+const OWNED_NAME = /^(credentials\.json|[a-zA-Z0-9_-]{1,128}\.json|[a-zA-Z0-9_-]{1,128}\/(?!\.\.?$)[A-Za-z0-9._-]{1,128})$/
 interface Inventory { agentDir: string; kind: LocalAgentKind; files: string[]; generation: string }
 function storage(agentDir: string) {
   const root = join(runtimeHost.getPath('userData'), 'agent-credentials')
@@ -53,9 +78,20 @@ export function generatedPath(agentDir: string, kind: LocalAgentKind): string {
 }
 /** Where a generation's files live: the kit's own `credentials/`, or Desktop storage for a bare folder. */
 function generatedDir(agentDir: string, kind: LocalAgentKind, store: string): string { return kind === 'kit' ? join(agentDir, 'credentials') : store }
+/**
+ * A `file` entry's `credential_data` as delivered: Core's metadata with the file's own name,
+ * `file_path` set to `path` (or left out: the broker, no usable file). Core's cloud
+ * `credentials/files/...` path is never passed on. An entry with no usable file (an older
+ * Core's item, an empty draft) goes out as a placeholder, as an incomplete record does.
+ */
+function secretFileEntry(entry: ServiceCredentialEntry, file: { filename: string } | null, path: string | null): void {
+  const { file_path: _cloud, ...data } = entry.credential_data ?? {}
+  entry.credential_data = file ? { ...data, filename: file.filename, ...(path ? { file_path: path } : {}) } : data
+  if (!file && !entry.unavailable_reason) entry.is_placeholder = true
+}
 /** The exact files a generation consists of, by name. Pure: no filesystem access. */
-export function renderFiles(directory: string, kind: LocalAgentKind, bundles: ServiceCredentialBundle[], synthetic: ServiceCredentialEntry[]): Map<string, string> {
-  const files = new Map<string, string>()
+export function renderFiles(directory: string, kind: LocalAgentKind, bundles: ServiceCredentialBundle[], synthetic: ServiceCredentialEntry[]): Map<string, GeneratedBytes> {
+  const files = new Map<string, GeneratedBytes>()
   const entries: ServiceCredentialEntry[] = []
   for (const bundle of bundles) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(bundle.id)) throw new Error('Invalid credential identity.')
@@ -71,6 +107,17 @@ export function renderFiles(directory: string, kind: LocalAgentKind, bundles: Se
       entry.credential_data.file_path = filePath
       files.set(name, JSON.stringify(bundle.service_account_file, null, 2) + '\n')
     }
+    if (entry.type === 'file') {
+      // `<id>/<filename>` in the kit's `credentials/` (the reader resolves a relative path under
+      // `<agent root>/credentials`) or in Desktop storage, named absolutely, for a bare folder.
+      const file = secretFileOf(bundle)
+      const name = file ? `${bundle.id}/${file.filename}` : null
+      if (file && kind === 'kit' && file.filename === IGNORE_NAME) throw new Error('A secret file named .gitignore cannot be written into an agent’s credentials folder. Rename the file and attach it again.')
+      secretFileEntry(entry, file, name ? (kind === 'kit' ? `credentials/${name}` : join(directory, bundle.id, file!.filename)) : null)
+      if (file && name) files.set(name, file.bytes)
+      // Cinna's own ignore rule beside it, so git never sees the file whatever its name.
+      if (file && kind === 'kit') files.set(`${bundle.id}/${IGNORE_NAME}`, SECRET_FILE_IGNORE)
+    }
     entries.push(entry)
   }
   if (entries.length) files.set('credentials.json', JSON.stringify([...entries, ...synthetic], null, 2) + '\n')
@@ -84,14 +131,21 @@ export function renderFiles(directory: string, kind: LocalAgentKind, bundles: Se
  */
 export function renderBrokerFiles(bundles: ServiceCredentialBundle[], synthetic: ServiceCredentialEntry[]): Map<string, string> {
   const files = new Map<string, string>()
-  const entries: (ServiceCredentialEntry & { service_account_file?: Record<string, unknown> })[] = []
+  type BrokerEntry = ServiceCredentialEntry & { service_account_file?: Record<string, unknown>; secret_file?: ServiceCredentialSecretFile }
+  const entries: BrokerEntry[] = []
   for (const bundle of bundles) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(bundle.id)) throw new Error('Invalid credential identity.')
-    const entry: ServiceCredentialEntry & { service_account_file?: Record<string, unknown> } = structuredClone(bundle.entry)
+    const entry: BrokerEntry = structuredClone(bundle.entry)
     if (bundle.service_account_file) {
       // No file exists to name: the key travels inline, and a reader writes it to scratch on demand.
       delete entry.credential_data.file_path
       entry.service_account_file = structuredClone(bundle.service_account_file)
+    }
+    if (entry.type === 'file') {
+      // The same: the secret file inline, no `file_path`; `credential_file_path` writes it to scratch.
+      const file = secretFileOf(bundle)
+      secretFileEntry(entry, file, null)
+      if (file) entry.secret_file = { filename: file.filename, content_base64: file.bytes.toString('base64') }
     }
     entries.push(entry)
   }
@@ -130,18 +184,19 @@ export function removeCredentials(agentDir: string, kind: LocalAgentKind): void 
  * the one these bundles would produce. Null when the inventory is missing or any
  * owned file is unreadable — the caller then treats the change as not comparable.
  */
-export function compareGeneration(agentDir: string, kind: LocalAgentKind, bundles: ServiceCredentialBundle[], synthetic: ServiceCredentialEntry[]): { current: Map<string, string>; next: Map<string, string> } | null {
+export function compareGeneration(agentDir: string, kind: LocalAgentKind, bundles: ServiceCredentialBundle[], synthetic: ServiceCredentialEntry[]): { current: Map<string, GeneratedBytes>; next: Map<string, GeneratedBytes> } | null {
   const store = storage(agentDir), inventoryPath = join(store, 'inventory.json')
   if (!existsSync(inventoryPath)) return null
   const directory = generatedDir(agentDir, kind, store)
   try {
     const inventory = JSON.parse(readFileSync(inventoryPath, 'utf8')) as Inventory
     if (inventory.kind !== kind || !Array.isArray(inventory.files)) return null
-    const current = new Map<string, string>()
+    const current = new Map<string, GeneratedBytes>()
     for (const name of inventory.files) {
       const path = join(directory, name)
       if (!OWNED_NAME.test(name) || !existsSync(path) || lstatSync(path).isSymbolicLink() || lstatSync(dirname(path)).isSymbolicLink()) return null
-      current.set(name, readFileSync(path, 'utf8'))
+      // `credentials.json` is parsed by the caller; every other file is compared as bytes.
+      current.set(name, name === 'credentials.json' ? readFileSync(path, 'utf8') : readFileSync(path))
     }
     return { current, next: renderFiles(directory, kind, bundles, synthetic) }
   } catch { return null }
@@ -154,11 +209,36 @@ export async function writeCredentials(agentDir: string, kind: LocalAgentKind, b
   const directory = generatedDir(agentDir, kind, store)
   if (old.files.length) secureDir(directory)
   const files = renderFiles(directory, kind, bundles, synthetic)
-  if (files.size && kind === 'kit') await checkCredentialPaths(agentDir, [...files.keys()])
+  // This call's own `<id>/.gitignore` files, owned (in the inventory) before they were written.
+  let ignores: string[] = []
+  if (files.size && kind === 'kit') {
+    // Cinna's `<id>/.gitignore` files go first (git is asked about the real tree), owned before written;
+    // a check that then fails takes back the ones this call made.
+    ignores = [...files.keys()].filter(name => name.endsWith(`/${IGNORE_NAME}`) && files.get(name) === SECRET_FILE_IGNORE)
+    const made: string[] = []
+    if (ignores.length) {
+      validate()
+      secureDir(directory)
+      for (const name of ignores) if (existsSync(join(directory, name)) && !old.files.includes(name)) throw new Error('An authored credential file already exists. Move it before attaching credentials.')
+      for (const name of ignores) secureDir(dirname(join(directory, name)))
+      atomicSecret(inventoryPath, JSON.stringify({ agentDir, kind, files: [...new Set([...old.files, ...ignores])], generation: old.generation }))
+      for (const name of ignores) { if (!existsSync(join(directory, name))) made.push(name); atomicSecret(join(directory, name), SECRET_FILE_IGNORE) }
+    }
+    try { await checkCredentialPaths(agentDir, [...files.keys()]) }
+    catch (error) {
+      for (const name of made) {
+        const path = join(directory, name)
+        if (existsSync(path) && !lstatSync(path).isSymbolicLink()) unlinkSync(path)
+        if (existsSync(dirname(path)) && !readdirSync(dirname(path)).length) rmdirSync(dirname(path))
+      }
+      if (ignores.length) atomicSecret(inventoryPath, JSON.stringify(old))
+      throw error
+    }
+  }
   validate()
   if (files.size) secureDir(directory)
   // Check all collisions before writing any bytes.
-  for (const name of files.keys()) if (existsSync(join(directory, name)) && !old.files.includes(name)) throw new Error('An authored credential file already exists. Move it before attaching credentials.')
+  for (const name of files.keys()) if (existsSync(join(directory, name)) && !old.files.includes(name) && !ignores.includes(name)) throw new Error('An authored credential file already exists. Move it before attaching credentials.')
   // A kit side file's own folder: a real 0700 directory, never a link, before any byte is written.
   for (const name of files.keys()) if (name.includes('/')) secureDir(dirname(join(directory, name)))
   // Persist ownership before writes, so crash recovery can clean partial generation.
@@ -169,8 +249,10 @@ export async function writeCredentials(agentDir: string, kind: LocalAgentKind, b
     const path = join(directory, name)
     if (name.includes('/') && existsSync(dirname(path)) && lstatSync(dirname(path)).isSymbolicLink()) throw new Error('Generated credential folder was replaced by a link.')
     if (existsSync(path)) { if (lstatSync(path).isSymbolicLink()) throw new Error('Generated credential file was replaced by a link.'); unlinkSync(path) }
-    // The side file's folder goes with it once empty; anything an author put there keeps it.
-    if (name.includes('/') && existsSync(dirname(path)) && !readdirSync(dirname(path)).length) rmdirSync(dirname(path))
+    // The side file's folder goes with it once empty; anything an author put there keeps it, and so
+    // does a file of this generation (a secret file renamed in place: `<id>/old` → `<id>/new`).
+    const keep = [...files.keys()].some(next => next.includes('/') && dirname(next) === dirname(name))
+    if (name.includes('/') && !keep && existsSync(dirname(path)) && !readdirSync(dirname(path)).length) rmdirSync(dirname(path))
   }
   for (const [name, bytes] of files) atomicSecret(join(directory, name), bytes)
   atomicSecret(inventoryPath, JSON.stringify({ agentDir, kind, files: [...files.keys()], generation }))
@@ -191,10 +273,13 @@ export function collectOrphanBareCredentials(knownPaths: string[]): void {
       if (lstatSync(folder).isSymbolicLink() || !lstatSync(folder).isDirectory() || lstatSync(index).isSymbolicLink()) continue
       const inventory = JSON.parse(readFileSync(index, 'utf8')) as Inventory
       if (inventory.kind !== 'bare' || typeof inventory.agentDir !== 'string' || existsSync(inventory.agentDir) || known.has(inventory.agentDir)) continue
-      if (!Array.isArray(inventory.files) || inventory.files.some(name => !/^(credentials|[a-zA-Z0-9_-]+)\.json$/.test(name))) continue
+      if (!Array.isArray(inventory.files) || inventory.files.some(name => typeof name !== 'string' || !OWNED_NAME.test(name))) continue
       for (const name of inventory.files) {
         const file = join(folder, name)
+        // A secret file's `<id>/` folder: never through a link, and removed only once empty.
+        if (name.includes('/') && existsSync(dirname(file)) && (lstatSync(dirname(file)).isSymbolicLink() || !lstatSync(dirname(file)).isDirectory())) continue
         if (existsSync(file) && !lstatSync(file).isSymbolicLink()) unlinkSync(file)
+        if (name.includes('/') && existsSync(dirname(file)) && !readdirSync(dirname(file)).length) rmdirSync(dirname(file))
       }
       unlinkSync(index)
       if (!readdirSync(folder).length) rmdirSync(folder)

@@ -112,9 +112,11 @@ export function credentialStates(
       const optional = slot.optional === true
       // The tiers `serviceCredentials/slotMatch.ts` attaches and offers by; change both together.
       const sameType = attached.filter(c => c.type === slot.type)
-      const tiers = (records: typeof sameType) => typeof slot.service_uri === 'string' && slot.service_uri
-        ? records.filter(c => c.serviceUri === slot.service_uri)
-        : [records.filter(c => c.name === slot.name), records.filter(c => c.serviceUri === slot.name)].find(group => group.length) ?? []
+      const filename = slot.type === 'file' && typeof slot.filename === 'string' && slot.filename ? slot.filename : null
+      const byFile = (records: typeof sameType) => filename ? records.filter(c => c.file?.filename === filename) : []
+      const tiers = (records: typeof sameType) => (typeof slot.service_uri === 'string' && slot.service_uri
+        ? [records.filter(c => c.serviceUri === slot.service_uri), byFile(records)]
+        : [records.filter(c => c.name === slot.name), records.filter(c => c.serviceUri === slot.name), byFile(records)]).find(group => group.length) ?? []
       const envFilled = fieldless ? presentKeys.length > 0 : presentKeys.length === expectedKeys.length
       // A record of an account that cannot supply it now (`account_unavailable`) is never delivered,
       // so it decides nothing over a live attachment or a filled `.env`: the tiers are chosen over
@@ -130,6 +132,7 @@ export function credentialStates(
         optional,
         envPrefix: prefix,
         serviceUri: typeof slot.service_uri === 'string' && slot.service_uri ? slot.service_uri : null,
+        ...(filename ? { filename } : {}),
         expectedKeys,
         presentKeys,
         overlappingKeys: attachment && attachment.state !== ACCOUNT_UNAVAILABLE ? presentKeys : [],
