@@ -6,6 +6,7 @@ import {
   outsideCountNoun,
   outsideCountText,
   outsideItemText,
+  outsideNoticeSentence,
   tellAgentOutsideItemsMessage,
   tellAgentOutsideMessage,
   tellAgentProtectedMessage
@@ -134,5 +135,15 @@ describe('credentialsLockText', () => {
       // No files: the R2-D1 message, word for word.
       expect(tellAgentProtectedMessage({ names: ['A'], files: [] })).toBe(tellAgentProtectedMessage({ names: ['A'] }))
     })
+  })
+
+  it('the composer’s warning, as its tooltip: what is outside the lock and why, plainly, every item in the row’s words', () => {
+    expect(outsideNoticeSentence([{ name: 'huge.bin', where: 'file', reason: 'too_large' }]))
+      .toBe('huge.bin is outside the Credentials Lock: it is over 1 MiB, so it stays a plain file in credentials/.')
+    expect(outsideNoticeSentence([{ name: 'FOO', where: 'env', reason: 'undeclared' }]))
+      .toBe('FOO is outside the Credentials Lock: no credential slot declares it, so it stays in credentials/.env.')
+    expect(outsideNoticeSentence([{ name: 'A', where: 'env', reason: 'undeclared' }, { name: 'B', where: 'env', reason: 'incomplete', slot: 'Mail' }]))
+      .toBe('2 values are outside the Credentials Lock:\nA because no credential slot declares it, so it stays in credentials/.env\nB because its slot Mail is incomplete, so it stays in credentials/.env')
+    expect(outsideNoticeSentence([{ name: 'a.pem', where: 'file', reason: 'symlink' }, { name: 'B', where: 'env', reason: 'undeclared' }])).not.toContain('`')
   })
 })

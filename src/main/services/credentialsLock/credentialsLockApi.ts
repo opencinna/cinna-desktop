@@ -60,22 +60,38 @@ function missing(agentId: unknown): { ok: false; code: CredentialsLockErrorCode 
 const MAX_FIELD_LENGTH = 65_536
 
 /**
- * The agent's protected records: its `local` attachments whose record is a local one. Cloud
- * records are managed on the server and are not listed.
+ * The agent's protected records: its `local` attachments whose record is a local one, then (with
+ * `cloud`, the list only) its attachments from an account that resolve to a cloud record. A
+ * cloud record is managed on the server: it is listed, never replaced, revealed, copied or
+ * removed here, so every action looks a row up without it ({@link protectedRow}).
  */
-function protectedRows(userId: string, agentId: string): ProtectedCredentialDto[] {
+function protectedRows(userId: string, agentId: string, options: { cloud?: boolean } = {}): ProtectedCredentialDto[] {
   const slots = localAgentService.get(userId, agentId).credentials
-  return serviceCredentialService.attachments(agentId).flatMap((v) => {
+  const attachments = serviceCredentialService.attachments(agentId)
+  const local = attachments.flatMap((v) => {
     if (v.group !== 'local') return []
     const info = serviceCredentialService.localRecordInfo(v.ref)
     if (!info) return []
     const type = info.dto.type
     const file = type === 'file' ? info.dto.file ?? null : null
-    const row: ProtectedCredentialDto = { ref: v.ref, kind: type === 'file' ? 'file' : 'value', slot: slots.find((slot) => slot.attachment?.credentialId === v.ref)?.name ?? null,
+    const row: ProtectedCredentialDto = { ref: v.ref, source: 'local', kind: type === 'file' ? 'file' : 'value', slot: slots.find((slot) => slot.attachment?.credentialId === v.ref)?.name ?? null,
       name: info.dto.name, type, serviceUri: info.dto.serviceUri ?? null, protectedAt: info.updatedAt, fields: [...localCredentialFields(type)], secretFields: [...localSecretFields(type)] }
     if (type === 'file') row.file = { filename: file?.filename ?? info.dto.name, size: file?.size ?? 0, sha256: file?.sha256 ?? '', mimeType: file?.mimeType ?? null, text: file?.text === true }
     return [row]
   })
+  if (!options.cloud) return local
+  const cloud = attachments.flatMap((v) => {
+    const dto = v.credential
+    if (v.group === 'local' || v.origin !== 'cloud' || !dto || dto.origin !== 'cloud') return []
+    const type = dto.type
+    // A slot's attachment names the record by its row id; the account's reference is the cloud id.
+    const row: ProtectedCredentialDto = { ref: v.ref, source: 'cloud', kind: type === 'file' ? 'file' : 'value', slot: slots.find((slot) => slot.attachment?.credentialId === dto.id)?.name ?? null,
+      name: dto.name, type, serviceUri: dto.serviceUri ?? null, protectedAt: null, fields: [], secretFields: [],
+      cloud: { account: v.groupLabel, relation: dto.relation, ownerEmail: dto.ownerEmail ?? null, state: v.state } }
+    if (type === 'file' && dto.file) row.file = { filename: dto.file.filename, size: dto.file.size, sha256: dto.file.sha256, mimeType: dto.file.mimeType ?? null, text: dto.file.text === true }
+    return [row]
+  })
+  return [...local, ...cloud]
 }
 
 /** Codes a save or attach of a Secret file carries (`transforms.ts`), passed through as data. */
@@ -112,7 +128,7 @@ function writePrivateCopy(path: string, bytes: Buffer): void {
     throw error
   }
 }
-/** The row `ref` of the agent, or null when the agent has no such protected record. */
+/** The local row `ref` of the agent, or null when the agent has no such protected local record (a cloud ref is never one). */
 function protectedRow(userId: string, agentId: string, ref: unknown): ProtectedCredentialDto | null {
   if (typeof ref !== 'string' || ref === '') return null
   try { return protectedRows(userId, agentId).find((row) => row.ref === ref) ?? null } catch { return null }
@@ -182,10 +198,10 @@ export const credentialsLockApi = {
     return autoProtect.dismiss(agentId, id) ? { ok: true } : { ok: false, code: 'not_found' }
   },
 
-  /** The Security tab's Protected values: names, types and field names, never a value. */
+  /** The Security tab's Protected values: names, types and field names, never a value; local records first, then cloud ones (listed only). */
   protectedList(userId: string, agentId: string): CredentialsProtectedResult {
     if (!locate(userId, agentId)) return missing(agentId)
-    try { return { ok: true, rows: protectedRows(userId, agentId) } } catch (error) { return failure(error) }
+    try { return { ok: true, rows: protectedRows(userId, agentId, { cloud: true }) } } catch (error) { return failure(error) }
   },
 
   /**

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Eye, EyeOff, FileUp, Loader2, Save, Trash2 } from 'lucide-react'
 import type { CredentialsLockResult, ProtectedCredentialDto } from '../../../../../../shared/credentialsLock'
-import type { LocalCredentialType } from '../../../../../../shared/serviceCredentials'
+import type { LocalCredentialType, ServiceCredentialDto } from '../../../../../../shared/serviceCredentials'
 import {
   credentialsLockErrorText,
   credentialsLockResultText,
@@ -18,7 +18,7 @@ import { formatAgo } from '../../../../utils/telemetryFormat'
 import { secretFileSizeText } from '../../../../utils/secretFile'
 import { AnimatedCollapse } from '../../../ui/AnimatedCollapse'
 import { CredentialRow } from '../../../settings/CredentialRow'
-import { credentialOwnership } from '../../../settings/credentialPresentation'
+import { credentialHealth, credentialOwnership, type CredentialHealth } from '../../../settings/credentialPresentation'
 import { WriteOnlyCredentialFields, writeOnlyCredentialValues } from '../../../settings/LocalCredentialForm'
 import { SettingsButton, SettingsIconButton } from '../../../settings/SettingsLayout'
 
@@ -44,8 +44,27 @@ export const PROTECTED_TEXT = {
   revealing: 'Waiting for your confirmation…',
   saved: 'Saved.',
   saveCopy: 'Save a copy…',
-  replaceFile: 'Replace…'
+  replaceFile: 'Replace…',
+  cloud: 'Cloud · managed on the server'
 } as const
+
+/** The cloud row's status sentence (its glyph's tooltip): whose it is and that the server manages it. */
+export function protectedCloudHealthText(account: string): string {
+  return `A cloud credential from ${account}, managed on the server`
+}
+
+/**
+ * A cloud row's status: ready, whose it is; otherwise why it is not delivered, in the words and
+ * tone the agent's Credentials tab uses for that attachment state, then whose it is.
+ */
+export function protectedCloudHealth(cloud: NonNullable<ProtectedCredentialDto['cloud']>): CredentialHealth {
+  const where = protectedCloudHealthText(cloud.account)
+  if (cloud.state === 'ready') return { tone: 'ok', label: where }
+  // Only the ownership facts are known here: enough for a shared Google record to name whom to ask.
+  const facts = { relation: cloud.relation, ownerEmail: cloud.ownerEmail } as unknown as ServiceCredentialDto
+  const health = credentialHealth(facts, cloud.state)
+  return { tone: health.tone === 'ok' ? 'warning' : health.tone, label: `${health.label}. ${where}` }
+}
 
 /** "Hides in 24 s": how long revealed values stay, counted down where they are shown. */
 export function protectedHidesInText(ms: number): string {
@@ -80,7 +99,8 @@ function rowLabel(row: ProtectedCredentialDto): string {
  * inline code; a collapsible card whose header opens the inline form, row actions as icons
  * naming the row, the confirm inside the card). The header opens **Replace…**, a write-only form
  * with Settings' own fields; the eye is **Reveal**, which main gates on presence, and the trash
- * is **Remove** with its own confirm.
+ * is **Remove** with its own confirm. The cloud credentials the agent attaches from an account
+ * follow, each marked as one (`source: 'cloud'`), with no actions: the server manages them.
  *
  * A Secret file (`kind: 'file'`) is named by its filename, with its size and short SHA-256 in
  * the header. Its Replace… is main's file picker (the bytes never pass through here; a closed
@@ -228,12 +248,13 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
     <section aria-label={PROTECTED_TEXT.title} data-protected-values className="space-y-2">
       <h4 className="text-[12px] font-semibold text-[var(--color-text-muted)]">{PROTECTED_TEXT.title}</h4>
       {rows.map((row) => {
+        if (row.source === 'cloud') return <CloudRow key={`cloud:${row.ref}`} row={row} />
         const isOpen = open?.ref === row.ref
         const shown = revealed?.ref === row.ref ? revealed : null
         const label = rowLabel(row)
         const isFile = row.kind === 'file'
         // "Protected <time>" is the status glyph's sentence (its tooltip), not a sub-line.
-        const since = `${formatAgo(row.protectedAt, now.getTime())} (${new Date(row.protectedAt).toLocaleString()})`
+        const since = row.protectedAt === null ? '' : ` ${formatAgo(row.protectedAt, now.getTime())} (${new Date(row.protectedAt).toLocaleString()})`
         return (
           <div key={row.ref} data-protected-row={row.name} data-protected-kind={row.kind}>
             <CredentialRow
@@ -242,7 +263,7 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
               serviceUri={row.serviceUri}
               slot={row.slot && row.slot !== label ? { name: row.slot, title: `For the slot ${row.slot}` } : null}
               file={isFile && row.file ? { size: row.file.size, sha256: row.file.sha256 } : null}
-              health={{ tone: 'ok', label: `Protected by Credentials Lock ${since}` }}
+              health={{ tone: 'ok', label: `Protected by Credentials Lock${since}` }}
               ownership={LOCAL_OWNERSHIP}
               expandable={{ expanded: isOpen && open?.mode === 'replace', onToggle: () => openRow(row.ref, 'replace'), disabled: pending || (formOpen && !isOpen) }}
               actions={
@@ -324,6 +345,32 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
         )
       })}
     </section>
+  )
+}
+
+/**
+ * A cloud credential the agent attaches from an account: drawn as a local row is (name, type
+ * badge, slot, a file's size and SHA-256, the status and ownership glyphs, Service URI), with no
+ * Replace, Reveal or Remove, since the server manages it; where the actions would be, the row
+ * says so. One not delivered now (expired, incomplete, not downloaded…) wears the warning or
+ * error glyph with its reason.
+ */
+function CloudRow({ row }: { row: ProtectedCredentialDto }): React.JSX.Element {
+  const label = rowLabel(row)
+  const cloud = row.cloud ?? { account: 'an account', relation: 'owned' as const, ownerEmail: null, state: 'ready' as const }
+  return (
+    <div data-protected-row={row.name} data-protected-kind={row.kind} data-protected-source="cloud">
+      <CredentialRow
+        name={label}
+        type={row.type}
+        serviceUri={row.serviceUri}
+        slot={row.slot && row.slot !== label ? { name: row.slot, title: `For the slot ${row.slot}` } : null}
+        file={row.kind === 'file' && row.file ? { size: row.file.size, sha256: row.file.sha256 } : null}
+        health={protectedCloudHealth(cloud)}
+        ownership={credentialOwnership({ origin: 'cloud', relation: cloud.relation, ownerEmail: cloud.ownerEmail })}
+        actions={<span data-protected-cloud className="whitespace-nowrap text-[12px] text-[var(--color-text-muted)]">{PROTECTED_TEXT.cloud}</span>}
+      />
+    </div>
   )
 }
 

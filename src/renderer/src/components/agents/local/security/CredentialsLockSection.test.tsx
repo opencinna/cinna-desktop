@@ -58,13 +58,13 @@ const OFF: CredentialsLockStatusDto = {
 }
 
 const VENDOR: ProtectedCredentialDto = {
-  ref: 'rec-1', kind: 'value', slot: 'Vendor API', name: 'Vendor API', type: 'api_token', serviceUri: null, protectedAt: Date.now() - 5.5 * 60_000,
+  ref: 'rec-1', source: 'local', kind: 'value', slot: 'Vendor API', name: 'Vendor API', type: 'api_token', serviceUri: null, protectedAt: Date.now() - 5.5 * 60_000,
   fields: ['api_token', 'api_token_type', 'api_token_template'], secretFields: ['api_token']
 }
 
 const SHA = 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12'
 const SIGNING: ProtectedCredentialDto = {
-  ref: 'rec-file', kind: 'file', slot: null, name: 'signing.pem', type: 'file', serviceUri: null, protectedAt: Date.now() - 60_000,
+  ref: 'rec-file', source: 'local', kind: 'file', slot: null, name: 'signing.pem', type: 'file', serviceUri: null, protectedAt: Date.now() - 60_000,
   fields: ['filename', 'content_base64', 'mime_type'], secretFields: ['content_base64'],
   file: { filename: 'signing.pem', size: 1_234, sha256: SHA, mimeType: null, text: true }
 }
@@ -430,6 +430,51 @@ describe('CredentialsLockSection', () => {
       await waitFor(() => expect(lockSwitch().disabled).toBe(false))
       expect(credentialsLock.listProtected).not.toHaveBeenCalled()
       expect(screen.queryByRole('region', { name: 'Protected values' })).toBeNull()
+    })
+
+    it('a cloud credential the agent attaches is listed after the local ones, marked as cloud, with no Replace, Reveal or Remove', async () => {
+      status = { ...OFF, enabled: true }
+      const CLOUD: ProtectedCredentialDto = {
+        ref: 'cloud-1', source: 'cloud', kind: 'value', slot: 'Mail', name: 'Team mail', type: 'email_imap', serviceUri: 'mail.example', protectedAt: null,
+        fields: [], secretFields: [], cloud: { account: 'Acme', relation: 'shared', ownerEmail: 'boss@example.com', state: 'ready' }
+      }
+      protectedRows = [VENDOR, CLOUD]
+      renderSection()
+      const list = await screen.findByRole('region', { name: 'Protected values' })
+      const rows = [...list.querySelectorAll('[data-protected-row]')].map((el) => el.getAttribute('data-protected-row'))
+      expect(rows).toEqual(['Vendor API', 'Team mail'])
+      const cloud = list.querySelector('[data-protected-row="Team mail"]') as HTMLElement
+      expect(cloud.getAttribute('data-protected-source')).toBe('cloud')
+      expect(within(cloud).getByText('Cloud · managed on the server')).toBeTruthy()
+      expect(within(cloud).getByRole('img', { name: 'A cloud credential from Acme, managed on the server' })).toBeTruthy()
+      expect(within(cloud).getByRole('img', { name: 'Shared by boss@example.com' })).toBeTruthy()
+      expect(cloud.querySelector('code[data-credential-slot]')!.textContent).toBe('Mail')
+      expect(within(cloud).queryAllByRole('button')).toHaveLength(0)
+      // The local row keeps its actions.
+      expect(within(row()).getByRole('button', { name: 'Reveal Vendor API' })).toBeTruthy()
+      expect(within(row()).getByRole('button', { name: 'Remove Vendor API' })).toBeTruthy()
+    })
+
+    it('a cloud credential not delivered now says why, with the warning or error glyph the Credentials tab uses', async () => {
+      status = { ...OFF, enabled: true }
+      const cloudRow = (name: string, state: NonNullable<ProtectedCredentialDto['cloud']>['state'], relation: 'owned' | 'shared' = 'owned'): ProtectedCredentialDto => ({
+        ref: `cloud-${name}`, source: 'cloud', kind: 'value', slot: null, name, type: 'api_token', serviceUri: null, protectedAt: null,
+        fields: [], secretFields: [], cloud: { account: 'Acme', relation, ownerEmail: relation === 'shared' ? 'boss@example.com' : null, state }
+      })
+      protectedRows = [cloudRow('Expired', 'expired'), cloudRow('Partial', 'incomplete'), cloudRow('Pending', 'not_cached'), cloudRow('Blocked', 'local_use_not_allowed'), cloudRow('Google', 'reauth_required', 'shared')]
+      renderSection()
+      const list = await screen.findByRole('region', { name: 'Protected values' })
+      const glyph = (name: string): HTMLElement => {
+        const el = list.querySelector(`[data-protected-row="${name}"]`) as HTMLElement
+        return within(el).getByRole('img', { name: /managed on the server$/ })
+      }
+      expect(glyph('Expired').getAttribute('aria-label')).toBe('Values expired. A cloud credential from Acme, managed on the server')
+      expect(glyph('Expired').className).toContain('--color-warning')
+      expect(glyph('Partial').getAttribute('aria-label')).toBe('Some values are missing. A cloud credential from Acme, managed on the server')
+      expect(glyph('Pending').getAttribute('aria-label')).toBe('Values not downloaded yet. A cloud credential from Acme, managed on the server')
+      expect(glyph('Blocked').getAttribute('aria-label')).toBe('The owner must allow use on your computer. A cloud credential from Acme, managed on the server')
+      expect(glyph('Blocked').className).toContain('--color-danger')
+      expect(glyph('Google').getAttribute('aria-label')).toBe('Google access expired — ask boss@example.com to reconnect. A cloud credential from Acme, managed on the server')
     })
 
     it('Reveal shows the values once confirmed, and masks them again when the time is up', async () => {

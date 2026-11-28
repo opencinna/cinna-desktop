@@ -156,10 +156,10 @@ describe('useCredentialsProtectionNotice', () => {
     status = { ...LOCKED, protectedNotice: { id: 'n1', names: ['A_TOKEN', 'B_TOKEN'], files: [], at: 1 } }
     renderProtection()
     expect((await line('protected')).textContent).toBe('Protected A_TOKEN and B_TOKEN')
-    // The row says "Tell agent" (rule 20); its name and tooltip say it in full.
-    const tell = screen.getByRole('button', { name: /Tell the agent/ })
+    // The row says "Tell agent" (rule 20); its name says it sends the agent a message, its tooltip shows the message.
+    const tell = screen.getByRole('button', { name: 'Tell agent: send the agent a message about the protected values' })
     expect(tell.textContent).toBe('Tell agent')
-    expect(tell.getAttribute('title')).toMatch(/^Tell the agent/)
+    expect(tell.getAttribute('title')).toBe(`Sends this message (after your draft, if there is one):\n\n${tellAgentProtectedMessage({ names: ['A_TOKEN', 'B_TOKEN'] })}`)
     fireEvent.click(tell)
     expect(told).toEqual([tellAgentProtectedMessage({ names: ['A_TOKEN', 'B_TOKEN'] })])
     await waitFor(() => expect(dismissProtected).toHaveBeenCalledWith('folder:ledger', 'n1'))
@@ -175,28 +175,50 @@ describe('useCredentialsProtectionNotice', () => {
     expect(document.querySelector('[title="Protected A, B, C and D"]')).toBeTruthy()
   })
 
-  it('one item outside: its name and reason; Tell the agent for an undeclared name', async () => {
+  it('one item outside: what, why and where it stays, wrapping rather than cut; Tell agent shows its message and sends it only when pressed', async () => {
     status = { ...LOCKED, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }] }
     renderProtection()
-    expect((await line('outside')).textContent).toBe('FOO stays in credentials/.env: no credential slot declares it')
-    fireEvent.click(screen.getByRole('button', { name: /Tell the agent/ }))
-    expect(told).toEqual([tellAgentOutsideMessage({ name: 'FOO', where: 'env', reason: 'undeclared' })])
+    const el = await line('outside')
+    expect(el.textContent).toBe('FOO is outside the Credentials Lock: no credential slot declares it, so it stays in credentials/.env.')
+    // A message for the user: up to two lines, never truncated to one.
+    expect(el.closest('p')!.className).toContain('line-clamp-2')
+    expect(el.closest('p')!.className).not.toContain('truncate')
+    expect(el.closest('p')!.getAttribute('title')).toBe('FOO is outside the Credentials Lock: no credential slot declares it, so it stays in credentials/.env.')
+    const message = tellAgentOutsideMessage({ name: 'FOO', where: 'env', reason: 'undeclared' })
+    const tell = screen.getByRole('button', { name: 'Tell agent: send the agent a message asking it to fix this' })
+    expect(tell.getAttribute('title')).toContain(message)
+    expect(told).toEqual([])
+    fireEvent.click(tell)
+    expect(told).toEqual([message])
     expect(screen.queryByRole('button', { name: /Dismiss/ })).toBeNull()
   })
 
   it('outside wins over a protection; a reason the agent cannot fix offers no action', async () => {
     status = { ...LOCKED, protectedNotice: { id: 'n3', names: ['A'], files: [], at: 1 }, outside: [{ name: 'GH_TOKEN', where: 'env', reason: 'already_attached', slot: 'GitHub' }] }
     renderProtection()
-    expect((await line('outside')).textContent).toBe('GH_TOKEN stays in credentials/.env: GitHub already has a credential in Cinna')
+    expect((await line('outside')).textContent).toBe('GH_TOKEN is outside the Credentials Lock: GitHub already has a credential in Cinna, so it stays in credentials/.env.')
     expect(document.querySelector('[data-credentials-lock-notice="protected"]')).toBeNull()
-    expect(screen.queryByRole('button', { name: /Tell the agent/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Tell agent: send the agent a message/ })).toBeNull()
   })
 
-  it('several outside: how many, with each in the title', async () => {
+  it('several outside: each named with its reason in the row, up to two and how many more, every one in the title', async () => {
     status = { ...LOCKED, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }, { name: 'MAIL_HOST', where: 'env', reason: 'incomplete' }] }
     renderProtection()
-    expect((await line('outside')).textContent).toBe('2 values stay in credentials/.env outside the lock')
-    expect(screen.getByRole('button', { name: /Tell the agent/ })).toBeTruthy()
+    expect((await line('outside')).textContent).toBe('2 values are outside the Credentials Lock: FOO because no credential slot declares it, and MAIL_HOST because its credential slot is incomplete.')
+    expect(screen.getByRole('button', { name: /^Tell agent: send the agent a message/ })).toBeTruthy()
+    cleanup()
+    status = { ...LOCKED, outside: [
+      { name: 'huge.bin', where: 'file', reason: 'too_large' }, { name: 'FOO', where: 'env', reason: 'undeclared' }, { name: 'key.pem', where: 'file', reason: 'symlink' }
+    ] }
+    renderProtection()
+    const el = await line('outside')
+    expect(el.textContent).toBe('3 items are outside the Credentials Lock: huge.bin because it is over 1 MiB, FOO because no credential slot declares it, and 1 more.')
+    expect(el.closest('p')!.getAttribute('title')).toBe([
+      '3 items are outside the Credentials Lock:',
+      'huge.bin because it is over 1 MiB, so it stays a plain file in credentials/',
+      'FOO because no credential slot declares it, so it stays in credentials/.env',
+      'key.pem because it is a link, which Cinna never follows, so it stays a link in credentials/'
+    ].join('\n'))
   })
 
   it('a protected file: its name and how scripts read it; Tell the agent names credential_file_path', async () => {
@@ -205,7 +227,7 @@ describe('useCredentialsProtectionNotice', () => {
     const el = await line('protected')
     expect(el.textContent).toBe('Protected signing.pem: read it with credential_file_path()')
     expect(document.querySelector('[title=\'Protected signing.pem. Scripts read signing.pem with credential_file_path("signing.pem")\']')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /Tell the agent/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Tell agent: send the agent a message/ }))
     expect(told).toEqual([tellAgentProtectedMessage({ names: ['signing.pem'], files: ['signing.pem'] })])
     expect(told[0]).toContain('credential_file_path("signing.pem")')
     expect(told[0]).not.toContain('`')
@@ -244,46 +266,49 @@ describe('useCredentialsProtectionNotice', () => {
   it('a file outside: its name and reason in credentials/, and Tell the agent asks for a smaller file', async () => {
     status = { ...LOCKED, outside: [{ name: 'signing.bin', where: 'file', reason: 'too_large' }] }
     renderProtection()
-    expect((await line('outside')).textContent).toBe('signing.bin stays in credentials/: it is over 1 MiB')
-    fireEvent.click(screen.getByRole('button', { name: /Tell the agent/ }))
+    expect((await line('outside')).textContent).toBe('signing.bin is outside the Credentials Lock: it is over 1 MiB, so it stays a plain file in credentials/.')
+    fireEvent.click(screen.getByRole('button', { name: /^Tell agent: send the agent a message/ }))
     expect(told).toEqual([tellAgentOutsideMessage({ name: 'signing.bin', where: 'file', reason: 'too_large' })])
     expect(told[0]).toContain('Please use a smaller file')
     expect(screen.queryByRole('button', { name: 'Update helper' })).toBeNull()
   })
 
   it.each([
-    ['symlink', 'key.pem stays in credentials/: it is a link, which Cinna never follows'],
-    ['total_too_large', 'big.p12 stays in credentials/: this agent’s secret files would pass 10 MB'],
-    ['invalid_filename', 'my key stays in credentials/: Cinna can’t keep a file with this name']
+    ['symlink', 'key.pem is outside the Credentials Lock: it is a link, which Cinna never follows, so it stays a link in credentials/.'],
+    ['total_too_large', 'big.p12 is outside the Credentials Lock: this agent’s secret files would pass 10 MB, so it stays a plain file in credentials/.'],
+    ['invalid_filename', 'my key is outside the Credentials Lock: Cinna can’t keep a file with this name, so it stays a plain file in credentials/.']
   ] as const)('a file outside for %s: the reason, with Tell agent', async (reason, text) => {
-    const name = text.split(' stays')[0]
+    const name = text.split(' is outside')[0]
     status = { ...LOCKED, outside: [{ name, where: 'file', reason }] }
     renderProtection()
     expect((await line('outside')).textContent).toBe(text)
-    expect(screen.getByRole('button', { name: /Tell the agent/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^Tell agent: send the agent a message/ })).toBeTruthy()
   })
 
   it('a file the old helper cannot serve: Update helper instead of Tell agent, even beside a fixable item; a failure is said in the sentence', async () => {
     status = { ...LOCKED, outside: [{ name: 'signing.pem', where: 'file', reason: 'helper_outdated' }] }
     renderProtection()
-    expect((await line('outside')).textContent).toBe('signing.pem stays in credentials/: the credential helper is too old to serve files')
+    expect((await line('outside')).textContent).toBe('signing.pem is outside the Credentials Lock: the credential helper is too old to serve files, so it stays a plain file in credentials/.')
     const update = screen.getByRole('button', { name: 'Update helper' })
     expect(update.getAttribute('title')).toBe('Update credential helper')
     // StableLabel keeps the pending label beside it, invisible, for its width.
     expect(update.textContent).toMatch(/^Update helper/)
-    expect(screen.queryByRole('button', { name: /Tell the agent/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Tell agent: send the agent a message/ })).toBeNull()
     await waitFor(() => expect(serviceCredentials.helper).toHaveBeenCalledWith('folder:ledger'))
     await waitFor(() => expect(update.getAttribute('aria-disabled')).toBeNull())
     serviceCredentials.updateHelper.mockResolvedValueOnce({ ok: false, code: 'stale', message: 'The helper changed on disk.' })
     fireEvent.click(update)
     await waitFor(() => expect(serviceCredentials.updateHelper).toHaveBeenCalledWith('folder:ledger', { mtimeMs: 1, size: 2, hash: 'h' }))
-    expect((await line('outside')).textContent).toBe('signing.pem stays in credentials/: the credential helper is too old to serve files. Couldn\'t update the credential helper — The helper changed on disk.')
+    // The failure follows the short opening, so it fits the row's two lines; the title keeps the reason too.
+    const failed = await line('outside')
+    expect(failed.textContent).toBe('signing.pem is outside the Credentials Lock. Couldn\'t update the credential helper — The helper changed on disk.')
+    expect(failed.closest('p')!.getAttribute('title')).toBe('signing.pem is outside the Credentials Lock: the credential helper is too old to serve files, so it stays a plain file in credentials/.\nCouldn\'t update the credential helper — The helper changed on disk.')
     cleanup()
     status = { ...LOCKED, outside: [{ name: 'FOO', where: 'env', reason: 'undeclared' }, { name: 'signing.pem', where: 'file', reason: 'helper_outdated' }] }
     renderProtection()
-    expect((await line('outside')).textContent).toBe('2 items stay outside the lock')
+    expect((await line('outside')).textContent).toBe('2 items are outside the Credentials Lock: FOO because no credential slot declares it, and signing.pem because the credential helper is too old to serve files.')
     expect(screen.getByRole('button', { name: 'Update helper' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /Tell the agent/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Tell agent: send the agent a message/ })).toBeNull()
   })
 
   it('nothing with the lock off, nothing to say, or a vault agent', async () => {

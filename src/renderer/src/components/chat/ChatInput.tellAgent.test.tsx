@@ -11,14 +11,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const runStart = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ ok: true })))
 const tell = vi.hoisted(() => ({ current: null as ((text: string) => void) | null }))
+/** When set, the panel shows the Credentials Lock outside row for this status, built as the composer builds it. */
+const lockStatus = vi.hoisted(() => ({ current: null as import('../../../../shared/credentialsLock').CredentialsLockStatusDto | null }))
 
 vi.mock('./ComposerReadiness', async (importActual) => {
   const actual = await importActual<typeof import('./ComposerReadiness')>()
+  const { credentialsProtectionNotice } = await import('./composerCredentialsLockNotice')
   return {
     ...actual,
     useComposerNotices: (...args: Parameters<typeof actual.useComposerNotices>) => {
       tell.current = args[5] ?? null
-      return { notices: [], dialog: null }
+      const notice = lockStatus.current ? credentialsProtectionNotice(lockStatus.current, tell.current, () => {}) : null
+      return { notices: notice ? [notice] : [], dialog: null }
     }
   }
 })
@@ -53,12 +57,12 @@ Element.prototype.scrollIntoView = function scrollIntoView(): void {}
 const { ChatInput } = await import('./ChatInput')
 const { useComposerDraftStore } = await import('../../stores/composerDraft.store')
 
-function mount(): void {
+function mount(props: Record<string, unknown> = { chatId: 'chat-1', onNewChatLike: vi.fn() }): void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['agents'], agentList)
   client.setQueryData(['chat', 'chat-1'], chatDetail)
   const wrapper = ({ children }: { children: ReactNode }): React.JSX.Element => createElement(QueryClientProvider, { client }, children)
-  render(createElement(ChatInput, { chatId: 'chat-1', onNewChatLike: vi.fn() }), { wrapper })
+  render(createElement(ChatInput, props as unknown as Parameters<typeof ChatInput>[0]), { wrapper })
 }
 const settle = (): Promise<void> => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
 const sentText = (): string => JSON.stringify(runStart.mock.calls[0]?.[0] ?? null)
@@ -67,6 +71,7 @@ beforeEach(() => {
   useComposerDraftStore.setState({ drafts: {} })
   runStart.mockClear()
   tell.current = null
+  lockStatus.current = null
 })
 
 describe('Tell the agent', () => {
@@ -92,5 +97,27 @@ describe('Tell the agent', () => {
     expect(box.value).toBe('my half-written draft\n\nPlease declare a slot.')
     expect(document.activeElement).toBe(box)
     expect(runStart).not.toHaveBeenCalled()
+  })
+
+  it('on the new-chat screen the warning sends nothing and makes no chat until Tell agent is pressed', async () => {
+    lockStatus.current = {
+      enabled: true, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false,
+      outside: [{ name: 'huge.bin', where: 'file', reason: 'too_large' }], protectedNotice: null, sealing: 'unavailable', sealingNew: false
+    }
+    const onNewChat = vi.fn(async () => true)
+    mount({ chatId: null, draftKey: 'new-chat', onNewChat, onNewChatLike: vi.fn() })
+    await settle()
+    const row = await screen.findByText(/is outside the Credentials Lock/)
+    expect(row.textContent).toBe('huge.bin is outside the Credentials Lock: it is over 1 MiB, so it stays a plain file in credentials/.')
+    const button = screen.getByRole('button', { name: 'Tell agent: send the agent a message asking it to fix this' })
+    // Shown for a while, re-rendered: still nothing sent, no chat made, the composer empty.
+    await settle()
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+    expect(onNewChat).not.toHaveBeenCalled()
+    expect(runStart).not.toHaveBeenCalled()
+    expect((screen.getByRole('combobox') as HTMLTextAreaElement).value).toBe('')
+    fireEvent.click(button)
+    await waitFor(() => expect(onNewChat).toHaveBeenCalledTimes(1))
+    expect((onNewChat.mock.calls[0] as unknown[])[0]).toContain('Cinna could not protect huge.bin in credentials/: it is over 1 MiB')
   })
 })

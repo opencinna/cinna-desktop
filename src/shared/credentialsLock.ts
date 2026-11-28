@@ -1,3 +1,4 @@
+import type { ServiceCredentialAttachmentState } from './serviceCredentials'
 /**
  * Credentials Lock: a per-agent setting under which a folder agent's credentials are
  * never written to disk. Scripts read them from Cinna's loopback broker, and the first
@@ -163,12 +164,16 @@ export interface ProtectedFileInfo {
 
 /**
  * One credential the lock keeps for an agent (the Security tab's Protected values): a local
- * record attached to the agent. Cloud records are managed on the server and are not listed.
- * Never a value: `fields` are the type's field names, for the Replace form.
+ * record attached to the agent, or (`source: 'cloud'`) a cloud record attached from an account,
+ * which is managed on the server: listed so the user sees everything the lock serves, with no
+ * Replace, Reveal or Remove (main refuses each for a cloud ref). Never a value: `fields` are the
+ * type's field names, for the Replace form.
  */
 export interface ProtectedCredentialDto {
-  /** The attachment ref (the local record's id), as `replace` / `reveal` / `remove` take it. */
+  /** The attachment ref (the local record's id, or a cloud record's id), as `replace` / `reveal` / `remove` take a local one. */
   ref: string
+  /** `cloud`: attached from an account and managed on the server; only listed. */
+  source: 'local' | 'cloud'
   /** `file`: a Secret file (Replace… is a file picker, Reveal shows text or size and SHA-256, Save a copy…). */
   kind: 'value' | 'file'
   /** The declared slot the record serves, or null when none matches it. */
@@ -178,14 +183,19 @@ export interface ProtectedCredentialDto {
   type: string
   /** The record's Service URI (not secret), or null. */
   serviceUri: string | null
-  /** When its values were last protected or replaced (epoch ms). */
-  protectedAt: number
+  /** When its values were last protected or replaced (epoch ms); null for a cloud record. */
+  protectedAt: number | null
   /** Every field the type keeps. */
   fields: string[]
   /** The fields among them that are secret (mask them in a form). */
   secretFields: string[]
-  /** Set exactly when `kind` is `file`. */
+  /** Set exactly when `kind` is `file` (for a cloud file, from its last delivery). */
   file?: ProtectedFileInfo
+  /**
+   * Set exactly when `source` is `cloud`: whose record it is, for the row's ownership glyph and its
+   * sentence, and its attachment state (`ready`, or why it is not delivered: expired, incomplete…).
+   */
+  cloud?: { account: string; relation: 'owned' | 'shared'; ownerEmail: string | null; state: ServiceCredentialAttachmentState }
 }
 
 export type CredentialsProtectedResult =

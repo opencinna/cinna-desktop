@@ -526,8 +526,8 @@ async function expectCredentialsRow(cinna: CinnaApp, state: 'files' | 'locked' |
   await expect(popup).toHaveCount(0)
 }
 
-const PROTECTED_TELL = 'Tell the agent: send it a message about the protected values'
-const OUTSIDE_TELL = 'Tell the agent: send it a message asking it to fix this'
+const PROTECTED_TELL = 'Tell agent: send the agent a message about the protected values'
+const OUTSIDE_TELL = 'Tell agent: send the agent a message asking it to fix this'
 
 test('W5 Finish setup of a locked agent saves into the lock, never into credentials/.env, and the broker serves it', async ({ cinna }) => {
   test.setTimeout(120_000)
@@ -580,7 +580,7 @@ test('W6 with the lock on, an undeclared name in credentials/.env stays and is s
 
   await test.step('an undeclared name is left in the file, and the composer says why', async () => {
     writeFileSync(envPath, `# Written by hand\n${UNDECLARED_LINE}`)
-    await expect(outside).toHaveText('UNRELATED_SETTING stays in credentials/.env: no credential slot declares it', { timeout: 15_000 })
+    await expect(outside).toHaveText('UNRELATED_SETTING is outside the Credentials Lock: no credential slot declares it, so it stays in credentials/.env.', { timeout: 15_000 })
     await expect(cinna.page.getByRole('button', { name: OUTSIDE_TELL, exact: true })).toHaveText('Tell agent')
     expect(readFileSync(envPath, 'utf8'), 'nothing moved').toBe(`# Written by hand\n${UNDECLARED_LINE}`)
     expect(await attachments(cinna, arranged.agent.id)).toEqual([])
@@ -855,7 +855,7 @@ test('W6 files outside the lock: a 2 MiB file and a symlink stay with their reas
   await test.step('a 2 MiB file stays, and the composer says it is over 1 MiB', async () => {
     const big = Buffer.alloc(2 * 1024 * 1024, 0x41)
     writeFileSync(join(credentialsDir, 'big.bin'), big)
-    await expect(outside).toHaveText('big.bin stays in credentials/: it is over 1 MiB', { timeout: 15_000 })
+    await expect(outside).toHaveText('big.bin is outside the Credentials Lock: it is over 1 MiB, so it stays a plain file in credentials/.', { timeout: 15_000 })
     await expect(cinna.page.getByRole('button', { name: OUTSIDE_TELL, exact: true })).toHaveText('Tell agent')
     expect(sha(readFileSync(join(credentialsDir, 'big.bin'))), 'left as it was').toBe(sha(big))
     expect(await attachments(cinna, arranged.agent.id)).toEqual([])
@@ -869,7 +869,7 @@ test('W6 files outside the lock: a 2 MiB file and a symlink stay with their reas
     writeFileSync(target, PEM_TEXT)
     const link = join(credentialsDir, 'link.pem')
     symlinkSync(target, link)
-    await expect(outside).toHaveText('link.pem stays in credentials/: it is a link, which Cinna never follows', { timeout: 15_000 })
+    await expect(outside).toHaveText('link.pem is outside the Credentials Lock: it is a link, which Cinna never follows, so it stays a link in credentials/.', { timeout: 15_000 })
     expect(lstatSync(link).isSymbolicLink()).toBe(true)
     expect(readlinkSync(link)).toBe(target)
     expect(readFileSync(target, 'utf8')).toBe(PEM_TEXT)
@@ -886,7 +886,7 @@ test('W6 files outside the lock: a 2 MiB file and a symlink stay with their reas
     expect(bundled).toMatch(/^HELPER_VERSION = "1\.30\.0"$/m)
     writeFileSync(helperPath, bundled.replace(/^HELPER_VERSION = "1\.30\.0"$/m, 'HELPER_VERSION = "1.29.1"'))
     writeFileSync(join(credentialsDir, PEM), PEM_TEXT)
-    await expect(outside).toHaveText(`${PEM} stays in credentials/: the credential helper is too old to serve files`, { timeout: 15_000 })
+    await expect(outside).toHaveText(`${PEM} is outside the Credentials Lock: the credential helper is too old to serve files, so it stays a plain file in credentials/.`, { timeout: 15_000 })
     const update = cinna.page.getByRole('button', { name: 'Update helper', exact: true })
     await expect(update).toHaveAttribute('title', 'Update credential helper')
     // StableLabel keeps both labels in the DOM (the pending one invisible), so the text holds both.

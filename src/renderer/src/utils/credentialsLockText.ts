@@ -71,6 +71,38 @@ export function outsideDetailsTitle(items: readonly CredentialsOutsideItem[]): s
   return items.map(outsideItemText).join('\n')
 }
 
+/** Where an item stays once it is outside, after its reason: "so it stays a plain file in credentials/". */
+export function outsideStaysText(item: Pick<CredentialsOutsideItem, 'where' | 'reason'>): string {
+  if (item.where !== 'file') return 'so it stays in credentials/.env'
+  return item.reason === 'symlink' ? 'so it stays a link in credentials/' : 'so it stays a plain file in credentials/'
+}
+
+/** The composer's opening for what is outside: "FOO is outside the Credentials Lock", "3 items are outside the Credentials Lock". */
+export function outsideLeadText(items: readonly Pick<CredentialsOutsideItem, 'name' | 'where'>[]): string {
+  return items.length === 1 ? `${items[0].name} is outside the Credentials Lock` : `${outsideCountNoun(items)} are outside the Credentials Lock`
+}
+
+/**
+ * The composer's warning about what is outside the lock, in plain text, as the row says it (the
+ * row draws the names as code; this is its tooltip). One item: what, why and where it stays,
+ * "huge.bin is outside the Credentials Lock: it is over 1 MiB, so it stays a plain file in
+ * credentials/." Several: the lead, then every item on its own line in the row's words, "huge.bin
+ * because it is over 1 MiB, so it stays a plain file in credentials/" (the row names two and how
+ * many more).
+ */
+export function outsideNoticeSentence(items: readonly CredentialsOutsideItem[]): string {
+  if (items.length === 1) return `${outsideLeadText(items)}: ${outsideReasonText(items[0])}, ${outsideStaysText(items[0])}.`
+  return `${outsideLeadText(items)}:\n${items.map((item) => `${item.name} because ${outsideReasonText(item)}, ${outsideStaysText(item)}`).join('\n')}`
+}
+
+/**
+ * The Tell agent button's tooltip: what pressing it does, and the exact message it sends, so the
+ * user reads it before it goes.
+ */
+export function tellAgentTitle(message: string): string {
+  return `Sends this message (after your draft, if there is one):\n\n${message}`
+}
+
 /** Reasons the agent can act on: a slot to declare, complete or fix; a file to shrink, rename or put in place of a link. */
 export function agentCanFix(item: CredentialsOutsideItem): boolean {
   return item.reason === 'undeclared' || item.reason === 'incomplete' || item.reason === 'unknown_field' ||

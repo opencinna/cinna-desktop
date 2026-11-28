@@ -14,14 +14,14 @@ import {
   credentialFileCall,
   namesList,
   needsHelperUpdate,
-  outsideCountText,
-  outsideDetailsTitle,
-  outsideItemText,
+  outsideCountNoun,
+  outsideNoticeSentence,
   outsideReasonText,
-  outsideWhere,
+  outsideStaysText,
   shownNames,
   tellAgentOutsideItemsMessage,
-  tellAgentProtectedMessage
+  tellAgentProtectedMessage,
+  tellAgentTitle
 } from '../../utils/credentialsLockText'
 import { UPDATE_CREDENTIAL_HELPER_TITLE, UPDATE_HELPER_LABEL, useUpdateCredentialHelper } from '../agents/local/UpdateCredentialHelperButton'
 import { NoticeButton, StableLabel, type ComposerNotice } from './ComposerNoticePanel'
@@ -110,10 +110,13 @@ function namesNode(names: readonly string[]): ReactNode {
   ))
 }
 
-/** The row's one action, sending the agent its ready-made message: "Tell agent", named in full for the pointer and a screen reader. */
-function TellAgentButton({ title, onClick }: { title: string; onClick: () => void }): React.JSX.Element {
+/**
+ * The row's one action, sending the agent its ready-made message: "Tell agent". Its name says it
+ * sends the agent a message; its tooltip shows that message, so the user reads it before it goes.
+ */
+function TellAgentButton({ name, message, onClick }: { name: string; message: string; onClick: () => void }): React.JSX.Element {
   return (
-    <NoticeButton data-credentials-lock-tell title={title} aria-label={title} onClick={onClick}>
+    <NoticeButton data-credentials-lock-tell title={tellAgentTitle(message)} aria-label={name} onClick={onClick}>
       <MessageSquare size={12} aria-hidden="true" />{TELL_AGENT_LABEL}
     </NoticeButton>
   )
@@ -121,15 +124,31 @@ function TellAgentButton({ title, onClick }: { title: string; onClick: () => voi
 
 /** The composer row's action label (rule 20: a verb and its object, short). */
 export const TELL_AGENT_LABEL = 'Tell agent'
+/** The buttons' accessible names: the label first, then what it does. */
+export const TELL_AGENT_OUTSIDE_NAME = 'Tell agent: send the agent a message asking it to fix this'
+export const TELL_AGENT_PROTECTED_NAME = 'Tell agent: send the agent a message about the protected values'
 
-/** The outside row's sentence: one item with its reason, or how many with the list in `title`. */
+/**
+ * The outside row's sentence, a message for the user: what is outside the lock and why, in the
+ * row itself (the names as code). Several items name up to two with their reasons and how many
+ * more; the title ({@link outsideNoticeSentence}) lists every one in the same words.
+ */
 export function outsideNoticeText(items: readonly CredentialsOutsideItem[]): { text: ReactNode; title: string } {
+  const title = outsideNoticeSentence(items)
   if (items.length === 1) {
     const item = items[0]
-    return { text: <><Name>{item.name}</Name> stays in {outsideWhere(item)}: {outsideReasonText(item)}</>, title: outsideItemText(item) }
+    return { text: <><Name>{item.name}</Name> is outside the Credentials Lock: {outsideReasonText(item)}, {outsideStaysText(item)}.</>, title }
   }
-  const count = outsideCountText(items)
-  return { text: count, title: `${count}:\n${outsideDetailsTitle(items)}` }
+  const { shown, more } = shownNames(items.map((item) => item.name))
+  const parts = shown.map((name, index) => <Fragment key={index}>{index > 0 && ', '}{more === 0 && index === shown.length - 1 && 'and '}<Name>{name}</Name> because {outsideReasonText(items[index])}</Fragment>)
+  return { text: <>{outsideCountNoun(items)} are outside the Credentials Lock: {parts}{more > 0 && `, and ${more} more`}.</>, title }
+}
+
+/** The outside row's opening alone, "`FOO` is outside the Credentials Lock." (names as code): the sentence a failure follows. */
+function outsideLeadNode(items: readonly CredentialsOutsideItem[]): ReactNode {
+  return items.length === 1
+    ? <><Name>{items[0].name}</Name> is outside the Credentials Lock.</>
+    : <>{outsideCountNoun(items)} are outside the Credentials Lock.</>
 }
 
 /** The composer's way to update the credential helper (P4): {@link useUpdateCredentialHelper}'s state, offered only where a file needs it. */
@@ -140,11 +159,15 @@ export interface NoticeHelperUpdate {
   run: () => void
 }
 
-/** "… Couldn't update the credential helper — <why>": a failed update said in the row's own sentence (rule 19). */
-function withHelperFailure(text: ReactNode, title: string, failure: string | null): { text: ReactNode; title: string } {
-  if (!failure) return { text, title }
-  const tail = `. Couldn't update the credential helper — ${failure}`
-  return { text: <>{text}{tail}</>, title: `${title}${tail}` }
+/**
+ * "`signing.pem` is outside the Credentials Lock. Couldn't update the credential helper — <why>": a
+ * failed update said in the row's own sentence (rule 19), after the short opening, so it fits the
+ * row's two lines instead of landing on a clipped third. The title keeps the full account.
+ */
+function withHelperFailure(items: readonly CredentialsOutsideItem[], base: { text: ReactNode; title: string }, failure: string | null): { text: ReactNode; title: string } {
+  if (!failure) return base
+  const tail = ` Couldn't update the credential helper — ${failure}`
+  return { text: <>{outsideLeadNode(items)}{tail}</>, title: `${base.title}\n${tail.trim()}` }
 }
 
 /**
@@ -169,7 +192,9 @@ function fileReadText(names: readonly string[], files: readonly string[]): { nod
  * outside the lock (a warning) wins over a protection that already happened (an accent row, the
  * panel's tone for news that is not a problem).
  *
- * **Tell agent** hands `tellAgent` a ready-made message, which the composer sends as the
+ * Nothing is sent, and no chat is made, until the user presses **Tell agent**: the row is a
+ * message for the user, and the button's tooltip shows the message it would send. Pressed, it
+ * hands `tellAgent` that ready-made message, which the composer sends as the
  * user's next message (or puts after a draft): offered where the agent can fix the cause (a slot
  * to declare, complete or fix; a file to shrink, rename or put in place of a link) and after a
  * protection; not for a slot that already has a credential or a type Cinna does not store, which
@@ -189,7 +214,7 @@ export function credentialsProtectionNotice(
     const fixable = outside.some(agentCanFix)
     const update = needsHelperUpdate(outside) && helper ? helper : null
     const base = outsideNoticeText(outside)
-    const { text, title } = withHelperFailure(base.text, base.title, update?.failure ?? null)
+    const { text, title } = withHelperFailure(outside, base, update?.failure ?? null)
     return {
       key: 'credentials-lock-outside',
       tone: 'warning',
@@ -197,7 +222,7 @@ export function credentialsProtectionNotice(
       holdDismiss: true,
       text: <span data-credentials-lock-notice="outside">{text}</span>,
       title,
-      singleLine: true,
+      // A message for the user: it wraps to a second line rather than cut what or why (two at most).
       action: update
         ? (
           <NoticeButton
@@ -216,7 +241,7 @@ export function credentialsProtectionNotice(
           </NoticeButton>
         )
         : fixable && tellAgent
-          ? <TellAgentButton title="Tell the agent: send it a message asking it to fix this" onClick={() => tellAgent(tellAgentOutsideItemsMessage(outside))} />
+          ? <TellAgentButton name={TELL_AGENT_OUTSIDE_NAME} message={tellAgentOutsideItemsMessage(outside)} onClick={() => tellAgent(tellAgentOutsideItemsMessage(outside))} />
           : undefined
     }
   }
@@ -234,7 +259,7 @@ export function credentialsProtectionNotice(
     title,
     singleLine: true,
     action: tellAgent
-      ? <TellAgentButton title="Tell the agent: send it a message about the protected values" onClick={() => {
+      ? <TellAgentButton name={TELL_AGENT_PROTECTED_NAME} message={tellAgentProtectedMessage(notice)} onClick={() => {
           tellAgent(tellAgentProtectedMessage(notice))
           // Said: the notice has done its job.
           onDismissProtected(notice.id)

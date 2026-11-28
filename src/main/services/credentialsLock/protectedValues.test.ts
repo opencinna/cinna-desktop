@@ -100,12 +100,42 @@ describe('Protected values', () => {
     const a = addKitAgent()
     const own = await protectedMail(a)
     const listed = credentialsLockApi.protectedList(U, a.id)
-    expect(listed).toEqual({ ok: true, rows: [{ ref: own.id, kind: 'value', slot: 'Work mail', name: 'Work mail', type: 'email_imap', serviceUri: 'work-mail', protectedAt: expect.any(Number),
+    expect(listed).toEqual({ ok: true, rows: [{ ref: own.id, source: 'local', kind: 'value', slot: 'Work mail', name: 'Work mail', type: 'email_imap', serviceUri: 'work-mail', protectedAt: expect.any(Number),
       fields: ['host', 'port', 'login', 'password', 'is_ssl'], secretFields: ['password'] }] })
     expect(JSON.stringify(listed)).not.toMatch(/pw-secret|imap\.example/)
     expect(credentialsLockApi.protectedList(U, 'folder:missing')).toEqual({ ok: false, code: 'not_found' })
     resetVaultAgentsForTest(['vault:x'])
     expect(credentialsLockApi.protectedList(U, 'vault:x')).toEqual({ ok: false, code: 'vault_agent' })
+  })
+
+  it('lists a cloud record the agent attaches as cloud, without a time or fields, and refuses every action on it', async () => {
+    const a = addKitAgent()
+    const own = await protectedMail(a)
+    const real = service.attachments.bind(service)
+    const cloudDto = { id: 'row-cloud-1', origin: 'cloud' as const, cloudId: 'cloud-1', name: 'Vendor API', type: 'api_token', serviceUri: null, notes: null, status: 'active',
+      isPlaceholder: false, relation: 'shared' as const, ownerEmail: 'boss@example.com', localUseAllowed: true, revision: '1', hasValues: true, expiresAt: null,
+      keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null }
+    const keyDto = { ...cloudDto, id: 'row-cloud-2', cloudId: 'cloud-2', name: 'gcp-key', type: 'file', relation: 'owned' as const, ownerEmail: null,
+      file: { filename: 'gcp.json', size: 120, sha256: 'ab'.repeat(32), mimeType: 'application/json', text: true } }
+    vi.spyOn(service, 'attachments').mockImplementation((id: string) => [...real(id),
+      { ref: 'cloud-1', origin: 'cloud', group: 'acct', groupLabel: 'Team', credential: cloudDto, state: 'ready', serverUrl: 'https://core.example', account: { name: 'Me', email: 'me@example.com' } },
+      { ref: 'cloud-2', origin: 'cloud', group: 'acct', groupLabel: 'Team', credential: keyDto, state: 'expired', serverUrl: 'https://core.example', account: { name: 'Me', email: 'me@example.com' } },
+      // An account that cannot supply its record now resolves to none: not listed.
+      { ref: 'cloud-3', origin: 'cloud', group: 'gone', groupLabel: 'Signed-out account', credential: null, state: 'account_unavailable', serverUrl: null, account: null }
+    ])
+    const listed = credentialsLockApi.protectedList(U, a.id)
+    expect(listed.ok && listed.rows.map(r => [r.ref, r.source])).toEqual([[own.id, 'local'], ['cloud-1', 'cloud'], ['cloud-2', 'cloud']])
+    expect(listed.ok && listed.rows[1]).toEqual({ ref: 'cloud-1', source: 'cloud', kind: 'value', slot: null, name: 'Vendor API', type: 'api_token', serviceUri: null, protectedAt: null,
+      fields: [], secretFields: [], cloud: { account: 'Team', relation: 'shared', ownerEmail: 'boss@example.com', state: 'ready' } })
+    expect(listed.ok && listed.rows[2]).toMatchObject({ kind: 'file', file: { filename: 'gcp.json', size: 120, sha256: 'ab'.repeat(32), mimeType: 'application/json', text: true }, cloud: { relation: 'owned', state: 'expired' } })
+    // Main refuses every action on a cloud ref: there is no local protected record by it.
+    answer('approve')
+    expect(await credentialsLockApi.reveal(U, a.id, 'cloud-1')).toEqual({ ok: false, code: 'not_found' })
+    expect(await credentialsLockApi.replace(U, a.id, 'cloud-1', { token: 'x' })).toEqual({ ok: false, code: 'not_found' })
+    expect(await credentialsLockApi.remove(U, a.id, 'cloud-1')).toEqual({ ok: false, code: 'not_found' })
+    expect(await credentialsLockApi.saveCopy(U, a.id, 'cloud-2')).toEqual({ ok: false, code: 'not_found' })
+    expect(await credentialsLockApi.replaceFile(U, a.id, 'cloud-2')).toEqual({ ok: false, code: 'not_found' })
+    expect(prompts()).toHaveLength(0)
   })
 
   it('Reveal asks for presence first: approved, the fields as text; denied, nothing', async () => {
