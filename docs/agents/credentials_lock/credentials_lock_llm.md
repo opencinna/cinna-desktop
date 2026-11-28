@@ -24,7 +24,9 @@ Rules: [credentials_lock.md](credentials_lock.md). Files, protocol, hooks: [cred
 - A slot with a local record is updated only if its `.env` values changed since `seenSlots`; first scan: only when the record already holds them. Finish setup and Replace must update `seenSlots`. A record shared with another agent is copied, never changed.
 - Never move an undeclared name; never a partial record. Finish setup of a locked agent writes records, not `.env`; `lock_off` falls back to `.env`.
 - Reveal needs presence, masks after 30 s; Remove deletes the record only when no other agent attaches it; Replace is write-only.
-- `fileCandidates()` is the R2-D2 seam (files, the 1.30.0 helper gate before it).
+- Files: each is its own `importLocalRecords` under the same shared hold; the file is deleted last, in the commit, after size, mtime and SHA-256 are re-checked; never a symlink, a tracked file or a template, and when `handoverGit.trackedUnder` answers `null` every name counts as tracked (`ALL_TRACKED`) so nothing moves. The `credentials/<id>/.gitignore` Cinna writes beside a delivered Secret file is Cinna's and never a candidate.
+- The helper gate (`credentialHelper.predatesFiles`: below 1.30.0, or no helper on a kit agent) keeps every candidate `helper_outdated`; `credentialHelper.onUpdated` re-schedules the scan.
+- Secret file content never reaches a window: Reveal returns text only when `text` (UTF-8, no NUL), else size and SHA-256; Save a copy… is main's dialog plus a 0600 write.
 
 ## Where to change what
 
@@ -36,8 +38,9 @@ Rules: [credentials_lock.md](credentials_lock.md). Files, protocol, hooks: [cred
 | Status DTO, IPC | `shared/credentialsLock.ts`, `ipc/credentials_lock.ipc.ts`, `credentialsLockApi.ts`, `preload` |
 | Presence per OS | `host/desktop/credentialsLockHost.ts` |
 | Sealing | `credentialsLock/sealing.ts`, `service.ts:reconcile`, helper `credentials.*` (`shared/vault/protocol.ts`, `native/vault/helper`) |
-| Auto-protection, Finish setup into the lock | `autoProtect.ts` |
-| Protected values (Replace/Reveal/Remove) | `credentialsLockApi.ts`, `ProtectedValuesList.tsx` |
+| Auto-protection (`.env` and files), Finish setup into the lock | `autoProtect.ts` (`scanFiles`, `protectFile`) |
+| Secret file save/delivery, caps, `<id>/.gitignore` | `serviceCredentials/transforms.ts`, `files.ts`, `service.ts` |
+| Protected values (Replace/Reveal/Remove, Replace…/Save a copy… for files) | `credentialsLockApi.ts`, `ProtectedValuesList.tsx` |
 | Inbox card | `scheduledLockMisses.ts`, `shared/inbox.ts`, `InboxCredentialsLockCard.tsx` |
 | Reader behaviour | Kit: core's `cinna_credentials.py` (kit-sync, never hand-edit). Skill runtime: `resources/skill-runtime/core/cinna_api/credentials.py` |
 
@@ -47,4 +50,4 @@ Rules: [credentials_lock.md](credentials_lock.md). Files, protocol, hooks: [cred
 
 ## Known limits (do not "fix" without reading the tech doc)
 
-macOS `promptTouchID` cannot be cancelled in Phase 1; Intel without T2 untested; no notice in the Run Script window; a Job's own schedule raises no Inbox card; a forked child never removes its parent's files; a new `openai_compatible` credential lists no models until relaunch; files in `credentials/` are not protected yet (R2-D2); a value written between the lock-on confirmation and Turn on is protected quietly; status can show a half-rewritten `.env` as incomplete until the scan.
+macOS `promptTouchID` cannot be cancelled in Phase 1; Intel without T2 untested; no notice in the Run Script window; a Job's own schedule raises no Inbox card; a forked child never removes its parent's files; a new `openai_compatible` credential lists no models until relaunch; Update helper cannot install a missing helper; no file moves on a repo folder where git cannot answer; vault agents get no secret files; a value written between the lock-on confirmation and Turn on is protected quietly; status can show a half-rewritten `.env` as incomplete until the scan.

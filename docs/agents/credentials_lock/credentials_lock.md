@@ -11,7 +11,7 @@ This is the text behind the switch's (?) in the Security tab, and the two must s
 - **Protected:** the credentials from other agents, backups, sync and disk-scanning malware, because there is no file. A key file a library needs a path for exists only while unlocked, in a private scratch folder.
 - **Not protected:** anything running as the same user while the agent is unlocked, the engine's own login, and a compromised Cinna. Agent Vault covers those.
 - **A linked cloud agent keeps its own copy**, outside the lock.
-- **`credentials/.env` is in plain text until Cinna protects it**, usually within 2–3 seconds ([automatic protection](#automatic-protection-of-credentialsenv)); a name no slot declares, an incomplete slot or a type with no local record stays in the file, and the Security tab says so.
+- **`credentials/.env` and the files directly in `credentials/` are in plain text until Cinna protects them**, usually within 2–3 seconds ([automatic protection](#automatic-protection-of-credentialsenv), [of files](#automatic-protection-of-files-in-credentials)); a name no slot declares, an incomplete slot or a type with no local record stays in the file, a file over 1 MiB, a link, or any file while the kit's credential helper is older than 1.30.0 stays where it is, and the Security tab says so. A vault agent gets no secret files at all (the lock and the vault exclude each other, and the vault takes text files only).
 - **A scheduled run's read waits up to 90 s** for the user; then a command fails, and for a command or a prompt run the Inbox says so.
 
 The lock is a policy Cinna enforces. On Apple silicon with macOS 15+ it is also storage ([sealed storage](#sealed-storage-apple-silicon)); elsewhere nothing but Cinna's own process stops a same-user process that can read Cinna's memory or database, and the doc does not claim more.
@@ -62,9 +62,21 @@ The kit reader still reads `credentials/.env` for every slot the broker's answer
 
 **Finish setup** of a locked agent saves its values into local records attached to the agent and never writes `.env`; the slot's `.env` names, if any, are commented out afterwards. The save is refused whole, naming the slot, when a slot would not be complete (the lock keeps a credential only whole), or the type has no local record. If the lock is off when the save starts, or turns off while it runs, nothing is saved by the lock and Finish setup writes `.env` as for an agent without it.
 
-**The prompt.** For a locked agent the assembled prompt's credentials section says: ask the user to enter values in Cinna (Finish setup), never by editing files in `credentials/`.
+**The prompt.** For a locked agent the assembled prompt's credentials section says: ask the user to enter values in Cinna (Finish setup), never by editing files in `credentials/`, and read files with `credential_file_path("<name>")`, never by path. When the agent has protected Secret files, a line after it lists their names (`Protected files: \`signing.pem\`.`), so the agent knows what exists without being able to see the folder it used to live in; names only.
 
-**Files** (a `file` credential, P2/P4) are not protected yet; only `.env` is.
+### Automatic protection of files in `credentials/`
+
+A key, certificate or keystore dropped into `credentials/` is as much a credential as a `.env` line, and the lock would be a promise with a hole if only text were kept. The same scan that moves `.env` also moves every **regular file directly in `credentials/`** (subfolders are never entered), once the folder has held still for 2 s.
+
+- **What it becomes.** A Google service-account JSON fills a declared `google_service_account` slot that has nothing attached, as that credential. Any other file becomes a **Secret file** (the `file` [credential type](../service_credentials/README.md#secret-files-the-file-type)) under its own filename, which a script reads with `credential_file_path("<filename>")` or `credential_file_bytes("<filename>")`. A file whose name is already a local Secret file's updates that record in place.
+- **One file, one protection.** Each file is its own commit: its record is made and attached, and only then is the file deleted, after its size, mtime and SHA-256 are checked against the bytes that went into the record once more. A mismatch rolls the record back and leaves the file. A failure on one file never holds up the others, and a lost file is worse than a file left in plain text for one more scan, which is why deletion is last.
+- **Never taken, silently.** The kit's own files (`README.md`, `.env.example`, `.gitignore`, `.env`, `credentials.json`), any template (a name with an `example`, `sample` or `template` segment: the kit's ignore file keeps `*.example` tracked and none of them is a secret), Markdown notes, Cinna's own generated names and temp files, editor and OS leftovers, empty files (not written yet), and **any file git tracks**: a committed file is the repository's, and deleting it would dirty the tree.
+- **Git must be able to answer.** In a repository where git cannot say what it tracks (no usable git, a failing or timed-out `ls-files`), **no file is moved**: every name counts as tracked. Moving a file git might track is the one mistake that cannot be undone, so an unanswered question means no.
+- **What stays outside**, each with its reason, the file's name only: `too_large` (over 1 MiB), `symlink` (never followed), `invalid_filename` (not 1 to 128 letters, digits, dots, dashes and underscores), `total_too_large` (it would take the agent's secret files over 10 MiB together), `already_attached` (a cloud Secret file of that name is attached), `helper_outdated` and `protect_failed`.
+- **An old helper (`helper_outdated`).** A kit helper older than 1.30.0 has no `credential_file_path`, so a file moved into the lock could not be read by anything. Until the helper is updated nothing is moved. The composer's row for it offers **Update helper**, and Security shows **Update credential helper** on the line; updating the helper scans the folder again at once, so a file that waited moves in without another change to the folder. The composer's button updates an existing helper: for an agent with no helper at all there is nothing to update from, and the files stay `helper_outdated`.
+- **Notices.** The composer says which files were protected and how scripts read them (`credential_file_path("signing.pem")`), and for a file left outside why, with **Tell agent** where the agent can fix it (shrink, rename, replace a link) and **Update helper** where only the helper can (which wins when both apply).
+
+Turning the lock on lists the files beside the `.env` names in its confirmation ("2 values and 1 file move into Cinna:"), names only. A file git tracks is not listed.
 
 ### Protected values
 
@@ -73,6 +85,7 @@ Security → **Protected values** lists the credentials the lock keeps for the a
 - **Replace** is write-only: the new fields are merged over the stored ones and must stay complete. No presence check, because nothing is read out. A record other agents attach too is copied. What `.env` holds for the slot at that moment never overwrites the new value later.
 - **Reveal** asks for presence first (reason "Show *Credential* for *Agent*"; with sealed storage the helper's unlock, which also opens a sealed record). The values show for 30 s and are masked again. Refused: "You did not confirm, so nothing was shown." It is the only path by which a value reaches a window.
 - **Remove** detaches the record from this agent and deletes it only when no other agent attaches it.
+- **A Secret file's row** shows its filename, size and SHA-256, never its content. **Replace…** opens a file picker (main opens it; no presence check, because nothing is read out); the record keeps its filename when it serves a declared `file` slot, and otherwise takes the chosen file's name unless that name is not a valid one or another file of the agent has it. **Reveal** asks for presence: a UTF-8 text file shows as text for 30 s like a value; any other file shows only its size and SHA-256, because bytes never reach a window. **Save a copy…** asks for presence and then writes the file where the user picks, mode `0600`; it exists for the binary file Reveal cannot show. Finish setup's **Replace…** on a protected Secret file is the same picker.
 - Replace and Remove need the lock on; Reveal does not.
 - A banner dismiss (`dismiss-protected`) clears only the notice, never a value.
 
@@ -124,6 +137,8 @@ Security tab -> window.api.credentialsLock -> credentials-lock:* IPC -> credenti
 - **A Job's own schedule gets no Inbox card**; only an agent's schedules (commands and prompts) do.
 - **A forked child never removes its parent's scratch files.** Since kit 1.29.1 neither reader recreates the scratch directory once it is gone.
 - **A new `openai_compatible` credential lists no models until Cinna is relaunched**, which the live spec's arrange step works around.
-- **Files in `credentials/` are not protected yet** (R2-D2); only `.env` is.
+- **The composer's Update helper cannot install a helper that is missing entirely**; it updates one that exists. A kit agent with no `scripts/cinna_credentials.py` keeps its files outside as `helper_outdated`.
+- **On a repository folder where git cannot answer, no file is moved**, whatever the file is, until it can.
+- **Vault agents get no secret files**: the vault takes text files only and an entry for a Secret file reaches it as a placeholder.
 - **A value written between the confirmation and Turn on** is protected quietly: the names are read again at Turn on, so it counts as listed.
 - **Status can show a half-rewritten `.env` as incomplete** until the next settled scan.
