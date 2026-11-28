@@ -11,7 +11,7 @@ This is the text behind the switch's (?) in the Security tab, and the two must s
 - **Protected:** the credentials from other agents, backups, sync and disk-scanning malware, because there is no file. A key file a library needs a path for exists only while unlocked, in a private scratch folder.
 - **Not protected:** anything running as the same user while the agent is unlocked, the engine's own login, and a compromised Cinna. Agent Vault covers those.
 - **A linked cloud agent keeps its own copy**, outside the lock.
-- **`credentials/.env` is the user's file and the lock does not cover it** (see [the import](#moving-env-values-in)).
+- **`credentials/.env` is in plain text until Cinna protects it**, usually within 2–3 seconds ([automatic protection](#automatic-protection-of-credentialsenv)); a name no slot declares, an incomplete slot or a type with no local record stays in the file, and the Security tab says so.
 - **A scheduled run's read waits up to 90 s** for the user; then a command fails, and for a command or a prompt run the Inbox says so.
 
 The lock is a policy Cinna enforces. On Apple silicon with macOS 15+ it is also storage ([sealed storage](#sealed-storage-apple-silicon)); elsewhere nothing but Cinna's own process stops a same-user process that can read Cinna's memory or database, and the doc does not claim more.
@@ -48,15 +48,37 @@ The lock is a policy Cinna enforces. On Apple silicon with macOS 15+ it is also 
 - **A malformed setting reads as on**, with the default window. A lock must never read as no lock because a newer build or a hand edit wrote something this one does not know.
 - **Lock and Vault exclude each other.** A vault agent shows no lock section (its credentials are already inside the VM) and the setter refuses it. Moving an agent into a vault drops the setting and forgets its unlock state; moving it out leaves the lock off.
 
-### Moving `.env` values in
+### Automatic protection of `credentials/.env`
 
-The kit reader still reads `credentials/.env` for every slot the broker's answer does not cover, and the lock does not cover that file: the user writes it and a script reads it without asking. With the lock on, the Security tab counts the names the file assigns a non-empty value (the last assignment of a name decides, as the kit reader reads it) and offers **Import…** when at least one declared slot can be filled from them.
+The kit reader still reads `credentials/.env` for every slot the broker's answer does not cover, and a script reads it without asking, so a value left there would sit on disk beside a lock that says the agent has none. With the lock on, whatever lands in `.env` for a **declared** slot is moved under the lock by Cinna, with no click.
 
-- The dialog lists the slots that become encrypted local credentials attached to the agent, and the names that stay, each with its reason (no slot, a type with no local record, an unknown field under the slot's prefix, an incomplete record, a slot that already has a credential). Names only, never a value.
-- Import comments each moved name out (`# NAME=  # moved into Cinna (Credentials Lock)`) and leaves every other byte alone.
-- A slot is imported only when the record reads exactly what the kit reader read: a record that dropped a name the kit reader would have used would silently change what the script sees.
-- The import refuses a file that changed since the dialog showed it, rolls back if a step fails, and writes nothing to the file unless every record was made and attached. A file that is not UTF-8 is not touched.
-- Refused while a turn holds the agent.
+- **When.** Once `credentials/` has held still for 2 s, so a value written line by line is moved whole and not half-made. Triggers: a change under the agent's `credentials/`, the watcher starting (what landed while nobody watched), and the lock turning on. It runs during a turn, because that is when the agent writes the file.
+- **What.** Each slot `.env` fills completely becomes an encrypted local record attached to the agent, and its lines become `# NAME=  # moved into Cinna (Credentials Lock)`; every other byte of the file is left alone. A slot is moved only when the record reads exactly what the kit reader read: a record that dropped a name the kit reader would have used would silently change what the script sees.
+- **A slot that already has a local record** is updated, `.env`'s fields merged over the record's (an agent that rewrote one line updates that field), but only when its `.env` values changed since the last scan. Otherwise a stale `.env` would overwrite what the user entered in Replace or Finish setup. On the agent's **first scan** (after a restart or the lock turning on) there is no "since": the slot is moved only when the record already holds the file's values (the lines go, the record is untouched); otherwise it is unclear which is newer and the slot stays outside. A record another agent attaches too is **copied** for this agent, never changed under the other.
+- **What stays outside**, each with its reason, names only: a name no slot declares (`undeclared`: no reader could serve it), an unknown field under the slot's prefix, an incomplete record, a type with no local record, a slot that already has a cloud credential, and `protect_failed` (the last try failed; the value stays in the file and the next scan tries again, with its notice).
+- **The file is never left half-changed.** The rewrite goes through a temp file renamed over the original, keeping its mode, after the stamp (mtime, size, SHA-256) is checked under the hold and once more right before the rename; nothing is written unless every record was made and attached, and a failure rolls back. A file that is not UTF-8, or a link, is not touched. The lock is re-checked before the commit: a lock turned off meanwhile leaves `.env` as it was.
+- **Beside a running turn.** The protection takes a *shared* hold on the agent, so it neither waits for the turn nor refuses it; it refuses only under a non-brief exclusive hold (an editor save), and then waits for it to end. An exclusive hold was the design on paper; it would have meant never protecting a value the agent has just written, which is the only time one appears. Protections of one agent run one at a time.
+- **Notices.** The composer says what was protected (names, with **Tell agent**) and what was left outside and why, until dismissed; the agent's readiness is re-read at once, so the composer stops asking for a credential that is protected. A protection right after the user turned the lock on raises no notice for the names the confirmation listed (they just agreed to that move); a name the confirmation did not list, a failure or nothing to move does.
+
+**Finish setup** of a locked agent saves its values into local records attached to the agent and never writes `.env`; the slot's `.env` names, if any, are commented out afterwards. The save is refused whole, naming the slot, when a slot would not be complete (the lock keeps a credential only whole), or the type has no local record. If the lock is off when the save starts, or turns off while it runs, nothing is saved by the lock and Finish setup writes `.env` as for an agent without it.
+
+**The prompt.** For a locked agent the assembled prompt's credentials section says: ask the user to enter values in Cinna (Finish setup), never by editing files in `credentials/`.
+
+**Files** (a `file` credential, P2/P4) are not protected yet; only `.env` is.
+
+### Protected values
+
+Security → **Protected values** lists the credentials the lock keeps for the agent: names, types and field names, never a value.
+
+- **Replace** is write-only: the new fields are merged over the stored ones and must stay complete. No presence check, because nothing is read out. A record other agents attach too is copied. What `.env` holds for the slot at that moment never overwrites the new value later.
+- **Reveal** asks for presence first (reason "Show *Credential* for *Agent*"; with sealed storage the helper's unlock, which also opens a sealed record). The values show for 30 s and are masked again. Refused: "You did not confirm, so nothing was shown." It is the only path by which a value reaches a window.
+- **Remove** detaches the record from this agent and deletes it only when no other agent attaches it.
+- Replace and Remove need the lock on; Reveal does not.
+- A banner dismiss (`dismiss-protected`) clears only the notice, never a value.
+
+Turning the lock on first reads what it would move and asks once ("Turn on Credentials Lock?", the names listed, no values); the confirmation can be cancelled with nothing changed. The Security tab's (?) says a value written into `.env` is in plain text until Cinna protects it.
+
+The agent's **Local popup** has a Credentials row, information only: *Protected · Locked*, *Protected · Unlocked, locks in m:ss* (or *until Cinna quits*), *Protected · N values outside the lock*, *Stored as files in this folder* (lock off, the agent declares credentials), and *Inside the vault* for a vault agent.
 
 ### A scheduled run
 
@@ -81,6 +103,8 @@ script -> kit reader / skill-runtime reader -> POST /credentials/all (loopback, 
        -> credentialsLockService.request (hold, one prompt) -> host presence | Vault Helper
        -> in-memory credentials.json array
 
+autoProtect (watcher: credentials/ changed, 2 s still) -> importLocalRecords(shared hold) -> records attached, .env lines commented
+
 Security tab -> window.api.credentialsLock -> credentials-lock:* IPC -> credentialsLockApi / localAgentService
 ```
 
@@ -100,3 +124,6 @@ Security tab -> window.api.credentialsLock -> credentials-lock:* IPC -> credenti
 - **A Job's own schedule gets no Inbox card**; only an agent's schedules (commands and prompts) do.
 - **A forked child never removes its parent's scratch files.** Since kit 1.29.1 neither reader recreates the scratch directory once it is gone.
 - **A new `openai_compatible` credential lists no models until Cinna is relaunched**, which the live spec's arrange step works around.
+- **Files in `credentials/` are not protected yet** (R2-D2); only `.env` is.
+- **A value written between the confirmation and Turn on** is protected quietly: the names are read again at Turn on, so it counts as listed.
+- **Status can show a half-rewritten `.env` as incomplete** until the next settled scan.

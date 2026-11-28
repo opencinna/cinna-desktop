@@ -20,7 +20,11 @@ Rules: [credentials_lock.md](credentials_lock.md). Files, protocol, hooks: [cred
 - A held turn/command re-arms the window; `turnLock.whenFree` restarts it.
 - Seal rule L12: sealed only if every attaching agent is locked. L13: one key pair per install, public half in the clear, private half SE-wrapped; sealing needs no prompt, opening does.
 - Fingerprint strips Google token fields; generation must be equal sealed or open.
-- Import: names only to the renderer; stamp stays in main; recheck stamp under the hold and before rename; `.env` lines become `# NAME=  # moved into Cinna (Credentials Lock)`; nothing in the file changes unless all records were made.
+- Auto-protection: `.env` still 2 s, then one chain per agent, `importLocalRecords` under the **shared** `credentials-protect` hold (never exclusive: values arrive mid-turn). That owner is ignored by the token bearer's `live`, the window re-arm and `scheduledLockMisses`; keep it so. Names only to the renderer; stamp stays in main, rechecked under the hold and before the rename; lines become `# NAME=  # moved into Cinna (Credentials Lock)`; nothing in the file changes unless all records were made; `stillLocked` re-checked before the commit.
+- A slot with a local record is updated only if its `.env` values changed since `seenSlots`; first scan: only when the record already holds them. Finish setup and Replace must update `seenSlots`. A record shared with another agent is copied, never changed.
+- Never move an undeclared name; never a partial record. Finish setup of a locked agent writes records, not `.env`; `lock_off` falls back to `.env`.
+- Reveal needs presence, masks after 30 s; Remove deletes the record only when no other agent attaches it; Replace is write-only.
+- `fileCandidates()` is the R2-D2 seam (files, the 1.30.0 helper gate before it).
 
 ## Where to change what
 
@@ -32,13 +36,15 @@ Rules: [credentials_lock.md](credentials_lock.md). Files, protocol, hooks: [cred
 | Status DTO, IPC | `shared/credentialsLock.ts`, `ipc/credentials_lock.ipc.ts`, `credentialsLockApi.ts`, `preload` |
 | Presence per OS | `host/desktop/credentialsLockHost.ts` |
 | Sealing | `credentialsLock/sealing.ts`, `service.ts:reconcile`, helper `credentials.*` (`shared/vault/protocol.ts`, `native/vault/helper`) |
+| Auto-protection, Finish setup into the lock | `autoProtect.ts` |
+| Protected values (Replace/Reveal/Remove) | `credentialsLockApi.ts`, `ProtectedValuesList.tsx` |
 | Inbox card | `scheduledLockMisses.ts`, `shared/inbox.ts`, `InboxCredentialsLockCard.tsx` |
 | Reader behaviour | Kit: core's `cinna_credentials.py` (kit-sync, never hand-edit). Skill runtime: `resources/skill-runtime/core/cinna_api/credentials.py` |
 
 ## Test hooks
 
-`CINNA_CREDLOCK_FAKE=1` (unpackaged only; disables Phase 2) + `<userData>/credlock-fake.json` `{answer: approve|deny|hang}`; prompts in `credlock-fake-prompts.jsonl`; `CINNA_CREDLOCK_FAKE_HOLD_MS`. Specs: `make e2e-one SPEC=e2e/specs/credentials-lock.spec.ts`; `live-credentials-lock.spec.ts` is billed and has not yet passed. Helper methods: `make vault-helper-smoke`. Build first (`npx electron-vite build`): `e2e-one` does not.
+`CINNA_CREDLOCK_FAKE=1` (unpackaged only; disables Phase 2) + `<userData>/credlock-fake.json` `{answer: approve|deny|hang}`; prompts in `credlock-fake-prompts.jsonl`; `CINNA_CREDLOCK_FAKE_HOLD_MS`. Specs: `make e2e-one SPEC=e2e/specs/credentials-lock.spec.ts`; `live-credentials-lock.spec.ts` is billed and has not yet passed (`CINNA_E2E_LIVE_SETUP_ONLY=1 … GREP="setup only"` runs its free arrange check; the arrange stores the gateway URL itself because `providerService.upsert` drops `baseUrl` for keyed types). Helper methods: `make vault-helper-smoke`. Build first (`npx electron-vite build`): `e2e-one` does not.
 
 ## Known limits (do not "fix" without reading the tech doc)
 
-macOS `promptTouchID` cannot be cancelled in Phase 1; Intel without T2 untested; no notice in the Run Script window; a Job's own schedule raises no Inbox card; a forked child never removes its parent's files; a new `openai_compatible` credential lists no models until relaunch.
+macOS `promptTouchID` cannot be cancelled in Phase 1; Intel without T2 untested; no notice in the Run Script window; a Job's own schedule raises no Inbox card; a forked child never removes its parent's files; a new `openai_compatible` credential lists no models until relaunch; files in `credentials/` are not protected yet (R2-D2); a value written between the lock-on confirmation and Turn on is protected quietly; status can show a half-rewritten `.env` as incomplete until the scan.
