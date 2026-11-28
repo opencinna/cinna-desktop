@@ -7,14 +7,14 @@ import { promisify } from 'node:util'
 import { createHash } from 'node:crypto'
 import type { ServiceCredentialRow } from '../../db/serviceCredentials'
 const world = vi.hoisted(() => ({ user: '__default__', home: '', agents: [] as any[], rows: new Map<string, any>(), metadata: [] as any[], users: new Map<string, any>(),
-  fetch: vi.fn(), list: vi.fn(), accessToken: vi.fn(), holdMs: undefined as number | undefined, brokerCalls: 0, google: { token: 'ya29.google-token-AAA111', expires: 0 } }))
+  fetch: vi.fn(), list: vi.fn(), accessToken: vi.fn(), holdMs: undefined as number | undefined, brokerCalls: 0, decryptFails: false, decryptGate: null as Promise<void> | null, google: { token: 'ya29.google-token-AAA111', expires: 0 } }))
 vi.mock('../../host/runtimeHost', async () => {
   const { createFakePresence } = await import('../../host/desktop/credlockFakePresence')
   return { runtimeHost: { getPath: () => world.home, shell: { openExternal: async () => {} }, keystore: {
     isEncryptionAvailable: () => true,
     isSecureStorageAvailable: () => true,
     encryptString: async (s: string) => Buffer.from([...Buffer.from(s)].map(b => b ^ 0x93)),
-    decryptString: async (b: Buffer) => Buffer.from([...b].map(v => v ^ 0x93)).toString()
+    decryptString: async (b: Buffer) => { if (world.decryptGate) await world.decryptGate; if (world.decryptFails) throw new Error('keystore says no'); return Buffer.from([...b].map(v => v ^ 0x93)).toString() }
   },
   // The desktop's E2E fake, as the app runs it: answers from <userData>/credlock-fake.json, logs every prompt.
   get presence() { return createFakePresence(() => world.home, { CINNA_CREDLOCK_FAKE_HOLD_MS: world.holdMs ? String(world.holdMs) : undefined }) } } }
@@ -40,8 +40,9 @@ import { brokerSetHeld, serviceCredentialService as service, tokenTiming } from 
 import { credentialKeySuffix, engineCredentialEnv } from '../skillRuntime'
 import { turnLock } from '../localAgents/turnLock'
 import { desktopStateService } from '../localAgents/desktopStateService'
-import { credentialsLockService } from '../credentialsLock/credentialsLockService'
+import { credentialsLockService, CREDENTIALS_LOCK_DEADLINE_MS } from '../credentialsLock/credentialsLockService'
 import { agentCredentialKey } from './files'
+import { credentialHelper } from './helper'
 import { clearCredentialRedaction, redactCredentialText } from '../../security/serviceCredentialRedaction'
 
 const run = promisify(execFile)
@@ -54,7 +55,7 @@ const prompts = (): { reason: string }[] => { const p = join(world.home, 'credlo
 const accountKey = createHash('sha256').update('http://localhost:8000\naccount-a').digest('hex').slice(0, 16)
 
 beforeEach(async () => {
-  world.home = mkdtempSync(join(tmpdir(), 'cinna-credlock-svc-')); world.user = '__default__'; world.rows.clear(); world.agents = []; world.metadata = []; world.users.clear(); world.holdMs = undefined; world.brokerCalls = 0
+  world.home = mkdtempSync(join(tmpdir(), 'cinna-credlock-svc-')); world.user = '__default__'; world.rows.clear(); world.agents = []; world.metadata = []; world.users.clear(); world.holdMs = undefined; world.brokerCalls = 0; world.decryptFails = false; world.decryptGate = null
   world.list.mockImplementation(async () => ({ items: world.metadata }))
   world.fetch.mockImplementation(async (_user: string, ids: string[]) => ({ items: ids.map(id => {
     const meta = world.metadata.find(m => m.id === id)
@@ -75,7 +76,7 @@ afterEach(async () => {
 
 function addAgent(kind: 'kit' | 'bare') {
   const path = join(world.home, kind); mkdirSync(path)
-  // A kit agent carries the bundled helper (1.29.0, broker-aware); `skills` marks it kit.
+  // A kit agent carries the bundled helper (1.29.1, the broker floor); `skills` marks it kit.
   if (kind === 'kit') { mkdirSync(join(path, 'scripts')); copyFileSync(join(kitScripts, 'cinna_credentials.py'), join(path, 'scripts', 'cinna_credentials.py')) }
   const a = { id: `folder:${kind}`, kind, path, name: kind === 'kit' ? 'Ledger' : 'Bare', ...(kind === 'kit' ? { skills: [] } : {}) }
   world.agents.push(a); return a
@@ -150,6 +151,43 @@ describe('Credentials Lock delivery', () => {
     expect(credentialKeySuffix(again)).toBe(credentialKeySuffix(open))
   })
 
+  it('turned on while a turn holds the agent: the files go at once, not when the turn ends', async () => {
+    const a = addAgent('kit')
+    await localToken(a)
+    const open = await prepare(a.id)
+    expect(existsSync(open.path!)).toBe(true)
+    const turn = turnLock.acquireShared(a.id, 'turn')
+    try {
+      desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 }); void service.credentialsLockChanged(a.id)
+      noFiles(a) // synchronously, with the turn still holding the agent
+      await sleep()
+      noFiles(a)
+    } finally { turn.release() }
+    await settle(a.id)
+    noFiles(a)
+  })
+
+  it('a build already past its lock check when the lock turns on writes no file', async () => {
+    const a = addAgent('kit')
+    await localToken(a)
+    await prepare(a.id)
+    let open!: () => void
+    world.decryptGate = new Promise<void>(resolve => { open = resolve })
+    // The turn's build checked the setting (off) and now waits on the keystore.
+    const building = prepare(a.id)
+    await sleep()
+    desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 }); void service.credentialsLockChanged(a.id)
+    noFiles(a)
+    world.decryptGate = null; open()
+    const p = await building
+    // It became the locked build: no path, the broker instead, and nothing on disk.
+    expect(p.path).toBeUndefined()
+    expect(p.broker?.url).toMatch(/\/credentials\/all$/)
+    noFiles(a)
+    await settle(a.id)
+    noFiles(a)
+  })
+
   it('removes a bare agent’s whole agent-credentials store', async () => {
     const a = addAgent('bare')
     await localToken(a)
@@ -184,6 +222,110 @@ describe('Credentials Lock delivery', () => {
     writeFileSync(helper, readFileSync(helper, 'utf8').replace(/^HELPER_VERSION = .*$/m, 'HELPER_VERSION = "1.23.0"'))
     await expect(prepare(a.id)).rejects.toThrow(/Update credential helper/)
     noFiles(a)
+  })
+
+  it('1.29.0 is below the floor (it recreates scratch after a lock); the bundled 1.29.1 is not', async () => {
+    const a = addAgent('kit')
+    const helper = join(a.path, 'scripts', 'cinna_credentials.py')
+    expect(readFileSync(helper, 'utf8')).toMatch(/^HELPER_VERSION = "1\.29\.1"$/m)
+    expect(credentialHelper.predatesBroker(a.id)).toBe(false)
+    writeFileSync(helper, readFileSync(helper, 'utf8').replace(/^HELPER_VERSION = .*$/m, 'HELPER_VERSION = "1.29.0"'))
+    expect(credentialHelper.predatesBroker(a.id)).toBe(true)
+    await localToken(a)
+    await lockOn(a)
+    await expect(prepare(a.id)).rejects.toThrow(/Update credential helper/)
+    noFiles(a)
+  })
+
+  it('a failed build is 503 broker_unavailable, logged without a value; an empty set stays 200 []', async () => {
+    const a = addAgent('kit')
+    await localToken(a)
+    await lockOn(a)
+    const p = await prepare(a.id)
+    world.decryptFails = true
+    answer('approve')
+    const turn = turnLock.acquireShared(a.id, 'turn')
+    try {
+      const res = await broker(p.broker!.url, p.broker!.token)
+      expect([res.status, await res.json()]).toEqual([503, { detail: { code: 'broker_unavailable', message: expect.any(String) } }])
+      expect(credentialsLockService.isUnlocked(a.id)).toBe(true)
+      // Built again on the next read once it can be.
+      world.decryptFails = false
+      const ok = await broker(p.broker!.url, p.broker!.token)
+      expect(ok.status).toBe(200)
+      expect((await ok.json() as { credentials: unknown[] }).credentials).toHaveLength(1)
+    } finally { turn.release() }
+    // Before any set is known (turned off and on while builds fail): 503 too, not "nothing attached", and no prompt.
+    await lockOff(a)
+    world.decryptFails = true
+    credentialsLockService.lock(a.id)
+    await lockOn(a)
+    expect(brokerSetHeld(a.id)).toBe(false)
+    const before = prompts().length
+    const t2 = turnLock.acquireShared(a.id, 'turn')
+    try {
+      const res = await broker(p.broker!.url, p.broker!.token)
+      expect([res.status, (await res.json()).detail.code]).toEqual([503, 'broker_unavailable'])
+      expect(prompts()).toHaveLength(before)
+    } finally { t2.release(); world.decryptFails = false }
+  })
+
+  describe('one deadline from arrival', () => {
+    const fakeClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    afterEach(() => { vi.useRealTimers() })
+    const gate = () => { let open!: () => void; world.decryptGate = new Promise<void>(resolve => { open = resolve }); return () => { world.decryptGate = null; open() } }
+
+    it('approved, but the build is not ready by the deadline: 503 broker_unavailable before the reader times out', async () => {
+      const a = addAgent('kit')
+      await localToken(a)
+      await lockOn(a)
+      await prepare(a.id)
+      answer('approve')
+      const release = gate()
+      fakeClock()
+      let answered: { status: number; body: any } | undefined
+      void service.brokerRoute(a.id, {}).then(r => { answered = r })
+      await vi.advanceTimersByTimeAsync(CREDENTIALS_LOCK_DEADLINE_MS - 1)
+      expect(answered).toBeUndefined()
+      expect(credentialsLockService.isUnlocked(a.id)).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(answered?.status).toBe(503)
+      expect(answered?.body.detail.code).toBe('broker_unavailable')
+      vi.useRealTimers(); release(); await settle(a.id)
+    })
+
+    it('a build still running before the hold at the deadline: 423 while locked, and the hold gets only what is left', async () => {
+      const a = addAgent('kit')
+      await localToken(a)
+      // Turned on while the first locked build cannot finish: no set is known yet.
+      const release = gate()
+      desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 }); service.credentialsLockChanged(a.id)
+      await sleep()
+      answer('hang')
+      fakeClock()
+      let answered: { status: number; body: any } | undefined
+      void service.brokerRoute(a.id, {}).then(r => { answered = r })
+      await vi.advanceTimersByTimeAsync(CREDENTIALS_LOCK_DEADLINE_MS)
+      expect(answered?.status).toBe(423)
+      expect(prompts()).toEqual([]) // never asked: the set was not known
+      vi.useRealTimers(); release(); await settle(a.id)
+      // Again, but the build lands 100 s in: the hold that follows gets only the 10 s left, not 90 s.
+      await lockOff(a)
+      const slow = gate()
+      desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 }); service.credentialsLockChanged(a.id)
+      await sleep()
+      fakeClock()
+      answered = undefined as typeof answered
+      void service.brokerRoute(a.id, {}).then(r => { answered = r })
+      await vi.advanceTimersByTimeAsync(100_000)
+      slow()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(prompts()).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(CREDENTIALS_LOCK_DEADLINE_MS - 100_000 - 2)
+      expect(answered).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(answered?.status).toBe(423)
+    })
   })
 
   it('the broker: 404 without the lock, 401 not held, 423 refused, 200 approved; an empty set needs no prompt', async () => {
@@ -292,6 +434,37 @@ print(credentials.access_token('g-1', min_ttl=600))`], { env })
   })
 })
 
+describe.skipIf(!hasPython)('the fork’s access_token with the lock on', () => {
+  it('raises CredentialLocked when Cinna is not running for the token endpoint, CredentialRefreshError for a refresh failure', async () => {
+    const now = () => Math.floor(Date.now() / 1000)
+    world.google = { token: 'ya29.google-token-AAA111', expires: now() - 10 } // expired: nothing synced to fall back on
+    world.metadata = [{ id: 'g-1', name: 'Gmail (work)', type: 'gmail_oauth_readonly', notes: null, service_uri: 'gmail', status: 'complete', is_placeholder: false, relation: 'owned', owner_email: null,
+      local_use_allowed: true, revision: 'g1', expires_at: world.google.expires, oauth_status: 'ready', granted_user_email: 'me@gmail.test' }]
+    const a = addAgent('kit')
+    world.users.set('account-a', { id: 'account-a', type: 'cinna_user', cinnaServerUrl: 'http://localhost:8000', displayName: 'account-a', username: 'account-a', passwordHash: null })
+    world.user = 'account-a'; await service.activate('account-a'); await service.sync(); await sleep()
+    await lockOn(a)
+    await service.setAttachments(a.id, accountKey, ['g-1']); await settle(a.id)
+    const p = await prepare(a.id)
+    answer('approve')
+    const env = engineCredentialEnv({ PATH: process.env.PATH ?? '' }, { ...p, skillRuntime: false })
+    const call = (extra: Record<string, string>) => run('python3', ['-I', '-B', '-c', `import sys, json; sys.path.insert(0, ${JSON.stringify(fork)})
+from core.cinna_api import credentials, CredentialLocked
+from core.cinna_api.credentials import CredentialRefreshError
+try: print(json.dumps(['ok', credentials.access_token('g-1', min_ttl=600)]))
+except CredentialLocked as e: print(json.dumps(['locked', str(e)]))
+except CredentialRefreshError as e: print(json.dumps(['refresh', e.code]))`], { env: { ...env, ...extra } }).then(o => JSON.parse(o.stdout.trim()))
+    const turn = turnLock.acquireShared(a.id, 'turn')
+    try {
+      // The broker answers (unlocked), the token endpoint refuses the connection: locked, not "unavailable".
+      expect(await call({ CINNA_CREDENTIALS_TOKEN_URL: 'http://127.0.0.1:1/credentials' })).toEqual(['locked', "credential 'g-1' locked: Cinna is not running."])
+      // Cinna answers that Google needs reconnecting: a refresh failure, as in the cloud reader.
+      world.accessToken.mockResolvedValue({ status: 409, ok: false, body: { detail: { code: 'reauthorization_required', message: 'x' } } })
+      expect(await call({})).toEqual(['refresh', 'reauthorization_required'])
+    } finally { turn.release() }
+  })
+})
+
 /**
  * Both Python readers — the desktop fork (`core.cinna_api.credentials`) and the kit's
  * `scripts/cinna_credentials.py` — against the real token server and broker route,
@@ -299,24 +472,27 @@ print(credentials.access_token('g-1', min_ttl=600))`], { env })
  * run in order inside it, so the cache and a change of answer are seen from one process.
  */
 describe.skipIf(!hasPython)('both readers against the broker', () => {
-  type Op = ['read', string] | ['sa', string] | ['answer', 'approve' | 'deny' | 'hang'] | ['exit_now'] | ['rmscratch']
+  type Op = ['read', string] | ['get', string] | ['sa', string] | ['answer', 'approve' | 'deny' | 'hang'] | ['exit_now'] | ['rmscratch']
   const script = (scripts: string) => `
 import json, os, sys
 reader, home, ops = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 if reader == 'kit':
     sys.path.insert(0, ${JSON.stringify(scripts)})
-    from cinna_credentials import require_slot, service_account_file_path, CredentialLocked, CredentialError
+    from cinna_credentials import require_slot, get_credential, service_account_file_path, CredentialLocked, CredentialError
     read = lambda slot: require_slot(slot)['http_header_value']
+    get = lambda name: get_credential(name)
     sa = service_account_file_path
 else:
     sys.path.insert(0, ${JSON.stringify(fork)})
     from core.cinna_api import credentials, CredentialLocked, CredentialMissing as CredentialError
     read = lambda slot: credentials.require_slot(slot)['credential_data']['http_header_value']
+    get = lambda name: credentials.get(name)
     sa = credentials.service_account_file_path
 out = []
 for op in ops:
     try:
         if op[0] == 'read': out.append(['ok', read(op[1])])
+        elif op[0] == 'get': out.append(['ok', get(op[1])])
         elif op[0] == 'sa':
             path = sa(op[1])
             out.append(['ok', path, oct(os.stat(path).st_mode & 0o777), json.load(open(path))['client_email']])
@@ -379,6 +555,24 @@ print(json.dumps(out))
           expect(out[0]).toBe('locked')
           expect(out[1]).toMatch(LOCKED)
           expect(prompts()).toHaveLength(1)
+        } finally { turn.release() }
+      })
+
+      it('a set that cannot be built after the unlock is 503, never an empty 200 the kit would fill from .env', async () => {
+        const { a, env, scripts } = await lockedAgent()
+        // The kit reader falls back to credentials/.env for a name the broker does not list.
+        mkdirSync(join(a.path, 'credentials'), { recursive: true })
+        writeFileSync(join(a.path, 'credentials', '.env'), 'VENDOR_API_API_TOKEN=dotenv-secret-999\n')
+        world.decryptFails = true
+        answer('approve')
+        const turn = turnLock.acquireShared(a.id, 'turn')
+        try {
+          const out = await py(reader, scripts, env, [['get', 'Vendor API'], ['read', 'api']])
+          for (const result of out) {
+            expect(result.slice(0, 2)).toEqual(['error', 'CredentialError'])
+            expect(String(result[2])).toMatch(/HTTP 503/)
+          }
+          expect(JSON.stringify(out)).not.toContain('dotenv-secret-999')
         } finally { turn.release() }
       })
 

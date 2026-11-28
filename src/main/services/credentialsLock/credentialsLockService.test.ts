@@ -11,7 +11,7 @@ vi.mock('../../host/runtimeHost', () => ({ runtimeHost: {
   }
 } }))
 vi.mock('../../host/events', () => ({ publishEvent: vi.fn() }))
-import { credentialsLockReason, credentialsLockService as lock, credentialsScratchDir, CREDENTIALS_LOCK_HOLD_MS } from './credentialsLockService'
+import { credentialsLockReason, credentialsLockService as lock, credentialsScratchDir, CREDENTIALS_LOCK_DEADLINE_MS, CREDENTIALS_LOCK_HOLD_MS } from './credentialsLockService'
 import { turnLock } from '../localAgents/turnLock'
 import { publishEvent } from '../../host/events'
 import { CREDENTIALS_LOCK_CHANGED } from '../../../shared/credentialsLock'
@@ -98,6 +98,30 @@ describe('credentials lock service', () => {
     await flush()
     expect(await joined).toBe(true)
     expect(lock.isUnlocked('a1')).toBe(true)
+  })
+
+  it('one deadline: the hold is capped at what is left of it, and a request past it is refused without a prompt', async () => {
+    vi.useFakeTimers()
+    expect(CREDENTIALS_LOCK_DEADLINE_MS).toBeGreaterThan(CREDENTIALS_LOCK_HOLD_MS)
+    expect(CREDENTIALS_LOCK_DEADLINE_MS).toBeLessThan(120_000) // the readers' HTTP timeout
+    expect(lock.deadline(1_000)).toBe(1_000 + CREDENTIALS_LOCK_DEADLINE_MS)
+    // 20 s of the deadline already spent (a slow build): the hold gets what is left, not 90 s.
+    const late = lock.request('a1', agent(), ['Gmail'], undefined, Date.now() + 5_000)
+    vi.advanceTimersByTime(4_999)
+    await flush()
+    let settled: boolean | undefined
+    void late.then(v => { settled = v })
+    await flush()
+    expect(settled).toBeUndefined()
+    vi.advanceTimersByTime(1)
+    expect(await late).toBe(false)
+    answer(false); await flush()
+    const prompts = host.prompts.length
+    expect(await lock.request('a1', agent(), ['Gmail'], undefined, Date.now())).toBe(false)
+    expect(host.prompts).toHaveLength(prompts)
+    // A shortened hold (the E2E fake) scales the deadline in proportion.
+    host.holdMs = 9_000
+    expect(lock.deadline(0)).toBe(Math.round(9_000 * CREDENTIALS_LOCK_DEADLINE_MS / CREDENTIALS_LOCK_HOLD_MS))
   })
 
   it('a shorter host hold, a client gone, and no presence on the host', async () => {

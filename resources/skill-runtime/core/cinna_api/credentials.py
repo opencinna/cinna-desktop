@@ -31,7 +31,7 @@ desktop agent. The differences:
   ``strip()``), the credentials are read from that loopback broker instead and
   no file is read (``CINNA_CREDENTIALS_PATH`` is ignored). Same request, same
   answers and same message texts as the kit's ``scripts/cinna_credentials.py``
-  (contract 1.29.0): ``POST {}`` with the bearer ``CINNA_CREDENTIALS_TOKEN``
+  (contract 1.29.1): ``POST {}`` with the bearer ``CINNA_CREDENTIALS_TOKEN``
   (unredirected, never through a proxy, 120 s timeout). The status alone decides
   what is raised: 423 or a refused connection raise :class:`CredentialLocked`,
   401/403 and any other status raise :class:`CredentialError` (both are
@@ -40,6 +40,14 @@ desktop agent. The differences:
   broker afresh and drops the cache once the token endpoint answered. In this
   mode a read that fails raises from every lookup (``all``, ``get``,
   ``by_slot``…) instead of answering as if nothing were linked.
+- :meth:`_Credentials.access_token` of a locked agent raises what the broker
+  read raises, in addition to the cloud reader's errors: :class:`CredentialLocked`
+  when the credentials stay locked (the user declined or did not unlock in
+  time, the agent locked meanwhile, or Cinna is not running: for the token
+  endpoint only once the synced token has no life left) and :class:`CredentialError` when the broker refused or
+  could not answer. :class:`CredentialRefreshError` stays what a failed refresh
+  raises, as in the cloud reader. The token request waits up to 120 s, like a
+  broker read: Desktop may hold it while it asks the user to unlock.
 - :meth:`_Credentials.service_account_file_path` gives a key file's path: the
   file Desktop wrote, or, locked, the broker's inline key written now to
   ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json`` (``0700`` / ``0600``) and
@@ -101,6 +109,9 @@ _UNAVAILABLE_REASON_WORDS = {
     "pending_authorization": "the Google account has not been connected yet",
     "reauthorization_required": "Google needs the account reconnected",
     "token_unavailable": "Google did not issue a token just now",
+    # Credentials Lock (Desktop): a record sealed to a lock key this delivery could not use.
+    "sealed_other_build": "it is sealed by Credentials Lock with another Cinna build's key",
+    "sealed": "it is sealed by Credentials Lock",
 }
 
 _UNAVAILABLE_REASON_FIXES = {
@@ -116,6 +127,10 @@ _UNAVAILABLE_REASON_FIXES = {
         "Credentials tab in Cinna Desktop."
     ),
     "token_unavailable": "try again in a minute.",
+    "sealed_other_build": (
+        "ask the user to enter its values again in the agent's Credentials tab in Cinna Desktop."
+    ),
+    "sealed": "ask the user to unseal it in the agent's Credentials tab in Cinna Desktop.",
 }
 
 
@@ -191,7 +206,7 @@ class CredentialLocked(CredentialError):
 
 
 # --------------------------------------------------------------------------- #
-# Credentials Lock: the desktop loopback broker (kit contract 1.29.0)          #
+# Credentials Lock: the desktop loopback broker (kit contract 1.29.1)          #
 # --------------------------------------------------------------------------- #
 
 BROKER_URL_ENV = "CINNA_CREDENTIALS_URL"
@@ -400,7 +415,8 @@ _REFRESH_ERROR_MESSAGES = {
     ),
 }
 
-_TOKEN_REQUEST_TIMEOUT_SECONDS = 30
+#: As long as a broker read: a locked agent's request is held while Desktop asks the user.
+_TOKEN_REQUEST_TIMEOUT_SECONDS = _BROKER_TIMEOUT_SECONDS
 #: Mirrors the platform's ``OAUTH_ON_DEMAND_MAX_MIN_TTL_SECONDS`` default.
 _MAX_MIN_TTL_SECONDS = 1800
 _IN_PROGRESS_RETRY_DELAY_SECONDS = 1.5
@@ -575,7 +591,12 @@ class _Credentials:
         which refreshes it through Cinna if needed. Call it again right before
         a long batch instead of holding one token. Never logs the token.
 
-        Raises :class:`CredentialRefreshError` (relay ``str(exc)`` verbatim).
+        Raises :class:`CredentialRefreshError` when the token could not be
+        refreshed. With Credentials Lock on (``CINNA_CREDENTIALS_URL`` set) it can
+        also raise :class:`CredentialLocked` (the user declined or did not unlock
+        in time, the agent locked meanwhile, or Cinna is not running) or
+        :class:`CredentialError` (the broker refused or could not answer). Relay
+        ``str(exc)`` verbatim.
         """
         cid = str(credential_id)
         min_ttl = max(0, min(int(min_ttl), _MAX_MIN_TTL_SECONDS))
@@ -637,6 +658,9 @@ class _Credentials:
             # A token-less entry says why better than "unavailable" does.
             if reason in ("pending_authorization", "reauthorization_required"):
                 raise CredentialRefreshError(str(reason), real_id) from None
+            if isinstance(e, _CinnaNotRunning) and _broker_url():
+                # Locked: with Cinna gone the credentials stay locked, as a broker read says.
+                raise CredentialLocked(real_id, _locked_message(real_id, "Cinna is not running")) from None
             raise CredentialRefreshError("unavailable", real_id) from None
 
     @staticmethod
@@ -678,6 +702,9 @@ class _Credentials:
                 raise _PlatformUnavailable(f"HTTP {e.code}") from None
             raise CredentialRefreshError(code, credential_id) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
+            reason = getattr(e, "reason", e)
+            if isinstance(reason, ConnectionRefusedError) or isinstance(e, ConnectionRefusedError):
+                raise _CinnaNotRunning(type(e).__name__) from None
             raise _PlatformUnavailable(type(e).__name__) from None
 
         token = body.get("access_token") if isinstance(body, dict) else None
@@ -827,6 +854,10 @@ class _Credentials:
 
 class _PlatformUnavailable(Exception):
     """The token endpoint could not be used (internal; never raised to callers)."""
+
+
+class _CinnaNotRunning(_PlatformUnavailable):
+    """The token endpoint refused the connection: Cinna Desktop is not running (internal)."""
 
 
 def _error_code(error: "urllib.error.HTTPError") -> str | None:

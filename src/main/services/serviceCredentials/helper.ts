@@ -43,8 +43,8 @@ export const credentialHelper = {
   },
   /**
    * Credentials Lock: a kit helper on disk whose `HELPER_VERSION` is missing or older than the
-   * first broker-aware one (1.29.0). Such a folder cannot run locked: it would read no
-   * credentials, or fall back to `.env`.
+   * broker floor (1.29.1). Such a folder cannot run locked: below 1.29.0 it would read no
+   * credentials, or fall back to `.env`; 1.29.0 recreates the scratch directory after a lock.
    */
   predatesBroker(id: string): boolean {
     const version = this.version(id)

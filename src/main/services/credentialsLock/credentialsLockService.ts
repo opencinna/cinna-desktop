@@ -51,6 +51,13 @@ const logger = createLogger('credentials-lock')
 
 /** How long the broker holds a request for the user; under the readers' 120 s HTTP timeout. */
 export const CREDENTIALS_LOCK_HOLD_MS = 90_000
+/**
+ * The whole of one broker or locked access-token request, from its arrival: the build it waits
+ * for before the hold, the hold (capped at what is left) and the build after the approval. Under
+ * the readers' 120 s timeout, so a reader always gets an answer rather than timing out after the
+ * user approved. A shortened hold (`presence.holdMs`, the E2E fake) scales it in proportion.
+ */
+export const CREDENTIALS_LOCK_DEADLINE_MS = 110_000
 
 /** What the caller knows of the agent at the time: its name, window and scratch directory. */
 export interface CredentialsLockAgent { name: string; lockAfterMs: number; scratch: string }
@@ -102,6 +109,12 @@ function presence(): NonNullable<typeof runtimeHost.presence> | undefined {
 function holdMs(): number {
   const ms = presence()?.holdMs
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : CREDENTIALS_LOCK_HOLD_MS
+}
+
+/** {@link CREDENTIALS_LOCK_DEADLINE_MS}, scaled like the hold when a host shortens it. */
+function deadlineMs(): number {
+  const hold = holdMs()
+  return hold === CREDENTIALS_LOCK_HOLD_MS ? CREDENTIALS_LOCK_DEADLINE_MS : Math.round(hold * CREDENTIALS_LOCK_DEADLINE_MS / CREDENTIALS_LOCK_HOLD_MS)
 }
 
 /** Ask the host for presence. Never rejects: no host presence, or any failure, is a refusal. */
@@ -280,11 +293,19 @@ export const credentialsLockService = {
    * agent is unlocked (at once when it is, restarting the window), `false` when the user
    * refused, the hold ended, the agent was locked meanwhile, or `signal` aborted (the
    * client went away). `names`: the credentials it asks for, for the prompt's reason.
+   * `deadline` (epoch ms, from {@link credentialsLockService.deadline}): the hold ends there at
+   * the latest, and a request already past it is answered `false` as a hold that ran out.
    */
-  request(agentId: string, agent: CredentialsLockAgent, names: string[], signal?: AbortSignal): Promise<boolean> {
+  request(agentId: string, agent: CredentialsLockAgent, names: string[], signal?: AbortSignal, deadline?: number): Promise<boolean> {
     const s = entry(agentId, agent)
     if (s.unlocked) { arm(agentId, s); changed(agentId); return Promise.resolve(true) }
     if (signal?.aborted) return Promise.resolve(false)
+    const hold = deadline === undefined ? holdMs() : Math.min(holdMs(), deadline - Date.now())
+    if (hold <= 0) {
+      // Nothing left to wait: as a hold that ended unanswered (no prompt is raised for it).
+      scheduledLockMisses.record(agentId, s.name, names, 'timeout')
+      return Promise.resolve(false)
+    }
     return new Promise<boolean>(resolve => {
       let done = false
       const waiter: Waiter = {
@@ -305,7 +326,7 @@ export const credentialsLockService = {
           resolve(unlocked)
         }
       }
-      const timer = setTimeout(() => { waiter.settle(false, 'timeout'); changed(agentId) }, holdMs())
+      const timer = setTimeout(() => { waiter.settle(false, 'timeout'); changed(agentId) }, hold)
       timer.unref?.()
       const abort = (): void => { waiter.settle(false); changed(agentId) }
       signal?.addEventListener('abort', abort, { once: true })
@@ -315,6 +336,9 @@ export const credentialsLockService = {
       void raise(agentId, s, pendingNames(s))
     })
   },
+
+  /** When a broker or locked access-token request arriving now must be answered by (epoch ms). */
+  deadline(now = Date.now()): number { return now + deadlineMs() },
 
   /** A turn or command of an unlocked agent started: its window counts from now. */
   touch(agentId: string, agent?: CredentialsLockAgent): void {

@@ -256,6 +256,17 @@ function oauthUnavailableBundle(row: ServiceCredentialRow): ServiceCredentialBun
   return { id: row.cloud_id!, revision: m.revision ?? '', service_account_file: null, ssh_key: null, entry: { id: row.cloud_id!, name: m.name, type: m.type, notes: m.notes,
     service_uri: m.serviceUri, is_placeholder: false, unavailable_reason: m.oauthStatus === 'reauth_required' ? 'reauthorization_required' : 'pending_authorization', credential_data: {} } }
 }
+/**
+ * The token-less entry of a sealed record this materialization cannot open (Credentials Lock
+ * Phase 2): `sealed_other_build` when another build's key sealed it (its values must be entered
+ * again), `sealed` while this build's key is not in memory (an agent without the lock: Unseal…).
+ * Delivered in its slot so a reader raises a clear error instead of filling the slot from
+ * `credentials/.env` or the environment; the generation still counts the stored shape.
+ */
+function sealedUnavailableBundle(shape: BundleShape): ServiceCredentialBundle {
+  return { id: shape.id, revision: '', service_account_file: null, ssh_key: null, entry: { id: shape.id, name: shape.name, type: shape.type, notes: null,
+    service_uri: shape.serviceUri, is_placeholder: false, unavailable_reason: credentialsSealing.stateNow() === 'other-build' ? 'sealed_other_build' : 'sealed', credential_data: {} } }
+}
 interface Guard { global: number; accounts: [Account, number][] }
 function guard(list: Account[]): Guard { return { global: epoch, accounts: list.map(acc => [acc, acc.epoch]) } }
 function live(g: Guard): boolean { return g.global === epoch && !suspended && g.accounts.every(([acc, e]) => accounts.get(acc.key) === acc && acc.epoch === e) }
@@ -571,6 +582,16 @@ function chain<T>(path: string, fn: () => Promise<T>): Promise<T> {
   return run
 }
 function materialize(a: LocalAgentDto, refresh: boolean): Promise<{ path?: string; generation: string; prompt: string; locked?: boolean }> { return chain(a.path, () => materializeNow(a, refresh)) }
+/** Credentials Lock was turned on between a write's lock check and its first byte: nothing is written. */
+class LockTurnedOnError extends Error { constructor() { super('Credentials Lock was turned on; no credential file is written.') } }
+/**
+ * A file write's last check, run by `writeCredentials` right before its first byte (nothing
+ * awaits after it): the account guard, and Credentials Lock still off. Lock-on writes the
+ * setting before it removes the files, so a write that passes this ran before that removal.
+ */
+function unlockedWriteCheck(a: Pick<LocalAgentDto, 'path' | 'kind'>, g: Guard): () => void {
+  return () => { check(g); if (lockSetting(a)) throw new LockTurnedOnError() }
+}
 /**
  * Await the account's sync for at most the turn-start budget; a slow or failed one leaves the cache as it is.
  * `fresh`: the list must be read after this call (Core just shared something), so a sync already in flight
@@ -590,12 +611,15 @@ async function boundedSync(account: Account, fresh = false): Promise<void> {
 async function candidate(attached: Resolved[]): Promise<{ bundles: ServiceCredentialBundle[]; shapes: BundleShape[]; identity: ServiceCredentialEntry[]; generation: string; complete: boolean }> {
   const pieces = (await Promise.all(attached.map(async v => {
     const status = attachmentState(v.row)
-    const synthetic = async (bundle: ServiceCredentialBundle) => [{ bundle: bundle as ServiceCredentialBundle | null, shape: await shapeOf(bundle), account: v.account }]
+    const synthetic = async (bundle: ServiceCredentialBundle) => [{ bundle, shape: await shapeOf(bundle), account: v.account, unopened: false }]
     if (v.row && status === 'key_unavailable') return synthetic(unavailableBundle(v.row))
     if (v.row && (status === 'pending_authorization' || status === 'reauth_required')) return synthetic(oauthUnavailableBundle(v.row))
     if (!v.row || !['ready', 'incomplete'].includes(status)) return []
     const opened = await openRow(v.row)
-    return opened ? [{ ...opened, account: v.account }] : []
+    if (!opened) return []
+    // Sealed and not openable now: its slot gets a token-less entry, never nothing.
+    if (!opened.bundle) return [{ bundle: sealedUnavailableBundle(opened.shape), shape: opened.shape, account: v.account, unopened: true }]
+    return [{ bundle: opened.bundle, shape: opened.shape, account: v.account, unopened: false }]
   }))).flat()
   // A filled duplicate slot wins without field-level merging; a token-less key entry is never "filled".
   // Preserve attachment order otherwise. One Core record attached under two accounts is written once
@@ -614,7 +638,7 @@ async function candidate(attached: Resolved[]): Promise<{ bundles: ServiceCreden
   // in place and read fresh, so a renewal alone must not change the fingerprint and respawn the engine
   // (`shapeOf` strips those fields). Each bundle counts by its keyed MAC, the same sealed or open.
   const generation = effective.length ? createHash('sha256').update(JSON.stringify([keys.length === 0 ? null : keys.length === 1 ? keys[0] : keys, effective.map(v => v.shape.mac), identity])).digest('hex') : 'empty'
-  return { bundles: effective.flatMap(v => v.bundle ? [v.bundle] : []), shapes: effective.map(v => v.shape), identity, generation, complete: effective.every(v => v.bundle !== null) }
+  return { bundles: effective.map(v => v.bundle), shapes: effective.map(v => v.shape), identity, generation, complete: effective.every(v => !v.unopened) }
 }
 function promptState(row: ServiceCredentialRow, withoutLock = false): string {
   const state = attachmentState(row, withoutLock)
@@ -651,16 +675,21 @@ async function materializeNow(a: LocalAgentDto, refresh: boolean): Promise<{ pat
   check(g)
   if (lockSetting(a)) return materializeLocked(a, attached, refresh, g)
   brokerSets.delete(a.id)
-  if (!runtimeHost.keystore.isSecureStorageAvailable()) {
-    await writeCredentials(a.path, a.kind, [], [], 'empty', () => check(g))
-    if (refresh && attached.length) secure()
-    return { generation: 'empty', prompt: '' }
-  }
+  try {
+    if (!runtimeHost.keystore.isSecureStorageAvailable()) {
+      await writeCredentials(a.path, a.kind, [], [], 'empty', unlockedWriteCheck(a, g))
+      if (refresh && attached.length) secure()
+      return { generation: 'empty', prompt: '' }
+    }
+  } catch (error) { if (error instanceof LockTurnedOnError) return materializeLocked(a, attached, refresh, g); throw error }
   const { bundles, identity, generation, complete } = await candidate(attached)
   check(g)
   // A sealed record only a lock key could open (attached here before it was unsealed): left out until then.
   if (!complete) logger.warn('A sealed credential is left out of an agent without Credentials Lock until it is unsealed', { agentId: a.id })
-  const path = await writeCredentials(a.path, a.kind, bundles, identity, generation, () => check(g))
+  let path: string | undefined
+  // Turned on while this build awaited: it becomes the locked build (memory only), never a file.
+  try { path = await writeCredentials(a.path, a.kind, bundles, identity, generation, unlockedWriteCheck(a, g)) }
+  catch (error) { if (error instanceof LockTurnedOnError) return materializeLocked(a, attached, refresh, g); throw error }
   check(g)
   return { path, generation, prompt: attached.length ? '\nAttached credentials (values are private):\n' + attached.map(v => v.row ? `${credentialDto(v.row).name} (${credentialDto(v.row).type}; slot ${credentialDto(v.row).serviceUri ?? 'none'}): ${promptState(v.row, true)}` : `Missing credential: ${v.ref}`).join('\n') : '' }
 }
@@ -750,7 +779,9 @@ function writeKeyChanges(a: LocalAgentDto): Promise<boolean> {
     }
     const files = compareGeneration(a.path, a.kind, bundles, identity)
     if (!files || !keyOnlyChange(files.current, files.next)) return false
-    await writeCredentials(a.path, a.kind, bundles, identity, generation, () => check(g))
+    // Turned on meanwhile: no file. The cached row has the token; the queued rebuild serves it from memory.
+    try { await writeCredentials(a.path, a.kind, bundles, identity, generation, unlockedWriteCheck(a, g)) }
+    catch (error) { if (error instanceof LockTurnedOnError) return false; throw error }
     logger.info('Wrote a token change during a running turn', { agentId: a.id })
     return true
   }).catch(() => { logger.warn('Token change waits for the running turn', { agentId: a.id }); return false })
@@ -1560,6 +1591,25 @@ const NOT_LINKED: CredentialTokenAnswer = { status: 404, body: { detail: { code:
 /** A locked agent's read the user did not unlock (refused, missed the hold, or locked meanwhile). */
 const LOCKED: CredentialTokenAnswer = { status: 423, body: { detail: { code: 'credential_locked', message: 'The user did not unlock this agent\'s credentials in Cinna.' } } }
 const BROKER_NOT_LOCKED: CredentialTokenAnswer = { status: 404, body: { detail: { code: 'not_found', message: 'This agent\'s credentials are not locked; read its credentials file.' } } }
+/**
+ * A locked agent's read Cinna could not answer although nothing refused it: the set could not be
+ * built (or not in time). Never an empty 200 for a set with names — a reader would cache it, and
+ * the kit reader would fill the slots from `.env` or the environment.
+ */
+const BROKER_UNAVAILABLE: CredentialTokenAnswer = { status: 503, body: { detail: { code: 'broker_unavailable', message: 'Cinna could not prepare this agent\'s credentials just now. Try again.' } } }
+/**
+ * A materialization for the broker, waited for until `deadline` at the latest (it goes on in the
+ * chain past that). `failed` is logged with the error's message only, never a value.
+ */
+async function buildBefore(a: LocalAgentDto, deadline: number): Promise<'done' | 'failed' | 'late'> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<'late'>(resolve => { timer = setTimeout(() => resolve('late'), Math.max(0, deadline - Date.now())) })
+  const built = materialize(a, false).then(() => 'done' as const, (error: unknown) => {
+    logger.warn('The credential broker could not build a locked agent\'s set', { agentId: a.id, error: error instanceof Error ? error.message : String(error) })
+    return 'failed' as const
+  })
+  try { return await Promise.race([built, late]) } finally { clearTimeout(timer) }
+}
 /** No code: the skill runtime treats it as "platform unavailable" and falls back to a still-valid synced token. */
 const TOKEN_UNAVAILABLE: CredentialTokenAnswer = { status: 503, body: { detail: 'Cinna could not be reached.' } }
 /** Core answered `reauthorization_required`: record it like a delivery refusal (held until the next list) and regenerate. */
@@ -1583,10 +1633,11 @@ async function issueAccessToken({ agentId, credentialId, minTtl, knownExpiresAt,
   try { a = agent(agentId) } catch { return NOT_LINKED }
   const v = resolve(a).find(v => v.available && v.origin === 'cloud' && v.ref === credentialId && v.row && v.account && isOAuth(credentialDto(v.row)))
   if (!v) return NOT_LINKED
-  // A locked agent's token takes the broker's path first: held, and the user asked.
+  // A locked agent's token takes the broker's path first: held, and the user asked, within the
+  // broker's one deadline.
   const setting = lockSetting(a)
   // Turned off while held: the read is answered as for an agent without the lock.
-  if (setting && !await credentialsLockService.request(a.id, lockAgent(a, setting), [credentialDto(v.row!).name], requestSignal) && lockSetting(a)) return LOCKED
+  if (setting && !await credentialsLockService.request(a.id, lockAgent(a, setting), [credentialDto(v.row!).name], requestSignal, credentialsLockService.deadline()) && lockSetting(a)) return LOCKED
   const account = v.account!, rowId = v.row!.id, g = guard([account])
   let answer: CinnaSendResult
   try { answer = await serviceCredentialCloud.accessToken(account.userId, credentialId, { min_ttl: minTtl, known_expires_at: knownExpiresAt }, signal(account)) }
@@ -1639,25 +1690,56 @@ async function issueAccessToken({ agentId, credentialId, minTtl, knownExpiresAt,
  * array its `credentials.json` would hold, once it is unlocked. 404 for an agent without
  * the lock, 423 when the user did not unlock it. A set with no credentials is answered
  * without a prompt: there is nothing to protect.
+ *
+ * Never fails open: a set that could not be built, or one with credential names whose bytes
+ * are missing, is 503 `broker_unavailable`, not an empty 200. Every wait (the build before
+ * the hold, the hold, the build after the approval) shares one deadline from arrival
+ * (`credentialsLockService.deadline()`, ~110 s), so the reader's 120 s timeout never fires
+ * first; past it the answer is 423 while the agent is locked, 503 once it is unlocked.
  */
 async function brokerRoute(agentId: string, _body: Record<string, unknown>, requestSignal?: AbortSignal): Promise<{ status: number; body: unknown }> {
+  const deadline = credentialsLockService.deadline()
   let a: LocalAgentDto
   try { a = agent(agentId) } catch { return BROKER_NOT_LOCKED }
   const setting = lockSetting(a)
   if (!setting) return BROKER_NOT_LOCKED
-  if (!brokerSets.has(a.id)) await materialize(a, false).catch(() => undefined)
-  const names = brokerSets.get(a.id)?.names ?? []
-  if (!names.length) return { status: 200, body: { credentials: [], generation: brokerSets.get(a.id)?.generation ?? 'empty' } }
+  // A build that failed is 503 whatever the lock state; one still running at the deadline is
+  // 423 while the agent is locked (it was never unlocked in time) and 503 once it is unlocked.
+  const notReady = (outcome: 'failed' | 'late'): CredentialTokenAnswer => !lockSetting(a) ? BROKER_NOT_LOCKED
+    : outcome === 'failed' || credentialsLockService.isUnlocked(a.id) ? BROKER_UNAVAILABLE : LOCKED
+  if (!brokerSets.has(a.id)) {
+    const built = await buildBefore(a, deadline)
+    if (built !== 'done') return notReady(built)
+  }
+  // No set known (a build that ran, but not for the lock): nothing says the set is empty.
+  if (!brokerSets.has(a.id)) return notReady('failed')
+  const names = brokerSets.get(a.id)!.names
+  if (!names.length) return { status: 200, body: { credentials: [], generation: brokerSets.get(a.id)!.generation } }
   // Turned off while held: answered as an agent without the lock (404), not as refused.
-  if (!await credentialsLockService.request(a.id, lockAgent(a, setting), names, requestSignal)) return lockSetting(a) ? LOCKED : BROKER_NOT_LOCKED
+  if (!await credentialsLockService.request(a.id, lockAgent(a, setting), names, requestSignal, deadline)) return lockSetting(a) ? LOCKED : BROKER_NOT_LOCKED
   if (!lockSetting(a)) return BROKER_NOT_LOCKED
   // Unlocked: the set is built now when a lock dropped it (or this is the first read).
-  if (!brokerSets.get(a.id)?.files) await materialize(a, false).catch(() => undefined)
-  const bytes = brokerSets.get(a.id)?.files?.get('credentials.json')
+  if (!brokerSets.get(a.id)?.files) {
+    const built = await buildBefore(a, deadline)
+    if (built !== 'done') return notReady(built)
+  }
+  if (!lockSetting(a)) return BROKER_NOT_LOCKED
   if (!credentialsLockService.isUnlocked(a.id)) return LOCKED
+  const set = brokerSets.get(a.id)
+  if (!set) return BROKER_UNAVAILABLE
+  // Detached meanwhile: an empty set is an honest empty answer.
+  if (!set.names.length) return { status: 200, body: { credentials: [], generation: set.generation } }
+  // Not rendered (a build that did not run for this unlock): never answered as empty.
+  if (!set.files) {
+    logger.warn('The credential broker has no rendered set for an unlocked agent with credentials', { agentId: a.id })
+    return BROKER_UNAVAILABLE
+  }
+  // Rendered with nothing deliverable (say a record sealed by another build, which reads as
+  // incomplete): the same empty answer the file would be.
+  const bytes = set.files.get('credentials.json')
   const credentials = bytes ? JSON.parse(bytes) as ServiceCredentialEntry[] : []
   rememberCredentialSecrets(credentials)
-  return { status: 200, body: { credentials, generation: brokerSets.get(a.id)?.generation ?? 'empty' } }
+  return { status: 200, body: { credentials, generation: set.generation } }
 }
 /**
  * A locked agent's broker env: `POST /credentials/all` on the listener, its bearer, and its
@@ -2078,10 +2160,20 @@ export const serviceCredentialService = {
   },
   /** `POST /credentials/all` (Credentials Lock), registered on the token endpoint by the hub. */
   brokerRoute,
-  /** Credentials Lock was turned on or off for `id`: its files go (or come back) at the next exclusive hold. */
+  /**
+   * Credentials Lock was turned on or off for `id` (its setting already written). On: the
+   * agent's generated files go now, even while a turn holds it (its reads fail until it ends,
+   * and its next turn reads the broker); every write re-checks the setting right before its
+   * first byte (`unlockedWriteCheck`), so none lands after this. Off: they come back at the
+   * next exclusive hold.
+   */
   credentialsLockChanged(id: string): Promise<void> {
     let a: LocalAgentDto
     try { a = agent(id) } catch { return Promise.resolve() }
+    if (lockSetting(a)) {
+      try { removeCredentials(a.path, a.kind) }
+      catch (error) { logger.warn('A locked agent\'s credential files were not removed at once; the queued rebuild retries', { agentId: a.id, error: error instanceof Error ? error.message : String(error) }) }
+    }
     // Phase 2: lock-on seals what only locked agents use; lock-off unseals with the key its confirm
     // brought, which the lock below must not zero before that is done.
     const unpin = credentialsSealing.pin()

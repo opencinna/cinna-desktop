@@ -46,7 +46,7 @@ export interface CredentialsLockStatusDto {
   method: CredentialsLockMethod
   /** Reads waiting for the user right now: the credentials they asked for, and since when. */
   pending: { credentialNames: string[]; since: number } | null
-  /** A kit agent whose credential helper predates the broker (< 1.29.0): it cannot run locked. */
+  /** A kit agent whose credential helper predates the broker floor (< 1.29.1): it cannot run locked. */
   helperOutdated: boolean
   /**
    * A kit agent's `credentials/.env`, which the user writes and the lock does not cover:
@@ -120,5 +120,8 @@ export type CredentialsEnvImportResult =
 export const CREDENTIALS_LOCK_CHANGED = 'credentials-lock:changed'
 export interface CredentialsLockChangedEvent { agentId: string }
 
-/** The kit helper version that first reads the broker (contract 1.29.0). */
-export const CREDENTIALS_LOCK_MIN_HELPER_VERSION = '1.29.0'
+/**
+ * The oldest kit helper a locked agent may run (contract 1.29.1). 1.29.0 first read the broker, but
+ * it recreated the scratch directory after a lock, so it could write a key file once locked.
+ */
+export const CREDENTIALS_LOCK_MIN_HELPER_VERSION = '1.29.1'

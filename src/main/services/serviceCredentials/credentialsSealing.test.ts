@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFile, execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { createECDH, createHash } from 'node:crypto'
 import type { ServiceCredentialRow } from '../../db/serviceCredentials'
 import type { CredentialsSealBackend, VaultBackendEvent } from '../../vault/backend'
@@ -60,6 +62,8 @@ import { installVaultBackend, unavailableBackend, VaultBackendError } from '../.
 import { clearCredentialRedaction } from '../../security/serviceCredentialRedaction'
 
 const kitScripts = join(process.cwd(), 'resources/cinna-agent-kit/templates/agent/scripts')
+const run = promisify(execFile)
+const hasPython = (() => { try { execFileSync('python3', ['--version']); return true } catch { return false } })()
 const sleep = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms))
 const answer = (value: 'approve' | 'deny' | 'hang') => writeFileSync(join(world.home, 'credlock-fake.json'), JSON.stringify({ answer: value }))
 const prompts = (): { reason: string }[] => { const p = join(world.home, 'credlock-fake-prompts.jsonl'); return existsSync(p) ? readFileSync(p, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [] }
@@ -337,11 +341,27 @@ describe('Credentials Lock sealed storage (Phase 2)', () => {
     installSeal()
     expect((await credentialsLockApi.status('__default__', a.id)).sealing).toBe('other-build')
     expect(service.attachments(a.id)[0].state).toBe('incomplete')
-    // The read asks with Phase 1's prompt, and gets nothing it could not open.
+    // The read asks with Phase 1's prompt, and gets the slot's token-less entry, never a value or nothing.
     answer('approve')
     const got = await read(a)
     expect(got.status).toBe(200)
-    expect(got.body.credentials).toEqual([])
+    expect(got.body.credentials).toEqual([expect.objectContaining({ name: 'Vendor API', service_uri: 'api', unavailable_reason: 'sealed_other_build', credential_data: {} })])
+    if (hasPython) {
+      // The kit reader with the slot's value in credentials/.env: a clear error, never the .env value.
+      mkdirSync(join(a.path, 'credentials'), { recursive: true })
+      writeFileSync(join(a.path, 'credentials', '.env'), 'VENDOR_API_API_TOKEN=dotenv-secret-999\n')
+      const p = await prepare(a.id)
+      const env = { PATH: process.env.PATH ?? '', CINNA_CREDENTIALS_URL: p.broker!.url, CINNA_CREDENTIALS_TOKEN: p.broker!.token, CINNA_CREDENTIALS_SCRATCH: p.broker!.scratch }
+      const turn = turnLock.acquireShared(a.id, 'turn')
+      try {
+        const out = (await run('python3', ['-I', '-B', '-c', `import sys, json; sys.path.insert(0, ${JSON.stringify(join(a.path, 'scripts'))})
+from cinna_credentials import require_credential, CredentialError
+try: print(json.dumps(['ok', require_credential('Vendor API')]))
+except CredentialError as e: print(json.dumps(['error', str(e)]))`], { env })).stdout.trim()
+        expect(out).not.toContain('dotenv-secret-999')
+        expect(JSON.parse(out)).toEqual(['error', expect.stringContaining('sealed_other_build')])
+      } finally { turn.release() }
+    }
     expect(prompts().map(p => p.reason)).toEqual(['Ledger wants to use Vendor API'])
     expect(seal.unlocks).toHaveLength(0)
     // Entered again: written unsealed (this build cannot seal) and delivered.
@@ -413,6 +433,8 @@ describe('Credentials Lock sealed storage (Phase 2)', () => {
     const p = await prepare(b.id)
     expect(p.prompt).toContain('sealed by Credentials Lock')
     expect(existsSync(p.path ?? join(world.home, 'none')) ? readFileSync(p.path!, 'utf8') : '').not.toContain('local-fixture-secret-123')
+    // The file holds the slot's token-less entry, so a reader names the reason rather than falling back to .env.
+    expect(JSON.parse(readFileSync(p.path!, 'utf8'))).toEqual([expect.objectContaining({ name: 'Vendor API', service_uri: 'api', unavailable_reason: 'sealed', credential_data: {} })])
     seal.answer = 'deny'
     expect(await service.unsealFor(b.id)).toBe(false)
     seal.answer = 'approve'

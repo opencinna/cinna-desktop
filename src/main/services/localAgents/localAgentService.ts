@@ -2475,12 +2475,12 @@ export const localAgentService = {
    * longer window (Until Cinna quits counts as the longest), asks for the user's presence
    * first. Refused for a vault agent (its credentials are inside the VM) and, when turning
    * it on, for a kit agent whose credential helper needs an update (an older helper
-   * cannot read the broker, below 1.29.0). Codes come back as data, never thrown: a thrown code does not
+   * cannot read the broker safely, below 1.29.1). Codes come back as data, never thrown: a thrown code does not
    * reach the renderer.
    *
    * Kept in the `userData` sidecar beside the delegation permissions (never in the
-   * folder), so no turn lock is taken. Turning it on or off queues a materialization —
-   * the files go, or come back, once the agent is free — and the next turn or command
+   * folder), so no turn lock is taken. Turning it on removes the files at once (even under a
+   * running turn) and queues a materialization; turning it off brings them back once the agent is free — and the next turn or command
    * gets the other env; the pool key carries `:broker` (`credentialKeySuffix`), so a warm
    * engine respawns once. Locking and unlocking change neither.
    */
