@@ -224,10 +224,10 @@ describe('Credentials Lock delivery', () => {
     noFiles(a)
   })
 
-  it('1.29.0 is below the floor (it recreates scratch after a lock); the bundled 1.29.1 is not', async () => {
+  it('1.29.0 is below the floor (it recreates scratch after a lock); the bundled helper is not', async () => {
     const a = addAgent('kit')
     const helper = join(a.path, 'scripts', 'cinna_credentials.py')
-    expect(readFileSync(helper, 'utf8')).toMatch(/^HELPER_VERSION = "1\.29\.1"$/m)
+    expect(readFileSync(helper, 'utf8')).toMatch(/^HELPER_VERSION = "1\.(29\.[1-9]|[3-9]\d\.\d+)"$/m)
     expect(credentialHelper.predatesBroker(a.id)).toBe(false)
     writeFileSync(helper, readFileSync(helper, 'utf8').replace(/^HELPER_VERSION = .*$/m, 'HELPER_VERSION = "1.29.0"'))
     expect(credentialHelper.predatesBroker(a.id)).toBe(true)

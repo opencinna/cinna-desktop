@@ -128,7 +128,8 @@ const KNOWN_CREDENTIAL_TYPES = new Set([
   'gtasks_oauth',
   'google_service_account',
   'api_token',
-  'ssh_key'
+  'ssh_key',
+  'file'
 ])
 
 const SCHEDULE_TYPES = new Set(['static_prompt', 'script_trigger'])
