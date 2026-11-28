@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
@@ -196,6 +196,31 @@ describe('Credentials Lock: files in credentials/ (P2, P4)', () => {
     expect((await service.localFields(made[1]))?.content_base64).toBe(NEWER.toString('base64'))
   })
 
+  it('a stalled writer that resumes while the record is attached (after the read, before the delete) keeps its file whole; the full file is protected later', async () => {
+    const a = addKitAgent()
+    const HEAD = Buffer.from('-----BEGIN PRIVATE KEY-----\nsigning-')
+    const TAIL = Buffer.from('rest-of-the-key\n-----END PRIVATE KEY-----\n')
+    put(a, 'signing.pem', HEAD)
+    const patch = desktopStateService.patch.bind(desktopStateService)
+    let resumed = false, unlinkedTruncated = false
+    vi.spyOn(desktopStateService, 'patch').mockImplementation((path, kind, value) => {
+      const out = patch(path, kind, value)
+      // The first attach (the truncated record) is written: now the writer finishes its file.
+      if ('serviceCredentials' in (value as object) && !resumed && (value as any).serviceCredentials.local.length) { resumed = true; appendFileSync(cred(a, 'signing.pem'), TAIL) }
+      return out
+    })
+    const remove = service.remove.bind(service)
+    vi.spyOn(service, 'remove').mockImplementation((id) => { if (!existsSync(cred(a, 'signing.pem'))) unlinkedTruncated = true; remove(id) })
+    listener!(a.id)
+    await until(() => resumed && !existsSync(cred(a, 'signing.pem')))
+    await settle(a)
+    expect(unlinkedTruncated).toBe(false)
+    const records = service.list()
+    expect(records).toHaveLength(1)
+    expect((await service.localFields(records[0].id))?.content_base64).toBe(Buffer.concat([HEAD, TAIL]).toString('base64'))
+    expect(attached(a)).toEqual([records[0].id])
+  })
+
   it('a service-account JSON fills the declared google_service_account slot that has nothing attached', async () => {
     const a = addKitAgent({ slots: [{ name: 'GCP', type: 'google_service_account', service_uri: 'gcp' }] })
     put(a, 'gcp-key.json', SA)
@@ -302,6 +327,21 @@ describe('Credentials Lock: files in credentials/ (P2, P4)', () => {
     expect((await status(a)).outside).toEqual([{ name: 'b.bin', where: 'file', reason: 'total_too_large' }])
   })
 
+  it('counts an attached Core file in the 10 MiB as well', async () => {
+    const a = addKitAgent()
+    const ids: string[] = []
+    for (let i = 0; i < 9; i++) ids.push((await service.save({ name: `f${i}`, type: 'file', values: secretFileValues(`f${i}.bin`, Buffer.alloc(1_048_576, i + 1)) })).id)
+    await service.setAttachments(a.id, 'local', ids); await settle(a)
+    // 9 MiB local beside a Core file of 1 MiB: nothing more fits.
+    const metadataForPath = service.metadataForPath.bind(service)
+    vi.spyOn(service, 'metadataForPath').mockImplementation((path) => [...metadataForPath(path), { id: 'cloud-row', origin: 'cloud', cloudId: 'cf-1', name: 'Vendor keystore', type: 'file', serviceUri: null,
+      relation: 'owned', localUseAllowed: true, state: 'ready', file: { filename: 'vendor.p12', size: 1_048_576, sha256: 'x', mimeType: null } } as never])
+    put(a, 'a.bin', Buffer.alloc(600_000, 7))
+    await scan(a)
+    expect(existsSync(cred(a, 'a.bin'))).toBe(true)
+    expect((await status(a)).outside).toEqual([{ name: 'a.bin', where: 'file', reason: 'total_too_large' }])
+  })
+
   it('waits for the folder to hold still, and an empty file is not written yet', async () => {
     const a = addKitAgent()
     put(a, 'signing.pem', '')
@@ -402,7 +442,7 @@ describe('Credentials Lock: a protected Secret file (R3)', () => {
     const a = addKitAgent()
     const r = await protectedFile(a)
     const listed = credentialsLockApi.protectedList(U, a.id)
-    expect(listed).toEqual({ ok: true, rows: [{ ref: r.id, kind: 'file', slot: null, name: 'signing.pem', type: 'file', serviceUri: null, protectedAt: expect.any(Number),
+    expect(listed).toEqual({ ok: true, rows: [{ ref: r.id, source: 'local', kind: 'file', slot: null, name: 'signing.pem', type: 'file', serviceUri: null, protectedAt: expect.any(Number),
       fields: ['filename', 'content_base64', 'mime_type'], secretFields: ['content_base64'], file: { filename: 'signing.pem', size: PEM.length, sha256: sha(PEM), mimeType: null, text: true } }] })
     expect(JSON.stringify(listed)).not.toContain('signing-secret')
     expect(await credentialsLockApi.replace(U, a.id, r.id, { filename: 'x' })).toMatchObject({ ok: false, code: 'invalid_input' })

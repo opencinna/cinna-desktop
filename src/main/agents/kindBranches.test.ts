@@ -208,9 +208,11 @@ const ALLOWLIST: string[] = [
  */
 const OWNERSHIP: { file: string; category: Category; count: number; why: string }[] = [
   { file: 'src/shared/localJobSchedules.ts', category: 'jobType', count: 1, why: 'Device-local scheduling eligibility is shared Job ownership policy, not driver behavior.' },
-  { file: 'src/main/services/serviceCredentials/files.ts', category: 'kind', count: 5, why: 'Owns credential placement, bare orphan cleanup, and service-account paths: kit folders versus Desktop-owned bare storage.' },
+  // Credentials Lock round 2 (Secret files, 203a9b6b..fdf42e80) added 3: a secret file's path, Cinna's own `<id>/.gitignore` (written and reserved) in kit folders only.
+  { file: 'src/main/services/serviceCredentials/files.ts', category: 'kind', count: 8, why: 'Owns credential placement, bare orphan cleanup, service-account and secret-file paths, and the kit-only <id>/.gitignore beside a secret file: kit folders versus Desktop-owned bare storage.' },
   { file: 'src/main/services/serviceCredentials/service.ts', category: 'kind', count: 1, why: 'Kit attachment admission must check the authored git policy before writing intent.' },
-  { file: 'src/main/services/serviceCredentials/helper.ts', category: 'kind', count: 2, why: 'Only kit folders own a portable helper that Desktop can offer to update.' },
+  // Credentials Lock round 2 (P4 helper gate, fdf42e80) added 1: a kit folder with no helper is too old for secret files.
+  { file: 'src/main/services/serviceCredentials/helper.ts', category: 'kind', count: 3, why: 'Only kit folders own a portable helper that Desktop can offer to update, and only a kit folder without one is too old for secret files.' },
   { file: 'src/renderer/src/components/agents/local/ServiceCredentialsTab.tsx', category: 'kind', count: 4, why: 'Presents actual credential location, kit-only helper/manifest slots and the kit-only note that attachments override .env fields.' },
   { file: 'src/main/services/delegationService.ts', category: 'kind', count: 8,
     why: 'the delegation bus owns target directory, file-versus-task carrier choice (including a repeated bare brief answered from its file at the task cap), bare-folder Git admission and source/target trust policy; engine execution remains behind taskExecutionService' },

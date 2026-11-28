@@ -43,6 +43,7 @@ import { desktopStateService } from '../localAgents/desktopStateService'
 import { credentialsLockService, CREDENTIALS_LOCK_DEADLINE_MS } from '../credentialsLock/credentialsLockService'
 import { agentCredentialKey } from './files'
 import { secretFileValues } from './transforms'
+import { autoMatch } from './slotMatch'
 import { credentialHelper } from './helper'
 import { clearCredentialRedaction, redactCredentialText } from '../../security/serviceCredentialRedaction'
 
@@ -676,6 +677,58 @@ describe('secret files', () => {
     await expect(service.save({ id: ids[0], name: 'f0', type: 'file', values: secretFileValues('f0.pem', Buffer.alloc(1_048_576, 2)) })).resolves.toMatchObject({ file: { size: 1_048_576 } })
    }, 60_000)
 
+  it('the per-agent total counts the agent’s attached Core files too (their delivered size); one of unknown size counts 0', async () => {
+    const MiB = Buffer.alloc(1_048_576, 7)
+    cloudFileWorld([{ id: 'cf-big', item: { secret_file: { filename: 'vendor.p12', content_base64: MiB.toString('base64') }, entry: { credential_data: { filename: 'vendor.p12', size: MiB.length } } } },
+      { id: 'cf-old', item: { entry: { credential_data: { filename: 'old.pem' } } } }])
+    await cloudAccount()
+    const a = addAgent('kit')
+    await service.setAttachments(a.id, accountKey, ['cf-big', 'cf-old']); await settle(a.id)
+    expect(service.attachments(a.id).map(v => v.credential?.file?.size ?? null)).toEqual([MiB.length, null])
+    const ids: string[] = []
+    for (let i = 0; i < 10; i++) ids.push((await localFile(`f${i}`, `f${i}.pem`, MiB)).id)
+    // 9 local + the Core file: exactly 10 MiB; the unknown-size one adds nothing.
+    await service.setAttachments(a.id, 'local', ids.slice(0, 9)); await settle(a.id)
+    const refused = await service.setAttachments(a.id, 'local', ids).then(() => null, (e: Error & { code?: string }) => e)
+    expect(refused?.code).toBe('file_credentials_total_too_large')
+    expect(refused?.message).toMatch(/would total 11\.0 MB/)
+    expect(service.attachments(a.id).filter(v => v.origin === 'local')).toHaveLength(9)
+    // A larger replace of a local record counts the Core file as well: 8 MiB + (1 MiB − 10) + 4 bytes
+    // local beside the Core MiB fits; growing the 4 bytes to 1 MiB would not.
+    const almost = await localFile('almost', 'almost.pem', Buffer.alloc(1_048_576 - 10, 3))
+    const small = await localFile('small', 'small.pem', Buffer.from('tiny'))
+    await service.setAttachments(a.id, 'local', [...ids.slice(0, 8), almost.id, small.id]); await settle(a.id)
+    const grown = await service.save({ id: small.id, name: 'small', type: 'file', values: secretFileValues('small.pem', MiB) }).catch(e => e)
+    expect(grown.code).toBe('file_credentials_total_too_large')
+    expect(grown.message).toMatch(/^This file would take 1 attached agent\(s\) over the 10 MB limit/)
+  }, 60_000)
+
+  it('Core’s listed file_facts name a Core file before its first delivery, so a slot’s filename matches it; absent, null or malformed change nothing', async () => {
+    const facts = { filename: 'client.pem', size: CERT.length, sha256: createHash('sha256').update(CERT).digest('hex') }
+    cloudFileWorld([{ id: 'cf-new', item: {} }, { id: 'cf-old', item: {} }, { id: 'cf-null', item: {} }, { id: 'cf-bad', item: {} }])
+    world.metadata[0].file_facts = facts
+    world.metadata[2].file_facts = null
+    world.metadata[3].file_facts = { filename: '../client.pem', size: CERT.length, sha256: facts.sha256 }
+    await cloudAccount()
+    const byCloud = (id: string) => service.list().find(r => r.cloudId === id)!
+    expect(byCloud('cf-new').file).toEqual({ ...facts, mimeType: null })
+    for (const id of ['cf-old', 'cf-null', 'cf-bad']) expect(byCloud(id)).not.toHaveProperty('file')
+    const slot = { name: 'client-cert', type: 'file', serviceUri: null, filename: 'client.pem' }
+    expect(autoMatch(slot, service.list())?.cloudId).toBe('cf-new')
+    // Never delivered and no listed facts: nothing to match by filename (as before file_facts).
+    world.metadata[0].file_facts = undefined; await service.sync(); await sleep()
+    expect(autoMatch(slot, service.list())).toBeNull()
+    // Once delivered, the delivery decides for that revision, whatever the list says.
+    world.metadata[0].file_facts = facts
+    world.fetch.mockImplementation(async (_user: string, ids: string[]) => ({ items: ids.map(id => ({ id, revision: 'r1', service_account_file: null, ssh_key: null,
+      secret_file: { filename: 'vendor.p12', content_base64: CERT.toString('base64') },
+      entry: { id, name: 'Vendor keystore', type: 'file', notes: null, service_uri: null, is_placeholder: false, credential_data: { filename: 'vendor.p12' } } })), refused: [], current_user: null, owner_identity: null }))
+    const a = addAgent('kit')
+    await service.setAttachments(a.id, accountKey, ['cf-new']); await settle(a.id)
+    await service.sync(); await sleep()
+    expect(byCloud('cf-new').file?.filename).toBe('vendor.p12')
+  })
+
   it('a cloud bundle’s secret file is stored with the bundle, written to the desktop path, and inline under the broker', async () => {
     cloudFileWorld([{ id: 'cf-1', item: { secret_file: { filename: 'vendor.p12', content_base64: CERT.toString('base64') },
       entry: { credential_data: { filename: 'vendor.p12', mime_type: null, size: CERT.length, sha256: 'core', file_path: 'credentials/files/cf-1/vendor.p12' } } } }])
@@ -830,5 +883,17 @@ print(json.dumps(out))
       })
     })
   }
+
+  it('fork: the slot (Service URI) is matched before a record named like it, as the contract and Core’s reader order them', async () => {
+    const { a, A, scripts } = await filesAgent()
+    // A record whose own name is the slot A serves: the slot still decides.
+    const D = await localFile('vendor', 'decoy.pem', Buffer.from('decoy-bytes'))
+    const B = (await service.list()).find(r => r.name === 'Other')!
+    await service.setAttachments(a.id, 'local', [A.id, B.id, D.id]); await settle(a.id)
+    const env = engineCredentialEnv({}, { ...(await prepare(a.id)), skillRuntime: false })
+    const [bySlot, byName] = await py('fork', scripts, env, [['bytes', 'vendor'], ['bytes', 'decoy.pem']])
+    expect(bySlot).toEqual(['ok', b64])
+    expect(byName).toEqual(['ok', Buffer.from('decoy-bytes').toString('base64')])
+  })
 })
 function realDir(path: string): string { return execFileSync('python3', ['-I', '-c', 'import os,sys; print(os.path.realpath(sys.argv[1]))', path], { encoding: 'utf8' }).trim() }

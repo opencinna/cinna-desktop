@@ -13,7 +13,8 @@ export interface ServiceCredentialRow {
 export function credentialDto(row: ServiceCredentialRow): ServiceCredentialDto {
   // `keyStub` (an issued key's non-secret file fields) is main-only; the renderer never gets credential data.
   // `keyBlocked` (a delivery Desktop refused to store) is not secret and is what the row shows.
-  const { keyStub: _stub, ...metadata } = JSON.parse(row.metadata) as ServiceCredentialDto & { keyStub?: unknown }
+  // `fileListed` (a Secret file's facts taken from Core's list, not a delivery) is main-only bookkeeping.
+  const { keyStub: _stub, fileListed: _listed, ...metadata } = JSON.parse(row.metadata) as ServiceCredentialDto & { keyStub?: unknown; fileListed?: unknown }
   return { ...metadata, keyStatus: metadata.keyStatus ?? null, agentApi: metadata.agentApi ?? null, keyBlocked: metadata.keyBlocked ?? null, oauthStatus: metadata.oauthStatus ?? null, grantedUserEmail: metadata.grantedUserEmail ?? null, id: row.id, origin: row.origin, cloudId: row.cloud_id,
     hasValues: !!row.payload_enc, expiresAt: row.expires_at }
 }

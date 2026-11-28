@@ -86,9 +86,13 @@ function isKitAgent(agentId: string): boolean {
   try { return credentialHelper.version(agentId) !== undefined } catch { return false }
 }
 
-/** A kit folder, with or without its helper (the files' scan: no helper keeps every file `helper_outdated`). */
+/**
+ * A kit folder, with or without its helper (the files' scan: no helper keeps every file `helper_outdated`).
+ * Asked of the helper, which owns the kit question: a helper on disk has a version; without one,
+ * `predatesFiles` is true for a kit folder and false for a bare one.
+ */
 function isKitFolder(agentId: string): boolean {
-  try { return localAgentService.get(LOCAL, agentId).kind === 'kit' } catch { return false }
+  try { return credentialHelper.version(agentId) !== undefined || credentialHelper.predatesFiles(agentId) } catch { return false }
 }
 
 /**
@@ -329,7 +333,8 @@ export function scanFiles(located: Pick<ProtectLocated, 'id' | 'path'>, manifest
   const freeServiceAccounts = manifest
     ? credentialStates(manifest, new Set(), metadata).filter((slot) => slot.type === 'google_service_account' && !slot.attachment).map((slot) => ({ slot: slot.name, serviceUri: slot.serviceUri }))
     : []
-  let total = metadata.filter((m) => m.origin === 'local' && m.type === 'file').reduce((sum, m) => sum + (m.file?.size ?? 0), 0)
+  // Every attached file counts, Core's too (by its delivered or listed size; unknown counts 0).
+  let total = metadata.filter((m) => m.type === 'file').reduce((sum, m) => sum + (m.file?.size ?? 0), 0)
   const outside: CredentialsOutsideItem[] = []
   const candidates: FileCandidate[] = []
   const out = (name: string, reason: CredentialsOutsideItem['reason']): void => { outside.push({ name, where: 'file', reason }) }

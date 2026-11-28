@@ -8,7 +8,7 @@ import type { ServiceCredentialBundle, ServiceCredentialEntry } from '../../../s
 const world = vi.hoisted(() => ({ home: '' }))
 vi.mock('../../host/runtimeHost', () => ({ runtimeHost: { getPath: () => world.home } }))
 import { SECRET_FILE_IGNORE, agentCredentialKey, collectOrphanBareCredentials, removeCredentials, renderBrokerFiles, renderFiles, writeCredentials } from './files'
-import { localBundle, localComplete, localFieldsOf, secretFileInfo, secretFileValues, validateLocal } from './transforms'
+import { listedFileFacts, localBundle, localComplete, localFieldsOf, secretFileInfo, secretFileValues, validateLocal } from './transforms'
 import { autoMatch, slotCandidates } from './slotMatch'
 import { credentialStates } from '../localAgents/agentFolderText'
 
@@ -201,6 +201,50 @@ describe('owning secret files', () => {
     expect(readdirSync(join(agent, 'credentials/rec-1')).sort()).toEqual(['.gitignore', 'renamed.pem'])
   })
 
+  it('a rename that only changes letter case (key.pem → KEY.pem) replaces the old file on the next sync, also on a case-insensitive disk', async () => {
+    const agent = kitAgent()
+    await writeCredentials(agent, 'kit', [local('rec-1', 'key.pem'), local('rec-2', 'other.pem')], [], 'g1')
+    await writeCredentials(agent, 'kit', [local('rec-1', 'KEY.pem', Buffer.from('renamed bytes')), local('rec-2', 'other.pem')], [], 'g2')
+    expect(readdirSync(join(agent, 'credentials/rec-1')).sort()).toEqual(['.gitignore', 'KEY.pem'])
+    expect(readFileSync(join(agent, 'credentials/rec-1/KEY.pem'), 'utf8')).toBe('renamed bytes')
+    const entries = JSON.parse(readFileSync(join(agent, 'credentials/credentials.json'), 'utf8'))
+    expect(entries.map((e: any) => e.credential_data.file_path)).toEqual(['credentials/rec-1/KEY.pem', 'credentials/rec-2/other.pem'])
+    expect(JSON.parse(readFileSync(join(world.home, 'agent-credentials', agentCredentialKey(agent), 'inventory.json'), 'utf8')).files).not.toContain('rec-1/key.pem')
+    // And back again.
+    await writeCredentials(agent, 'kit', [local('rec-1', 'key.pem'), local('rec-2', 'other.pem')], [], 'g3')
+    expect(readdirSync(join(agent, 'credentials/rec-1')).sort()).toEqual(['.gitignore', 'key.pem'])
+  })
+
+  it('an authored file differing only in case from an owned one is still never overwritten where the disk tells them apart', async () => {
+    const agent = kitAgent()
+    await writeCredentials(agent, 'kit', [local('rec-1', 'key.pem')], [], 'g1')
+    writeFileSync(join(agent, 'credentials/rec-1/probe'), '')
+    const caseSensitive = !existsSync(join(agent, 'credentials/rec-1/PROBE'))
+    rmSync(join(agent, 'credentials/rec-1/probe'))
+    if (!caseSensitive) return
+    writeFileSync(join(agent, 'credentials/rec-1/KEY.pem'), 'authored')
+    await expect(writeCredentials(agent, 'kit', [local('rec-1', 'KEY.pem')], [], 'g2')).rejects.toThrow('An authored credential file already exists')
+    expect(readFileSync(join(agent, 'credentials/rec-1/KEY.pem'), 'utf8')).toBe('authored')
+  })
+
+  it('a Secret file named .GITIGNORE (any letter case) is refused like .gitignore in a kit agent; Cinna’s ignore file and the other credentials stay', async () => {
+    const agent = kitAgent()
+    for (const filename of ['.GITIGNORE', '.GitIgnore']) {
+      const shouty = cloud('cloud-gi', { secret_file: { filename, content_base64: PEM.toString('base64') } }, { filename, size: PEM.length })
+      await writeCredentials(agent, 'kit', [local('rec-1'), shouty], [], `g-${filename}`)
+      const entries = JSON.parse(readFileSync(join(agent, 'credentials/credentials.json'), 'utf8'))
+      expect(entries[0].credential_data.file_path).toBe('credentials/rec-1/client.pem')
+      expect(entries[1]).toMatchObject({ id: 'cloud-gi', is_placeholder: true, unavailable_reason: 'invalid_filename' })
+      expect(existsSync(join(agent, 'credentials/cloud-gi'))).toBe(false)
+      expect(readFileSync(join(agent, 'credentials/rec-1/.gitignore'), 'utf8')).toBe(SECRET_FILE_IGNORE)
+    }
+    // A record that already wrote one (renamed to .GITIGNORE on Core) gives its file up and keeps the rest.
+    await writeCredentials(agent, 'kit', [local('rec-1'), cloud('cloud-gi')], [], 'g2')
+    expect(readFileSync(join(agent, 'credentials/cloud-gi/vendor.p12')).equals(PEM)).toBe(true)
+    await writeCredentials(agent, 'kit', [local('rec-1'), cloud('cloud-gi', { secret_file: { filename: '.GITIGNORE', content_base64: PEM.toString('base64') } })], [], 'g3')
+    expect(existsSync(join(agent, 'credentials/cloud-gi'))).toBe(false)
+  })
+
   it('refuses to overwrite an authored file at the path a secret file would take', async () => {
     const agent = kitAgent()
     mkdirSync(join(agent, 'credentials/rec-1')); writeFileSync(join(agent, 'credentials/rec-1/client.pem'), 'authored')
@@ -243,6 +287,14 @@ describe('matching a file slot', () => {
     expect(autoMatch({ ...slot, filename: null }, [rec('a', 'client.pem')])).toBeNull()
     expect(autoMatch({ ...slot, type: 'api_token' }, [rec('a', 'client.pem', { type: 'api_token' })])).toBeNull()
     expect(autoMatch({ ...slot, serviceUri: 'vendor' }, [rec('a', 'client.pem'), rec('b', null, { serviceUri: 'other' })])?.id).toBe('a')
+  })
+
+  it('Core’s listed file_facts are taken only when well formed; absent, null or anything else is null', () => {
+    const facts = { filename: 'client.pem', size: 42, sha256: 'A'.repeat(64) }
+    expect(listedFileFacts(facts)).toEqual({ ...facts, sha256: 'a'.repeat(64) })
+    expect(listedFileFacts({ ...facts, extra: 'ignored' })).toEqual({ ...facts, sha256: 'a'.repeat(64) })
+    for (const bad of [undefined, null, 'client.pem', [facts], {}, { ...facts, filename: '../x' }, { ...facts, filename: '..' }, { ...facts, size: 0 }, { ...facts, size: 1.5 },
+      { ...facts, size: '42' }, { ...facts, size: 1_048_577 }, { ...facts, sha256: 'x' }, { ...facts, sha256: null }]) expect(listedFileFacts(bad)).toBeNull()
   })
 
   it('the scanner judges the slot by the same tiers and reports its filename', () => {

@@ -38,6 +38,29 @@ export function atomicSecret(path: string, bytes: GeneratedBytes): void {
  */
 export const SECRET_FILE_IGNORE = '# Managed by Cinna Desktop: this folder holds a secret file and is never committed.\n*\n'
 const IGNORE_NAME = '.gitignore'
+/**
+ * A secret file's name that would be Cinna's `<id>/.gitignore` on a case-insensitive file system
+ * (APFS by default: `.GITIGNORE` is the same file), so a kit agent never gets it.
+ */
+const isIgnoreName = (filename: string): boolean => filename.toLowerCase() === IGNORE_NAME
+/**
+ * The file at `directory/name` is one the inventory already owns: listed under that name, or under
+ * a name differing only in case that is the very same file on disk (a case-insensitive file system,
+ * where a cloud Rename `key.pem` → `KEY.pem` finds the old file at the new name). On a
+ * case-sensitive one the two are different files, so an authored `KEY.pem` beside an owned
+ * `key.pem` still counts as authored.
+ */
+function ownedAt(directory: string, name: string, owned: readonly string[]): boolean {
+  if (owned.includes(name)) return true
+  const lower = name.toLowerCase()
+  return owned.some(other => {
+    if (other.toLowerCase() !== lower) return false
+    try {
+      const a = lstatSync(join(directory, name)), b = lstatSync(join(directory, other))
+      return a.isFile() && b.isFile() && a.ino === b.ino && a.dev === b.dev
+    } catch { return false }
+  })
+}
 /** `credentials/<id>/<name>` is covered by Cinna's own ignore file in `<id>/` (it exists, with exactly that text). */
 function cinnaIgnored(folder: string, name: string): boolean {
   const parts = name.split('/')
@@ -115,11 +138,11 @@ export function renderFiles(directory: string, kind: LocalAgentKind, bundles: Se
     if (entry.type === 'file') {
       // `<id>/<filename>` in the kit's `credentials/` (the reader resolves a relative path under
       // `<agent root>/credentials`) or in Desktop storage, named absolutely, for a bare folder.
-      // A name Desktop will not write (`.gitignore` in a kit agent's `<id>/`, where Cinna's own ignore
-      // file lives, or one that is no safe basename) makes that one entry unavailable, with its
+      // A name Desktop will not write (`.gitignore` in any letter case in a kit agent's `<id>/`, where
+      // Cinna's own ignore file lives, or one that is no safe basename) makes that one entry unavailable, with its
       // reason; every other credential is still written.
       const offered = secretFileOf(bundle)
-      const refused = offered ? kind === 'kit' && offered.filename === IGNORE_NAME : refusedFileName(bundle.secret_file)
+      const refused = offered ? kind === 'kit' && isIgnoreName(offered.filename) : refusedFileName(bundle.secret_file)
       const file = refused ? null : offered
       const name = file ? `${bundle.id}/${file.filename}` : null
       if (refused) entry.unavailable_reason = 'invalid_filename'
@@ -244,7 +267,7 @@ export async function writeCredentials(agentDir: string, kind: LocalAgentKind, b
     if (ignores.length) {
       validate()
       secureDir(directory)
-      for (const name of ignores) if (existsSync(join(directory, name)) && !old.files.includes(name)) throw new Error('An authored credential file already exists. Move it before attaching credentials.')
+      for (const name of ignores) if (existsSync(join(directory, name)) && !ownedAt(directory, name, old.files)) throw new Error('An authored credential file already exists. Move it before attaching credentials.')
       for (const name of ignores) secureDir(dirname(join(directory, name)))
       atomicSecret(inventoryPath, JSON.stringify({ agentDir, kind, files: [...new Set([...old.files, ...ignores])], generation: old.generation }))
       for (const name of ignores) { if (!existsSync(join(directory, name))) made.push(name); atomicSecret(join(directory, name), SECRET_FILE_IGNORE) }
@@ -262,8 +285,9 @@ export async function writeCredentials(agentDir: string, kind: LocalAgentKind, b
   }
   validate()
   if (files.size) secureDir(directory)
-  // Check all collisions before writing any bytes.
-  for (const name of files.keys()) if (existsSync(join(directory, name)) && !old.files.includes(name) && !ignores.includes(name)) throw new Error('An authored credential file already exists. Move it before attaching credentials.')
+  // Check all collisions before writing any bytes. A name owned under another letter case is the
+  // same file on a case-insensitive disk: deleted below as an old name, then written as the new one.
+  for (const name of files.keys()) if (existsSync(join(directory, name)) && !ownedAt(directory, name, old.files) && !ignores.includes(name)) throw new Error('An authored credential file already exists. Move it before attaching credentials.')
   // A kit side file's own folder: a real 0700 directory, never a link, before any byte is written.
   for (const name of files.keys()) if (name.includes('/')) secureDir(dirname(join(directory, name)))
   // Persist ownership before writes, so crash recovery can clean partial generation.

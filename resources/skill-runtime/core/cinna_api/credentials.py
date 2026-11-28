@@ -859,15 +859,15 @@ class _Credentials:
 
     @classmethod
     def _file_entry(cls, entries: list[dict], name: str) -> dict:
-        """The one usable ``file`` entry ``name`` resolves to (record name, then slot,
-        then id, then filename: the kit reader's order without a manifest slot;
-        ``file`` entries only); raises otherwise."""
+        """The one usable ``file`` entry ``name`` resolves to (slot ``service_uri``,
+        then record name, then id, then filename: the slot first, as the contract
+        and Core's env-side reader; ``file`` entries only); raises otherwise."""
         if not isinstance(name, str) or not name:
             raise CredentialMissing(str(name), "not_linked")
         candidates = [e for e in entries if isinstance(e, dict) and e.get("type") == _FILE_TYPE]
         rules = (
-            lambda e: e.get("name") == name,
             lambda e: e.get("service_uri") == name,
+            lambda e: e.get("name") == name,
             lambda e: str(e.get("id")) == name,
             lambda e: cls._entry_filename(e) == name,
         )

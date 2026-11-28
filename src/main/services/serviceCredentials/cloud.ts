@@ -5,6 +5,8 @@ export interface CloudAgentApiKeyFacts {
   producer_agent_id?: string | null; producer_name?: string | null; issuer_email?: string | null
   base_url?: string | null; spec_url?: string | null; expires_at?: number | string | null
 }
+/** Core's non-secret facts of a `file` credential's stored content (`DesktopFileFacts`); never the content. */
+export interface CloudFileFacts { filename: string; size: number; sha256: string }
 export interface CloudCredentialMetadata {
   id: string; name: string; type: string; notes: string | null; service_uri: string | null
   status: string; is_placeholder: boolean; relation: 'owned' | 'shared'; owner_email: string | null
@@ -18,6 +20,12 @@ export interface CloudCredentialMetadata {
   oauth_status?: string | null
   /** Google OAuth types only: the Google account it was authorized for; null before consent. */
   granted_user_email?: string | null
+  /**
+   * `file` type with content and local use allowed: its file's facts, so a slot's `filename` can
+   * match a record before it is delivered. Null otherwise; absent from an older Core. Read through
+   * `listedFileFacts` (`transforms.ts`).
+   */
+  file_facts?: CloudFileFacts | null
 }
 export interface CloudDelivery {
   items: ServiceCredentialBundle[]; refused: { id: string; reason: string; key_status?: string | null }[]

@@ -23,7 +23,7 @@ import type { CredentialsLockSetting } from '../../../shared/credentialsLock'
 import { serviceCredentialCloud } from './cloud'
 import { createCredentialTokenServer, type CredentialTokenAnswer, type CredentialTokenRequest, type TokenServerRoute } from './tokenServer'
 import type { CinnaSendResult } from '../cinna-http'
-import { localBundle, localFieldsOf, secretFileInfo, secretFileOf, secretFilesOverTotal, secretFilesTotalRefusal, validateLocal } from './transforms'
+import { listedFileFacts, localBundle, localFieldsOf, secretFileInfo, secretFileOf, secretFilesOverTotal, secretFilesTotalRefusal, validateLocal } from './transforms'
 import { autoMatch, isDeadKey, slotCandidates, type SlotSpec } from './slotMatch'
 import { collectSkillSlots, judgeSkillSlot, skillSlotSpec, slotClaimed, type SkillSlot } from './skillSlots'
 import { AGENT_API_KEY_PAUSED_STATUSES, SERVICE_CREDENTIALS_CHANGED, isGoogleOAuthType, type OAuthConnectFlow, type OAuthCredentialStatus, type SlotOAuthAction, type AutoAttachedCredential, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type SkillProvisionOutcome, type UnavailableCredentialAccount, type SkillProvisionSlot, type ServiceCredentialAttachOptions, type ServiceCredentialAttachments, type ServiceCredentialAttachmentRef, type ServiceCredentialAttachmentDto, type ServiceCredentialBundle, type ServiceCredentialDto, type ServiceCredentialEntry, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
@@ -160,7 +160,9 @@ async function openRow(row: ServiceCredentialRow): Promise<{ bundle: ServiceCred
  * stripped from DTOs); `keyBlocked` marks a delivery Desktop refused to store (an insecure
  * `base_url`) until Core's revision changes, and reaches the renderer as the row's status.
  */
-type StoredMetadata = Omit<ServiceCredentialDto, 'keyBlocked'> & { keyStub?: Record<string, string>; keyBlocked?: string | null }
+type StoredMetadata = Omit<ServiceCredentialDto, 'keyBlocked'> & { keyStub?: Record<string, string>; keyBlocked?: string | null
+  /** `file` came from Core's listed `file_facts`, not a delivery (main-only, stripped from DTOs). */
+  fileListed?: boolean }
 function stored(row: ServiceCredentialRow): StoredMetadata { return JSON.parse(row.metadata) as StoredMetadata }
 const KEY_STATUS = /^[a-z0-9_]{1,64}$/
 /** Never `token`: only these fields survive into a token-less entry. */
@@ -541,7 +543,7 @@ async function fetchValues(account: Account, selected: ServiceCredentialRow[], g
         rememberCredentialSecrets(item)
         const m = stored(row); m.revision = item.revision
         // What the delivered file is (null: none came), so readiness never calls a file-less record ready.
-        if (m.type === 'file') m.file = secretFileInfo(item)
+        if (m.type === 'file') { m.file = secretFileInfo(item); delete m.fileListed }
         const keyed = isKey(m)
         let blocked = false
         if (keyed) {
@@ -1171,8 +1173,18 @@ async function syncPass(account: Account, g: Guard, light = false): Promise<void
         isPlaceholder: item.is_placeholder, relation: item.relation, ownerEmail: item.owner_email, localUseAllowed: allowed, revision: item.revision, hasValues: false, expiresAt: null,
         keyStatus, agentApi: facts ? { producerName: text(facts.producer_name), issuerEmail: text(facts.issuer_email) } : null,
         oauthStatus, grantedUserEmail: oauth ? text(item.granted_user_email)?.slice(0, 320) ?? null : null }
-      // A Secret file's facts come from its last delivery (the list carries none); the next delivery replaces them.
-      if (item.type === 'file' && previous?.file !== undefined) metadata.file = previous.file
+      // A Secret file's facts: its last delivery's for this revision decide (null: it held no usable
+      // file), and the next delivery replaces them. Core's listed `file_facts` stand in before the
+      // first delivery and after a change on Core, so a slot's `filename` matches a record not yet
+      // delivered and the per-agent total counts its size; facts only listed go when the list stops
+      // carrying them. A record never listed with facts (an older Core, or null): as before.
+      if (item.type === 'file') {
+        const listed = listedFileFacts(item.file_facts), delivered = previous?.fileListed ? undefined : previous?.file
+        const fromList = listed ? { filename: listed.filename, size: listed.size, sha256: listed.sha256, mimeType: null } : undefined
+        const file = delivered === undefined ? fromList : delivered !== null && fromList && previous!.revision !== item.revision ? fromList : delivered
+        if (file !== undefined) metadata.file = file
+        if (file && file === fromList) metadata.fileListed = true
+      }
       if (keyed) {
         // The list's non-secret facts win; the last delivery's fill the gaps (label). Never the token.
         const listed = keyStub({ ...facts })
@@ -1260,6 +1272,18 @@ function localFileSize(row: ServiceCredentialRow | undefined): number {
 function localFilesTotal(refs: string[], except?: string): number {
   return [...new Set(refs)].filter(ref => ref !== except).reduce((sum, ref) => sum + localFileSize(repo.get(ref)), 0)
 }
+/**
+ * The agent's attached Core `file` records together, as the per-agent cap counts them beside its
+ * local ones: each by its last delivery's size, or Core's listed `file_facts` before one. A record
+ * whose size is not known yet (an older Core, never delivered) counts 0.
+ */
+function cloudFilesTotal(a: Pick<LocalAgentDto, 'path' | 'kind'>): number {
+  return resolve(a).reduce((sum, v) => {
+    if (v.origin !== 'cloud' || !v.row) return sum
+    const m = credentialDto(v.row)
+    return sum + (m.type === 'file' ? m.file?.size ?? 0 : 0)
+  }, 0)
+}
 async function writeAttachments(id: string, group: string, refsOf: (before: ServiceCredentialAttachmentRef[]) => string[], queue: boolean | 'held' = true,
   autoOf: (ref: string) => ServiceCredentialAttachmentRef['auto'] = () => undefined): Promise<ServiceCredentialAttachmentDto[]> {
   const a = agent(id)
@@ -1290,7 +1314,8 @@ async function writeAttachments(id: string, group: string, refsOf: (before: Serv
     }
     if (group === 'local') {
       // Core's per-agent cap on secret files; only a change that grows an agent's total past it is refused.
-      const total = localFilesTotal(refs), was = localFilesTotal(before.map(v => v.ref))
+      // The agent's Core files count too: they take the same room in its folder (or broker set).
+      const cloud = cloudFilesTotal(a), total = localFilesTotal(refs) + cloud, was = localFilesTotal(before.map(v => v.ref)) + cloud
       if (secretFilesOverTotal(total) && total > was) throw secretFilesTotalRefusal([{ agentName: a.name || a.id, total }], false)
     }
     const next = [...new Set(refs)].map(ref => {
@@ -1889,7 +1914,7 @@ export const serviceCredentialService = {
     if (old && file && file.size > localFileSize(old)) {
       // A larger file must not take an agent that attaches this record past the per-agent total.
       const over = serviceCredentialService.localAttachers(id).flatMap(agentId => {
-        const holder = agent(agentId), total = file.size + localFilesTotal(state(holder).local.map(v => v.ref), id)
+        const holder = agent(agentId), total = file.size + localFilesTotal(state(holder).local.map(v => v.ref), id) + cloudFilesTotal(holder)
         return secretFilesOverTotal(total) ? [{ agentName: holder.name || holder.id, total }] : []
       })
       if (over.length) throw secretFilesTotalRefusal(over, true)

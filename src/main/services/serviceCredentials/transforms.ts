@@ -50,6 +50,19 @@ export function secretFileOf(bundle: Pick<ServiceCredentialBundle, 'entry' | 'se
   if (!file || typeof file !== 'object' || !isSecretFileName(file.filename)) return null
   try { return { filename: file.filename, bytes: decodeSecretFileContent(file.content_base64) } } catch { return null }
 }
+/**
+ * A Core list item's `file_facts` (`CloudCredentialMetadata.file_facts`), checked: a safe basename,
+ * a whole size within the 1 MiB cap, a hex SHA-256. Null for anything else (absent on an older Core,
+ * null for a record without content or without local use, or malformed): the caller then keeps what
+ * it knew before.
+ */
+export function listedFileFacts(value: unknown): { filename: string; size: number; sha256: string } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { filename, size, sha256 } = value as Record<string, unknown>
+  if (!isSecretFileName(filename) || typeof size !== 'number' || !Number.isInteger(size) || size < 1 || size > SECRET_FILE_MAX_BYTES) return null
+  if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(sha256)) return null
+  return { filename, size, sha256: sha256.toLowerCase() }
+}
 /** A `file` bundle's non-secret facts, derived from its bytes; null without a usable file. */
 export function secretFileInfo(bundle: Pick<ServiceCredentialBundle, 'entry' | 'secret_file'>): ServiceCredentialFileInfo | null {
   const file = secretFileOf(bundle)
