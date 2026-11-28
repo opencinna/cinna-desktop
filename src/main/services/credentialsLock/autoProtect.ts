@@ -381,6 +381,7 @@ const publishedOutside = new Map<string, string>()
 const quietNext = new Map<string, Set<string>>()
 let started = false
 let stopWatching: (() => void) | null = null
+let stopHelperUpdates: (() => void) | null = null
 
 /** Run `fn` after every protection of the agent queued before it. */
 function serialized<T>(agentId: string, fn: () => Promise<T>): Promise<T> {
@@ -743,12 +744,15 @@ export const autoProtect = {
     if (started) return
     started = true
     stopWatching = watch.onCredentialsDirChanged((agentId) => autoProtect.schedule(agentId))
+    // P4: a file the old helper kept outside is taken once the helper is updated (nothing under credentials/ changed).
+    stopHelperUpdates = credentialHelper.onUpdated((agentId) => autoProtect.schedule(agentId))
   },
 
   /** Stop listening and drop every wait (shutdown, tests). Memory of notices is cleared too. */
   stop(): void {
     started = false
     stopWatching?.(); stopWatching = null
+    stopHelperUpdates?.(); stopHelperUpdates = null
     for (const wait of waits.values()) clearTimeout(wait.timer)
     waits.clear(); notices.clear(); chains.clear()
     seenSlots.clear(); failedNames.clear(); failedFiles.clear(); publishedOutside.clear(); quietNext.clear()

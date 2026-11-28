@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { dirname, join, relative } from 'node:path'
@@ -60,6 +60,15 @@ import { MANIFEST_FILE } from '../../src/shared/kit/manifest'
  *   - W7: Security → Protected values: Replace (write-only; the next read gets the new value,
  *     no prompt), Reveal behind the prompt (shown, then masked; refused, nothing shown), Remove
  *     (in-card confirm; the row goes and the record is detached).
+ *   - W6 files (R2-D2): a `.pem` dropped into `credentials/` of a locked agent is gone after the
+ *     stability wait, a protected `file` row and the composer's `Protected signing.pem — scripts
+ *     read it with credential_file_path("signing.pem")` appear, and a script reading it through the
+ *     kit reader (path and bytes) gets the same SHA-256, its scratch copy gone at exit. A service-
+ *     account JSON fills the declared `google_service_account` slot. A 2 MiB file, a symlink and a
+ *     file under a 1.29.1 helper stay with their outside reasons; Update helper then protects it.
+ *   - W7 files: Replace… from the fake open dialog (the next read gets the new bytes), Reveal of a
+ *     text file (approved: shown then hidden; refused: nothing), a binary file's size + SHA-256 and
+ *     Save a copy… through the fake save dialog (same bytes), Remove.
  *   - W8: the Local popup's Credentials row reads `Stored as files in this folder`, `Protected ·
  *     Locked`, `Protected · Unlocked, locks in m:ss` and `Protected · 1 value outside the lock`
  *     (screenshots under `drafts/credlock_r2/w8/`, gitignored).
@@ -68,8 +77,8 @@ import { MANIFEST_FILE } from '../../src/shared/kit/manifest'
  *
  * A real Touch ID / password sheet, the in-app dialog (Linux/Windows), the
  * window expiring on its own, screen lock / sleep, Lock after changes, a
- * service-account key in scratch, bare agents, a protection refused or racing an edit, files in
- * `credentials/` (`.pem`, service-account JSON, too large, symlinks: phase R2-D2), Tell agent's
+ * service-account key in scratch, bare agents, a protection refused or racing an edit, the 10 MiB
+ * agent total, invalid file names, a native open/save dialog, Tell agent's
  * message actually sent, or a real engine turn reading the broker (`live-credentials-lock.spec.ts`).
  */
 
@@ -131,8 +140,9 @@ function filesUnder(dir: string): string[] {
 
 interface Arranged { agent: LocalAgentDto; authored: string[] }
 
-function answer(cinna: CinnaApp, value: 'approve' | 'deny' | 'hang'): void {
-  writeFileSync(join(cinna.sandbox.userData, 'credlock-fake.json'), JSON.stringify({ answer: value }))
+/** The fake presence answer, and the fake open/save dialogs' paths (`fileDialogs.ts`; missing = cancel). */
+function answer(cinna: CinnaApp, value: 'approve' | 'deny' | 'hang', dialogs: { openFile?: string; saveFile?: string } = {}): void {
+  writeFileSync(join(cinna.sandbox.userData, 'credlock-fake.json'), JSON.stringify({ answer: value, ...dialogs }))
 }
 
 function prompts(cinna: CinnaApp): { reason: string; at: number }[] {
@@ -704,5 +714,282 @@ test('W7 Protected values: Replace is write-only and the broker serves the new v
     expect(await attachments(cinna, arranged.agent.id)).toEqual([])
     expect(prompts(cinna), 'Remove takes no prompt').toHaveLength(3)
     expectNothingOnDisk(cinna, arranged, [SECRET, NEW_SECRET])
+  })
+})
+
+// ---- Round 2, phase R2-D2: Secret files directly in credentials/ ----
+
+const PEM = 'signing.pem'
+const PEM_TEXT = '-----BEGIN PRIVATE KEY-----\ncredlock-e2e-pem-secret-4410\n-----END PRIVATE KEY-----\n'
+const PEM_SECRET = 'credlock-e2e-pem-secret-4410'
+const SA_FILE = 'service-account.json'
+const SA_SLOT = 'Google key'
+const SA_SECRET = 'credlock-e2e-sa-secret-9921'
+const SA_JSON = JSON.stringify({ type: 'service_account', project_id: 'credlock-e2e', private_key_id: 'k1',
+  private_key: `-----BEGIN PRIVATE KEY-----\n${SA_SECRET}\n-----END PRIVATE KEY-----\n`, client_email: 'e2e@credlock-e2e.iam.gserviceaccount.com' }, null, 2)
+const sha = (bytes: string | Buffer): string => createHash('sha256').update(bytes).digest('hex')
+
+/** Reads `signing.pem` through the kit reader by path and as bytes, printing hashes only (output is redacted). */
+const FILE_CHECK = `import hashlib
+import os
+import sys
+
+from cinna_credentials import CredentialError, credential_file_bytes, credential_file_path
+
+try:
+    path = credential_file_path("${PEM}")
+    data = credential_file_bytes("${PEM}")
+except CredentialError as error:
+    print(f"file-check: {type(error).__name__}: {error}")
+    sys.exit(3)
+with open(path, "rb") as handle:
+    from_path = hashlib.sha256(handle.read()).hexdigest()[:12]
+scratch = os.environ.get("CINNA_CREDENTIALS_SCRATCH", "")
+inside = bool(scratch) and os.path.realpath(path).startswith(os.path.realpath(scratch) + os.sep)
+print(f"file-check: path={from_path} bytes={hashlib.sha256(data).hexdigest()[:12]} scratch={inside}")
+print(f"file-check-at: {path}")
+`
+
+/**
+ * The kit agent with `/run:file-check` and a `google_service_account` slot `Google key` declared
+ * (nothing attached), lock on over IPC.
+ */
+async function arrangeFiles(cinna: CinnaApp): Promise<Arranged> {
+  await cinna.skipOnboarding()
+  await cinna.page.evaluate(() => window.api.settings.set('autoChatTitles', false))
+  const root = await addAgentRoot(cinna)
+  const agent = await createFolderAgent(cinna, root, AGENT, 'Keeps the ledger.')
+  writeFileSync(join(agent.path, 'scripts', 'file_check.py'), FILE_CHECK)
+  appendFileSync(join(agent.path, 'docs', 'CLI_COMMANDS.yaml'),
+    '  - name: file-check\n    description: Read the signing key and print its hash.\n    command: python scripts/file_check.py\n')
+  const manifestPath = join(agent.path, MANIFEST_FILE)
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
+  manifest.credentials = [{ name: SA_SLOT, type: 'google_service_account', service_uri: 'google' }]
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
+  const authored = filesUnder(join(agent.path, 'credentials'))
+  await cinna.relaunch()
+  await cinna.skipOnboarding()
+  await cinna.page.evaluate(() => window.api.localAgents.rescan())
+  await keychain(cinna)
+  const arranged = { agent, authored }
+  await lockOverIpc(cinna, arranged)
+  expectNothingOnDisk(cinna, arranged)
+  return arranged
+}
+
+/** `authored` plus files the test left in `credentials/`. */
+function withFiles(arranged: Arranged, ...names: string[]): Arranged {
+  return { ...arranged, authored: [...new Set([...arranged.authored, ...names])].sort() }
+}
+
+/** Commands → Run on `/run:file-check`, then its output line once the run printed it. */
+async function runFileCheck(cinna: CinnaApp, hash: string): Promise<string> {
+  const chats = async () => (await cinna.page.evaluate(() => window.api.chat.list())).length
+  const before = await chats()
+  await openAgentSettings(cinna, /^Commands/)
+  await cinna.page.getByRole('listitem').filter({ hasText: '/run:file-check' }).getByRole('button', { name: 'Run', exact: true }).click()
+  await expect.poll(chats, { message: 'Run opens a new chat' }).toBe(before + 1)
+  const short = hash.slice(0, 12)
+  await expect(output(cinna)).toContainText(`file-check: path=${short} bytes=${short} scratch=True`, { timeout: 60_000 })
+  const text = (await output(cinna).allTextContents()).join('\n')
+  const at = /file-check-at: (\S+)/.exec(text)?.[1]
+  expect(at, 'the script printed where the reader wrote the file').toBeTruthy()
+  return at!
+}
+
+function fileRow(cinna: CinnaApp, name: string) {
+  return lockSection(cinna).locator('[data-protected-values]').locator(`[data-protected-row="${name}"][data-protected-kind="file"]`)
+}
+
+test('W6 files: a .pem dropped into credentials/ moves under the lock and the reader serves it from scratch; a service-account key fills its slot', async ({ cinna }) => {
+  test.setTimeout(150_000)
+  const arranged = await arrangeFiles(cinna)
+  const credentialsDir = join(arranged.agent.path, 'credentials')
+  const protectedNotice = cinna.page.locator('[data-credentials-lock-notice="protected"]')
+
+  await test.step('the .pem is gone after the stability wait, with the composer naming the reader call', async () => {
+    await openAgentPage(cinna)
+    writeFileSync(join(credentialsDir, PEM), PEM_TEXT)
+    await expect.poll(() => existsSync(join(credentialsDir, PEM)), { message: 'the file moves into Cinna', timeout: 15_000 }).toBe(false)
+    await expect(protectedNotice).toHaveText(`Protected ${PEM} — scripts read it with credential_file_path("${PEM}")`)
+    expect(await attachments(cinna, arranged.agent.id)).toEqual([{ origin: 'local', state: 'ready', name: PEM }])
+    expect(prompts(cinna), 'the protection takes no prompt').toEqual([])
+    expectNothingOnDisk(cinna, arranged, [PEM_SECRET])
+  })
+
+  await test.step('Security lists it as a protected file with its size and SHA-256', async () => {
+    await openAgentSettings(cinna, 'Security')
+    const row = fileRow(cinna, PEM)
+    await expect(row.locator('[data-credential-file-size]')).toHaveText(`${Buffer.byteLength(PEM_TEXT)} bytes`)
+    await expect(row.locator('[data-credential-sha256]')).toHaveAttribute('data-credential-sha256', sha(PEM_TEXT))
+  })
+
+  await test.step('a script reads it through the reader: path and bytes hash alike, the scratch copy gone at exit', async () => {
+    answer(cinna, 'approve')
+    const at = await runFileCheck(cinna, sha(PEM_TEXT))
+    expect(at.startsWith(join(cinna.sandbox.userData, 'credentials-scratch')), `the copy was in scratch: ${at}`).toBe(true)
+    expect(existsSync(at), 'the scratch copy is removed at exit').toBe(false)
+    await expect.poll(() => prompts(cinna).length).toBe(1)
+    expectNothingOnDisk(cinna, arranged, [PEM_SECRET])
+  })
+
+  await test.step('a service-account JSON becomes the declared slot’s credential', async () => {
+    await openAgentPage(cinna)
+    writeFileSync(join(credentialsDir, SA_FILE), SA_JSON)
+    await expect.poll(() => existsSync(join(credentialsDir, SA_FILE)), { message: 'the key moves into Cinna', timeout: 15_000 }).toBe(false)
+    await expect.poll(() => attachments(cinna, arranged.agent.id)).toEqual(expect.arrayContaining([
+      { origin: 'local', state: 'ready', name: PEM }, { origin: 'local', state: 'ready', name: SA_SLOT }]))
+    expect(await attachments(cinna, arranged.agent.id)).toHaveLength(2)
+    await expect(protectedNotice).toHaveText(`Protected ${SA_FILE}`)
+    expectNothingOnDisk(cinna, arranged, [PEM_SECRET, SA_SECRET])
+  })
+})
+
+test('W6 files outside the lock: a 2 MiB file and a symlink stay with their reasons, and an old helper offers Update helper, after which the file is protected', async ({ cinna }) => {
+  test.setTimeout(150_000)
+  const arranged = await arrangeFiles(cinna)
+  const credentialsDir = join(arranged.agent.path, 'credentials')
+  const outside = cinna.page.locator('[data-credentials-lock-notice="outside"]')
+  await openAgentPage(cinna)
+
+  await test.step('a 2 MiB file stays, and the composer says it is over 1 MiB', async () => {
+    const big = Buffer.alloc(2 * 1024 * 1024, 0x41)
+    writeFileSync(join(credentialsDir, 'big.bin'), big)
+    await expect(outside).toHaveText('big.bin stays in credentials/: it is over 1 MiB', { timeout: 15_000 })
+    await expect(cinna.page.getByRole('button', { name: OUTSIDE_TELL, exact: true })).toHaveText('Tell agent')
+    expect(sha(readFileSync(join(credentialsDir, 'big.bin'))), 'left as it was').toBe(sha(big))
+    expect(await attachments(cinna, arranged.agent.id)).toEqual([])
+    expectNothingOnDisk(cinna, withFiles(arranged, 'big.bin'))
+    unlinkSync(join(credentialsDir, 'big.bin'))
+    await expect(outside).toHaveCount(0, { timeout: 15_000 })
+  })
+
+  await test.step('a symlink stays, link and target untouched, and the composer says Cinna never follows it', async () => {
+    const target = join(cinna.sandbox.home, 'outside-key.pem')
+    writeFileSync(target, PEM_TEXT)
+    const link = join(credentialsDir, 'link.pem')
+    symlinkSync(target, link)
+    await expect(outside).toHaveText('link.pem stays in credentials/: it is a link, which Cinna never follows', { timeout: 15_000 })
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(readlinkSync(link)).toBe(target)
+    expect(readFileSync(target, 'utf8')).toBe(PEM_TEXT)
+    expect(await attachments(cinna, arranged.agent.id)).toEqual([])
+    expectNothingOnDisk(cinna, withFiles(arranged, 'link.pem'))
+    unlinkSync(link)
+    await expect(outside).toHaveCount(0, { timeout: 15_000 })
+    expect(readFileSync(target, 'utf8')).toBe(PEM_TEXT)
+  })
+
+  await test.step('under a 1.29.1 helper a new file stays, and Update helper then protects it', async () => {
+    const helperPath = join(arranged.agent.path, 'scripts', 'cinna_credentials.py')
+    const bundled = readFileSync(helperPath, 'utf8')
+    expect(bundled).toMatch(/^HELPER_VERSION = "1\.30\.0"$/m)
+    writeFileSync(helperPath, bundled.replace(/^HELPER_VERSION = "1\.30\.0"$/m, 'HELPER_VERSION = "1.29.1"'))
+    writeFileSync(join(credentialsDir, PEM), PEM_TEXT)
+    await expect(outside).toHaveText(`${PEM} stays in credentials/: the credential helper is too old to serve files`, { timeout: 15_000 })
+    const update = cinna.page.getByRole('button', { name: 'Update credential helper', exact: true })
+    // StableLabel keeps both labels in the DOM (the pending one invisible), so the text holds both.
+    await expect(update).toHaveText('Update helperUpdating…')
+    await expect(update).toHaveAttribute('aria-busy', 'false')
+    expect(readFileSync(join(credentialsDir, PEM), 'utf8'), 'nothing moved').toBe(PEM_TEXT)
+    expectNothingOnDisk(cinna, withFiles(arranged, PEM))
+    await update.click()
+    await expect.poll(() => readFileSync(helperPath, 'utf8'), { message: 'the helper is the bundled one again' }).toBe(bundled)
+    await expect.poll(() => existsSync(join(credentialsDir, PEM)), { message: 'the file moves into Cinna', timeout: 15_000 }).toBe(false)
+    await expect(outside).toHaveCount(0)
+    await expect(cinna.page.locator('[data-credentials-lock-notice="protected"]'))
+      .toHaveText(`Protected ${PEM} — scripts read it with credential_file_path("${PEM}")`)
+    expect(await attachments(cinna, arranged.agent.id)).toEqual([{ origin: 'local', state: 'ready', name: PEM }])
+    expectNothingOnDisk(cinna, arranged, [PEM_SECRET])
+  })
+})
+
+test('W7 files: Replace… from the open dialog serves the new bytes, Reveal shows a text file then hides it, a binary file shows its hash and Save a copy… writes the same bytes, Remove', async ({ cinna }) => {
+  test.setTimeout(180_000)
+  const arranged = await arrangeFiles(cinna)
+  const credentialsDir = join(arranged.agent.path, 'credentials')
+  const BLOB = 'blob.bin'
+  const blob = Buffer.from(Array.from({ length: 1024 }, (_, i) => i % 256))
+  const NEW_PEM_TEXT = '-----BEGIN PRIVATE KEY-----\ncredlock-e2e-pem-replaced-6620\n-----END PRIVATE KEY-----\n'
+  const secrets = [PEM_SECRET, 'credlock-e2e-pem-replaced-6620']
+  await cinna.page.evaluate(() => window.localStorage.setItem('cinna.credentialsLock.revealMs', '3000'))
+  writeFileSync(join(credentialsDir, PEM), PEM_TEXT)
+  writeFileSync(join(credentialsDir, BLOB), blob)
+  await expect.poll(() => [existsSync(join(credentialsDir, PEM)), existsSync(join(credentialsDir, BLOB))],
+    { message: 'both files move into Cinna', timeout: 15_000 }).toEqual([false, false])
+  expectNothingOnDisk(cinna, arranged, secrets)
+
+  await test.step('Replace… takes the file the open dialog answers, with no prompt', async () => {
+    const pickedDir = join(cinna.sandbox.home, 'picked')
+    mkdirSync(pickedDir, { recursive: true })
+    writeFileSync(join(pickedDir, PEM), NEW_PEM_TEXT)
+    answer(cinna, 'approve', { openFile: join(pickedDir, PEM) })
+    await openAgentSettings(cinna, 'Security')
+    const row = fileRow(cinna, PEM)
+    await expect(row.locator('[data-credential-sha256]')).toHaveAttribute('data-credential-sha256', sha(PEM_TEXT))
+    await row.locator('button[aria-expanded]').click()
+    const panel = row.getByRole('group', { name: `Replace ${PEM}`, exact: true })
+    await panel.getByRole('button', { name: 'Replace…', exact: true }).click()
+    await expect(panel).toHaveCount(0)
+    await expect(row.locator('[data-credential-sha256]')).toHaveAttribute('data-credential-sha256', sha(NEW_PEM_TEXT))
+    expect(prompts(cinna), 'Replace… takes no prompt').toEqual([])
+    expect(readFileSync(join(pickedDir, PEM), 'utf8'), 'the picked file is left as it was').toBe(NEW_PEM_TEXT)
+    expectNothingOnDisk(cinna, arranged, secrets)
+  })
+
+  await test.step('the next read through the reader gets the new bytes', async () => {
+    const at = await runFileCheck(cinna, sha(NEW_PEM_TEXT))
+    expect(existsSync(at), 'the scratch copy is removed at exit').toBe(false)
+    expectNothingOnDisk(cinna, arranged, secrets)
+  })
+
+  const reveals = () => prompts(cinna).filter((p) => p.reason === `Show ${PEM} for ${AGENT}`).length
+
+  await test.step('Reveal a text file, confirmed: its content is shown with the countdown, then hidden', async () => {
+    await openAgentSettings(cinna, 'Security')
+    const row = fileRow(cinna, PEM)
+    await row.getByRole('button', { name: `Reveal ${PEM}`, exact: true }).click()
+    await expect(row.locator('pre[data-protected-revealed-text]')).toHaveText(NEW_PEM_TEXT)
+    await expect(row.locator('[data-protected-hides]')).toHaveText(/^Hides in [0-9] s$/)
+    expect(reveals()).toBe(1)
+    await expect(row.locator('pre[data-protected-revealed-text]')).toHaveCount(0, { timeout: 10_000 })
+    await expect(row.getByText(/credlock-e2e-pem-replaced/)).toHaveCount(0)
+  })
+
+  await test.step('Reveal, refused: nothing is shown', async () => {
+    answer(cinna, 'deny')
+    const row = fileRow(cinna, PEM)
+    await row.getByRole('button', { name: `Reveal ${PEM}`, exact: true }).click()
+    await expect(row.locator('[data-protected-message]')).toHaveText('You did not confirm, so nothing was shown.')
+    await expect(row.locator('pre[data-protected-revealed-text]')).toHaveCount(0)
+    expect(reveals()).toBe(2)
+  })
+
+  await test.step('a binary file shows its size and SHA-256, and Save a copy… writes the same bytes where the save dialog says', async () => {
+    const copyDir = join(cinna.sandbox.home, 'copies')
+    mkdirSync(copyDir, { recursive: true })
+    const copy = join(copyDir, BLOB)
+    answer(cinna, 'approve', { saveFile: copy })
+    const row = fileRow(cinna, BLOB)
+    await expect(row.locator('[data-credential-file-size]')).toHaveText('1.0 KB')
+    await row.getByRole('button', { name: `Reveal ${BLOB}`, exact: true }).click()
+    await expect(row.locator('[data-protected-binary]')).toHaveText(`Binary file · 1.0 KB · SHA-256 ${sha(blob)}`)
+    await expect(row.locator('pre[data-protected-revealed-text]')).toHaveCount(0)
+    await row.getByRole('button', { name: 'Save a copy…', exact: true }).click()
+    await expect(row.locator('[data-protected-message]')).toHaveText('Saved.')
+    expect(sha(readFileSync(copy)), 'the copy holds the protected bytes').toBe(sha(blob))
+    expect(lstatSync(copy).mode & 0o777).toBe(0o600)
+    expect(prompts(cinna).map((p) => p.reason).slice(-2)).toEqual([`Show ${BLOB} for ${AGENT}`, `Save a copy of ${BLOB} for ${AGENT}`])
+    expectNothingOnDisk(cinna, arranged, secrets)
+  })
+
+  await test.step('Remove: the row goes and the record is detached', async () => {
+    const row = fileRow(cinna, PEM)
+    await row.getByRole('button', { name: `Remove ${PEM}`, exact: true }).click()
+    const confirm = row.getByRole('group', { name: `Remove ${PEM}`, exact: true })
+    await confirm.getByRole('button', { name: 'Remove', exact: true }).click()
+    await expect(row).toHaveCount(0)
+    expect(await attachments(cinna, arranged.agent.id)).toEqual([{ origin: 'local', state: 'ready', name: BLOB }])
+    expectNothingOnDisk(cinna, arranged, secrets)
   })
 })

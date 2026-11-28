@@ -25,7 +25,15 @@ function kitHelperPath(id: string): string | null {
   return existsSync(path) ? path : null
 }
 
+/** Told after an update wrote the bundled reader (Credentials Lock's file scan, P4: files the old helper kept outside). */
+const updatedListeners = new Set<(id: string) => void>()
+
 export const credentialHelper = {
+  /** Listen for a helper update of an agent; returns the unsubscribe. */
+  onUpdated(listener: (id: string) => void): () => void {
+    updatedListeners.add(listener)
+    return () => { updatedListeners.delete(listener) }
+  },
   status(id: string) {
     const path = kitHelperPath(id)
     if (!path) return null
@@ -72,5 +80,8 @@ export const credentialHelper = {
       atomicSecret(path, readFileSync(join(getTemplateRoot('agent'), HELPER_PATH), 'utf8'))
       chmodSync(path, mode)
     })
+    for (const listener of updatedListeners) {
+      try { listener(id) } catch { /* a listener's failure is never the update's */ }
+    }
   }
 }
