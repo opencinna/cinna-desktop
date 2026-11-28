@@ -180,6 +180,20 @@ export function removeCredentials(agentDir: string, kind: LocalAgentKind): void 
   if (!readdirSync(store).length) rmdirSync(store)
 }
 /**
+ * The names a generation of this agent owns directly in its generated folder (no `/`: for a kit
+ * agent `credentials.json` and legacy `<id>.json` side files), read from the inventory without
+ * creating anything. Credentials Lock's file protection never takes them. Empty when there is no
+ * readable inventory.
+ */
+export function ownedTopLevelNames(agentDir: string): Set<string> {
+  try {
+    const inventoryPath = join(runtimeHost.getPath('userData'), 'agent-credentials', agentCredentialKey(agentDir), 'inventory.json')
+    if (!existsSync(inventoryPath) || lstatSync(inventoryPath).isSymbolicLink()) return new Set()
+    const inventory = JSON.parse(readFileSync(inventoryPath, 'utf8')) as Partial<Inventory>
+    return new Set((Array.isArray(inventory.files) ? inventory.files : []).filter((name): name is string => typeof name === 'string' && !name.includes('/')))
+  } catch { return new Set() }
+}
+/**
  * The generation currently on disk (inventory-owned files and their bytes) next to
  * the one these bundles would produce. Null when the inventory is missing or any
  * owned file is unreadable — the caller then treats the change as not comparable.

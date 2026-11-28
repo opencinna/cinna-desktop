@@ -114,7 +114,7 @@ describe('Protected values', () => {
     answer('deny')
     expect(await credentialsLockApi.reveal(U, a.id, own.id)).toEqual({ ok: false, code: 'denied' })
     answer('approve')
-    expect(await credentialsLockApi.reveal(U, a.id, own.id)).toEqual({ ok: true, values: { host: 'imap.example.com', port: '993', login: 'me', password: 'pw-secret-1' } })
+    expect(await credentialsLockApi.reveal(U, a.id, own.id)).toEqual({ ok: true, kind: 'values', values: { host: 'imap.example.com', port: '993', login: 'me', password: 'pw-secret-1' } })
     expect(prompts()).toHaveLength(2)
     expect(prompts()[0].reason).toBe('Show Work mail for Ledger')
     // A record the agent does not have is not revealed, and no prompt is raised for it.
@@ -181,7 +181,7 @@ describe('Protected values', () => {
 
   it('the lock-on preview names what would move, with the lock off; Dismiss takes only the current notice', async () => {
     const a = addKitAgent('kit', false, 'VENDOR_API_API_TOKEN=tok-secret\nSTRAY=1\nMAIL_HOST=x\n')
-    expect(credentialsLockApi.lockOnPreview(U, a.id)).toEqual({ ok: true, values: { names: ['VENDOR_API_API_TOKEN'] } })
+    expect(credentialsLockApi.lockOnPreview(U, a.id)).toEqual({ ok: true, values: { names: ['VENDOR_API_API_TOKEN'] }, files: { names: [] } })
     expect((await credentialsLockApi.status(U, a.id))).toMatchObject({ enabled: false, outside: [], protectedNotice: null })
     // Turned on, the same names move.
     desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 })
@@ -194,6 +194,6 @@ describe('Protected values', () => {
     expect(credentialsLockApi.dismissProtected(U, a.id, 'not-it')).toEqual({ ok: false, code: 'not_found' })
     expect(credentialsLockApi.dismissProtected(U, a.id, notice.id)).toEqual({ ok: true })
     expect((await credentialsLockApi.status(U, a.id)).protectedNotice).toBeNull()
-    expect(credentialsLockApi.lockOnPreview(U, a.id)).toEqual({ ok: true, values: { names: [] } })
+    expect(credentialsLockApi.lockOnPreview(U, a.id)).toEqual({ ok: true, values: { names: [] }, files: { names: [] } })
   })
 })

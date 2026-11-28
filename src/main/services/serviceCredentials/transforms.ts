@@ -55,7 +55,12 @@ export function secretFileInfo(bundle: Pick<ServiceCredentialBundle, 'entry' | '
   const file = secretFileOf(bundle)
   if (!file) return null
   const mime = bundle.entry.credential_data?.mime_type
-  return { filename: file.filename, size: file.bytes.length, sha256: createHash('sha256').update(file.bytes).digest('hex'), mimeType: typeof mime === 'string' && mime ? mime : null }
+  return { filename: file.filename, size: file.bytes.length, sha256: createHash('sha256').update(file.bytes).digest('hex'), mimeType: typeof mime === 'string' && mime ? mime : null, text: isTextBytes(file.bytes) }
+}
+/** Bytes that are valid UTF-8 without a NUL byte: a file Reveal may show as text. */
+export function isTextBytes(bytes: Uint8Array): boolean {
+  if (bytes.includes(0)) return false
+  try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); return true } catch { return false }
 }
 /**
  * Core's sentence for an attach or a replace that would take an agent's secret files over

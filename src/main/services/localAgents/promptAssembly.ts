@@ -141,6 +141,11 @@ export interface DesktopPromptContext {
    */
   credentialsLocked?: boolean
   /**
+   * With {@link credentialsLocked}: the filenames of the Secret files the lock keeps for this
+   * agent (its attached local `file` records), listed after the rule. Absent or empty lists none.
+   */
+  credentialsLockedFiles?: string[]
+  /**
    * How the model calls the `tasks_*` tools; absent reads as `direct`. Only
    * the OpenCode config source sets `codeMode`. Stable per engine, so it may
    * live in the prompt.
@@ -436,7 +441,13 @@ function desktopContextSection(agentDir: string, context: DesktopPromptContext):
 
 /** The credentials section's line for an agent whose Credentials Lock is on (R6). */
 export const CREDENTIALS_LOCKED_RULE =
-  "This agent's credentials are locked. Ask the user to enter values in Cinna (Finish setup), never by editing files in credentials/."
+  "This agent's credentials are locked. Ask the user to enter values in Cinna (Finish setup), never by editing files in credentials/. Read files with `credential_file_path(\"<name>\")`, never by path."
+
+/** The line after {@link CREDENTIALS_LOCKED_RULE} naming the protected Secret files; null for none. */
+export function credentialsLockedFilesLine(files: readonly string[] | undefined): string | null {
+  const names = [...new Set(files ?? [])].filter((name) => typeof name === 'string' && name !== '').sort()
+  return names.length ? `Protected files: ${names.map((name) => `\`${name}\``).join(', ')}.` : null
+}
 
 /**
  * Assemble the whole prompt.
@@ -480,11 +491,11 @@ export function assembleAgentPrompt(
   }
 
   const credentials = readTextFile(join(agentDir, 'credentials', 'README.md'))
-  // Credentials Lock (R6, values): the agent asks the user instead of writing a value into a
-  // file. R2-D2 adds the file sentence ("Read files with `credential_file_path(...)`, never by
-  // path.") and the list of protected file names here.
+  // Credentials Lock (R6): the agent asks the user instead of writing a value into a file, reads
+  // files through the reader, and is told which files the lock keeps.
+  const filesLine = context.credentialsLocked ? credentialsLockedFilesLine(context.credentialsLockedFiles) : null
   const locked = context.credentialsLocked
-    ? ['', CREDENTIALS_LOCKED_RULE]
+    ? ['', CREDENTIALS_LOCKED_RULE, ...(filesLine ? [filesLine] : [])]
     : []
   if (credentials && context.credentials === 'pointer') {
     sections.push(

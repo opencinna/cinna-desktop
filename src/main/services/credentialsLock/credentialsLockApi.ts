@@ -1,17 +1,22 @@
 /**
  * Credentials Lock as a window asks for it: the Security tab's status, Lock now, Unlock,
- * Unseal, the Protected values list (Replace, Reveal, Remove), the auto-protection notice's
+ * Unseal, the Protected values list (Replace, Reveal, Remove; for a Secret file Replace… through
+ * the host's open dialog and Save a copy… through its save dialog), the auto-protection notice's
  * Dismiss, and what turning the lock on would move (P3). The setting itself is
  * `localAgentService.setCredentialsLock`; the moving itself is `autoProtect`. Every answer is
  * data (codes as data: a thrown code never reaches the renderer).
  *
  * Core module: no Electron.
  */
+import { closeSync, constants as fsConstants, fstatSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import { localAgentService } from '../localAgents/localAgentService'
 import { credentialHelper } from '../serviceCredentials/helper'
 import { serviceCredentialService } from '../serviceCredentials/service'
-import { localComplete, localCredentialFields, localSecretFields } from '../serviceCredentials/transforms'
+import { decodeSecretFileContent, isTextBytes, localComplete, localCredentialFields, localSecretFields, secretFileValues } from '../serviceCredentials/transforms'
 import { publishEvent } from '../../host/events'
+import { runtimeHost } from '../../host/runtimeHost'
 import { LocalAgentError } from '../../errors'
 import { createLogger } from '../../logger/logger'
 import { isVaultAgent } from '../../vault/isVaultAgent'
@@ -19,7 +24,7 @@ import { credentialsLockService, credentialsScratchDir, type CredentialsLockAgen
 import { autoProtect, locateForLock, type ProtectLocated } from './autoProtect'
 import { apiTokenHeader, coerce } from './envImport'
 import { credentialsSealing, SealedRecordError } from './sealing'
-import type { LocalCredentialType } from '../../../shared/serviceCredentials'
+import { SECRET_FILE_MAX_BYTES, isSecretFileName, type LocalCredentialType } from '../../../shared/serviceCredentials'
 import {
   CREDENTIALS_LOCK_CHANGED,
   DEFAULT_CREDENTIALS_LOCK_AFTER_MS,
@@ -65,9 +70,47 @@ function protectedRows(userId: string, agentId: string): ProtectedCredentialDto[
     const info = serviceCredentialService.localRecordInfo(v.ref)
     if (!info) return []
     const type = info.dto.type
-    return [{ ref: v.ref, kind: 'value' as const, slot: slots.find((slot) => slot.attachment?.credentialId === v.ref)?.name ?? null,
-      name: info.dto.name, type, serviceUri: info.dto.serviceUri ?? null, protectedAt: info.updatedAt, fields: [...localCredentialFields(type)], secretFields: [...localSecretFields(type)] }]
+    const file = type === 'file' ? info.dto.file ?? null : null
+    const row: ProtectedCredentialDto = { ref: v.ref, kind: type === 'file' ? 'file' : 'value', slot: slots.find((slot) => slot.attachment?.credentialId === v.ref)?.name ?? null,
+      name: info.dto.name, type, serviceUri: info.dto.serviceUri ?? null, protectedAt: info.updatedAt, fields: [...localCredentialFields(type)], secretFields: [...localSecretFields(type)] }
+    if (type === 'file') row.file = { filename: file?.filename ?? info.dto.name, size: file?.size ?? 0, sha256: file?.sha256 ?? '', mimeType: file?.mimeType ?? null, text: file?.text === true }
+    return [row]
   })
+}
+
+/** Codes a save or attach of a Secret file carries (`transforms.ts`), passed through as data. */
+const FILE_CODES = new Set<CredentialsLockErrorCode>(['file_too_large', 'invalid_file_content', 'invalid_filename', 'file_credentials_total_too_large'])
+
+/**
+ * A file the user picked for Replace…: read once, never through a link, a regular non-empty file
+ * of at most 1 MiB. Codes as data.
+ */
+function readPickedFile(path: string): { ok: true; bytes: Buffer } | { ok: false; code: CredentialsLockErrorCode; message: string } {
+  let fd: number
+  try { fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)) }
+  catch { return { ok: false, code: 'invalid_file_content', message: 'That file could not be read. Choose the file itself, not a link to it.' } }
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) return { ok: false, code: 'invalid_file_content', message: 'Choose a file, not a folder.' }
+    if (stat.size > SECRET_FILE_MAX_BYTES) return { ok: false, code: 'file_too_large', message: 'The file is larger than 1 MB (1,048,576 bytes). Use a smaller file.' }
+    const bytes = readFileSync(fd)
+    if (bytes.length === 0) return { ok: false, code: 'invalid_file_content', message: 'The file is empty.' }
+    if (bytes.length > SECRET_FILE_MAX_BYTES) return { ok: false, code: 'file_too_large', message: 'The file is larger than 1 MB (1,048,576 bytes). Use a smaller file.' }
+    return { ok: true, bytes }
+  } catch { return { ok: false, code: 'invalid_file_content', message: 'That file could not be read.' } } finally { closeSync(fd) }
+}
+
+/** Write `bytes` to `path` 0600 through a temp file in the same folder and a rename. */
+function writePrivateCopy(path: string, bytes: Buffer): void {
+  const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`)
+  const fd = openSync(temp, 'wx', 0o600)
+  try {
+    try { writeFileSync(fd, bytes); fsyncSync(fd) } finally { closeSync(fd) }
+    renameSync(temp, path)
+  } catch (error) {
+    try { unlinkSync(temp) } catch { /* renamed or never written */ }
+    throw error
+  }
 }
 /** The row `ref` of the agent, or null when the agent has no such protected record. */
 function protectedRow(userId: string, agentId: string, ref: unknown): ProtectedCredentialDto | null {
@@ -75,10 +118,29 @@ function protectedRow(userId: string, agentId: string, ref: unknown): ProtectedC
   try { return protectedRows(userId, agentId).find((row) => row.ref === ref) ?? null } catch { return null }
 }
 
-/** A sentence from main for a failure (never a value); `turn_in_progress` keeps its code. */
+/** A sentence from main for a failure (never a value); `turn_in_progress` and a Secret file's codes keep theirs. */
 function failure(error: unknown): { ok: false; code: CredentialsLockErrorCode; message?: string } {
   if (error instanceof LocalAgentError && error.code === 'turn_in_progress') return { ok: false, code: 'turn_in_progress' }
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string' && FILE_CODES.has(code as CredentialsLockErrorCode)) return { ok: false, code: code as CredentialsLockErrorCode, ...(error instanceof Error ? { message: error.message } : {}) }
   return { ok: false, code: 'import_failed', ...(error instanceof Error ? { message: error.message } : {}) }
+}
+
+/** A protected record's fields after the presence check; a sealed record that would not open is `denied`. */
+async function openFields(ref: string): Promise<{ ok: true; values: Record<string, unknown> } | { ok: false; code: CredentialsLockErrorCode; message?: string }> {
+  let fields: Record<string, unknown> | null
+  try { fields = await serviceCredentialService.localFields(ref) }
+  catch (error) {
+    if (error instanceof SealedRecordError) return { ok: false, code: 'denied', message: 'This credential is sealed and could not be opened.' }
+    return { ok: false, code: 'import_failed', ...(error instanceof Error ? { message: error.message } : {}) }
+  }
+  return fields ? { ok: true, values: fields } : { ok: false, code: 'not_found' }
+}
+
+/** A `file` record's filename and bytes from its fields, or null. Main only. */
+function fileOf(fields: Record<string, unknown>): { filename: string; bytes: Buffer } | null {
+  if (!isSecretFileName(fields.filename)) return null
+  try { return { filename: fields.filename, bytes: decodeSecretFileContent(fields.content_base64) } } catch { return null }
 }
 
 export const credentialsLockApi = {
@@ -101,11 +163,14 @@ export const credentialsLockApi = {
       sealing, sealingNew: sealing === 'on' && credentialsSealing.keyCreatedThisSession() }
   },
 
-  /** What turning the lock on would move from `credentials/.env` (P3's confirmation): names only. Works with the lock off. */
+  /**
+   * What turning the lock on would move (P3's confirmation): the `credentials/.env` names and the
+   * files directly in `credentials/`, names only. Works with the lock off.
+   */
   lockOnPreview(userId: string, agentId: string): CredentialsLockOnPreviewResult {
     const located = locate(userId, agentId)
     if (!located) return missing(agentId)
-    try { return { ok: true, values: { names: autoProtect.preview(located) } } }
+    try { const preview = autoProtect.preview(located); return { ok: true, values: { names: preview.names }, files: { names: preview.files } } }
     catch { return { ok: false, code: 'import_failed', message: 'This agent’s cinna-agent.json could not be read.' } }
   },
 
@@ -136,6 +201,7 @@ export const credentialsLockApi = {
     if (!located.setting) return { ok: false, code: 'not_enabled' }
     const row = protectedRow(userId, agentId, ref)
     if (!row) return { ok: false, code: 'not_found' }
+    if (row.kind === 'file') return { ok: false, code: 'invalid_input', message: `${row.name} is a file: replace it with a file.` }
     if (values === null || typeof values !== 'object' || Array.isArray(values)) return { ok: false, code: 'invalid_input', message: 'Nothing to save.' }
     const entries = Object.entries(values as Record<string, unknown>)
     if (entries.length === 0) return { ok: false, code: 'invalid_input', message: 'Nothing to save.' }
@@ -172,9 +238,11 @@ export const credentialsLockApi = {
   },
 
   /**
-   * Reveal: the record's fields as text, after the user's presence (Phase 2: the helper's unlock,
-   * which brings the lock key into memory so a sealed record opens). `denied` when not confirmed.
-   * The only path a value reaches a window; never logged.
+   * Reveal, after the user's presence (Phase 2: the helper's unlock, which brings the lock key
+   * into memory so a sealed record opens): a value record's fields as text (`kind: 'values'`); a
+   * Secret file's content when it is UTF-8 text without NUL (`kind: 'text'`), else only its size
+   * and SHA-256 (`kind: 'binary'`). `denied` when not confirmed. The only path a value reaches a
+   * window; never logged.
    */
   async reveal(userId: string, agentId: string, ref: unknown): Promise<CredentialsRevealResult> {
     const located = locate(userId, agentId)
@@ -185,16 +253,91 @@ export const credentialsLockApi = {
       .catch(() => false)
     try {
       if (!confirmed) return { ok: false, code: 'denied' }
-      let fields: Record<string, unknown> | null
-      try { fields = await serviceCredentialService.localFields(row.ref) }
-      catch (error) {
-        if (error instanceof SealedRecordError) return { ok: false, code: 'denied', message: 'This credential is sealed and could not be opened.' }
-        return { ok: false, code: 'import_failed', ...(error instanceof Error ? { message: error.message } : {}) }
+      const fields = await openFields(row.ref)
+      if (!fields.ok) return fields
+      if (row.kind === 'file') {
+        const file = fileOf(fields.values)
+        if (!file) return { ok: false, code: 'not_found' }
+        if (isTextBytes(file.bytes)) return { ok: true, kind: 'text', filename: file.filename, text: file.bytes.toString('utf8') }
+        return { ok: true, kind: 'binary', filename: file.filename, size: file.bytes.length, sha256: createHash('sha256').update(file.bytes).digest('hex') }
       }
-      if (!fields) return { ok: false, code: 'not_found' }
       const out: Record<string, string> = {}
-      for (const [field, value] of Object.entries(fields)) if (value !== undefined && value !== null) out[field] = String(value)
-      return { ok: true, values: out }
+      for (const [field, value] of Object.entries(fields.values)) if (value !== undefined && value !== null) out[field] = String(value)
+      return { ok: true, kind: 'values', values: out }
+    } finally { credentialsLockService.dropKeyIfIdle() }
+  },
+
+  /**
+   * Replace… for a Secret file: the host's open dialog (no presence check: nothing is read out),
+   * then the chosen file (a regular non-empty file of at most 1 MiB, never through a link)
+   * replaces the record's content. The record keeps its filename when it serves a declared slot
+   * (a `file` slot names the file it reads) or when the chosen file's name is not one a secret
+   * file may have or another of the agent's files already has it; otherwise it takes the chosen
+   * file's name. A record other agents attach too is copied for this agent (copy-on-write).
+   * `cancelled` when the dialog is closed; `not_supported` on a host without dialogs;
+   * `not_enabled` with the lock off.
+   */
+  async replaceFile(userId: string, agentId: string, ref: unknown): Promise<CredentialsLockResult> {
+    const located = locate(userId, agentId)
+    if (!located) return missing(agentId)
+    if (!located.setting) return { ok: false, code: 'not_enabled' }
+    const row = protectedRow(userId, agentId, ref)
+    if (!row) return { ok: false, code: 'not_found' }
+    if (row.kind !== 'file' || !row.file) return { ok: false, code: 'invalid_input', message: `${row.name} is not a file.` }
+    const dialogs = runtimeHost.dialogs
+    if (!dialogs) return { ok: false, code: 'not_supported' }
+    const path = await dialogs.openFile({ title: `Replace ${row.file.filename}` }).catch(() => null)
+    if (!path) return { ok: false, code: 'cancelled' }
+    const picked = readPickedFile(path)
+    if (!picked.ok) return picked
+    const current = row.file.filename
+    const chosen = basename(path)
+    const taken = new Set(protectedRows(userId, agentId).filter((r) => r.kind === 'file' && r.ref !== row.ref).map((r) => r.file?.filename))
+    const filename = row.slot === null && chosen !== current && isSecretFileName(chosen) && !taken.has(chosen) ? chosen : current
+    if (!isSecretFileName(filename)) return { ok: false, code: 'invalid_filename', message: 'The file name must be 1 to 128 letters, digits, dots, dashes or underscores, and not . or ..' }
+    return autoProtect.serialized(agentId, async () => {
+      const info = serviceCredentialService.localRecordInfo(row.ref)
+      if (!info) return { ok: false, code: 'not_found' }
+      // The type stays informational: kept only for the same filename.
+      const mime = filename === current ? info.dto.file?.mimeType ?? null : null
+      const input = { id: row.ref, name: info.dto.name, type: 'file' as const, ...(info.dto.serviceUri ? { serviceUri: info.dto.serviceUri } : {}), ...(info.dto.notes ? { notes: info.dto.notes } : {}), values: secretFileValues(filename, picked.bytes, mime) }
+      try {
+        await serviceCredentialService.importLocalRecords(agentId, () => ({ inputs: [input], commit: () => undefined }), { hold: 'shared' })
+        logger.info('replaced a protected file', { agentId })
+        localAgentService.credentialsLockWrote(userId, agentId)
+        return { ok: true as const }
+      } catch (error) { return failure(error) } finally { publishEvent(CREDENTIALS_LOCK_CHANGED, { agentId }) }
+    })
+  },
+
+  /**
+   * Save a copy… of a protected Secret file: presence first (as Reveal), then the host's save
+   * dialog with the filename, then the bytes are written there 0600. The content never reaches a
+   * window. `denied`, `cancelled`, `not_supported`; `invalid_input` for a value record.
+   */
+  async saveCopy(userId: string, agentId: string, ref: unknown): Promise<CredentialsLockResult> {
+    const located = locate(userId, agentId)
+    if (!located) return missing(agentId)
+    const row = protectedRow(userId, agentId, ref)
+    if (!row) return { ok: false, code: 'not_found' }
+    if (row.kind !== 'file' || !row.file) return { ok: false, code: 'invalid_input', message: `${row.name} is not a file.` }
+    const dialogs = runtimeHost.dialogs
+    if (!dialogs) return { ok: false, code: 'not_supported' }
+    const confirmed = await credentialsLockService.confirm(agentId, { action: 'reveal', agentName: located.name, reason: `Save a copy of ${row.file.filename} for ${located.name}`, needsKey: true, credentialName: row.name })
+      .catch(() => false)
+    try {
+      if (!confirmed) return { ok: false, code: 'denied' }
+      const fields = await openFields(row.ref)
+      if (!fields.ok) return fields
+      const file = fileOf(fields.values)
+      if (!file) return { ok: false, code: 'not_found' }
+      const path = await dialogs.saveFile({ title: `Save a copy of ${file.filename}`, defaultName: file.filename }).catch(() => null)
+      if (!path) return { ok: false, code: 'cancelled' }
+      try { writePrivateCopy(path, file.bytes) } catch (error) {
+        return { ok: false, code: 'import_failed', message: `The copy could not be written${error instanceof Error && 'code' in error ? ` (${String((error as { code?: unknown }).code)})` : ''}.` }
+      }
+      logger.info('saved a copy of a protected file', { agentId })
+      return { ok: true }
     } finally { credentialsLockService.dropKeyIfIdle() }
   },
 

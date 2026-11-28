@@ -149,7 +149,7 @@ describe('useCredentialsProtectionNotice', () => {
   beforeEach(() => { told = []; dismissProtected.mockClear() })
 
   it('after a protection: "Protected A and B", Tell the agent sends the ready message and dismisses, × dismisses', async () => {
-    status = { ...LOCKED, protectedNotice: { id: 'n1', names: ['A_TOKEN', 'B_TOKEN'], at: 1 } }
+    status = { ...LOCKED, protectedNotice: { id: 'n1', names: ['A_TOKEN', 'B_TOKEN'], files: [], at: 1 } }
     renderProtection()
     expect((await line('protected')).textContent).toBe('Protected A_TOKEN and B_TOKEN')
     // The row says "Tell agent" (rule 20); its name and tooltip say it in full.
@@ -165,7 +165,7 @@ describe('useCredentialsProtectionNotice', () => {
   })
 
   it('three or more: the first two and how many more, the full list in the title', async () => {
-    status = { ...LOCKED, protectedNotice: { id: 'n2', names: ['A', 'B', 'C', 'D'], at: 1 } }
+    status = { ...LOCKED, protectedNotice: { id: 'n2', names: ['A', 'B', 'C', 'D'], files: [], at: 1 } }
     renderProtection()
     expect((await line('protected')).textContent).toBe('Protected A, B and 2 more')
     expect(document.querySelector('[title="Protected A, B, C and D"]')).toBeTruthy()
@@ -181,7 +181,7 @@ describe('useCredentialsProtectionNotice', () => {
   })
 
   it('outside wins over a protection; a reason the agent cannot fix offers no action', async () => {
-    status = { ...LOCKED, protectedNotice: { id: 'n3', names: ['A'], at: 1 }, outside: [{ name: 'GH_TOKEN', where: 'env', reason: 'already_attached', slot: 'GitHub' }] }
+    status = { ...LOCKED, protectedNotice: { id: 'n3', names: ['A'], files: [], at: 1 }, outside: [{ name: 'GH_TOKEN', where: 'env', reason: 'already_attached', slot: 'GitHub' }] }
     renderProtection()
     expect((await line('outside')).textContent).toBe('GH_TOKEN stays in credentials/.env: GitHub already has a credential in Cinna')
     expect(document.querySelector('[data-credentials-lock-notice="protected"]')).toBeNull()

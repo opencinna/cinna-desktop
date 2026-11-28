@@ -144,6 +144,8 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
         setMessage({ ref: row.ref, text: result.code === 'denied' && !result.message ? PROTECTED_TEXT.denied : credentialsLockResultText(result) })
         return
       }
+      // A Secret file's reveal (`text` / `binary`) is the renderer's next step (R2-D2).
+      if (result.kind !== 'values') return
       const ms = revealMs()
       setRevealed({ ref: row.ref, values: result.values, hideAt: Date.now() + ms })
       setOpen({ ref: row.ref, mode: 'reveal' })

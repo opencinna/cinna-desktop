@@ -649,7 +649,7 @@ async function cloudAccount() {
 describe('secret files', () => {
   it('a local record carries its file facts in the DTO, never the content, and its payload is encrypted', async () => {
     const c = await localFile('Client cert', 'client.pem')
-    expect(c.file).toEqual({ filename: 'client.pem', size: CERT.length, sha256: createHash('sha256').update(CERT).digest('hex'), mimeType: null })
+    expect(c.file).toEqual({ filename: 'client.pem', size: CERT.length, sha256: createHash('sha256').update(CERT).digest('hex'), mimeType: null, text: false })
     expect(c.status).toBe('complete')
     expect(JSON.stringify(service.list())).not.toContain(CERT.toString('base64'))
     expect(world.rows.get(c.id).payload_enc.toString('latin1')).not.toContain(CERT.toString('base64'))

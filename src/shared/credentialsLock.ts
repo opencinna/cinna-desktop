@@ -81,12 +81,25 @@ export type CredentialsLockErrorCode =
   | 'import_failed'
   /** Replace on a sealed record while its key is not in memory, without every field given. */
   | 'record_sealed'
+  /** A file dialog (Replace…, Save a copy…) was closed without a choice. */
+  | 'cancelled'
+  /** This host has no file dialogs (the plain-Node hub). */
+  | 'not_supported'
+  /** Replace… for a file: the chosen file is over 1 MiB. */
+  | 'file_too_large'
+  /** Replace… for a file: the chosen file is empty, a link, not a regular file, or could not be read. */
+  | 'invalid_file_content'
+  /** Replace… for a file: the record's filename is not one a secret file may have. */
+  | 'invalid_filename'
+  /** Replace… for a file: an agent attaching it would go over 10 MiB of secret files. */
+  | 'file_credentials_total_too_large'
 
 export type CredentialsLockResult = { ok: true } | { ok: false; code: CredentialsLockErrorCode; message?: string }
 
 /**
- * Why something in `credentials/` stays outside the lock. R2-D2 adds `'too_large' | 'symlink' |
- * 'helper_outdated'` for files.
+ * Why something in `credentials/` stays outside the lock. The first six are for `.env` names
+ * (`protect_failed` for files too); `too_large`, `symlink`, `helper_outdated`, `total_too_large`
+ * and `invalid_filename` are for files (`where: 'file'`).
  */
 export type CredentialsOutsideReason =
   /** Under no declared slot's prefix: no reader could serve it, so it is not moved (P1). */
@@ -107,20 +120,46 @@ export type CredentialsOutsideReason =
    * refused, the keychain was unavailable, …): the value stays in the file until a later scan succeeds.
    */
   | 'protect_failed'
+  /** A file over 1 MiB (`SECRET_FILE_MAX_BYTES`): a secret file cannot be that large. */
+  | 'too_large'
+  /** A symbolic link: never followed, never protected. */
+  | 'symlink'
+  /** The kit credential helper predates 1.30.0 ({@link CREDENTIALS_FILE_MIN_HELPER_VERSION}): it cannot serve a file (P4). */
+  | 'helper_outdated'
+  /** Protecting it would take the agent's secret files over 10 MiB together. */
+  | 'total_too_large'
+  /** Its name is not one a secret file may have (letters, digits, `.`, `_`, `-`; at most 128). */
+  | 'invalid_filename'
 
-/** One thing outside the lock: a `.env` name (R2-D2 adds files). Never a value. */
+/** One thing outside the lock: a `.env` name or a file directly in `credentials/`. Never a value. */
 export interface CredentialsOutsideItem {
+  /** The `.env` name, or the file's name (`where: 'file'`). */
   name: string
-  where: 'env'
+  where: 'env' | 'file'
   reason: CredentialsOutsideReason
-  /** The declared slot the name falls under: set for every reason but `undeclared`. */
+  /** The declared slot the name falls under: set for every `.env` reason but `undeclared`; never for a file. */
   slot?: string
   /** For `unknown_field`: the names under the slot's prefix its type cannot keep. */
   unknownFields?: string[]
 }
 
-/** What one automatic protection moved under the lock: the `.env` names, never a value. */
-export interface CredentialsProtectedNotice { id: string; names: string[]; at: number }
+/**
+ * What one automatic protection moved under the lock, never a value: `names` are the `.env` names
+ * and the filenames of every file it moved (a service-account JSON included); `files` are the
+ * filenames among them kept as a Secret file (`file` type), which scripts read with
+ * `credential_file_path("<filename>")`.
+ */
+export interface CredentialsProtectedNotice { id: string; names: string[]; files: string[]; at: number }
+
+/** A protected Secret file's non-secret facts (Protected values row). */
+export interface ProtectedFileInfo {
+  filename: string
+  size: number
+  sha256: string
+  mimeType: string | null
+  /** The content is UTF-8 text without a NUL byte: Reveal shows it; otherwise Reveal gives size and SHA-256. */
+  text: boolean
+}
 
 /**
  * One credential the lock keeps for an agent (the Security tab's Protected values): a local
@@ -130,7 +169,8 @@ export interface CredentialsProtectedNotice { id: string; names: string[]; at: n
 export interface ProtectedCredentialDto {
   /** The attachment ref (the local record's id), as `replace` / `reveal` / `remove` take it. */
   ref: string
-  kind: 'value' // R2-D2: | 'file'
+  /** `file`: a Secret file (Replace… is a file picker, Reveal shows text or size and SHA-256, Save a copy…). */
+  kind: 'value' | 'file'
   /** The declared slot the record serves, or null when none matches it. */
   slot: string | null
   /** The record's name. */
@@ -144,20 +184,32 @@ export interface ProtectedCredentialDto {
   fields: string[]
   /** The fields among them that are secret (mask them in a form). */
   secretFields: string[]
+  /** Set exactly when `kind` is `file`. */
+  file?: ProtectedFileInfo
 }
 
 export type CredentialsProtectedResult =
   | { ok: true; rows: ProtectedCredentialDto[] }
   | { ok: false; code: CredentialsLockErrorCode; message?: string }
 
-/** Reveal: the record's fields as text, after a presence check. The only path a value reaches a window. */
+/**
+ * Reveal, after a presence check: a value record's fields as text (`kind: 'values'`); a Secret
+ * file's content when it is text (`kind: 'text'`); for a binary file only its size and SHA-256
+ * (`kind: 'binary'`: the bytes never reach a window; Save a copy… writes them). The only path a
+ * value reaches a window.
+ */
 export type CredentialsRevealResult =
-  | { ok: true; values: Record<string, string> }
+  | { ok: true; kind: 'values'; values: Record<string, string> }
+  | { ok: true; kind: 'text'; filename: string; text: string }
+  | { ok: true; kind: 'binary'; filename: string; size: number; sha256: string }
   | { ok: false; code: CredentialsLockErrorCode; message?: string }
 
-/** What turning the lock on would move into Cinna, for its confirmation (P3). R2-D2 adds `files`. */
+/**
+ * What turning the lock on would move into Cinna, for its confirmation (P3): the `.env` names and
+ * the filenames of the files directly in `credentials/`.
+ */
 export type CredentialsLockOnPreviewResult =
-  | { ok: true; values: { names: string[] } }
+  | { ok: true; values: { names: string[] }; files: { names: string[] } }
   | { ok: false; code: CredentialsLockErrorCode; message?: string }
 
 /** Pushed (`{ agentId }`) on every change of an agent's lock state or pending reads. */
@@ -169,3 +221,8 @@ export interface CredentialsLockChangedEvent { agentId: string }
  * it recreated the scratch directory after a lock, so it could write a key file once locked.
  */
 export const CREDENTIALS_LOCK_MIN_HELPER_VERSION = '1.29.1'
+/**
+ * The oldest kit helper whose agent gets files in `credentials/` protected (contract 1.30.0, P4):
+ * an older one has no `credential_file_path`, so a file moved into the lock could not be read.
+ */
+export const CREDENTIALS_FILE_MIN_HELPER_VERSION = '1.30.0'

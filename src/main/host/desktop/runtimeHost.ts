@@ -7,6 +7,7 @@ import type { EventPublisher } from '../events'
 import { createLogger } from '../../logger/logger'
 import { extraCaChildEnv, extraCaPreloadPath } from './extraCaCertificates'
 import { desktopPresence } from './credentialsLockHost'
+import { desktopFileDialogs } from './fileDialogs'
 
 const keystoreLogger = createLogger('keystore')
 
@@ -79,6 +80,8 @@ export function createDesktopHost(): RuntimeHost {
     images: { thumbnail: (bytes, maxSide) => nativeImageThumbnail(bytes, maxSide) },
     // Credentials Lock: Touch ID or password on macOS, a dialog in Cinna elsewhere (or the E2E fake).
     get presence() { return desktopPresence() },
+    // Credentials Lock: Replace… of a Secret file and Save a copy… (or the E2E fake's answers).
+    get dialogs() { return desktopFileDialogs() },
     shell: {
       openExternal: (url) => shell.openExternal(url),
       openPath: (path) => shell.openPath(path),

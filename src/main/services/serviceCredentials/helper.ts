@@ -6,7 +6,7 @@ import { localAgentService } from '../localAgents/localAgentService'
 import { turnLock } from '../localAgents/turnLock'
 import { compareVersionStrings } from '../../../shared/kit/contractVersion'
 import { atomicSecret } from './files'
-import { CREDENTIALS_LOCK_MIN_HELPER_VERSION } from '../../../shared/credentialsLock'
+import { CREDENTIALS_FILE_MIN_HELPER_VERSION, CREDENTIALS_LOCK_MIN_HELPER_VERSION } from '../../../shared/credentialsLock'
 
 const HELPER_PATH = 'scripts/cinna_credentials.py'
 const versionOf = (content: string): string | null => /^HELPER_VERSION\s*=\s*["']([^"']+)["']/m.exec(content)?.[1] ?? null
@@ -50,6 +50,16 @@ export const credentialHelper = {
     const version = this.version(id)
     if (version === undefined) return false
     return version === null || compareVersionStrings(version, CREDENTIALS_LOCK_MIN_HELPER_VERSION) < 0
+  },
+  /**
+   * Credentials Lock (P4): a kit helper on disk whose `HELPER_VERSION` is missing or older than
+   * 1.30.0, which has no `credential_file_path`: files in its `credentials/` are not protected.
+   * False for an agent with no kit helper.
+   */
+  predatesFiles(id: string): boolean {
+    const version = this.version(id)
+    if (version === undefined) return false
+    return version === null || compareVersionStrings(version, CREDENTIALS_FILE_MIN_HELPER_VERSION) < 0
   },
   async update(id: string, stamp: ManifestStamp): Promise<void> {
     await turnLock.withLock(id, 'credential-helper', () => {

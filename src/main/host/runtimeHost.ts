@@ -44,6 +44,15 @@ export interface RuntimeHost {
     prompt(reason: string): Promise<boolean>
     readonly holdMs?: number
   }
+  /**
+   * Optional native file dialogs over the focused window (Credentials Lock: Replace… for a
+   * Secret file, Save a copy…). Each resolves the chosen path, or null when the user closed the
+   * dialog; it never rejects. A host without them (the plain-Node hub) answers `not_supported`.
+   */
+  dialogs?: {
+    openFile(options: { title: string }): Promise<string | null>
+    saveFile(options: { title: string; defaultName: string }): Promise<string | null>
+  }
   shell: {
     openExternal(url: string): Promise<void>
     openPath(path: string): Promise<string>

@@ -599,14 +599,21 @@ const api = {
     /** Replace…: write-only, merged over the stored fields; the record must stay complete. No prompt. */
     replace: (agentId: string, ref: string, values: Record<string, string>): Promise<CredentialsLockResult> =>
       ipcRenderer.invoke('credentials-lock:replace', agentId, ref, values),
-    /** Reveal: prompts first (`denied` when not confirmed); the record's fields as text. */
+    /**
+     * Reveal: prompts first (`denied` when not confirmed). `kind: 'values'` a value record's fields
+     * as text; a Secret file `kind: 'text'` (its text) or `kind: 'binary'` (size and SHA-256 only).
+     */
     reveal: (agentId: string, ref: string): Promise<CredentialsRevealResult> => ipcRenderer.invoke('credentials-lock:reveal', agentId, ref),
+    /** Replace… for a Secret file: main opens the file picker (`cancelled` when closed). No prompt. */
+    replaceFile: (agentId: string, ref: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:replace-file', agentId, ref),
+    /** Save a copy… of a Secret file: prompts, then main's save dialog writes it (0600). The content never reaches the window. */
+    saveCopy: (agentId: string, ref: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:save-copy', agentId, ref),
     /** Remove: detach from this agent; the record is deleted when no other agent attaches it. */
     remove: (agentId: string, ref: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:remove', agentId, ref),
     /** Dismiss the composer's notice of an automatic protection (`protectedNotice.id`). */
     dismissProtected: (agentId: string, id: string): Promise<CredentialsLockResult> =>
       ipcRenderer.invoke('credentials-lock:dismiss-protected', agentId, id),
-    /** What turning the lock on would move from credentials/.env (names only), for its confirmation. */
+    /** What turning the lock on would move: credentials/.env names and files in credentials/ (names only), for its confirmation. */
     lockOnPreview: (agentId: string): Promise<CredentialsLockOnPreviewResult> => ipcRenderer.invoke('credentials-lock:lock-on-preview', agentId),
     /** Dismiss the Inbox's "credentials stayed locked during a scheduled run" item. */
     dismissInbox: (id: string): Promise<CredentialsLockResult> => ipcRenderer.invoke('credentials-lock:dismiss-inbox', id),

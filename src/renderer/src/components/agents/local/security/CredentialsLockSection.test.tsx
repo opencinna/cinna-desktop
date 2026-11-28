@@ -65,9 +65,9 @@ beforeEach(() => {
   setResult = { ok: true }
   schedules = []
   changed = null
-  previewResult = { ok: true, values: { names: [] } }
+  previewResult = { ok: true, values: { names: [] }, files: { names: [] } }
   protectedRows = []
-  revealAnswer = async () => ({ ok: true, values: { api_token: 'sk-secret-1', api_token_type: 'bearer' } })
+  revealAnswer = async () => ({ ok: true, kind: 'values', values: { api_token: 'sk-secret-1', api_token_type: 'bearer' } })
   window.localStorage.removeItem(PROTECTED_REVEAL_MS_KEY)
   ;(window as unknown as { api: unknown }).api = { credentialsLock, serviceCredentials, localSchedules }
   vi.clearAllMocks()
@@ -277,7 +277,7 @@ describe('CredentialsLockSection', () => {
     })
 
     it('values to move: the confirm names them, and Turn on turns it on and closes', async () => {
-      previewResult = { ok: true, values: { names: ['A_TOKEN', 'B_TOKEN', 'C_TOKEN'] } }
+      previewResult = { ok: true, values: { names: ['A_TOKEN', 'B_TOKEN', 'C_TOKEN'] }, files: { names: [] } }
       renderSection()
       await waitFor(() => expect(lockSwitch().disabled).toBe(false))
       fireEvent.click(lockSwitch())
@@ -293,7 +293,7 @@ describe('CredentialsLockSection', () => {
     })
 
     it('Cancel turns nothing on; a refusal stays in the dialog', async () => {
-      previewResult = { ok: true, values: { names: ['A_TOKEN'] } }
+      previewResult = { ok: true, values: { names: ['A_TOKEN'] }, files: { names: [] } }
       renderSection()
       await waitFor(() => expect(lockSwitch().disabled).toBe(false))
       fireEvent.click(lockSwitch())

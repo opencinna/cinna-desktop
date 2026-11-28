@@ -31,6 +31,12 @@ export function outsideReasonText(item: CredentialsOutsideItem): string {
     case 'already_attached': return `${item.slot ?? 'its slot'} already has a credential in Cinna`
     case 'unsupported_type': return 'this credential type is not stored locally'
     case 'protect_failed': return 'Cinna could not move it into the lock'
+    // Files (R2-D2); the renderer's file wording is still to come.
+    case 'too_large': return 'it is larger than 1 MB'
+    case 'symlink': return 'it is a link, which Cinna never follows'
+    case 'helper_outdated': return 'the credential helper is too old to read files'
+    case 'total_too_large': return 'the agent’s secret files would pass 10 MB'
+    case 'invalid_filename': return 'its name has characters a secret file cannot have'
   }
 }
 

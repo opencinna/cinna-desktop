@@ -25,9 +25,18 @@
  * each settled scan that changed it). A protection that failed lists its names as outside
  * (`protect_failed`) until one succeeds.
  *
+ * R2-D2 (P2/P4): every other regular file directly in `credentials/` is protected too, once the
+ * folder has held still, when the kit helper is 1.30.0 or newer ({@link scanFiles}): a Google
+ * service-account JSON fills a declared `google_service_account` slot that has nothing attached,
+ * anything else becomes a `file` credential under its own filename. Each file is its own
+ * protection (one `importLocalRecords` per file): its record is made and attached, and only then,
+ * in that commit, the file is deleted — after the lock, its size, mtime and the SHA-256 of the
+ * bytes that went into the record are checked once more; any mismatch rolls the record back and
+ * leaves the file as it is.
+ *
  * Core module: no Electron.
  */
-import { closeSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeSync, type Dirent, type Stats } from 'node:fs'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { localAgentService } from '../localAgents/localAgentService'
@@ -37,14 +46,15 @@ import { turnLock } from '../localAgents/turnLock'
 import { slotEnvPrefix, type CinnaAgentManifest, type CredentialSlot } from '../../../shared/kit/manifest'
 import { credentialHelper } from '../serviceCredentials/helper'
 import { serviceCredentialService } from '../serviceCredentials/service'
-import { localComplete, localCredentialFields } from '../serviceCredentials/transforms'
+import { localComplete, localCredentialFields, secretFileValues } from '../serviceCredentials/transforms'
+import { ownedTopLevelNames } from '../serviceCredentials/files'
 import { readManifest, manifestPath, readStamp, stampsMatch, type ManifestStamp } from '../../kit/manifestIo'
 import { publishEvent } from '../../host/events'
 import { LocalAgentError } from '../../errors'
 import { createLogger } from '../../logger/logger'
 import { isVaultAgent } from '../../vault/isVaultAgent'
 import { apiTokenHeader, coerce, effectiveValues, planEnvImport, rewriteEnvImport, type EnvImportSlot } from './envImport'
-import { LOCAL_CREDENTIAL_TYPES, type LocalCredentialType, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
+import { LOCAL_CREDENTIAL_FIELDS, LOCAL_CREDENTIAL_TYPES, SECRET_FILE_MAX_BYTES, SECRET_FILES_AGENT_TOTAL_MAX_BYTES, isSecretFileName, type LocalCredentialType, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
 import {
   CREDENTIALS_LOCK_CHANGED,
   type CredentialsLockSetting,
@@ -126,8 +136,20 @@ export interface EnvCandidate extends EnvImportSlot {
    */
   firstLook?: boolean
 }
-/** R2-D2: a file in `credentials/` to protect as a `file` credential. */
-export interface FileCandidate { kind: 'file' }
+/**
+ * A file directly in `credentials/` to protect (P2): as a `file` credential under its own
+ * filename (`updateId`: the attached local `file` record holding that filename, updated in place;
+ * null makes a new one), or as the service-account key of a declared `google_service_account`
+ * slot with nothing attached. Names and the lstat stamp only: the bytes are read under the hold.
+ */
+export interface FileCandidate {
+  kind: 'file'
+  filename: string
+  path: string
+  size: number
+  mtimeMs: number
+  as: { type: 'file'; updateId: string | null } | { type: 'google_service_account'; slot: string; serviceUri: string | null }
+}
 
 /**
  * `hashes`: each declared slot's `.env` values as this scan saw them (a hash, never a value), by
@@ -221,12 +243,116 @@ function scanOf(located: ProtectLocated, env: EnvFile | null, options: ScanOptio
   return scanEnv(located, env.text, seenSlots.get(located.id), options)
 }
 
+const CREDENTIALS_DIR = 'credentials'
+/** The kit's standard files in `credentials/`: never protected (`.env` is parsed, not moved). */
+const STANDARD_FILES = new Set(['README.md', '.env.example', '.gitignore', '.env', 'credentials.json'])
+/** Cinna's own temp files (`<name>.<uuid>.tmp`: the `.env` rewrite, `atomicSecret`). */
+const OWN_TEMP = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i
+/** OS and editor leftovers. */
+const JUNK = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$|^\._|\.swp$|~$/i
+
 /**
- * R2-D2 (P2/P4) plugs in here: every other file in `credentials/` as a `file` credential, behind
- * the 1.30.0 helper gate, which goes right before this call. Nothing in this phase.
+ * Files Cinna never takes, silently: the kit's standard files, templates (`*.example`: the kit's
+ * ignore file keeps them tracked, so they are no secret), Cinna's generated names (the inventory's,
+ * and `<id>.json` of every record attached), its temp files and OS/editor junk.
  */
-function fileCandidates(_located: ProtectLocated): FileCandidate[] {
-  return []
+function ignoredFile(name: string, owned: ReadonlySet<string>): boolean {
+  return STANDARD_FILES.has(name) || name.endsWith('.example') || owned.has(name) || OWN_TEMP.test(name) || JUNK.test(name)
+}
+
+/** A Google service-account key's fields, when `bytes` are one (complete as a local record); else null. */
+function serviceAccountOf(bytes: Buffer): Record<string, unknown> | null {
+  let parsed: unknown
+  try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) } catch { return null }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const json = parsed as Record<string, unknown>
+  const text = (key: string): boolean => typeof json[key] === 'string' && (json[key] as string) !== ''
+  if (json.type !== 'service_account' || !text('private_key') || !text('client_email') || !text('project_id')) return null
+  const out: Record<string, unknown> = {}
+  for (const key of LOCAL_CREDENTIAL_FIELDS.google_service_account) if (typeof json[key] === 'string') out[key] = json[key]
+  return out
+}
+
+/** A file's bytes, never through a link (`O_NOFOLLOW` where the platform has it); null when it is not a regular file now. */
+function readNoFollow(path: string): Buffer | null {
+  let fd: number
+  try { fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)) } catch { return null }
+  try {
+    if (!fstatSync(fd).isFile()) return null
+    return readFileSync(fd)
+  } catch { return null } finally { closeSync(fd) }
+}
+
+export interface FileScan { candidates: FileCandidate[]; outside: CredentialsOutsideItem[] }
+
+/**
+ * P2: the regular files directly in a kit agent's `credentials/` (subdirectories are never
+ * entered), in name order. Ignored silently: {@link ignoredFile}, directories and other
+ * non-files, and empty files (not written yet). Outside: a link (`symlink`), a name a secret file
+ * cannot have (`invalid_filename`), over 1 MiB (`too_large`), one that would take the agent's
+ * attached secret files with this scan's earlier candidates over 10 MiB (`total_too_large`), one
+ * named like a cloud `file` record attached (`already_attached`). The rest are candidates; P4:
+ * with a kit helper older than 1.30.0 each candidate is `helper_outdated` instead.
+ * `manifest`: for the service-account slots (null: none). Reads only `.json` files' bytes.
+ */
+export function scanFiles(located: Pick<ProtectLocated, 'id' | 'path'>, manifest: CinnaAgentManifest | null): FileScan {
+  const empty: FileScan = { candidates: [], outside: [] }
+  if (!isKitAgent(located.id)) return empty
+  const dir = join(located.path, CREDENTIALS_DIR)
+  let entries: Dirent[]
+  try {
+    const stat = lstatSync(dir)
+    if (!stat.isDirectory()) return empty
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch { return empty }
+  // The P4 gate, before any file is taken.
+  let outdated = false
+  try { outdated = credentialHelper.predatesFiles(located.id) } catch { outdated = false }
+  const metadata = serviceCredentialService.metadataForPath(located.path)
+  const owned = ownedTopLevelNames(located.path)
+  for (const record of metadata) owned.add(`${record.id}.json`)
+  const freeServiceAccounts = manifest
+    ? credentialStates(manifest, new Set(), metadata).filter((slot) => slot.type === 'google_service_account' && !slot.attachment).map((slot) => ({ slot: slot.name, serviceUri: slot.serviceUri }))
+    : []
+  let total = metadata.filter((m) => m.origin === 'local' && m.type === 'file').reduce((sum, m) => sum + (m.file?.size ?? 0), 0)
+  const outside: CredentialsOutsideItem[] = []
+  const candidates: FileCandidate[] = []
+  const out = (name: string, reason: CredentialsOutsideItem['reason']): void => { outside.push({ name, where: 'file', reason }) }
+  for (const entry of [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    const name = entry.name
+    if (ignoredFile(name, owned)) continue
+    const path = join(dir, name)
+    let stat: Stats
+    try { stat = lstatSync(path) } catch { continue }
+    if (stat.isSymbolicLink()) { out(name, 'symlink'); continue }
+    if (!stat.isFile() || stat.size === 0) continue
+    if (!isSecretFileName(name)) { out(name, 'invalid_filename'); continue }
+    if (stat.size > SECRET_FILE_MAX_BYTES) { out(name, 'too_large'); continue }
+    const base = { kind: 'file' as const, filename: name, path, size: stat.size, mtimeMs: stat.mtimeMs }
+    if (outdated) { out(name, 'helper_outdated'); continue }
+    if (freeServiceAccounts.length > 0 && name.toLowerCase().endsWith('.json')) {
+      const bytes = readNoFollow(path)
+      if (bytes && serviceAccountOf(bytes)) {
+        const slot = freeServiceAccounts.shift()!
+        candidates.push({ ...base, as: { type: 'google_service_account', slot: slot.slot, serviceUri: slot.serviceUri ?? null } })
+        continue
+      }
+    }
+    const same = metadata.find((m) => m.type === 'file' && m.file?.filename === name)
+    if (same && same.origin !== 'local') { out(name, 'already_attached'); continue }
+    const grows = stat.size - (same?.file?.size ?? 0)
+    if (total + grows > SECRET_FILES_AGENT_TOTAL_MAX_BYTES) { out(name, 'total_too_large'); continue }
+    total += grows
+    candidates.push({ ...base, as: { type: 'file', updateId: same?.id ?? null } })
+  }
+  return { candidates, outside }
+}
+
+/** The files' side of the scan: {@link scanFiles} with the agent's manifest (none readable: no service-account slots). */
+function fileCandidates(located: ProtectLocated): FileScan {
+  let manifest: CinnaAgentManifest | null
+  try { manifest = readManifest(manifestPath(located.path)) } catch { manifest = null }
+  return scanFiles(located, manifest)
 }
 
 /** Each agent's last successful protection (names only), until dismissed. */
@@ -243,11 +369,13 @@ const waits = new Map<string, { timer: ReturnType<typeof setTimeout>; path: stri
 const seenSlots = new Map<string, Map<string, string>>()
 /** Per agent, the `.env` names whose last protection failed: outside (`protect_failed`) until one succeeds. */
 const failedNames = new Map<string, Set<string>>()
+/** Per agent, the files whose last protection failed: outside (`protect_failed`) until one succeeds. */
+const failedFiles = new Map<string, Set<string>>()
 /** Per agent, the outside items (names and reasons) last published, as a key. */
 const publishedOutside = new Map<string, string>()
 /**
- * Per agent, the names the lock-on confirmation listed (P3), set only when it listed some: the
- * next protection moving only those raises no notice — the user just confirmed that move. Any
+ * Per agent, the names the lock-on confirmation listed (P3: `.env` names and filenames), set only
+ * when it listed some: the next protection moving only those raises no notice — the user just confirmed that move. Any
  * other outcome of that protection (more names moved, a failure, nothing to move) drops it.
  */
 const quietNext = new Map<string, Set<string>>()
@@ -263,9 +391,20 @@ function serialized<T>(agentId: string, fn: () => Promise<T>): Promise<T> {
   return run
 }
 
-/** `.env`'s quick stamp for the stability wait: mtime and size, the link itself never followed. */
+/**
+ * The quick stamp of `credentials/` for the stability wait: each entry directly in it (`.env`
+ * and every file P2 may take) with its mtime, size and kind, links never followed.
+ */
 function quickStamp(path: string): string {
-  try { const stat = lstatSync(join(path, ENV_FILE)); return `${stat.mtimeMs}:${stat.size}:${stat.isFile() ? 'f' : 'x'}` } catch { return 'none' }
+  const dir = join(path, CREDENTIALS_DIR)
+  let names: string[]
+  try { names = readdirSync(dir).sort() } catch { return 'none' }
+  return names.map((name) => {
+    try {
+      const stat = lstatSync(join(dir, name))
+      return `${name}:${stat.mtimeMs}:${stat.size}:${stat.isFile() ? 'f' : stat.isSymbolicLink() ? 'l' : 'x'}`
+    } catch { return `${name}:gone` }
+  }).join('|')
 }
 
 /** A refusal found under the hold, carried out of it. `off`: the lock was turned off meanwhile. */
@@ -301,6 +440,19 @@ function arm(agentId: string, path: string): void {
 /** What is outside the lock now, from the file as it is: names only. */
 function outsideNow(located: ProtectLocated): CredentialsOutsideItem[] {
   if (!located.setting) return []
+  return [...envOutsideNow(located), ...filesOutsideNow(located)]
+}
+
+/** The files outside the lock now, by name; a candidate whose last protection failed is `protect_failed`. */
+function filesOutsideNow(located: ProtectLocated): CredentialsOutsideItem[] {
+  let scan: FileScan
+  try { scan = fileCandidates(located) } catch { return [] }
+  const failed = failedFiles.get(located.id)
+  const items = [...scan.outside, ...scan.candidates.filter((c) => failed?.has(c.filename)).map((c) => ({ name: c.filename, where: 'file' as const, reason: 'protect_failed' as const }))]
+  return items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+}
+
+function envOutsideNow(located: ProtectLocated): CredentialsOutsideItem[] {
   const env = readEnv(located)
   if (!env || env.text === null) return []
   let scan: ProtectScan
@@ -325,7 +477,7 @@ function outsideNow(located: ProtectLocated): CredentialsOutsideItem[] {
  * just announced a change itself, so only the key is kept.
  */
 function publishOutside(located: ProtectLocated, published = false): void {
-  const key = JSON.stringify(outsideNow(located).map((item) => [item.name, item.reason]))
+  const key = JSON.stringify(outsideNow(located).map((item) => [item.where, item.name, item.reason]))
   if (publishedOutside.get(located.id) === key) return
   publishedOutside.set(located.id, key)
   if (!published) changed(located.id)
@@ -360,12 +512,45 @@ function sameAsRecord(items: EnvCandidate[], bases: ReadonlyMap<string, Record<s
   return same
 }
 
-/** The protection itself, on the agent's chain. Never throws; logs without values. */
+/**
+ * How one part of a protection ended: `moved` (names: `.env` names or filenames), `nothing` to
+ * move (settled), `changed` meanwhile (re-armed), `off` (the lock turned off), `busy` (a non-brief
+ * exclusive holder: re-scheduled once it is gone), `failed` (outside as `protect_failed`).
+ */
+type PartOutcome = { status: 'moved' | 'nothing' | 'changed' | 'off' | 'busy' | 'failed'; moved: string[] }
+
+/** The protection itself, on the agent's chain: `.env` first, then the files. Never throws; logs without values. */
 async function protectNow(agentId: string): Promise<void> {
   const located = locateForLock(agentId)
   if (!eligible(located)) return
+  const env = await protectEnv(located)
+  const files = env.status === 'off' || env.status === 'busy' ? { status: env.status, moved: [], plain: [] } : await protectFiles(located)
+  const moved = [...env.moved, ...files.moved]
+  if (moved.length > 0) {
+    // Right after the user turned the lock on, they just confirmed this move (P3): no notice —
+    // unless it moved a name or file the confirmation did not list.
+    const listed = quietNext.get(agentId)
+    quietNext.delete(agentId)
+    if (!listed || moved.some((name) => !listed.has(name))) {
+      notices.set(agentId, { id: randomUUID(), names: [...new Set(moved)].sort(), files: [...files.plain].sort(), at: Date.now() })
+    }
+    changed(agentId)
+    publishOutside(located, true)
+    // Served from the lock now: the agent list and its readiness are re-read at once.
+    try { localAgentService.credentialsLockWrote(LOCAL, agentId) } catch { /* never undoes the protection */ }
+    return
+  }
+  // A wait that is still coming (changed, busy) keeps the confirmation's names; anything else drops them.
+  const pending = [env.status, files.status].some((status) => status === 'changed' || status === 'busy')
+  if (!pending) quietNext.delete(agentId)
+  if (env.status !== 'off' && files.status !== 'off') publishOutside(located)
+}
+
+/** The `.env` part of a protection (round 1's import rules). Records its own state; the caller raises the notice. */
+async function protectEnv(located: ProtectLocated & { setting: CredentialsLockSetting }): Promise<PartOutcome> {
+  const agentId = located.id
   const env = readEnv(located)
-  if (env && env.text === null) { logger.warn('credentials/.env is not UTF-8 text; nothing was protected', { agentId }); return }
+  if (env && env.text === null) { logger.warn('credentials/.env is not UTF-8 text; nothing in it was protected', { agentId }); return { status: 'nothing', moved: [] } }
   let first: ProtectScan
   // `.env`'s fields go over the attached record's (an agent that rewrote one line updates that
   // field), and a first look is protected only when the record already holds its values.
@@ -380,17 +565,16 @@ async function protectNow(agentId: string): Promise<void> {
       same = sameAsRecord(first.candidates, options.bases!)
     }
   } catch (error) {
-    logger.warn('Credentials Lock could not read this agent\'s cinna-agent.json; nothing was protected', { agentId, error: error instanceof Error ? error.message : String(error) })
-    return
+    logger.warn('Credentials Lock could not read this agent\'s cinna-agent.json; nothing in credentials/.env was protected', { agentId, error: error instanceof Error ? error.message : String(error) })
+    return { status: 'nothing', moved: [] }
   }
   const wanted = first.candidates.filter(keep)
-  const files = fileCandidates(located)
   // A settled scan with nothing to move: what it saw is the baseline for the next.
-  const settledEmpty = (hashes: Map<string, string>): void => {
-    seenSlots.set(agentId, hashes); failedNames.delete(agentId); quietNext.delete(agentId)
-    publishOutside(located)
+  const settledEmpty = (hashes: Map<string, string>): PartOutcome => {
+    seenSlots.set(agentId, hashes); failedNames.delete(agentId)
+    return { status: 'nothing', moved: [] }
   }
-  if (!env || (wanted.length === 0 && files.length === 0)) { settledEmpty(first.hashes); return }
+  if (!env || wanted.length === 0) return settledEmpty(first.hashes)
   let names: string[] = []
   let hashes = first.hashes
   try {
@@ -419,36 +603,115 @@ async function protectNow(agentId: string): Promise<void> {
       }
     }, { hold: 'shared' })
     seenSlots.set(agentId, hashes); failedNames.delete(agentId)
-    // Right after the user turned the lock on, they just confirmed this move (P3): no notice —
-    // unless it moved a name the confirmation did not list.
-    const listed = quietNext.get(agentId)
-    quietNext.delete(agentId)
-    if (!listed || names.some((name) => !listed.has(name))) notices.set(agentId, { id: randomUUID(), names, at: Date.now() })
     logger.info('protected credentials/.env values under Credentials Lock', { agentId, names: names.length })
-    changed(agentId)
-    publishOutside(located, true)
-    // The slots are served from the lock now: the agent list and its readiness are re-read at once.
-    try { localAgentService.credentialsLockWrote(LOCAL, agentId) } catch { /* never undoes the protection */ }
+    return { status: 'moved', moved: names }
   } catch (error) {
     if (error instanceof ProtectRefusal) {
-      if (error.why === 'nothing') settledEmpty(hashes)
-      else if (error.why === 'off') quietNext.delete(agentId)
+      if (error.why === 'nothing') return settledEmpty(hashes)
       // Changed meanwhile: its own watch event arms the wait again; armed here too in case it was missed.
-      else if (error.why === 'changed') arm(agentId, located.path)
-      return
+      if (error.why === 'changed') arm(agentId, located.path)
+      return { status: error.why, moved: [] }
     }
     if (error instanceof LocalAgentError && error.code === 'turn_in_progress') {
       // A non-brief exclusive holder (an editor save, a sharing verb): once it is gone.
       turnLock.whenFree(agentId, () => autoProtect.schedule(agentId))
-      return
+      return { status: 'busy', moved: [] }
     }
     // Outside the lock, and said so, until a later scan succeeds; the slot hashes are not
     // recorded, so that scan tries the same move again — and raises its notice.
-    quietNext.delete(agentId)
     failedNames.set(agentId, new Set(names.length ? names : wanted.flatMap((c) => c.envNames)))
     logger.warn('Credentials Lock could not protect credentials/.env values; the file was left as it was', { agentId, error: error instanceof Error ? error.message : String(error) })
-    publishOutside(located)
+    return { status: 'failed', moved: [] }
   }
+}
+
+/**
+ * The files part of a protection (P2), one file at a time: each its own `importLocalRecords`
+ * under the shared hold, so a file that fails (or changed meanwhile) leaves the others as they
+ * went. `plain`: the moved filenames kept as `file` credentials (not service-account keys).
+ */
+async function protectFiles(located: ProtectLocated & { setting: CredentialsLockSetting }): Promise<PartOutcome & { plain: string[] }> {
+  const agentId = located.id
+  const scan = fileCandidates(located)
+  const failed = failedFiles.get(agentId) ?? new Set<string>()
+  // A failure is listed only while the file is still a candidate.
+  for (const name of [...failed]) if (!scan.candidates.some((c) => c.filename === name)) failed.delete(name)
+  const moved: string[] = [], plain: string[] = []
+  let status: PartOutcome['status'] = 'nothing'
+  for (const candidate of scan.candidates) {
+    try {
+      const as = await protectFile(located, candidate)
+      moved.push(candidate.filename)
+      if (as === 'file') plain.push(candidate.filename)
+      failed.delete(candidate.filename)
+    } catch (error) {
+      if (error instanceof ProtectRefusal) {
+        if (error.why === 'nothing') continue
+        if (error.why === 'changed') { arm(agentId, located.path); if (status !== 'failed') status = 'changed'; continue }
+        status = 'off'
+        break
+      }
+      if (error instanceof LocalAgentError && error.code === 'turn_in_progress') {
+        turnLock.whenFree(agentId, () => autoProtect.schedule(agentId))
+        status = 'busy'
+        break
+      }
+      failed.add(candidate.filename)
+      status = 'failed'
+      logger.warn('Credentials Lock could not protect a file in credentials/; it was left as it was', { agentId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  if (failed.size) failedFiles.set(agentId, failed)
+  else failedFiles.delete(agentId)
+  return { status: moved.length ? 'moved' : status, moved, plain }
+}
+
+/**
+ * Protect one file: under the hold the folder is scanned again and the file read once (never
+ * through a link); its record is made (or the attached one updated) and attached; then, in the
+ * commit, the lock is checked again, and the file's size, mtime and SHA-256 must still be those of
+ * the bytes that went into the record before it is deleted. Any refusal or failure there rolls the
+ * record back (`importLocalRecords`) and leaves the file alone. Answers what it became.
+ */
+async function protectFile(located: ProtectLocated, candidate: FileCandidate): Promise<'file' | 'google_service_account'> {
+  let as: 'file' | 'google_service_account' = candidate.as.type
+  await serviceCredentialService.importLocalRecords(located.id, () => {
+    if (!stillLocked(located.path)) throw new ProtectRefusal('off')
+    // Read again under the hold: the folder decides, as it is now (a slot filled meanwhile, a total).
+    const now = fileCandidates(located).candidates.find((c) => c.filename === candidate.filename)
+    if (!now) throw new ProtectRefusal('nothing')
+    if (now.size !== candidate.size || now.mtimeMs !== candidate.mtimeMs) throw new ProtectRefusal('changed')
+    const bytes = readNoFollow(now.path)
+    if (!bytes || bytes.length !== now.size) throw new ProtectRefusal('changed')
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    let input: ServiceCredentialInput
+    if (now.as.type === 'google_service_account') {
+      const fields = serviceAccountOf(bytes)
+      if (!fields) throw new ProtectRefusal('changed')
+      input = { name: now.as.slot, type: 'google_service_account', ...(now.as.serviceUri ? { serviceUri: now.as.serviceUri } : {}), notes: `Protected from credentials/${now.filename}`, values: fields }
+    } else {
+      const info = now.as.updateId ? serviceCredentialService.localRecordInfo(now.as.updateId) : null
+      input = info
+        ? { id: info.dto.id, name: info.dto.name, type: 'file', ...(info.dto.serviceUri ? { serviceUri: info.dto.serviceUri } : {}), ...(info.dto.notes ? { notes: info.dto.notes } : {}), values: secretFileValues(now.filename, bytes) }
+        : { name: now.filename, type: 'file', notes: 'Protected from credentials/', values: secretFileValues(now.filename, bytes) }
+    }
+    as = now.as.type
+    return {
+      inputs: [input],
+      commit: () => {
+        // Last checks right before the delete: the lock, then the very bytes the record holds.
+        if (!stillLocked(located.path)) throw new ProtectRefusal('off')
+        let stat: Stats
+        try { stat = lstatSync(now.path) } catch { throw new ProtectRefusal('changed') }
+        if (!stat.isFile() || stat.size !== now.size || stat.mtimeMs !== now.mtimeMs) throw new ProtectRefusal('changed')
+        const again = readNoFollow(now.path)
+        if (!again || createHash('sha256').update(again).digest('hex') !== sha256) throw new ProtectRefusal('changed')
+        unlinkSync(now.path)
+      }
+    }
+  }, { hold: 'shared' })
+  logger.info('protected a file in credentials/ under Credentials Lock', { agentId: located.id, as })
+  return as
 }
 
 function inputOf(item: EnvCandidate): ServiceCredentialInput {
@@ -488,7 +751,7 @@ export const autoProtect = {
     stopWatching?.(); stopWatching = null
     for (const wait of waits.values()) clearTimeout(wait.timer)
     waits.clear(); notices.clear(); chains.clear()
-    seenSlots.clear(); failedNames.clear(); publishedOutside.clear(); quietNext.clear()
+    seenSlots.clear(); failedNames.clear(); failedFiles.clear(); publishedOutside.clear(); quietNext.clear()
   },
 
   /**
@@ -517,11 +780,11 @@ export const autoProtect = {
    * those raises no notice — the user just confirmed that move (P3).
    */
   lockTurnedOn(agentId: string): void {
-    seenSlots.delete(agentId); failedNames.delete(agentId); publishedOutside.delete(agentId); quietNext.delete(agentId)
+    seenSlots.delete(agentId); failedNames.delete(agentId); failedFiles.delete(agentId); publishedOutside.delete(agentId); quietNext.delete(agentId)
     if (started) {
       const located = locateForLock(agentId)
       let listed: string[] = []
-      try { listed = located ? autoProtect.preview(located) : [] } catch { listed = [] }
+      try { const preview = located ? autoProtect.preview(located) : null; listed = preview ? [...preview.names, ...preview.files] : [] } catch { listed = [] }
       if (listed.length > 0) quietNext.set(agentId, new Set(listed))
     }
     autoProtect.schedule(agentId)
@@ -555,13 +818,15 @@ export const autoProtect = {
   outside(located: ProtectLocated): CredentialsOutsideItem[] { return outsideNow(located) },
 
   /**
-   * What turning the lock on would move from `.env`, for P3's confirmation; works with the lock
-   * off. As the first scan after the lock turns on sees it: no attached record is updated.
+   * What turning the lock on would move, for P3's confirmation: the `.env` names and the files
+   * directly in `credentials/` (filenames); works with the lock off. As the first scan after the
+   * lock turns on sees it: no attached record is updated.
+   * @throws when the manifest cannot be read and `.env` has values.
    */
-  preview(located: ProtectLocated): string[] {
+  preview(located: ProtectLocated): { names: string[]; files: string[] } {
     const env = readEnv(located)
-    if (!env || env.text === null) return []
-    return [...new Set(scanEnv(located, env.text, undefined).candidates.flatMap((c) => c.envNames))].sort()
+    const names = !env || env.text === null ? [] : [...new Set(scanEnv(located, env.text, undefined).candidates.flatMap((c) => c.envNames))].sort()
+    return { names, files: fileCandidates(located).candidates.map((c) => c.filename) }
   },
 
   /** Run `fn` on the agent's protection chain (Replace, Remove: one desktop.json writer at a time). */

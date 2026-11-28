@@ -135,7 +135,7 @@ describe('Credentials Lock auto-protection', () => {
     for (const row of world.rows.values()) expect(Buffer.from(row.payload_enc).toString()).not.toMatch(/secret/)
     const status = await credentialsLockApi.status('__default__', a.id)
     expect(status.outside).toEqual([{ name: 'STRAY', where: 'env', reason: 'undeclared' }])
-    expect(status.protectedNotice).toEqual({ id: expect.any(String), names: ['MAIL_HOST', 'MAIL_LOGIN', 'MAIL_PASSWORD', 'MAIL_PORT', 'VENDOR_API_API_TOKEN'], at: expect.any(Number) })
+    expect(status.protectedNotice).toEqual({ id: expect.any(String), names: ['MAIL_HOST', 'MAIL_LOGIN', 'MAIL_PASSWORD', 'MAIL_PORT', 'VENDOR_API_API_TOKEN'], files: [], at: expect.any(Number) })
     expect(JSON.stringify(status)).not.toMatch(/secret|stays/)
     expect(vi.mocked(publishEvent)).toHaveBeenCalledWith(CREDENTIALS_LOCK_CHANGED, { agentId: a.id })
   })

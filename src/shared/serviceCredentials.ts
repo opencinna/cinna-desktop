@@ -25,7 +25,11 @@ export const SECRET_FILES_AGENT_TOTAL_MAX_BYTES = 10_485_760
 export const SECRET_FILE_NAME_RE = /^[A-Za-z0-9._-]{1,128}$/
 export const isSecretFileName = (name: unknown): name is string => typeof name === 'string' && SECRET_FILE_NAME_RE.test(name) && name !== '.' && name !== '..'
 /** A `file` record's non-secret facts, derived in main from the bytes (never taken from input). */
-export interface ServiceCredentialFileInfo { filename: string; size: number; sha256: string; mimeType: string | null }
+export interface ServiceCredentialFileInfo {
+  filename: string; size: number; sha256: string; mimeType: string | null
+  /** The content is UTF-8 text without a NUL byte (Credentials Lock Reveal shows it). Absent in metadata saved before it was derived. */
+  text?: boolean
+}
 /**
  * Core's nine Google OAuth types (Google Tasks has no `_readonly` variant). Core holds the refresh token; Desktop only ever sees a short-lived
  * access token (in `credential_data.access_token` / `expires_at`) and gets a new one from Core.

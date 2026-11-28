@@ -42,7 +42,7 @@ describe('a local file record', () => {
     expect(b.secret_file).toEqual({ filename: 'client.pem', content_base64: PEM.toString('base64') })
     expect(b.entry.is_placeholder).toBe(false)
     expect(JSON.stringify(b.entry)).not.toContain(PEM.toString('base64'))
-    expect(secretFileInfo(b)).toEqual({ filename: 'client.pem', size: PEM.length, sha256: sha(PEM), mimeType: 'application/x-pem-file' })
+    expect(secretFileInfo(b)).toEqual({ filename: 'client.pem', size: PEM.length, sha256: sha(PEM), mimeType: 'application/x-pem-file', text: false })
     expect(localFieldsOf(b)).toEqual({ filename: 'client.pem', content_base64: PEM.toString('base64'), mime_type: 'application/x-pem-file' })
   })
 

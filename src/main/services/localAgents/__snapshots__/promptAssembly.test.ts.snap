@@ -74,7 +74,7 @@ exports[`assembleAgentPrompt > tells a locked agent to ask the user for values, 
 
 Read a credential only through \`cinna_credentials.py\`, from inside a script. **Never open \`credentials/.env\`, \`credentials.json\` or any \`.env\` file yourself, and never print, echo or log a value** — not in a reply, not in an error message, not in a debug line.
 
-This agent's credentials are locked. Ask the user to enter values in Cinna (Finish setup), never by editing files in credentials/.
+This agent's credentials are locked. Ask the user to enter values in Cinna (Finish setup), never by editing files in credentials/. Read files with \`credential_file_path("<name>")\`, never by path.
 
 # Credentials
 

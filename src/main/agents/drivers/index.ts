@@ -36,6 +36,7 @@ import { agentRepo, agentSessionRepo, type AgentRow } from '../../db/agents'
 import { CinnaReauthRequired } from '../../auth/cinna-oauth'
 import { localAgentService } from '../../services/localAgents/localAgentService'
 import { desktopStateService } from '../../services/localAgents/desktopStateService'
+import { lockedFileNames } from '../../services/credentialsLock/lockedFiles'
 import { permissionGrantService } from '../../services/localAgents/permissionGrantService'
 import { turnLock } from '../../services/localAgents/turnLock'
 import { runAgentTurn } from '../../services/a2aStreamingService'
@@ -403,7 +404,7 @@ function folderSystemPrompt(
     } catch {
       /* the section without the locked line rather than no prompt */
     }
-    return assembleAgentPrompt(agent.path, agent.manifest, { ...context, ownSkills, ...(credentialsLocked ? { credentialsLocked } : {}) })
+    return assembleAgentPrompt(agent.path, agent.manifest, { ...context, ownSkills, ...(credentialsLocked ? { credentialsLocked, credentialsLockedFiles: lockedFileNames(agent) } : {}) })
   }
 }
 

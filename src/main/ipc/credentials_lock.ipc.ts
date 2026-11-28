@@ -8,7 +8,8 @@ import type { CredentialsLockOnPreviewResult, CredentialsLockResult, Credentials
 /**
  * Credentials Lock: transport only. Status, the setting (which prompts for a looser
  * one), Lock now, Unlock (which prompts), Unseal, the Protected values list (Replace,
- * Reveal — which prompts —, Remove), Dismiss for the auto-protection notice, what turning
+ * Reveal — which prompts —, Remove; for a Secret file Replace… and Save a copy…, whose dialogs
+ * main opens), Dismiss for the auto-protection notice, what turning
  * the lock on would move, and Dismiss for the Inbox's item about a scheduled run that could
  * not unlock. Every failure is data with a code.
  * Changes are pushed on `credentials-lock:changed` with `{ agentId }`.
@@ -55,6 +56,18 @@ export function registerCredentialsLockHandlers(): void {
   ipcHandle('credentials-lock:reveal', (_event, agentId: string, ref: unknown): Promise<CredentialsRevealResult> => {
     userActivation.requireActivated()
     return credentialsLockApi.reveal(getSettingsScopeUserId(), agentId, ref)
+  })
+
+  /** Replace… for a Secret file: main's open dialog, then the chosen file replaces the content. No presence check. */
+  ipcHandle('credentials-lock:replace-file', (_event, agentId: string, ref: unknown): Promise<CredentialsLockResult> => {
+    userActivation.requireActivated()
+    return credentialsLockApi.replaceFile(getSettingsScopeUserId(), agentId, ref)
+  })
+
+  /** Save a copy… of a Secret file: presence, then main's save dialog; the bytes never reach the window. */
+  ipcHandle('credentials-lock:save-copy', (_event, agentId: string, ref: unknown): Promise<CredentialsLockResult> => {
+    userActivation.requireActivated()
+    return credentialsLockApi.saveCopy(getSettingsScopeUserId(), agentId, ref)
   })
 
   /** Remove: detach from this agent; the record goes when no other agent attaches it. */

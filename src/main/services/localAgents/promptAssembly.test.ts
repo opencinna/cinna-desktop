@@ -188,7 +188,7 @@ describe('assembleAgentPrompt', () => {
   it('tells a locked agent to ask the user for values, in both credentials modes (Credentials Lock R6)', () => {
     write('docs/WORKFLOW_PROMPT.md', '# A\n\nreal text')
     write('credentials/README.md', '# Credentials\n\nDeclare the slot first.')
-    const rule = "This agent's credentials are locked. Ask the user to enter values in Cinna (Finish setup), never by editing files in credentials/."
+    const rule = "This agent's credentials are locked. Ask the user to enter values in Cinna (Finish setup), never by editing files in credentials/. Read files with `credential_file_path(\"<name>\")`, never by path."
     const section = (prompt: string) => prompt.split('\n\n---\n\n').find((part) => part.startsWith('## Your credentials'))
     const inline = assembleAgentPrompt(dir, manifest(), { ...CONTEXT, credentialsLocked: true })
     expect(section(inline)).toMatchSnapshot()
@@ -199,6 +199,18 @@ describe('assembleAgentPrompt', () => {
     // Off (or absent): no such line.
     expect(assembleAgentPrompt(dir, manifest(), CONTEXT)).not.toContain('credentials are locked')
     expect(assembleAgentPrompt(dir, manifest(), { ...CONTEXT, credentialsLocked: false })).not.toContain('credentials are locked')
+  })
+
+  it('lists the protected files of a locked agent after the rule, and none when it keeps none (Credentials Lock R6)', () => {
+    write('docs/WORKFLOW_PROMPT.md', '# A\n\nreal text')
+    write('credentials/README.md', '# Credentials\n\nDeclare the slot first.')
+    const section = (prompt: string) => prompt.split('\n\n---\n\n').find((part) => part.startsWith('## Your credentials')) ?? ''
+    const listed = section(assembleAgentPrompt(dir, manifest(), { ...CONTEXT, credentialsLocked: true, credentialsLockedFiles: ['vendor.p12', 'signing.pem'] }))
+    expect(listed).toContain('never by path.\nProtected files: `signing.pem`, `vendor.p12`.')
+    expect(section(assembleAgentPrompt(dir, manifest(), { ...CONTEXT, credentials: 'pointer', credentialsLocked: true, credentialsLockedFiles: ['signing.pem'] }))).toContain('Protected files: `signing.pem`.')
+    expect(section(assembleAgentPrompt(dir, manifest(), { ...CONTEXT, credentialsLocked: true, credentialsLockedFiles: [] }))).not.toContain('Protected files')
+    // The lock off: neither the rule nor a list, whatever the context carries.
+    expect(assembleAgentPrompt(dir, manifest(), { ...CONTEXT, credentialsLockedFiles: ['signing.pem'] })).not.toContain('signing.pem')
   })
 
   it('states the never-read-the-secret-files rule even when the folder has no credentials README', () => {

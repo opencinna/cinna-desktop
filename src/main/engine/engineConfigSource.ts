@@ -39,6 +39,7 @@ import { readPluginCommand } from '../services/pluginTree'
 import { join } from 'node:path'
 import { workshopKitOf } from '../services/localAgents/workshopKit'
 import { desktopStateService } from '../services/localAgents/desktopStateService'
+import { lockedFileNames } from '../services/credentialsLock/lockedFiles'
 import { dashboardDesignReadDir, type DashboardDesignGuide } from '../services/dashboards/designPack'
 import type { EngineAgentInput, EngineConfigInput, EngineProviderInput } from './configGenerator'
 import { folderReadinessBlocksTurn } from '../../shared/localAgents'
@@ -291,7 +292,7 @@ export function collectEngineAgents(userId: string): EngineAgentInput[] {
               ...context,
               agentId: agent.id,
               ownSkills: ownPlugin ? 'skill' : 'pointer',
-              ...(credentialsLockedOf(agent) ? { credentialsLocked: true } : {})
+              ...(credentialsLockedOf(agent) ? { credentialsLocked: true, credentialsLockedFiles: lockedFileNames(agent) } : {})
             }),
       providerId: runtime.credentialId ?? '',
       modelId: runtime.modelId ?? '',
