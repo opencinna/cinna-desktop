@@ -1,0 +1,444 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import WebSocket from 'ws'
+import { test, expect, type CinnaApp } from '../fixtures/app'
+import type { SpeechStatus, SpeechStreamEvent } from '../../src/shared/speech'
+
+/**
+ * The experimental external controller API (`src/main/host/desktop/externalController/`,
+ * `src/renderer/src/externalController/`), driven by a fake controller over the
+ * loopback WebSocket the app opens while the setting is on.
+ *
+ * Serial is switched off for every launch (`CINNA_EXTERNAL_CONTROLLER_SERIAL=0`):
+ * a real controller may be plugged into this machine, and no test may open its
+ * port. Real speech recognition is replaced the way `voice-input.spec.ts` does it.
+ *
+ * What this proves: the setting starts and stops the server and the discovery
+ * file, the handshake and the "Controller Active" surface, Quick Navigation
+ * driven by controller events and by the keyboard, the recording flow from a
+ * double click to one sent message (or none after a cancel), and that an
+ * unknown message or a newer protocol does not break the link.
+ *
+ * What it does not: Web Serial (the probe, the baud switch), a real device's
+ * timing, real speech recognition, the ping timeout (three unanswered pings).
+ */
+
+test.use({ env: { CINNA_EXTERNAL_CONTROLLER_SERIAL: '0' } })
+
+const NO_CLOUD: SpeechStatus['cloud'] = { mode: 'off', setting: '', service: 'core', usable: false, providers: [], relay: { available: false } }
+const SUPPORTED: SpeechStatus = { supported: true, engine: 'macos', authorization: 'granted', backend: 'sfspeech', available: true, cloud: NO_CLOUD }
+
+const CHAT_OLDEST = 'Alpha chat'
+const CHAT_MIDDLE = 'Bravo chat'
+const CHAT_NEWEST = 'Charlie chat'
+const TASK_NEWEST = 'Delta task'
+const TASK_OLDEST = 'Echo task'
+
+type HostMessage = Record<string, unknown> & { t: string }
+
+/** A fake controller on the loopback WebSocket; records everything the host sends. */
+class FakeController {
+  readonly messages: HostMessage[] = []
+  readonly binary: Buffer[] = []
+  closed: { code: number } | null = null
+  private ws!: WebSocket
+
+  constructor(private readonly userData: string) {}
+
+  static discovery(userData: string): { url: string; token: string; pid: number } {
+    return JSON.parse(readFileSync(join(userData, 'external-controller.json'), 'utf8'))
+  }
+
+  async connect(hello: Record<string, unknown> = {}): Promise<void> {
+    const { url, token } = FakeController.discovery(this.userData)
+    this.ws = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } })
+    this.ws.on('message', (data, isBinary) => {
+      if (isBinary) {
+        this.binary.push(data as Buffer)
+        return
+      }
+      const message = JSON.parse(String(data)) as HostMessage
+      if (message.t === 'ping') this.send({ t: 'pong', n: message.n })
+      else this.messages.push(message)
+    })
+    this.ws.on('close', (code) => {
+      this.closed = { code }
+    })
+    await new Promise<void>((resolve, reject) => {
+      this.ws.once('open', () => resolve())
+      this.ws.once('error', reject)
+    })
+    this.send({
+      t: 'hello',
+      proto: 1,
+      dev: 'fake',
+      fw: '0.1.0',
+      id: 'E2E-1',
+      caps: { events: ['click'], screens: [{ w: 240, h: 240, round: true }], mic: { rate: 16000, fmt: 's16le', ch: 1 }, speaker: true },
+      ...hello
+    })
+  }
+
+  send(message: Record<string, unknown>): void {
+    this.ws.send(JSON.stringify(message))
+  }
+
+  ev(ev: string): void {
+    this.send({ t: 'ev', ev })
+  }
+
+  /** Binary frame type 1: `n` bytes of PCM s16le. */
+  pcm(n = 3200): void {
+    this.ws.send(Buffer.concat([Buffer.from([1]), Buffer.alloc(n, 1)]))
+  }
+
+  close(): void {
+    this.ws.close()
+  }
+
+  of(t: string): HostMessage[] {
+    return this.messages.filter((m) => m.t === t)
+  }
+
+  has(match: Partial<HostMessage>): boolean {
+    return this.messages.some((m) => Object.entries(match).every(([k, v]) => JSON.stringify(m[k]) === JSON.stringify(v)))
+  }
+
+  /** Index to start looking from, so a later wait ignores earlier messages. */
+  mark(): number {
+    return this.messages.length
+  }
+
+  hasSince(mark: number, match: Partial<HostMessage>): boolean {
+    return this.messages.slice(mark).some((m) => Object.entries(match).every(([k, v]) => JSON.stringify(m[k]) === JSON.stringify(v)))
+  }
+}
+
+async function pinSpeechStatus(cinna: CinnaApp): Promise<void> {
+  await cinna.electronApp.evaluate(({ ipcMain }, pinned) => {
+    ipcMain.removeHandler('speech:status')
+    ipcMain.handle('speech:status', () => pinned)
+  }, SUPPORTED)
+  await cinna.page.evaluate(() => localStorage.setItem('cinna-show-voice-input', '1'))
+  await cinna.page.reload()
+  await cinna.page.getByRole('button', { name: 'Chats', exact: true }).waitFor()
+}
+
+async function fakeSpeechStream(cinna: CinnaApp): Promise<void> {
+  await cinna.electronApp.evaluate(({ ipcMain }) => {
+    type Fake = { sessions: number; audioBytes: number; commands: string[]; port: Electron.MessagePortMain | null }
+    const g = globalThis as { __speech?: Fake }
+    g.__speech = { sessions: 0, audioBytes: 0, commands: [], port: null }
+    ipcMain.removeAllListeners('speech:stream')
+    ipcMain.on('speech:stream', (event) => {
+      const port = event.ports[0]
+      const fake = g.__speech!
+      fake.sessions++
+      fake.audioBytes = 0
+      fake.commands = []
+      fake.port = port
+      port.on('message', (message) => {
+        const data = message.data as { type?: string; pcm?: Uint8Array }
+        if (data?.type === 'audio') fake.audioBytes += data.pcm?.byteLength ?? 0
+        else fake.commands.push(String(data?.type))
+      })
+      port.start()
+      port.postMessage({ type: 'start', backend: 'sfspeech' })
+    })
+  })
+}
+
+async function say(cinna: CinnaApp, event: SpeechStreamEvent): Promise<void> {
+  await cinna.electronApp.evaluate((_electron, frame) => {
+    const port = (globalThis as { __speech?: { port: Electron.MessagePortMain | null } }).__speech?.port
+    if (!port) throw new Error('no speech stream is open')
+    port.postMessage(frame)
+    if (frame.type === 'stop' || (frame.type === 'error' && !frame.recoverable)) port.close()
+  }, event)
+}
+
+type FakeSpeech = { sessions: number; audioBytes: number; commands: string[] }
+const speechSeen = (cinna: CinnaApp): Promise<FakeSpeech> =>
+  cinna.electronApp.evaluate(() => {
+    const fake = (globalThis as { __speech?: FakeSpeech }).__speech!
+    return { sessions: fake.sessions, audioBytes: fake.audioBytes, commands: [...fake.commands] }
+  })
+
+const sentMessages = (cinna: CinnaApp): Promise<string[][]> =>
+  cinna.page.evaluate(async () => {
+    const chats = await window.api.chat.list()
+    return Promise.all(chats.map(async (chat) =>
+      ((await window.api.chat.get(chat.id))?.messages ?? []).filter((m) => m.role === 'user').map((m) => m.content)))
+  })
+
+const composer = (cinna: CinnaApp) => cinna.page.getByRole('combobox', { name: /^(Type a message\.\.\.|Send a follow-up)/ })
+const overlay = (cinna: CinnaApp) => cinna.page.getByRole('dialog', { name: 'Quick Navigation', exact: true })
+const recentList = (cinna: CinnaApp) => overlay(cinna).getByRole('listbox', { name: 'Recent sessions', exact: true })
+const tasksList = (cinna: CinnaApp) => overlay(cinna).getByRole('listbox', { name: 'Tasks', exact: true })
+
+async function seed(cinna: CinnaApp): Promise<{ chats: Record<string, string>; tasks: Record<string, string> }> {
+  return cinna.page.evaluate(async ({ chatTitles, taskTitles }) => {
+    await window.api.settings.set('autoChatTitles', false)
+    const chats: Record<string, string> = {}
+    for (const title of chatTitles) {
+      const chat = await window.api.chat.create()
+      await window.api.chat.update(chat.id, { title })
+      await window.api.chat.showInList(chat.id)
+      chats[title] = chat.id
+      // `updatedAt` has second resolution in places: keep the order unambiguous.
+      await new Promise((resolve) => setTimeout(resolve, 1100))
+    }
+    const tasks: Record<string, string> = {}
+    for (const title of taskTitles) {
+      const task = await window.api.tasks.create({ title, status: 'open' })
+      tasks[title] = task.id
+      await new Promise((resolve) => setTimeout(resolve, 1100))
+    }
+    return { chats, tasks }
+  }, { chatTitles: [CHAT_OLDEST, CHAT_MIDDLE, CHAT_NEWEST], taskTitles: [TASK_OLDEST, TASK_NEWEST] })
+}
+
+async function enableThroughUi(cinna: CinnaApp): Promise<void> {
+  const page = cinna.page
+  const user = await page.evaluate(() => window.api.auth.getCurrent())
+  await page.getByRole('button', { name: user?.displayName ?? 'User', exact: true }).click()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Development', exact: true }).click()
+  const toggle = page.getByRole('switch', { name: 'Enable experimental API', exact: true })
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+}
+
+async function backToChats(cinna: CinnaApp): Promise<void> {
+  await cinna.page.getByRole('button', { name: 'Back', exact: true }).click()
+  await cinna.page.getByRole('button', { name: 'Chats', exact: true }).waitFor()
+}
+
+test.describe('external controller', () => {
+  test('a fake controller: link, Quick Navigation, dictation, protocol edge cases, off', async ({ cinna }, testInfo) => {
+    test.setTimeout(240_000)
+    const shot = (name: string) => cinna.page.screenshot({ path: testInfo.outputPath(`${name}.png`) })
+    let fake!: FakeController
+    let second: FakeController | null = null
+    let ids!: Awaited<ReturnType<typeof seed>>
+    const discoveryFile = join(cinna.sandbox.userData, 'external-controller.json')
+
+    await cinna.skipOnboarding()
+    await fakeSpeechStream(cinna)
+    await pinSpeechStatus(cinna)
+    ids = await seed(cinna)
+
+    await test.step('off by default: no discovery file, no sidebar icon', async () => {
+      expect(await cinna.page.evaluate(() => window.api.settings.getAll().then((s) => s.experimentalControllerApi))).toBeFalsy()
+      expect(existsSync(discoveryFile)).toBe(false)
+      await expect(cinna.page.getByRole('button', { name: 'Controller Active', exact: true })).toHaveCount(0)
+    })
+
+    await test.step('the Development switch starts the server and writes the discovery file', async () => {
+      await enableThroughUi(cinna)
+      await expect.poll(() => existsSync(discoveryFile)).toBe(true)
+      const info = FakeController.discovery(cinna.sandbox.userData)
+      expect(info.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+/)
+      expect(info.token.length).toBeGreaterThan(8)
+      expect(typeof info.pid).toBe('number')
+      await backToChats(cinna)
+    })
+
+    await test.step('a connection without the token is refused', async () => {
+      const { url } = FakeController.discovery(cinna.sandbox.userData)
+      const outcome = await new Promise<string>((resolve) => {
+        const ws = new WebSocket(url, { headers: { Authorization: 'Bearer wrong' } })
+        ws.once('open', () => resolve('open'))
+        ws.once('unexpected-response', (_req, res) => resolve(`http ${res.statusCode}`))
+        ws.once('error', () => resolve('error'))
+      })
+      expect(outcome).not.toBe('open')
+    })
+
+    await test.step('hello: welcome with proto 1, mode, two screens, and the sidebar icon', async () => {
+      fake = new FakeController(cinna.sandbox.userData)
+      await fake.connect()
+      await expect.poll(() => fake.of('welcome').length).toBe(1)
+      expect(fake.of('welcome')[0]).toMatchObject({ t: 'welcome', proto: 1, host: 'desktop' })
+      expect(typeof fake.of('welcome')[0].ver).toBe('string')
+      await expect.poll(() => fake.has({ t: 'mode', mode: 'idle' })).toBe(true)
+      await expect.poll(() => fake.of('scr').length).toBeGreaterThanOrEqual(2)
+      await expect(cinna.page.getByRole('button', { name: 'Controller Active', exact: true })).toBeVisible()
+      await shot('sidebar-icon')
+    })
+
+    await test.step('the modal lists device, firmware, id, protocol and port', async () => {
+      await cinna.page.getByRole('button', { name: 'Controller Active', exact: true }).click()
+      const dialog = cinna.page.getByRole('dialog', { name: 'External controllers', exact: true })
+      await expect(dialog).toBeVisible()
+      const link = dialog.getByTestId('controller-link')
+      await expect(link).toHaveCount(1)
+      await expect(link).toContainText('fake')
+      await expect(link).toContainText('Connected')
+      await expect(link).toContainText('Drives Cinna')
+      await expect(link.locator('dt', { hasText: 'Firmware' }).locator('xpath=following-sibling::dd[1]')).toHaveText('0.1.0')
+      await expect(link.locator('dt', { hasText: 'ID' }).locator('xpath=following-sibling::dd[1]')).toHaveText('E2E-1')
+      await expect(link.locator('dt', { hasText: 'Protocol' }).locator('xpath=following-sibling::dd[1]')).toHaveText('1')
+      await expect(link.locator('dt', { hasText: 'Port' }).locator('xpath=following-sibling::dd[1]')).toHaveText('Loopback 1')
+      await shot('modal')
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(dialog).toHaveCount(0)
+    })
+
+    await test.step('long-click opens Quick Navigation: Recent focused on the newest, Tasks beside it', async () => {
+      const mark = fake.mark()
+      fake.ev('long-click')
+      await expect(overlay(cinna)).toBeVisible()
+      await expect(recentList(cinna).getByRole('option')).toHaveText([CHAT_NEWEST, CHAT_MIDDLE, CHAT_OLDEST].map((t) => new RegExp(`^${t}`)))
+      await expect(recentList(cinna).getByRole('option', { name: new RegExp(`^${CHAT_NEWEST}`) })).toHaveAttribute('aria-selected', 'true')
+      await expect(tasksList(cinna).getByRole('option')).toHaveCount(2)
+      await expect(tasksList(cinna).getByRole('option').first()).toContainText(TASK_NEWEST)
+      await expect.poll(() => fake.hasSince(mark, { t: 'mode', mode: 'quicknav' })).toBe(true)
+      await expect.poll(() => fake.messages.slice(mark).some((m) => m.t === 'scr' && m.kind === 'list')).toBe(true)
+      await shot('overlay')
+    })
+
+    await test.step('down then click opens the second recent session and closes the overlay', async () => {
+      fake.ev('down')
+      await expect(recentList(cinna).getByRole('option', { name: new RegExp(`^${CHAT_MIDDLE}`) })).toHaveAttribute('aria-selected', 'true')
+      const mark = fake.mark()
+      fake.ev('click')
+      await expect(overlay(cinna)).toHaveCount(0)
+      await expect(cinna.page.getByRole('heading', { name: CHAT_MIDDLE, exact: true }).or(cinna.page.getByText(CHAT_MIDDLE, { exact: true }).first())).toBeVisible()
+      await expect.poll(() => fake.hasSince(mark, { t: 'mode', mode: 'idle' })).toBe(true)
+    })
+
+    await test.step('long-click, right, click opens the newest task', async () => {
+      fake.ev('long-click')
+      await expect(overlay(cinna)).toBeVisible()
+      fake.ev('right')
+      await expect(tasksList(cinna).getByRole('option').first()).toHaveAttribute('aria-selected', 'true')
+      fake.ev('click')
+      await expect(overlay(cinna)).toHaveCount(0)
+      await expect(cinna.page.getByText(TASK_NEWEST, { exact: true }).first()).toBeVisible()
+    })
+
+    await test.step('long-click then long-click closes without navigating', async () => {
+      fake.ev('long-click')
+      await expect(overlay(cinna)).toBeVisible()
+      fake.ev('long-click')
+      await expect(overlay(cinna)).toHaveCount(0)
+    })
+
+    await test.step('the end of a column answers with the edge cue', async () => {
+      fake.ev('long-click')
+      await expect(overlay(cinna)).toBeVisible()
+      const mark = fake.mark()
+      fake.ev('up')
+      await expect.poll(() => fake.hasSince(mark, { t: 'snd', cue: 'edge' })).toBe(true)
+      fake.ev('long-click')
+      await expect(overlay(cinna)).toHaveCount(0)
+    })
+
+    await test.step('unknown t and unknown ev are ignored and the link stays', async () => {
+      const mark = fake.mark()
+      fake.send({ t: 'future-thing', x: 1 })
+      fake.send({ t: 'ev', ev: 'triple-click' })
+      fake.send({ t: 'ev', ev: 'down', extra: true })
+      await expect(overlay(cinna)).toHaveCount(0)
+      await expect(cinna.page.getByRole('button', { name: 'Controller Active', exact: true })).toBeVisible()
+      expect(fake.closed).toBeNull()
+      expect(fake.hasSince(mark, { t: 'bye' })).toBe(false)
+    })
+
+    await test.step('double-click with no session open goes to the dashboard', async () => {
+      fake.ev('double-click')
+      await expect(cinna.page.getByText('No dashboards yet. Make one with + in the sidebar.', { exact: true })).toBeVisible()
+    })
+
+    await test.step('double-click in a session starts recording and PCM reaches the speech engine', async () => {
+      await cinna.page.getByRole('button', { name: 'Chats', exact: true }).click()
+      await cinna.page.getByText(CHAT_NEWEST, { exact: true }).first().click()
+      await expect(composer(cinna)).toBeVisible()
+      const mark = fake.mark()
+      fake.ev('double-click')
+      await expect.poll(() => fake.hasSince(mark, { t: 'mic', cmd: 'start' })).toBe(true)
+      await expect.poll(() => fake.hasSince(mark, { t: 'mode', mode: 'recording' })).toBe(true)
+      await expect.poll(async () => (await speechSeen(cinna)).sessions).toBe(1)
+      await expect(cinna.page.getByRole('button', { name: 'Stop recording', exact: true })).toHaveAttribute('aria-pressed', 'true')
+      fake.send({ t: 'mic', state: 'on' })
+      await expect.poll(async () => {
+        fake.pcm()
+        return (await speechSeen(cinna)).audioBytes
+      }).toBeGreaterThan(0)
+      // Twice the recorder's 4000-sample minimum, so the stop is not refused as "Nothing was recorded."
+      await expect.poll(async () => {
+        fake.pcm(8000)
+        return (await speechSeen(cinna)).audioBytes
+      }).toBeGreaterThan(2 * 8000)
+      await say(cinna, { type: 'partial', text: 'hello' })
+      await expect(composer(cinna)).toHaveValue('hello')
+      await shot('recording')
+    })
+
+    await test.step('click stops, mic off lets the send go: exactly one message with the dictated text', async () => {
+      await say(cinna, { type: 'final', text: 'Hello from the controller.' })
+      await expect(composer(cinna)).toHaveValue('Hello from the controller.')
+      const mark = fake.mark()
+      fake.ev('click')
+      await expect.poll(() => fake.hasSince(mark, { t: 'mic', cmd: 'stop' })).toBe(true)
+      await expect.poll(async () => (await speechSeen(cinna)).commands).toContain('stop')
+      await say(cinna, { type: 'stop', fullText: 'Hello from the controller.' })
+      fake.send({ t: 'mic', state: 'off' })
+      await expect.poll(async () => (await sentMessages(cinna)).flat()).toEqual(['Hello from the controller.'])
+      await expect.poll(() => fake.hasSince(mark, { t: 'snd', cue: 'done' })).toBe(true)
+      await expect.poll(() => fake.hasSince(mark, { t: 'mode', mode: 'idle' })).toBe(true)
+    })
+
+    await test.step('double-click, PCM, long-click cancels: nothing more is sent and the dictated text is gone', async () => {
+      const mark = fake.mark()
+      fake.ev('double-click')
+      await expect.poll(() => fake.hasSince(mark, { t: 'mic', cmd: 'start' })).toBe(true)
+      await expect.poll(async () => (await speechSeen(cinna)).sessions).toBe(2)
+      fake.send({ t: 'mic', state: 'on' })
+      fake.pcm()
+      await say(cinna, { type: 'partial', text: 'to be thrown away' })
+      await expect(composer(cinna)).toHaveValue('to be thrown away')
+      fake.ev('long-click')
+      await expect.poll(() => fake.hasSince(mark, { t: 'mic', cmd: 'cancel' })).toBe(true)
+      await expect(composer(cinna)).toHaveValue('')
+      await expect.poll(async () => (await speechSeen(cinna)).commands).toContain('cancel')
+      expect((await sentMessages(cinna)).flat()).toEqual(['Hello from the controller.'])
+    })
+
+    await test.step('keyboard: the test hook opens Quick Navigation, ArrowDown and Enter open a session, Escape closes', async () => {
+      await cinna.page.evaluate(() => (window as unknown as { __cinnaExternalController: { openQuickNav(): void } }).__cinnaExternalController.openQuickNav())
+      await expect(overlay(cinna)).toBeVisible()
+      await cinna.page.keyboard.press('ArrowDown')
+      const options = recentList(cinna).getByRole('option')
+      await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true')
+      await cinna.page.keyboard.press('Enter')
+      await expect(overlay(cinna)).toHaveCount(0)
+      await cinna.page.evaluate(() => (window as unknown as { __cinnaExternalController: { openQuickNav(): void } }).__cinnaExternalController.openQuickNav())
+      await expect(overlay(cinna)).toBeVisible()
+      await cinna.page.keyboard.press('Escape')
+      await expect(overlay(cinna)).toHaveCount(0)
+    })
+
+    await test.step('a proto 2 hello on a second socket gets bye proto and the modal says so', async () => {
+      second = new FakeController(cinna.sandbox.userData)
+      await second.connect({ proto: 2, dev: 'future', id: 'E2E-2' })
+      await expect.poll(() => second!.has({ t: 'bye', reason: 'proto' })).toBe(true)
+      await cinna.page.getByRole('button', { name: 'Controller Active', exact: true }).click()
+      const dialog = cinna.page.getByRole('dialog', { name: 'External controllers', exact: true })
+      await expect(dialog.getByTestId('controller-link')).toHaveCount(2)
+      await expect(dialog.getByText('Unsupported protocol', { exact: true })).toBeVisible()
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+      second.close()
+    })
+
+    await test.step('switching it off: bye off, socket closed, icon gone, discovery file removed', async () => {
+      await cinna.page.evaluate(() => window.api.settings.set('experimentalControllerApi', false))
+      await expect.poll(() => fake.has({ t: 'bye', reason: 'off' })).toBe(true)
+      await expect.poll(() => fake.closed !== null).toBe(true)
+      await expect(cinna.page.getByRole('button', { name: 'Controller Active', exact: true })).toHaveCount(0)
+      await expect.poll(() => existsSync(discoveryFile)).toBe(false)
+    })
+  })
+})
