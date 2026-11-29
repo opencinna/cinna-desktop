@@ -28,6 +28,7 @@ import { LocalAgentsList } from '../agents/local/LocalAgentsList'
 import { SidebarTabs } from './SidebarTabs'
 import { UserMenu } from '../auth/UserMenu'
 import { UpdateStatusButton } from '../updater/UpdateStatusButton'
+import { ControllerStatusButton } from '../../externalController/ControllerStatusButton'
 import { LocalDevStatusButton } from '../localdev/LocalDevStatusButton'
 import { InterfaceMenu } from './InterfaceMenu'
 import { AmbientGrid } from '../ui/AmbientGrid'
@@ -195,11 +196,12 @@ export function Sidebar(): React.JSX.Element {
           </>
         )}
 
-        {/* Footer: profile (left) — development, updates + interface (right) */}
+        {/* Footer: profile (left) — development, a linked controller, updates + interface (right) */}
         <div className="px-2 py-2 flex items-center gap-1">
           <UserMenu compact />
           <div className="flex-1" />
           <LocalDevStatusButton />
+          <ControllerStatusButton />
           <UpdateStatusButton />
           <InterfaceMenu />
         </div>

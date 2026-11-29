@@ -21,6 +21,7 @@ export const DEFAULTS: AppSettingsSchema = {
   aiFunctionsCredentialId: '',
   aiFunctionsModelId: '',
   enableTrayIcon: true,
+  experimentalControllerApi: false,
   desktopNotifications: true,
   showHints: true,
   guidedFirstBuild: true,

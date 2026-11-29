@@ -7,7 +7,8 @@ import { useToastStore } from '../../../stores/toast.store'
 import { registerMediaToggle } from './mediaKeys'
 import { SPEECH_BLOCKED_HINT, speechBlocked, useSpeechStatus } from './useSpeechStatus'
 import { useVoiceRecorder, type DictationCallbacks, type DictationOffer } from './useVoiceRecorder'
-import { commitFinal, startSpan, type DictationSpan } from './dictationSpan'
+import { commitFinal, insertionPads, removeDictated, startSpan, type DictationSpan } from './dictationSpan'
+import { notifyControllerDictationEnded, registerControllerVoiceTarget, type ControllerVoiceTarget } from '../../../externalController/voiceBridge'
 import { useLiveDictationStore, type LiveDictationControls } from './liveDictation.store'
 import { VoiceRelayOfferDialog } from './VoiceRelayOfferDialog'
 import { isCloudBackend, type SpeechBackend } from '../../../../../shared/speech'
@@ -78,13 +79,21 @@ export function VoiceInputButton({
   onError,
   onSend,
   composerRef,
-  dictation
+  dictation,
+  controllerChatId
 }: {
   onText: (text: string) => void
   /** Live dictation's target; without it, the text arrives whole after stop through `onText`. */
   dictation?: DictationTarget
+  /**
+   * The main chat view's composer for this open session: while mounted (with
+   * live dictation) it is the external controller's voice target. Omitted
+   * everywhere else (new-chat screen, agent pages, dashboard panels).
+   */
+  controllerChatId?: string
   /** The headphone double click: send the composer as its Send button would. */
-  onSend: () => void
+  /** Sends the draft; `false` when it declined (a turn is running, nothing sendable). */
+  onSend: () => boolean | void
   /** Shows an error; null means the previous one no longer applies. */
   onError: (message: string | null) => void
   /** The composer's textarea: focusing it makes this composer the headphone button's target. */
@@ -93,7 +102,7 @@ export function VoiceInputButton({
   const status = useSpeechStatus()
   const shown = useVoiceInputShown()
   if (!shown) return null
-  return <VoiceInputControl blocked={speechBlocked(status)} relayServerName={status.cloud.relay.serverName} onText={onText} onError={onError} onSend={onSend} composerRef={composerRef} dictation={dictation} />
+  return <VoiceInputControl blocked={speechBlocked(status)} relayServerName={status.cloud.relay.serverName} onText={onText} onError={onError} onSend={onSend} composerRef={composerRef} dictation={dictation} controllerChatId={controllerChatId} />
 }
 
 function VoiceInputControl({
@@ -103,16 +112,19 @@ function VoiceInputControl({
   onError,
   onSend,
   composerRef,
-  dictation
+  dictation,
+  controllerChatId
 }: {
   blocked: boolean
   /** The Cinna server's name, for the cloud mark's note while the relay transcribes. */
   relayServerName?: string
   onText: (text: string) => void
-  onSend: () => void
+  /** Sends the draft; `false` when it declined (a turn is running, nothing sendable). */
+  onSend: () => boolean | void
   onError: (message: string | null) => void
   composerRef?: RefObject<HTMLElement | null>
   dictation?: DictationTarget
+  controllerChatId?: string
 }): React.JSX.Element {
   const deviceId = useUIStore((s) => s.voiceInputDeviceId)
   const setDeviceId = useUIStore((s) => s.setVoiceInputDeviceId)
@@ -127,8 +139,24 @@ function VoiceInputControl({
     sendAfterText.current = false
     setLanded((count) => count + 1)
   }, [onText])
+  // The external controller's dictation: whether the running one is its, and
+  // its pending send's answer (see `ControllerVoiceTarget.send`).
+  const controllerDictation = useRef(false)
+  const controllerSend = useRef<((sent: boolean) => void) | null>(null)
+  // The controller's send once the dictation has ended: answered by the
+  // landed effect with whatever `onSend` reports, not before it ran.
+  const controllerLanded = useRef<((sent: boolean) => void) | null>(null)
+  const controllerTarget = useRef<ControllerVoiceTarget | null>(null)
   const handleError = useCallback((message: string | null) => {
-    if (message !== null) sendAfterText.current = false
+    if (message !== null) {
+      sendAfterText.current = false
+      const resolve = controllerSend.current
+      controllerSend.current = null
+      resolve?.(false)
+      const landedResolve = controllerLanded.current
+      controllerLanded.current = null
+      landedResolve?.(false)
+    }
     onError(message)
   }, [onError])
   // Live dictation: where it sits in the draft and the partial on show. The
@@ -138,6 +166,8 @@ function VoiceInputControl({
   target.current = dictation
   const span = useRef<DictationSpan | null>(null)
   const partial = useRef('')
+  // The spaces the first final put around the dictation, for a discard.
+  const pads = useRef({ lead: 0, trail: 0 })
   // The span a session ended with, for an offer to continue it.
   const endedSpan = useRef<DictationSpan | null>(null)
   // A continuation on the Cinna server writes on from here, not at the caret.
@@ -150,7 +180,7 @@ function VoiceInputControl({
   // This session's audio leaves the computer (Gemini or the Cinna server): the cloud mark, until the session ends.
   const [cloud, setCloud] = useState<{ backend: SpeechBackend; serverName?: string } | null>(null)
   const finishing = useRef(false)
-  const controls = useRef<LiveDictationControls>({ freeze: () => {}, cancel: () => {}, send: () => {} })
+  const controls = useRef<LiveDictationControls>({ freeze: () => {}, cancel: () => {}, send: () => {}, discard: () => {} })
   const publish = useCallback(() => {
     const t = target.current
     if (!t || !span.current) return
@@ -166,6 +196,7 @@ function VoiceInputControl({
     if (!t || !span.current) return
     let next = span.current
     t.setDraft((draft) => {
+      if (next.origin === next.at) pads.current = insertionPads(draft, next)
       const committed = commitFinal(draft, next, text)
       next = committed.span
       return committed.draft
@@ -197,6 +228,15 @@ function VoiceInputControl({
     onBackend: (backend) => setCloud(isCloudBackend(backend) ? { backend, serverName: relayName.current } : null),
     onSessionEnd: (completed) => {
       setCloud(null)
+      const fromController = controllerDictation.current
+      controllerDictation.current = false
+      const resolveSend = controllerSend.current
+      controllerSend.current = null
+      if (resolveSend) {
+        if (completed && sendAfterText.current) controllerLanded.current = resolveSend
+        else resolveSend(false)
+      }
+      else if (fromController && controllerTarget.current) notifyControllerDictationEnded(controllerTarget.current)
       const t = target.current
       endedSpan.current = span.current
       span.current = null
@@ -223,7 +263,7 @@ function VoiceInputControl({
   } : undefined, [!!dictation, composerRef, publish, writeFinal]) // eslint-disable-line react-hooks/exhaustive-deps
   const relayName = useRef(relayServerName)
   relayName.current = relayServerName
-  const { state, current, toggle, end, continueOnRelay } = useVoiceRecorder({ deviceId, onText: handleText, onError: handleError, dictation: callbacks })
+  const { state, current, toggle, end, continueOnRelay, startFrom } = useVoiceRecorder({ deviceId, onText: handleText, onError: handleError, dictation: callbacks })
   const keepAfterOffer = useCallback(() => {
     setOffer(null)
   }, [])
@@ -278,6 +318,66 @@ function VoiceInputControl({
     end()
   }
   controls.current.send = () => send()
+  const discard = (): void => {
+    const t = target.current
+    const s = span.current
+    partial.current = ''
+    sendAfterText.current = false
+    const confirmed = pads.current
+    if (t && s) t.setDraft((draft) => removeDictated(draft, s, confirmed))
+    end()
+  }
+  controls.current.discard = discard
+
+  // The external controller's voice target, for the main chat view's
+  // composer only. Read through refs: the controller calls in from outside render.
+  const controllerApi = useRef({ blocked, current, startFrom, send, discard, onError })
+  controllerApi.current = { blocked, current, startFrom, send, discard, onError }
+  const draftKey = dictation?.draftKey
+  useEffect(() => {
+    if (!controllerChatId || !draftKey) return
+    const api = controllerApi
+    const registered: ControllerVoiceTarget = {
+      chatId: controllerChatId,
+      draftKey,
+      available: () => !api.current.blocked && !offerOpen.current,
+      start: (source) => {
+        if (api.current.blocked || offerOpen.current || api.current.current() !== 'idle') return false
+        controllerDictation.current = true
+        const started = api.current.startFrom(source)
+        if (!started) controllerDictation.current = false
+        return started
+      },
+      send: () => new Promise<boolean>((resolve) => {
+        if (!controllerDictation.current || offerOpen.current || api.current.current() === 'idle') {
+          resolve(false)
+          return
+        }
+        controllerSend.current = resolve
+        api.current.send()
+      }),
+      discard: (message) => {
+        if (controllerDictation.current) {
+          // Ending here is the controller's own doing: no "ended" notice back to it.
+          controllerDictation.current = false
+          const resolve = controllerSend.current
+          controllerSend.current = null
+          resolve?.(false)
+          const landedResolve = controllerLanded.current
+          controllerLanded.current = null
+          landedResolve?.(false)
+          api.current.discard()
+        }
+        if (message) api.current.onError(message)
+      }
+    }
+    controllerTarget.current = registered
+    const off = registerControllerVoiceTarget(registered)
+    return () => {
+      off()
+      if (controllerTarget.current === registered) controllerTarget.current = null
+    }
+  }, [controllerChatId, draftKey])
 
   // Idle again with nothing to deliver: a double click that read a stale state
   // (after the recorder went idle, before this re-rendered) set the flag with
@@ -293,7 +393,11 @@ function VoiceInputControl({
   const onSendRef = useRef(onSend)
   onSendRef.current = onSend
   useEffect(() => {
-    if (landed > 0) onSendRef.current()
+    if (landed === 0) return
+    const sent = onSendRef.current() !== false
+    const resolve = controllerLanded.current
+    controllerLanded.current = null
+    resolve?.(sent)
   }, [landed])
 
   const activateRef = useRef(activate)

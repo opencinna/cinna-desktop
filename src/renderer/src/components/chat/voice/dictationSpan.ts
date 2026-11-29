@@ -59,6 +59,34 @@ function place(draft: string, span: DictationSpan, text: string): Placed {
   return { value: `${before}${lead}${text}${trail}${after}`, start, end: start + text.length }
 }
 
+/**
+ * The spaces {@link commitFinal} would put around `text` at the span: before
+ * it when the text before does not end in whitespace, after it when the text
+ * after starts with a word. Read for a dictation's first final, whose spaces
+ * sit outside its span; later finals' spaces fall inside it.
+ */
+export function insertionPads(draft: string, span: DictationSpan): { lead: number; trail: number } {
+  const placed = place(draft, span, 'x')
+  const removed = span.replace ? Math.max(0, clamp(span.replace.to, draft.length) - clamp(span.replace.from, draft.length)) : 0
+  const added = placed.value.length - (draft.length - removed) - 1
+  const lead = placed.start - (span.replace ? clamp(span.replace.from, draft.length) : clamp(span.at, draft.length - removed))
+  return { lead, trail: added - lead }
+}
+
+/**
+ * The draft with this dictation's confirmed text taken out again, with the
+ * spaces its first final put around it (`pads`, from {@link insertionPads}).
+ * A selection the dictation replaced is not brought back.
+ */
+export function removeDictated(draft: string, span: DictationSpan, pads: { lead: number; trail: number }): string {
+  const origin = clamp(span.origin, draft.length)
+  const at = clamp(Math.max(span.at, origin), draft.length)
+  if (at === origin) return draft
+  const lead = draft.slice(Math.max(0, origin - pads.lead), origin).trim() === '' ? Math.min(pads.lead, origin) : 0
+  const trail = draft.slice(at, at + pads.trail).trim() === '' ? pads.trail : 0
+  return draft.slice(0, origin - lead) + draft.slice(at + trail)
+}
+
 /** A confirmed segment written into the draft; the span moves past it. Blank text changes nothing. */
 export function commitFinal(draft: string, span: DictationSpan, text: string): { draft: string; span: DictationSpan } {
   const clean = text.trim()

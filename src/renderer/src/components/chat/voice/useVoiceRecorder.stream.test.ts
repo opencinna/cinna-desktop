@@ -322,3 +322,83 @@ describe('keepUnconfirmed', () => {
     expect(live.unconfirmedBytes).toBe(MAX_UNCONFIRMED_SECONDS * 32_000)
   })
 })
+
+describe('useVoiceRecorder, from a PCM source', () => {
+  function pcmSource() {
+    const listeners = new Set<(pcm: Uint8Array) => void>()
+    const unsubscribe = vi.fn()
+    const source = {
+      subscribe: vi.fn((onPcm: (pcm: Uint8Array) => void) => {
+        listeners.add(onPcm)
+        return () => { unsubscribe(); listeners.delete(onPcm) }
+      })
+    }
+    const emit = (bytes: Uint8Array): void => { for (const l of [...listeners]) l(bytes) }
+    return { source, emit, unsubscribe, listening: () => listeners.size }
+  }
+  /** `samples` s16le samples of `value`. */
+  const pcm = (samples: number, value = 1000): Uint8Array => {
+    const out = new Uint8Array(samples * 2)
+    const view = new DataView(out.buffer)
+    for (let i = 0; i < samples; i++) view.setInt16(i * 2, value, true)
+    return out
+  }
+
+  it('pushes the source chunks to the stream in 100 ms chunks, and never opens the mic or an audio context', async () => {
+    const { dictation, hook } = setup()
+    const src = pcmSource()
+    let started = false
+    act(() => { started = hook.result.current.startFrom(src.source) })
+    expect(started).toBe(true)
+    await waitFor(() => expect(hook.result.current.state).toBe('recording'))
+    expect(dictation.onSessionStart).toHaveBeenCalledTimes(1)
+    expect(src.source.subscribe).toHaveBeenCalledTimes(1)
+    // An odd split (one byte held over), then the rest: two full chunks of 1600 samples.
+    const all = pcm(4100)
+    act(() => src.emit(all.slice(0, 3401)))
+    act(() => src.emit(all.slice(3401)))
+    expect(streamed!.handle.pushed.map((chunk) => chunk.byteLength)).toEqual([3200, 3200])
+    expect(new Int16Array(streamed!.handle.pushed[1].buffer)[0]).toBe(1000)
+    act(() => hook.result.current.toggle())
+    await waitFor(() => expect(streamed!.handle.stop).toHaveBeenCalled())
+    expect(streamed!.handle.pushed.map((chunk) => chunk.byteLength)).toEqual([3200, 3200, 1800])
+    expect(src.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(src.listening()).toBe(0)
+    expect(getUserMedia).not.toHaveBeenCalled()
+    expect(contexts).toHaveLength(0)
+  })
+
+  it('refuses without live dictation or while a dictation runs', async () => {
+    const onError = vi.fn()
+    const plain = renderHook(() => useVoiceRecorder({ deviceId: null, onText: vi.fn(), onError }))
+    expect(plain.result.current.startFrom(pcmSource().source)).toBe(false)
+    const { hook } = setup()
+    const first = pcmSource()
+    act(() => { hook.result.current.startFrom(first.source) })
+    await waitFor(() => expect(hook.result.current.state).toBe('recording'))
+    expect(hook.result.current.startFrom(pcmSource().source)).toBe(false)
+    expect(openStream).toHaveBeenCalledTimes(1)
+  })
+
+  it('unsubscribes when the dictation ends early', async () => {
+    const { hook } = setup()
+    const src = pcmSource()
+    act(() => { hook.result.current.startFrom(src.source) })
+    await waitFor(() => expect(hook.result.current.state).toBe('recording'))
+    act(() => hook.result.current.end())
+    expect(src.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(streamed!.handle.cancel).toHaveBeenCalled()
+  })
+
+  it('offers a continuation that only finishes the replay: the mic stays off', async () => {
+    const onOffer = vi.fn()
+    const dictation = { onSessionStart: vi.fn(), onPartial: vi.fn(), onFinal: vi.fn(), onSessionEnd: vi.fn(), onOffer } satisfies DictationCallbacks
+    const hook = renderHook(() => useVoiceRecorder({ deviceId: null, onText: vi.fn(), onError: vi.fn(), dictation }))
+    const src = pcmSource()
+    act(() => { hook.result.current.startFrom(src.source) })
+    await waitFor(() => expect(hook.result.current.state).toBe('recording'))
+    act(() => src.emit(pcm(1600)))
+    act(() => streamed!.emit({ type: 'error', code: 'failed', message: 'It broke.', recoverable: false, offer: { engine: 'core-relay', serverName: 'Acme' } }))
+    expect(onOffer.mock.calls[0][0].stopped).toBe(true)
+  })
+})

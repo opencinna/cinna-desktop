@@ -783,6 +783,9 @@ export function ChatWorkspace({
           <ChatInput
             ref={chatInputRef}
             chatId={activeChatId}
+            // The main chat view's composer (not an agent page, not a dashboard
+            // panel): the external controller dictates into this one.
+            controllerVoice={!embedded && !hosted}
             minimal={cloud}
             onCloudShownChange={setCloudShown}
             onNewChatLike={onNewChatLike ?? handleNewChatLike}

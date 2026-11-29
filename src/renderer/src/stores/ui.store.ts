@@ -36,6 +36,8 @@ export type SidebarTab = 'chats' | 'jobs' | 'notes' | 'agents' | 'dashboards'
  * chat while the pointer is at the window's left edge (`sidebarPeek`).
  */
 export type SidebarDocking = 'fixed' | 'hover'
+/** Quick Navigation's columns, left to right: recent sessions (the default focus), then tasks. */
+export type QuickNavColumn = 'recent' | 'tasks'
 export type SettingsMenu =
   | 'chats'
   | 'llm'
@@ -342,6 +344,14 @@ interface UIStore {
   agentStatusOpen: boolean
   /** Agent whose status detail the overlay should show (null = grid view). */
   agentStatusDetailId: string | null
+  /**
+   * Quick Navigation (the external controller's overlay): open, and the focus
+   * — a column and a row in it. Shared by the overlay's keyboard and the
+   * controller's router. Never persisted.
+   */
+  quickNavOpen: boolean
+  quickNavColumn: QuickNavColumn
+  quickNavIndex: number
   pendingAgentId: string | null
   /**
    * A chat mode to start the new-chat screen in — or `NO_CHAT_MODE` for none.
@@ -410,6 +420,9 @@ interface UIStore {
   setLogsOpen: (open: boolean) => void
   setAgentStatusOpen: (open: boolean) => void
   setAgentStatusDetailId: (id: string | null) => void
+  /** Opening puts the focus on the first recent session. */
+  setQuickNavOpen: (open: boolean) => void
+  setQuickNavFocus: (column: QuickNavColumn, index: number) => void
   setPendingAgentId: (id: string | null) => void
   setPendingModeId: (id: string | null) => void
   toggleVerboseMode: () => void
@@ -467,6 +480,9 @@ export const useUIStore = create<UIStore>((set, get) => ({
   logsOpen: false,
   agentStatusOpen: false,
   agentStatusDetailId: null,
+  quickNavOpen: false,
+  quickNavColumn: 'recent',
+  quickNavIndex: 0,
   pendingAgentId: null,
   pendingModeId: null,
   verboseMode: localStorage.getItem(VERBOSE_KEY) === '1',
@@ -590,6 +606,8 @@ export const useUIStore = create<UIStore>((set, get) => ({
   setLogsOpen: (open) => set({ logsOpen: open }),
   setAgentStatusOpen: (open) => set({ agentStatusOpen: open }),
   setAgentStatusDetailId: (id) => set({ agentStatusDetailId: id }),
+  setQuickNavOpen: (open) => set(open ? { quickNavOpen: true, quickNavColumn: 'recent', quickNavIndex: 0 } : { quickNavOpen: false }),
+  setQuickNavFocus: (column, index) => set({ quickNavColumn: column, quickNavIndex: index }),
   setPendingAgentId: (id) => set({ pendingAgentId: id }),
   setPendingModeId: (id) => set({ pendingModeId: id }),
   toggleVerboseMode: () =>

@@ -3,7 +3,7 @@ import type { DictationSpan } from './dictationSpan'
 
 /**
  * What the composer needs from a dictation in progress, per draft: where it
- * sits, the partial it shows, and the three ways the composer itself ends it.
+ * sits, the partial it shows, and the ways the composer (or a controller) ends it.
  * The voice control owns the session and writes here; `ChatInput` reads its
  * own draft's entry to render the live text and to route keys.
  */
@@ -14,6 +14,11 @@ export interface LiveDictationControls {
   cancel(): void
   /** Enter: stop, wait for the last words, then send. */
   send(): void
+  /**
+   * Like `cancel`, and this dictation's confirmed text leaves the draft again:
+   * nothing of it stays, nothing is sent (an external controller's cancel).
+   */
+  discard(): void
 }
 
 export interface LiveDictation {

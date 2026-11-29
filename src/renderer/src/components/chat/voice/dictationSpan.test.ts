@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { commitFinal, commonPrefixLength, dictatedText, dictationGoal, displayTyped, editOntoGoal, keystrokesBetween, startSpan, typeToward } from './dictationSpan'
+import { commitFinal, commonPrefixLength, dictatedText, dictationGoal, displayTyped, editOntoGoal, insertionPads, keystrokesBetween, removeDictated, startSpan, typeToward, type DictationSpan } from './dictationSpan'
 
 describe('startSpan', () => {
   it('sits at the caret, or holds a selection to replace', () => {
@@ -161,5 +161,33 @@ describe('editOntoGoal', () => {
   it('gives up on an edit inside text still being revised', () => {
     // "Hello txy" agrees with the goal up to "Hello t"; a key between x and y lands in the revision.
     expect(editOntoGoal(shownOf('Hello txy'), 'Before Hello txZy after', 16, full, 'Hello txy', goal)).toBeNull()
+  })
+})
+
+describe('removeDictated', () => {
+  /** Dictate `finals` into `draft` at the span, as the voice control does; then discard. */
+  function dictateThenDiscard(draft: string, span: DictationSpan, finals: string[]): { dictated: string; discarded: string } {
+    let text = draft
+    let at = span
+    let pads = { lead: 0, trail: 0 }
+    for (const final of finals) {
+      if (at.origin === at.at) pads = insertionPads(text, at)
+      const committed = commitFinal(text, at, final)
+      text = committed.draft
+      at = committed.span
+    }
+    return { dictated: text, discarded: removeDictated(text, at, pads) }
+  }
+
+  it('takes out only the dictated text, with the spaces its first words brought', () => {
+    expect(dictateThenDiscard('', startSpan(0, 0, 0), ['Hello.', 'World.'])).toEqual({ dictated: 'Hello. World.', discarded: '' })
+    expect(dictateThenDiscard('Fix it', startSpan(6, 6, 6), ['now please'])).toEqual({ dictated: 'Fix it now please', discarded: 'Fix it' })
+    expect(dictateThenDiscard('one three', startSpan(4, 4, 9), ['two'])).toEqual({ dictated: 'one two three', discarded: 'one three' })
+    expect(dictateThenDiscard('Done.', startSpan(4, 4, 5), ['and dusted'])).toEqual({ dictated: 'Done and dusted.', discarded: 'Done.' })
+  })
+
+  it('keeps a space the user typed, and changes nothing when nothing was dictated', () => {
+    expect(dictateThenDiscard('Fix it ', startSpan(7, 7, 7), ['now'])).toEqual({ dictated: 'Fix it now', discarded: 'Fix it ' })
+    expect(removeDictated('Fix it', startSpan(6, 6, 6), { lead: 1, trail: 0 })).toBe('Fix it')
   })
 })

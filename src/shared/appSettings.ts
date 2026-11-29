@@ -33,6 +33,13 @@ export interface AppSettingsSchema {
    */
   enableTrayIcon: boolean
   /**
+   * Experimental external controller API (off by default; Development →
+   * Testing). On: main grants known controller serial ports to the main window
+   * and runs the loopback WebSocket; the renderer probes and drives links.
+   * Toggling at runtime starts or stops both live.
+   */
+  experimentalControllerApi: boolean
+  /**
    * When true (the default), the OS shows a notification when a chat the user
    * started, or a task they started, stops while no Cinna window is focused.
    * Read by main at the moment a turn settles; no restart, no main-side sync.

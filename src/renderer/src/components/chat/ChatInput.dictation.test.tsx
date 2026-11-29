@@ -27,7 +27,7 @@ const { useLiveDictationStore } = await import('./voice/liveDictation.store')
 const { startSpan } = await import('./voice/dictationSpan')
 
 const KEY = 'dictation-test'
-const controls = { freeze: vi.fn(), cancel: vi.fn(), send: vi.fn() }
+const controls = { freeze: vi.fn(), cancel: vi.fn(), send: vi.fn(), discard: vi.fn() }
 
 // Reduced motion: the live words show at once instead of being typed out (useTypedText has its own test).
 window.matchMedia = ((query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as never

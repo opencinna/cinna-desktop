@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { useEffect, useState, type ReactNode } from 'react'
 
 // The voice button, reduced to its mounts and the props the composer gives it.
-type VoiceProps = { onText: (text: string) => void; onError: (message: string | null) => void; onSend: () => void }
+type VoiceProps = { onText: (text: string) => void; onError: (message: string | null) => void; onSend: () => void; controllerChatId?: string }
 const voice = vi.hoisted(() => ({ mounts: [] as VoiceProps[], unmounts: 0, shown: true }))
 vi.mock('./voice/VoiceInputButton', () => ({
   VoiceInputButton: (props: VoiceProps) => {
@@ -97,4 +97,15 @@ it('keeps a disabled Send while a first send is in flight, even once the draft i
   act(() => useComposerDraftStore.getState().update('voice-send-row-sending', () => ({ text: '', sending: true })))
   render(<ChatInput chatId={null} draftKey="voice-send-row-sending" onNewChat={async () => true} />, { wrapper })
   expect(sendButton()).toHaveProperty('disabled', true)
+})
+
+it('makes the voice button the controller voice target only where it is the main chat view composer of an open chat', () => {
+  const main = render(<ChatInput chatId="chat-1" controllerVoice />, { wrapper })
+  expect(voice.mounts.at(-1)?.controllerChatId).toBe('chat-1')
+  main.unmount()
+  const other = render(<ChatInput chatId="chat-1" />, { wrapper })
+  expect(voice.mounts.at(-1)?.controllerChatId).toBeUndefined()
+  other.unmount()
+  render(<ChatInput chatId={null} draftKey="new-chat" controllerVoice />, { wrapper })
+  expect(voice.mounts.at(-1)?.controllerChatId).toBeUndefined()
 })

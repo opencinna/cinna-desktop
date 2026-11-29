@@ -12,6 +12,8 @@ const recorder = vi.hoisted(() => ({
   current: () => recorder.live ?? recorder.state,
   toggle: vi.fn(),
   continueOnRelay: vi.fn(),
+  startFrom: vi.fn((_source: unknown) => true),
+  end: vi.fn(),
   options: null as RecorderOptions | null
 }))
 vi.mock('./useVoiceRecorder', () => ({
@@ -46,6 +48,7 @@ Object.defineProperty(navigator, 'mediaDevices', {
 const { VoiceInputButton } = await import('./VoiceInputButton')
 const { useUIStore } = await import('../../../stores/ui.store')
 const { useToastStore } = await import('../../../stores/toast.store')
+const voiceBridge = await import('../../../externalController/voiceBridge')
 
 function wrapper({ children }: { children: ReactNode }): React.JSX.Element {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -64,6 +67,8 @@ beforeEach(() => {
   recorder.live = null
   recorder.toggle.mockReset()
   recorder.continueOnRelay.mockReset()
+  recorder.startFrom.mockReset().mockReturnValue(true)
+  recorder.end.mockReset()
   status.mockReset()
   localStorage.removeItem('cinna-voice-input-device')
   useUIStore.setState({ voiceInputDeviceId: null, showVoiceInput: true, voiceMediaControls: true })
@@ -457,5 +462,146 @@ describe('VoiceInputButton', () => {
     const button = await screen.findByRole('button', { name: 'Audio input' })
     expect(button.hasAttribute('aria-haspopup')).toBe(false)
     expect(button.getAttribute('title')).toBe('Audio input · right-click to choose the microphone')
+  })
+})
+
+describe('VoiceInputButton as the external controller voice target', () => {
+  const source = { subscribe: () => () => {} }
+  async function mount(props: { controllerChatId?: string; status?: SpeechStatus; draft?: string } = {}) {
+    status.mockResolvedValue(props.status ?? supported)
+    let draft = props.draft ?? ''
+    const textarea = document.createElement('textarea')
+    textarea.value = draft
+    textarea.setSelectionRange(draft.length, draft.length)
+    const composerRef = { current: textarea }
+    const setDraft = (update: (d: string) => string): void => { draft = update(draft) }
+    const onSend = vi.fn()
+    const onError = vi.fn()
+    const element = (): React.ReactElement => createElement(VoiceInputButton, {
+      onText: vi.fn(), onError, onSend, composerRef,
+      dictation: { draftKey: 'chat:c1', setDraft },
+      controllerChatId: 'controllerChatId' in props ? props.controllerChatId : 'c1'
+    })
+    const view = render(element(), { wrapper })
+    await screen.findByRole('button', { name: /Audio input|Stop recording/ })
+    // The mocked recorder starts as the real one would: the session starts at once.
+    recorder.startFrom.mockImplementation(() => {
+      recorder.state = 'recording'
+      recorder.options?.dictation?.onSessionStart()
+      return true
+    })
+    const rerender = (state: 'idle' | 'recording' | 'transcribing'): void => {
+      recorder.state = state
+      view.rerender(element())
+    }
+    return { view, onSend, onError, rerender, draft: () => draft }
+  }
+
+  beforeEach(() => voiceBridge.resetControllerVoiceForTests())
+
+  it('registers only where it is told it is the main composer, and unregisters on unmount', async () => {
+    const { view } = await mount()
+    expect(voiceBridge.currentControllerVoiceTarget()).toMatchObject({ chatId: 'c1', draftKey: 'chat:c1' })
+    view.unmount()
+    expect(voiceBridge.currentControllerVoiceTarget()).toBeNull()
+    await mount({ controllerChatId: undefined })
+    expect(voiceBridge.currentControllerVoiceTarget()).toBeNull()
+  })
+
+  it('is unavailable while blocked, and starts nothing then', async () => {
+    await mount({ status: { ...supported, authorization: 'denied' } })
+    const target = voiceBridge.currentControllerVoiceTarget()!
+    expect(target.available()).toBe(false)
+    expect(target.start(source)).toBe(false)
+    expect(recorder.startFrom).not.toHaveBeenCalled()
+  })
+
+  it('starts from the PCM source; discard takes out only the dictated text and cancels', async () => {
+    const { draft } = await mount({ draft: 'Fix it' })
+    const target = voiceBridge.currentControllerVoiceTarget()!
+    let started = false
+    act(() => { started = target.start(source) })
+    expect(started).toBe(true)
+    expect(recorder.startFrom).toHaveBeenCalledWith(source)
+    act(() => recorder.options!.dictation!.onFinal('now please'))
+    act(() => recorder.options!.dictation!.onFinal('and test.'))
+    expect(draft()).toBe('Fix it now please and test.')
+    act(() => target.discard())
+    expect(draft()).toBe('Fix it')
+    expect(recorder.end).toHaveBeenCalledTimes(1)
+  })
+
+  it('discard with a message shows it through the voice error path', async () => {
+    const { onError } = await mount()
+    const target = voiceBridge.currentControllerVoiceTarget()!
+    act(() => { target.start(source) })
+    act(() => target.discard('mic broke'))
+    expect(onError).toHaveBeenCalledWith('mic broke')
+  })
+
+  it('send stops, waits for the last words and sends once; resolves true', async () => {
+    const { onSend, rerender, draft } = await mount()
+    const target = voiceBridge.currentControllerVoiceTarget()!
+    act(() => { target.start(source) })
+    rerender('recording')
+    let sent: Promise<boolean> | null = null
+    act(() => { sent = target.send() })
+    expect(recorder.toggle).toHaveBeenCalledTimes(1)
+    rerender('transcribing')
+    act(() => recorder.options!.dictation!.onFinal('hello there'))
+    act(() => recorder.options!.dictation!.onSessionEnd(true))
+    rerender('idle')
+    await expect(sent!).resolves.toBe(true)
+    expect(draft()).toBe('hello there')
+    expect(onSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('send resolves with what onSend reported, after it ran: false when the composer declined', async () => {
+    const { onSend, rerender } = await mount()
+    onSend.mockReturnValue(false)
+    const target = voiceBridge.currentControllerVoiceTarget()!
+    act(() => { target.start(source) })
+    rerender('recording')
+    let sent: Promise<boolean> | null = null
+    act(() => { sent = target.send() })
+    rerender('transcribing')
+    act(() => recorder.options!.dictation!.onFinal('hello there'))
+    let settled = false
+    void sent!.then(() => { settled = true })
+    act(() => recorder.options!.dictation!.onSessionEnd(true))
+    // Not answered before onSend has run (the landed effect runs in this act).
+    expect(onSend).toHaveBeenCalledTimes(1)
+    rerender('idle')
+    await expect(sent!).resolves.toBe(false)
+    expect(settled).toBe(true)
+  })
+
+  it('send resolves false when the dictation fails, and sends nothing; idle sends nothing either', async () => {
+    const { onSend, rerender } = await mount()
+    const target = voiceBridge.currentControllerVoiceTarget()!
+    await expect(target.send()).resolves.toBe(false)
+    act(() => { target.start(source) })
+    rerender('recording')
+    let sent: Promise<boolean> | null = null
+    act(() => { sent = target.send() })
+    act(() => recorder.options!.dictation!.onSessionEnd(false))
+    rerender('idle')
+    await expect(sent!).resolves.toBe(false)
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('tells the controller when its dictation ended without it', async () => {
+    await mount()
+    const ended = vi.fn()
+    voiceBridge.onControllerDictationEnded(ended)
+    const target = voiceBridge.currentControllerVoiceTarget()!
+    act(() => { target.start(source) })
+    act(() => recorder.options!.dictation!.onSessionEnd(false))
+    expect(ended).toHaveBeenCalledWith(target)
+    // A dictation the user started from the button is not the controller's.
+    ended.mockReset()
+    act(() => recorder.options!.dictation!.onSessionStart())
+    act(() => recorder.options!.dictation!.onSessionEnd(false))
+    expect(ended).not.toHaveBeenCalled()
   })
 })

@@ -161,6 +161,11 @@ interface ChatInputProps {
   /** Minimal view: told whether the cloud shows (its draft has content), before paint. */
   onCloudShownChange?: (shown: boolean) => void
   /**
+   * The main chat view's composer for an open session (set by `ChatWorkspace`
+   * only there): its voice input is the external controller's voice target.
+   */
+  controllerVoice?: boolean
+  /**
    * New-chat MCP engagement buffer. When `chatId` is null, the on-demand MCP
    * popup picks add to / remove from this list (owned by MainArea) instead of
    * hitting the DB. The buffer is flushed onto the chat row after creation
@@ -346,7 +351,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     guidedBuildAgentId = null,
     onNoticePanelHeight,
     minimal = false,
-    onCloudShownChange
+    onCloudShownChange,
+    controllerVoice = false
   },
   ref
 ) {
@@ -2345,10 +2351,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const sendShown = showSend || (trailingHeld && !showStop)
   // The headphone double click: exactly what a click on Send would do, and
   // nothing where Send is disabled or Stop stands in its place.
-  const sendFromHeadphones = (): void => {
-    if (showStop || sendDisabled) return
+  // Returns whether it sent: the external controller tells its device.
+  const sendFromHeadphones = (): boolean => {
+    if (showStop || sendDisabled) return false
     textareaRef.current?.focus()
     void handleSend()
+    return true
   }
 
   // Minimal view's cloud: shown only while the draft has something to send.
@@ -2830,7 +2838,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
               Keyed by the draft, so a chat switch unmounts it: a recording is
               discarded, and a transcription in flight lands in the old draft
               and is never sent from the new chat. */}
-          <VoiceInputButton key={draftKey} onText={appendDictation} onError={showVoiceError} onSend={sendFromHeadphones} composerRef={textareaRef} dictation={dictationTarget} />
+          <VoiceInputButton key={draftKey} onText={appendDictation} onError={showVoiceError} onSend={sendFromHeadphones} composerRef={textareaRef} dictation={dictationTarget} controllerChatId={controllerVoice && chatId ? chatId : undefined} />
           {/* Separate keys, so focus never passes from Send to Stop on one node;
               a click on Send hands focus back to the input instead. */}
           {showStop ? (

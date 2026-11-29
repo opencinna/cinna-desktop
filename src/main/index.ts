@@ -40,6 +40,12 @@ import { notificationService } from './host/desktop/notificationService'
 import { speechService } from './speech/speechService'
 import { coreRelayAccess } from './speech/coreRelayWiring'
 import { syncTrayFromSettings } from './host/desktop/traySync'
+import {
+  installExternalControllerSerialPermission,
+  stopExternalControllerForQuit,
+  watchExternalControllerRenderer,
+  syncExternalControllerFromSettings
+} from './host/desktop/externalController'
 import { createLogger } from './logger/logger'
 import { installLogBroadcast } from './host/desktop/logBroadcast'
 import { localDevService } from './localdev/localDevService'
@@ -316,6 +322,11 @@ function createWindow(): void {
   })
 
   trackWindowState(mainWindow)
+  // The experimental external controller API: known controller serial ports
+  // are granted to this window's session (the default one) while the setting
+  // is on; every other device request is refused, as before.
+  installExternalControllerSerialPermission(mainWindow.webContents.session)
+  watchExternalControllerRenderer(mainWindow)
   const appUrl =
     is.dev && process.env['ELECTRON_RENDERER_URL']
       ? process.env['ELECTRON_RENDERER_URL']
@@ -539,6 +550,8 @@ function startup(): void {
 
   createWindow()
   initAutoUpdater()
+  // The external controller's loopback socket, when the experimental setting is on.
+  syncExternalControllerFromSettings()
   // Whether voice input is available (macOS speech recognition): probed once,
   // off the startup path; `speech:status` awaits the cached answer.
   void speechService.startProbe()
@@ -620,6 +633,8 @@ app.on('will-quit', (event) => {
   // The second pass, after the vault journals drained: let the quit through.
   if (quitHeldForVaults) return
   localScheduleScheduler.stop()
+  // `bye quit` to every loopback controller and the discovery file removed.
+  stopExternalControllerForQuit()
   // shutdownHubCore persists partial turns and signals children synchronously;
   // Electron does not await the subsequent process-exit promises.
   void shutdownHubCore()

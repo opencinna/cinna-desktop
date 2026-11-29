@@ -2,6 +2,7 @@ import { userActivation } from '../auth/activation'
 import { appSettingsService } from '../services/appSettingsService'
 import { capabilityService } from '../services/capabilityService'
 import { syncTrayFromSettings } from '../host/desktop/traySync'
+import { syncExternalControllerFromSettings } from '../host/desktop/externalController'
 import { localAgentService } from '../services/localAgents/localAgentService'
 import { defaultEngineService } from '../services/localAgents/defaultEngineService'
 import { getSettingsScopeUserId } from '../auth/scope'
@@ -70,6 +71,8 @@ export function registerSettingsHandlers(): void {
       // Settings that gate a main-process side effect run their sync here, so
       // the renderer toggle is enough to drive the change without restart.
       if (key === 'enableTrayIcon') syncTrayFromSettings()
+      // The external controller's serial grants and loopback socket start or stop live.
+      if (key === 'experimentalControllerApi') syncExternalControllerFromSettings()
       // Every window drops or takes the server's brand at once.
       if (key === 'serverBranding') brandThemeService.brandingChanged()
       /**

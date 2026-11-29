@@ -106,6 +106,7 @@ import {
 import { PATH_MENTION_CHANNEL, type PathMentionTake } from '../shared/pathMentions'
 import type { FinderQuickActionResult, FinderQuickActionStatus } from '../shared/finderQuickAction'
 import { NOTIFICATION_OPEN_CHAT_CHANNEL, type NotificationOpenChat } from '../shared/desktopNotifications'
+import { EXTERNAL_CONTROLLER_LINK_CHANNEL, isExternalControllerLinkMessage, type ExternalControllerLinkMessage, type ExternalControllerLinkMeta, type ExternalControllerLinkPort, type ExternalControllerStatus } from '../shared/externalController/link'
 import { LOCAL_DEV_STATE_CHANNEL, type LocalDevState, type ManagedLocalDevCli } from '../shared/localDevState'
 import type { CinnaCliUpdate } from '../shared/cinnaCli'
 import {
@@ -3184,6 +3185,69 @@ const api = {
       const listener = (): void => handler()
       ipcRenderer.on('tray:request-icon', listener)
       return () => ipcRenderer.off('tray:request-icon', listener)
+    }
+  },
+
+  /**
+   * The experimental external controller API. `status` is main's side (no
+   * token, ever); `onLink` hands over each loopback socket main relays, as a
+   * wrapped MessagePort (a port cannot cross the context bridge itself).
+   */
+  externalController: {
+    status: (): Promise<ExternalControllerStatus> => ipcRenderer.invoke('external-controller:status'),
+    onLink: (handler: (meta: ExternalControllerLinkMeta, link: ExternalControllerLinkPort) => void): (() => void) => {
+      const listener = (event: IpcRendererEvent, meta: ExternalControllerLinkMeta): void => {
+        const port = event.ports[0]
+        if (!port) return
+        let closed = false
+        const messageListeners = new Set<(message: Exclude<ExternalControllerLinkMessage, { kind: 'close' }>) => void>()
+        const closeListeners = new Set<() => void>()
+        const end = (): void => {
+          if (closed) return
+          closed = true
+          port.onmessage = null
+          port.close()
+          for (const l of [...closeListeners]) l()
+          closeListeners.clear()
+          messageListeners.clear()
+        }
+        port.onmessage = (message) => {
+          if (closed || !isExternalControllerLinkMessage(message.data)) return
+          const data = message.data
+          if (data.kind === 'close') { end(); return }
+          for (const l of [...messageListeners]) l(data)
+        }
+        port.addEventListener('close', end)
+        handler(meta, {
+          send: (message) => {
+            if (closed) return
+            if (message.kind === 'close') {
+              port.postMessage(message)
+              end()
+              return
+            }
+            port.postMessage(message)
+          },
+          onMessage: (l) => { messageListeners.add(l); return () => { messageListeners.delete(l) } },
+          onClose: (l) => {
+            if (closed) { l(); return () => {} }
+            closeListeners.add(l)
+            return () => { closeListeners.delete(l) }
+          },
+          close: () => {
+            if (closed) return
+            port.postMessage({ kind: 'close' })
+            end()
+          }
+        })
+      }
+      ipcRenderer.on(EXTERNAL_CONTROLLER_LINK_CHANNEL, listener)
+      // Tell main the renderer is listening (it refuses loopback sockets otherwise).
+      void ipcRenderer.invoke('external-controller:ready', true).catch(() => {})
+      return () => {
+        ipcRenderer.off(EXTERNAL_CONTROLLER_LINK_CHANNEL, listener)
+        void ipcRenderer.invoke('external-controller:ready', false).catch(() => {})
+      }
     }
   },
 

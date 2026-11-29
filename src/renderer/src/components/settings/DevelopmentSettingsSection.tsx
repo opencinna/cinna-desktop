@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { GitBranch, Globe } from 'lucide-react'
 import { isForceOnboardingArmed, setForceOnboarding } from '../../constants/onboarding'
 import { SettingsCard, SettingsRows, SettingsSection, SettingsToggleRow } from './SettingsLayout'
+import { useAppSettings, useSetAppSetting } from '../../hooks/useAppSettings'
 
 const REPO_URL = 'https://github.com/opencinna/cinna-desktop'
 const WEBSITE_URL = 'https://opencinna.io/'
@@ -15,6 +16,14 @@ export function DevelopmentSettingsSection(): React.JSX.Element {
     const next = !forceOnboarding
     setForceOnboarding(next)
     setForceOnboardingState(next)
+  }
+
+  const { data: settings, isLoading } = useAppSettings()
+  const setSetting = useSetAppSetting()
+  const controllerApi = settings?.experimentalControllerApi === true
+  const toggleControllerApi = (): void => {
+    if (!settings || setSetting.isPending) return
+    setSetting.mutate({ key: 'experimentalControllerApi', value: !controllerApi })
   }
 
   return (
@@ -61,6 +70,15 @@ export function DevelopmentSettingsSection(): React.JSX.Element {
                 ? 'Onboarding will show on next restart'
                 : 'Show onboarding on next restart'
             }
+          />
+          <SettingsToggleRow
+            id="dev-experimental-controller-api"
+            label="Enable experimental API"
+            description="Lets an external controller drive Cinna over USB serial or a local WebSocket. Off by default."
+            checked={controllerApi}
+            disabled={isLoading || setSetting.isPending}
+            onToggle={toggleControllerApi}
+            title={controllerApi ? 'The external controller API is on' : 'The external controller API is off'}
           />
         </SettingsRows>
       </SettingsSection>

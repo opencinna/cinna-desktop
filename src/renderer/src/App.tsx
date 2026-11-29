@@ -44,6 +44,8 @@ import { useChatSearchShortcut } from './components/chat/search/useChatSearchSho
 import { AllChatsSearch } from './components/chat/search/AllChatsSearch'
 import { useSyncEvents, useSyncOnViewOpen } from './hooks/useSync'
 import { skipStartupSplash, useStartupSplash } from './hooks/useStartupSplash'
+import { useExternalController } from './externalController/useExternalController'
+import { QuickNavOverlay } from './externalController/QuickNavOverlay'
 
 // Any Cinna-backed query/mutation that fails with a reauth-required code
 // raises the global ReauthModal — one prompt for all surfaces (catalog,
@@ -181,6 +183,9 @@ function Shell(): React.JSX.Element {
   // ⌘F: this chat's search, or all chats when none is on screen. Here with the
   // other shortcuts, so it does nothing on the login or onboarding screens.
   useChatSearchShortcut()
+  // The experimental external controller API: links up only while its
+  // setting is on (Quick Navigation and the router are QuickNavOverlay's).
+  useExternalController()
   // TopBar overlays the content (absolute, inset by `pt-2`/`px-2`) so the chat
   // area can claim full window height instead of losing the bar's height. The
   // sidebar card offsets its top via CSS so it still sits below the buttons.
@@ -228,6 +233,11 @@ function App(): React.JSX.Element {
               and explaining the agents folder to someone who is still choosing
               a provider is the interruption this modal was built to remove. */}
           <AgentsHomeModal />
+          {/* The external controller's Quick Navigation and its router: inside
+              the gate, so the controller does nothing (no overlay, no dashboard
+              jump, no voice) until first run is over. Nothing while its
+              setting is off. */}
+          <QuickNavOverlay />
         </OnboardingGate>
         <LogsOverlay />
         <AgentStatusOverlay />

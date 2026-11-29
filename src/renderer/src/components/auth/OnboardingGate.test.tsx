@@ -344,6 +344,17 @@ describe('OnboardingGate end of first run', () => {
     expect(markDismissed).toHaveBeenCalledTimes(1)
   })
 
+  it('mounts its children (the external controller overlay among them) only once first run is over', async () => {
+    checkClipboard.mockResolvedValue(null)
+    renderGate()
+    await flush()
+    expect(screen.queryByText('the app')).toBeNull()
+    act(() => {
+      screen.getByRole('button', { name: 'finish skipped' }).click()
+    })
+    expect(screen.getByText('the app')).toBeTruthy()
+  })
+
   it('arms the first-agent redirect only when first run ended connected', async () => {
     // Mutation: mount it on `skipped` too, and a user who chose to look around
     // first is pushed into Add an agent anyway.

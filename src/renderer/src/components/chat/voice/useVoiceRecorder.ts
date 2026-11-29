@@ -53,9 +53,22 @@ interface Levels {
   sumSquares: number
 }
 
+/**
+ * PCM that comes from somewhere other than this computer's microphone (an
+ * external controller): s16le mono 16 kHz, in chunks of any size. The
+ * subscription is dropped when the recording stops or is released.
+ */
+export interface PcmSource {
+  subscribe(onPcm: (s16le: Uint8Array) => void): () => void
+}
+
 interface Session {
   stream: MediaStream | null
   context: AudioContext | null
+  /** A PCM source's subscription, when the audio does not come from the mic. */
+  unsubscribe: (() => void) | null
+  /** The audio comes from a PCM source: a continuation never opens the mic. */
+  sourced: boolean
   /** Batch mode: every block, joined and encoded on stop. */
   chunks: Float32Array[]
   /** Stop was asked for, or the component unmounted, while the mic was still opening. */
@@ -79,6 +92,8 @@ interface LiveSession {
   unconfirmedBytes: number
   /** Replayed at the start of a continued session: counts as recorded for the "nothing recorded" check. */
   replaySamples: number
+  /** A PCM source's odd trailing byte, waiting for its pair. */
+  oddByte: number | null
 }
 
 /** A chunk sent to the engine, kept until a final confirms it; the oldest go past the cap. */
@@ -113,6 +128,8 @@ export interface DictationOffer {
 }
 
 function releaseSession(session: Session): void {
+  session.unsubscribe?.()
+  session.unsubscribe = null
   session.stream?.getTracks().forEach((track) => track.stop())
   session.stream = null
   void session.context?.close().catch(() => {})
@@ -180,6 +197,41 @@ export function appendPcm(live: Pick<LiveSession, 'pending' | 'pendingLength'>, 
   return full
 }
 
+/**
+ * s16le bytes from a PCM source, appended to the session's pending chunk, its
+ * levels noted as the worklet path notes them. An odd trailing byte waits for
+ * the next call.
+ */
+export function appendPcmBytes(
+  live: Pick<LiveSession, 'pending' | 'pendingLength' | 'levels' | 'oddByte'>,
+  bytes: Uint8Array
+): Int16Array[] {
+  let data = bytes
+  if (live.oddByte !== null) {
+    data = new Uint8Array(bytes.byteLength + 1)
+    data[0] = live.oddByte
+    data.set(bytes, 1)
+    live.oddByte = null
+  }
+  const count = data.byteLength >> 1
+  if (data.byteLength % 2 === 1) live.oddByte = data[data.byteLength - 1]
+  const view = new DataView(data.buffer, data.byteOffset, count * 2)
+  const block = new Float32Array(count)
+  const full: Int16Array[] = []
+  for (let i = 0; i < count; i++) {
+    const sample = view.getInt16(i * 2, true)
+    block[i] = sample / 0x8000
+    live.pending[live.pendingLength++] = sample
+    if (live.pendingLength === live.pending.length) {
+      full.push(live.pending)
+      live.pending = new Int16Array(live.pending.length)
+      live.pendingLength = 0
+    }
+  }
+  if (count > 0) noteLevels(live.levels, block)
+  return full
+}
+
 function pcmBytes(samples: Int16Array, length = samples.length): Uint8Array {
   return new Uint8Array(samples.buffer, samples.byteOffset, length * 2).slice()
 }
@@ -243,6 +295,8 @@ export function useVoiceRecorder({
    * the saved audio replayed first, then the mic live again.
    */
   continueOnRelay: (offer: Omit<DictationOffer, 'message' | 'serverName'>) => void
+  /** Record from a PCM source, no mic (streaming only); whether it started. */
+  startFrom: (source: PcmSource) => boolean
 } {
   const [state, setState] = useState<VoiceRecorderState>('idle')
   const stateRef = useRef<VoiceRecorderState>('idle')
@@ -308,7 +362,9 @@ export function useVoiceRecorder({
           // Audio still waiting to fill a chunk was never sent: it is unconfirmed too.
           const replay = live.pendingLength > 0 ? [...live.unconfirmed, pcmBytes(live.pending, live.pendingLength)] : [...live.unconfirmed]
           const bytes = replay.reduce((sum, chunk) => sum + chunk.byteLength, 0)
-          const stopped = session.stopped
+          // Audio from a PCM source cannot be picked up again here: a
+          // continuation only finishes the replay, it never opens the mic.
+          const stopped = session.stopped || session.sourced
           finishLive(session, false)
           dictation.onOffer({
             message: event.message,
@@ -338,8 +394,8 @@ export function useVoiceRecorder({
     }, timeoutMs)
   }, [move, finishLive])
 
-  const start = useCallback(async (continuation?: Omit<DictationOffer, 'message' | 'serverName'>) => {
-    const session: Session = { stream: null, context: null, chunks: [], stopped: false, live: null }
+  const start = useCallback(async (continuation?: Omit<DictationOffer, 'message' | 'serverName'>, source?: PcmSource) => {
+    const session: Session = { stream: null, context: null, unsubscribe: null, sourced: !!source, chunks: [], stopped: false, live: null }
     sessionRef.current = session
     callbacks.current.onError(null)
     const api = speechApi()
@@ -357,7 +413,8 @@ export function useVoiceRecorder({
         backend: null,
         unconfirmed: [],
         unconfirmedBytes: 0,
-        replaySamples: 0
+        replaySamples: 0,
+        oddByte: null
       }
       session.live = live
       callbacks.current.dictation?.onSessionStart()
@@ -377,6 +434,19 @@ export function useVoiceRecorder({
           finishStream(session, live)
           return
         }
+      }
+      if (source) {
+        // No mic and no audio graph: the source's chunks go where the worklet's would.
+        session.unsubscribe = source.subscribe((pcm) => {
+          if (live.ended || session.stopped) return
+          for (const chunk of appendPcmBytes(live, pcm)) {
+            const bytes = pcmBytes(chunk)
+            live.handle.push(bytes)
+            keepUnconfirmed(live, bytes)
+          }
+        })
+        logger.info('recording from a PCM source', { continued: !!continuation })
+        return
       }
     }
     try {
@@ -560,6 +630,18 @@ export function useVoiceRecorder({
     }
   }, [])
 
+  /**
+   * Record from a PCM source instead of the mic (an external controller).
+   * Streaming only: false, and nothing starts, without live dictation or
+   * `speech.stream`, or while a dictation runs.
+   */
+  const startFrom = useCallback((source: PcmSource): boolean => {
+    if (stateRef.current !== 'idle') return false
+    if (!callbacks.current.dictation || typeof speechApi()?.stream !== 'function') return false
+    void start(undefined, source)
+    return true
+  }, [start])
+
   const continueOnRelay = useCallback((offer: Omit<DictationOffer, 'message' | 'serverName'>) => {
     // The button keeps the mic and the headphone button from starting one while
     // the offer is asked; should one run anyway, say so rather than drop the replay.
@@ -572,5 +654,5 @@ export function useVoiceRecorder({
   }, [start])
 
   const current = useCallback(() => stateRef.current, [])
-  return { state, current, toggle, end, continueOnRelay }
+  return { state, current, toggle, end, continueOnRelay, startFrom }
 }

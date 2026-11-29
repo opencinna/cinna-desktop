@@ -25,6 +25,7 @@ import { registerCinnaHandlers } from './cinna.ipc'
 import { registerCatalogHandlers } from './catalog.ipc'
 import { registerSettingsHandlers } from './settings.ipc'
 import { registerTrayHandlers } from './tray.ipc'
+import { registerExternalControllerHandlers } from './external_controller.ipc'
 import { registerNotificationHandlers } from './notifications.ipc'
 import { registerSpeechHandlers } from './speech.ipc'
 import { registerSyncHandlers } from './sync.ipc'
@@ -86,6 +87,8 @@ export function registerAllIpcHandlers(): void {
   registerCatalogHandlers()
   registerSettingsHandlers()
   registerTrayHandlers()
+  // The experimental external controller API: main's status (serial on/off, loopback port).
+  registerExternalControllerHandlers()
   registerNotificationHandlers()
   // Voice input in the composer: speech-to-text on this machine.
   registerSpeechHandlers()
