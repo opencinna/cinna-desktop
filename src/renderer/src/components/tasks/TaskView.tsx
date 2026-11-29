@@ -773,7 +773,7 @@ function TaskPage({
           the first render, so the control never arrives late (§1).
         */}
         {!task.parentTaskId && (
-          <TaskList key={task.id} parentTaskId={task.id} expected={task.subtaskCount > 0}
+          <TaskList key={`subtasks-${task.id}`} parentTaskId={task.id} expected={task.subtaskCount > 0}
             action={subtaskParent && (
               <button type="button" onClick={() => { createSubtask.reset(); setAddingSubtask(true) }}
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-accent)] transition-colors hover:text-[var(--color-accent-hover)]">
@@ -791,7 +791,7 @@ function TaskPage({
           section, and only what is below it may move (§1). Renders nothing
           while there are no comments.
         */}
-        <TaskComments key={task.id} query={commentsQuery} home={task.file ? 'file' : task.remote ? 'service' : null} now={now} />
+        <TaskComments key={`comments-${task.id}`} query={commentsQuery} home={task.file ? 'file' : task.remote ? 'service' : null} now={now} />
 
         {/*
           Under everything, never over it: a poll can fail at any moment,

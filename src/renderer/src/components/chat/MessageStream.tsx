@@ -1570,8 +1570,8 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
     <CommandScopeContext.Provider value={commandScope}>
     {/* Keyed by chat: the resolver remembers each agent's last answer, which
         belongs to this transcript only. */}
-    {fileRefSources.size > 0 && <FileRefResolver key={chatId} sources={fileRefSources} onChange={setFileRefScopes} />}
-    {artifactsSupport.supported && <ArtifactCardsSource key={chatId} chatId={chatId} onChange={setArtifactCards} />}
+    {fileRefSources.size > 0 && <FileRefResolver key={`files-${chatId}`} sources={fileRefSources} onChange={setFileRefScopes} />}
+    {artifactsSupport.supported && <ArtifactCardsSource key={`artifacts-${chatId}`} chatId={chatId} onChange={setArtifactCards} />}
     {/* Screen-reader only (absolutely positioned): a live warning notice, read out once. */}
     <NoticeWarningAnnouncer chatId={chatId} />
     <div

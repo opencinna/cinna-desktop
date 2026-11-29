@@ -94,6 +94,19 @@ describe('artifact cards in the transcript', () => {
     expect(screen.getByRole('link', { name: 'Q3 churn' }).getAttribute('href')).toBe(`https://core.example/artifact/${shownId}`)
   })
 
+  it('mounts its two transcript sources side by side without a duplicate key', async () => {
+    // A code span gives the file-ref resolver a source, next to the artifact cards source.
+    data.messages = [...data.messages, { id: 'a2', role: 'assistant', content: 'See `out/b.csv`', sourceAgentId: null }]
+    const errors = vi.spyOn(console, 'error')
+    renderStream()
+    await screen.findByRole('group', { name: 'Artifact Q3 churn' })
+    await act(async () => {})
+    expect(api.cards).toHaveBeenCalled()
+    expect(window.api.agentFiles.resolve).toHaveBeenCalled()
+    expect(errors.mock.calls.filter((call) => String(call[0]).includes('same key'))).toEqual([])
+    errors.mockRestore()
+  })
+
   it('reads and draws nothing while artifacts are unsupported', async () => {
     useArtifactsSupportStore.setState({ profileId: 'alice', support: { supported: false, limits: LIMITS } })
     renderStream()

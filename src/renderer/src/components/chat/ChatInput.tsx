@@ -2655,7 +2655,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
 
       {chatId && improvementChatId === chatId && improvementTargets.length > 0 && (
         <ImprovementRequestDialog
-          key={chatId}
+          key={`improvement-${chatId}`}
           chatId={chatId}
           targets={improvementTargets}
           pending={improvementSendIsHere && createImprovement.isPending}
@@ -2665,7 +2665,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           onClose={() => setImprovementChatId(null)}
         />
       )}
-      {chatId && autonomousGoal !== null && <AutonomousTaskDialog key={chatId} chatId={chatId} initialGoal={autonomousGoal}
+      {chatId && autonomousGoal !== null && <AutonomousTaskDialog key={`autonomous-${chatId}`} chatId={chatId} initialGoal={autonomousGoal}
         agentName={soloAgent?.name}
         onClose={() => setAutonomousGoal(null)} onStarted={() => {
           const source = autonomousSourceRef.current
