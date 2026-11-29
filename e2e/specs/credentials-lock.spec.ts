@@ -1071,7 +1071,7 @@ test('X2 a locked agent’s entry points read Edit credentials and open the dial
       mkdirSync(R3_SHOTS, { recursive: true })
       await page().screenshot({ path: join(R3_SHOTS, 'e2e-edit-credentials-dialog.png') })
     }
-    await dialog().getByRole('button', { name: 'Close', exact: true }).click()
+    await dialog().getByRole('button', { name: 'Done', exact: true }).click()
     await expect(dialog()).toHaveCount(0)
     expect(await shellCalls(cinna), 'nothing was handed to the OS').toEqual({ opened: [], revealed: [] })
     expect(existsSync(envPath), 'credentials/.env is never created').toBe(false)

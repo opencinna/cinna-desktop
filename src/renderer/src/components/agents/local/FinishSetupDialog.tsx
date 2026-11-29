@@ -74,8 +74,8 @@ import { isLocalProtectedRow, ProtectedValuesList } from './security/ProtectedVa
  * its type's fields into the lock within seconds, and any other name there stays outside it.
  *
  * Edit mode (round 3, R3-3) is the same dialog titled **Edit credentials**, opened from every
- * "Open credentials/.env" entry point of a locked agent (`useEditCredentials`), with Close and
- * Done, and focused on the slot it was opened for.
+ * "Open credentials/.env" entry point of a locked agent (`useEditCredentials`), with Done alone
+ * in its footer, and focused on the slot it was opened for.
  */
 
 export type FinishSetupStatus = 'Connected automatically' | 'Connected' | 'Protected' | 'Set on this computer' | 'Account unavailable' | 'Missing' | 'Optional'
@@ -448,7 +448,7 @@ export function FinishSetupDialog({
 }: {
   agentId: string
   name: string
-  /** `edit`: Edit credentials, with Close where Finish later is. */
+  /** `edit`: Edit credentials, with Done alone in the footer. */
   mode?: FinishSetupMode
   /** The slot whose row is scrolled to and focused once (edit mode). */
   focus?: string | null
@@ -478,6 +478,7 @@ export function FinishSetupDialog({
   onLater: () => void
 }): React.JSX.Element {
   const laterRef = useRef<HTMLButtonElement>(null)
+  const doneRef = useRef<HTMLButtonElement>(null)
   const setup = useCredentialSetup(agentId)
   const google = useSlotAuthorize(agentId)
   const oauthAccount = setup.data?.oauthAccount ?? false
@@ -527,7 +528,7 @@ export function FinishSetupDialog({
       title={editing ? 'Edit credentials' : `Finish setting up ${name}`}
       pending={busy}
       onDismiss={guarded ? () => undefined : onLater}
-      initialFocusRef={laterRef}
+      initialFocusRef={editing ? doneRef : laterRef}
       width="w-[36rem]"
       align="top"
     >
@@ -605,11 +606,13 @@ export function FinishSetupDialog({
       </div>
       {/* The shared footer: a refusal or notice goes under the buttons, and the scrolling list above gives up the room. */}
       <DialogFooter error={shownError} notice={notice}>
-        <button ref={laterRef} type="button" className={CANCEL} disabled={busy} onClick={onLater}>
-          {/* Edit mode: every save has already landed, so the button closes rather than cancels. */}
-          {editing ? 'Close' : 'Finish later'}
-        </button>
-        <button type="button" className={PRIMARY} disabled={busy} onClick={() => onDone(allKeys)}>
+        {/* Edit mode: Done alone, which closes (saving a typed draft first); Escape and the backdrop still close. */}
+        {!editing && (
+          <button ref={laterRef} type="button" className={CANCEL} disabled={busy} onClick={onLater}>
+            Finish later
+          </button>
+        )}
+        <button ref={doneRef} type="button" className={PRIMARY} disabled={busy} onClick={() => onDone(allKeys)}>
           {finishing ? <Loader2 size={14} className="animate-spin" aria-label="Saving" /> : 'Done'}
         </button>
       </DialogFooter>

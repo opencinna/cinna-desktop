@@ -767,19 +767,23 @@ describe('a locked agent (Credentials Lock rounds 2 and 3)', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
-  it('edit mode: titled Edit credentials, says where the values are, Close and Done; Close and Done close', async () => {
+  it('edit mode: titled Edit credentials, says where the values are, Done alone and focused; Done and Escape close', async () => {
     renderEdit()
     fireEvent.click(screen.getByText('edit'))
     const edit = await screen.findByRole('dialog', { name: 'Edit credentials' })
     expect(edit.firstElementChild?.textContent).toBe('Edit credentials')
     expect(edit.textContent).toContain('Credentials Lock keeps these values in Cinna, never in files.')
+    // Every save has already landed: the footer is Done alone, with no Finish later, Close or Cancel.
     expect(within(edit).queryByRole('button', { name: 'Finish later' })).toBeNull()
-    // Every save has already landed, so the button reads Close, not Cancel.
+    expect(within(edit).queryByRole('button', { name: 'Close' })).toBeNull()
     expect(within(edit).queryByRole('button', { name: 'Cancel' })).toBeNull()
-    fireEvent.click(within(edit).getByRole('button', { name: 'Close' }))
+    const done = within(edit).getByRole('button', { name: 'Done' })
+    await waitFor(() => expect(document.activeElement).toBe(done))
+    fireEvent.click(done)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     fireEvent.click(screen.getByText('edit'))
-    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Edit credentials' })).getByRole('button', { name: 'Done' }))
+    await screen.findByRole('dialog', { name: 'Edit credentials' })
+    fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     // Opened plainly afterwards, it is Finish setup again.
     fireEvent.click(screen.getByText('open'))
