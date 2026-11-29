@@ -38,7 +38,7 @@ and from live Linux/macOS SSH checks; the diagnostic SQLite adapter is test-only
 
 ## Read the diff yourself
 
-`git diff`, `git diff --stat`, and every untracked file — the author's summary is their *belief* about the change, and the defect is usually the gap between that belief and the code. Where a summary and the code disagree, say so; that disagreement has been the finding more than once.
+`git diff --stat` first, then the hunks (`git diff -- <path>`) and every untracked file, reading the code around a hunk by line range rather than whole files — the author's summary is their *belief* about the change, and the defect is usually the gap between that belief and the code. Where a summary and the code disagree, say so; that disagreement has been the finding more than once.
 
 ## Verify before you report
 

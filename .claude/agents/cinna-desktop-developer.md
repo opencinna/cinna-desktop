@@ -36,8 +36,8 @@ and from live Linux/macOS SSH checks; the diagnostic SQLite adapter is test-only
 
 1. `CLAUDE.md` — the conventions, and the build commands that actually work here.
 2. `docs/README.md`, then the feature doc for the area you are changing. A change that contradicts its own documented rule is a bug, and the doc is usually right.
-3. The code around every file the brief names. Match what is there — naming, error handling, how tests in that folder are written — before adding anything.
-4. For anything user-visible: `docs/development/ui_guidelines/ux_rules.md` (short, and every rule in it was paid for) and `ui_guidelines_llm.md` for the type scales and the `SettingsLayout` primitives. A settings tab is built like the tab beside it, or it is wrong.
+3. The code around every file the brief names, starting from its file map: locate with `grep -n`, then Read line ranges (`offset`/`limit`) — never `cat` or Read whole a file over ~30 KB. Match what is there — naming, error handling, how tests in that folder are written — before adding anything.
+4. For anything user-visible: `docs/development/ui_guidelines/ux_rules.md` (~40 KB: `grep -n '^## '`, then the rules your surface touches; every rule in it was paid for) and `ui_guidelines_llm.md`, also by section, for the type scales and the `SettingsLayout` primitives. A settings tab is built like the tab beside it, or it is wrong.
 
 ## Rules that were paid for
 
@@ -54,9 +54,9 @@ and from live Linux/macOS SSH checks; the diagnostic SQLite adapter is test-only
 
 ## Test it, and prove the test works
 
-A test that passes against the bug is worse than none. For each behaviour the brief asks for: write the test, copy the fixed file aside, revert the fix, watch the test fail, restore it. Run the focused tests as you go (`npx vitest run <paths>`), then the suite and the typecheck once at the end. Do not report done with a red typecheck.
+A test that passes against the bug is worse than none. For each behaviour the brief asks for: write the test, copy the fixed file aside, revert the fix, watch the test fail, restore it. Run the focused tests as you go (`npx vitest run <paths>`, filtered with `grep -E "Test Files|Tests |FAIL"`), then the typecheck and, where the brief asks, the build. Never the full `npm test`: the main session runs it once per round. Do not report done with a red typecheck.
 
-For a user-visible surface, look at it once: `make e2e-one` with a throwaway spec that screenshots the screen, then delete the spec. Report what you saw, not what the JSX implies.
+For a user-visible surface, look at it once, through the flow's real E2E spec when there is one (`make e2e-one SPEC=e2e/specs/<name>.spec.ts`); a throwaway screenshot spec, deleted afterwards, is the fallback. Report what you saw, not what the JSX implies.
 
 ## When you are stuck
 

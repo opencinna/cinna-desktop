@@ -2,6 +2,20 @@
 
 Concise rules for adding a Playwright spec under `e2e/` that drives the built Cinna Desktop app. Product context: [End-to-End Tests](e2e.md). Read both before writing.
 
+## Section index
+
+This file is ~370 KB and its lines are long (one gotcha or one accessible-name row per line): never Read it whole. Find what you need with `grep -n '<keyword>' docs/development/e2e/e2e_llm.md`, then Read that line range with `offset`/`limit` of a few lines. `grep -n '^## '` reprints this index if the numbers drift.
+
+- Commands: line 19
+- Anatomy of a spec: line 36
+- Procedure for a new scenario: line 47
+- IPC catalogue for arranging: line 54
+- Known accessible names: line 89
+- Gotchas that have already cost time: line 228
+- Account build-session surface: line 383
+- Debugging a failure: line 390
+- Done means: line 407
+
 ## Commands
 
 | Command | Does |
