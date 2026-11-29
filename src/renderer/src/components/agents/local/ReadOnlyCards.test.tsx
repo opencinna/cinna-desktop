@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
@@ -158,6 +158,19 @@ describe('CredentialsCard — a slot an unavailable account holds', () => {
   it('says nothing of an account for a slot that is simply missing', () => {
     card([slot()])
     expect(screen.queryByTestId('held-slot-label')).toBeNull()
+  })
+})
+
+describe('CredentialsCard — no declared slots', () => {
+  const card = (attachedCount?: number) => render(createElement(QueryClientProvider, { client: new QueryClient() },
+    createElement(CredentialsCard, { agent: agent({ credentials: [] } as never), env: null, attachedCount })))
+
+  it('says the agent declares none, and with records attached that those are still given to it', () => {
+    card()
+    expect(screen.getByText('This agent declares no credentials.')).toBeTruthy()
+    cleanup()
+    card(1)
+    expect(screen.getByText('This agent declares no credentials. The ones attached below are still given to it.')).toBeTruthy()
   })
 })
 

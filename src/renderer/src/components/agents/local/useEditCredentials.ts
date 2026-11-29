@@ -1,5 +1,6 @@
+import { useQueryClient } from '@tanstack/react-query'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
-import { useCredentialsLockStatus } from '../../../hooks/useCredentialsLock'
+import { credentialsLockKey, useCredentialsLockStatus } from '../../../hooks/useCredentialsLock'
 import { useFinishSetupStore } from '../../../stores/finishSetup.store'
 
 export interface EditCredentials {
@@ -13,6 +14,11 @@ export interface EditCredentials {
   pending: boolean
   /** Open Edit credentials (Finish setup in edit mode) on the agent's page, focused on the slot `focus` when given. */
   edit: (focus?: string | null) => void
+  /**
+   * Main's backstop answered `editCredentials` (the lock is on, this side's cached status said
+   * otherwise): drop the stale lock status so every entry point catches up, then open Edit credentials.
+   */
+  backstop: (focus?: string | null) => void
 }
 
 /**
@@ -28,7 +34,16 @@ export function useEditCredentials(agent: Pick<LocalAgentDto, 'id' | 'vault'>): 
   // Pending and fetching: a disabled query (a vault agent, no lock API) is idle, so it is known.
   const pending = status.isPending && status.fetchStatus !== 'idle'
   const requestEdit = useFinishSetupStore((s) => s.requestEdit)
-  return { locked, pending, edit: (focus) => requestEdit(agent.id, focus ?? null) }
+  const queryClient = useQueryClient()
+  return {
+    locked,
+    pending,
+    edit: (focus) => requestEdit(agent.id, focus ?? null),
+    backstop: (focus) => {
+      void queryClient.invalidateQueries({ queryKey: credentialsLockKey(agent.id) })
+      requestEdit(agent.id, focus ?? null)
+    }
+  }
 }
 
 /** The Edit credentials entry points' tooltip. */

@@ -284,7 +284,7 @@ function FilesCard({
  */
 export function FolderTab({ agent }: { agent: LocalAgentDto }): React.JSX.Element {
   // One opener for the two cards that name `credentials/.env` — see the hook.
-  const env = useOpenCredentialsFile(agent.id)
+  const env = useOpenCredentialsFile(agent)
   return (
     <div className="space-y-3">
       <ValidationCard agent={agent} />

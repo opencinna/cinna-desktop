@@ -159,6 +159,11 @@ export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.J
     openCredentials.mutate(agentId, {
       onSuccess: (result) => {
         if (shownAgentId.current !== agentId) return
+        // Main found the lock on (a stale or unread status here): Edit credentials, not the file.
+        if (result.editCredentials) {
+          editCredentials.backstop()
+          return
+        }
         // Only the fallback is worth a line. A plain success writes nothing:
         // the slot may by now hold a refusal from the ⋯ menu, and a note of
         // `null` would clear it with nothing done about it.

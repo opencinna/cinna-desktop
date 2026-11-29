@@ -16,6 +16,7 @@ import { useSlotAuthorize, type SlotAuthorizeState } from '../../hooks/useSlotAu
 import { credentialTypeName } from '../settings/LocalCredentialForm'
 import { isGoogleOAuthType, type CredentialSetupDto, type SlotOAuthAction } from '../../../../shared/serviceCredentials'
 import { useCredentialSetup } from '../../hooks/useServiceCredentials'
+import { useCredentialsLockStatus } from '../../hooks/useCredentialsLock'
 import { useAccountNotices } from './composerAccountNotices'
 import { useCredentialsLockNotice, useCredentialsProtectionNotice } from './composerCredentialsLockNotice'
 import { useAgentAiCredentialIssue, type AiCredentialIssue } from '../../hooks/useAgentAiCredential'
@@ -541,7 +542,7 @@ function authorizeNotice(key: string, skill: string | null, authorize: ComposerA
  * missing slot is a Google OAuth one (`authorize`), the action is Authorize
  * instead, with no dialog.
  */
-export function folderCredentialsNotice(folder: LocalAgentDto | null, onFinishSetup: () => void, authorize: ComposerAuthorize | null = null): ComposerNotice | null {
+export function folderCredentialsNotice(folder: LocalAgentDto | null, onFinishSetup: () => void, authorize: ComposerAuthorize | null = null, credentialsLocked = false): ComposerNotice | null {
   // Slots an account that cannot supply them now holds are the account row's to tell
   // (`useAccountNotices`): Finish setup would attach a duplicate under the current account.
   const missing = folder ? missingCredentialSlots(folder.credentials) : []
@@ -549,7 +550,7 @@ export function folderCredentialsNotice(folder: LocalAgentDto | null, onFinishSe
   if (authorize && authorize.slot.slotKey === folderGoogleSlot(folder)?.slotKey) return authorizeNotice('folder-credentials', null, authorize)
   const text = folder.readiness === 'credentials_needed' && folder.readinessReason
     ? folder.readinessReason
-    : missingCredentialsReason(missing)
+    : missingCredentialsReason(missing, credentialsLocked)
   return {
     key: 'folder-credentials',
     tone: 'warning',
@@ -877,6 +878,8 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   const accounts = useAccountNotices(folder, draftKey)
   const staleModel = useStaleModelNotice(folder)
   const credentialsLock = useCredentialsLockNotice(folder)
+  // Only for the fallback reason of an `invalid` folder; main's own reason already knows the lock.
+  const lockStatus = useCredentialsLockStatus(folder && !folder.vault ? folder.id : null)
   // Credentials Lock round 2: what it protected on its own, or could not; Tell the agent sends through the composer.
   const credentialsProtection = useCredentialsProtectionNotice(folder, tellAgent)
   const { data: providers } = useProviders()
@@ -903,7 +906,7 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   const skillPrompt = folderId
     ? skillCredentialsNotice(folder, prompted, finishSetup.open, () => useSkillCredentialPromptStore.getState().dismiss(folderId), authorizeOf(skillGoogle))
     : null
-  const { credentials, skillCredentials } = credentialRows(folderCredentialsNotice(folder, finishSetup.open, authorizeOf(folderGoogle)), skillPrompt)
+  const { credentials, skillCredentials } = credentialRows(folderCredentialsNotice(folder, finishSetup.open, authorizeOf(folderGoogle), !!lockStatus.data?.enabled), skillPrompt)
   const notices = assembleNoticeRows({
     folder,
     readinessItem: readinessNoticeItem(readiness, reasonId),

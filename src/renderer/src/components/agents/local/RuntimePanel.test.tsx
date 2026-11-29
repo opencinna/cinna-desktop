@@ -95,7 +95,7 @@ let credentialsLockPending = false
 const editCredentials = vi.fn()
 vi.mock('./useEditCredentials', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./useEditCredentials')>()),
-  useEditCredentials: () => ({ locked: credentialsLocked, pending: credentialsLockPending, edit: editCredentials })
+  useEditCredentials: () => ({ locked: credentialsLocked, pending: credentialsLockPending, edit: editCredentials, backstop: vi.fn() })
 }))
 vi.mock('../../../hooks/useLocalAgents', () => ({
   useOpenAgentCredentials: () => ({ mutate: openCredentials }),

@@ -261,9 +261,10 @@ export function folderReadinessBlocksTurn(agent: {
  * the scanner's `credentials_needed` reason, and the composer's credentials
  * row, which reads the slots itself so it still shows on an `invalid` folder.
  */
-export function missingCredentialsReason(missing: readonly { name: string }[]): string {
+export function missingCredentialsReason(missing: readonly { name: string }[], locked = false): string {
   const names = missing.map((c) => c.name).join(', ')
-  return `Add the credentials for ${names} by attaching them or configuring credentials/.env.`
+  // A locked agent's values live in Cinna, not in `.env` (Credentials Lock R3-9).
+  return `Add the credentials for ${names} by attaching them or configuring ${locked ? 'agent’s credentials' : 'credentials/.env'}.`
 }
 
 /**
@@ -1146,6 +1147,13 @@ export interface OpenLocalAgentCredentialsResult {
    * opened somewhere the user cannot see.
    */
   revealed: boolean
+  /**
+   * The agent's Credentials Lock is on, so nothing was seeded or opened: the
+   * renderer opens **Edit credentials** instead (R3-6). `created` and `revealed`
+   * are both false then. The backstop for a caller whose lock status was stale or
+   * not loaded yet; never a refusal.
+   */
+  editCredentials: boolean
 }
 
 export interface OpenLocalAgentPathInput {

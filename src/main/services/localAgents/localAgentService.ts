@@ -1479,12 +1479,22 @@ export const localAgentService = {
    * Values are never read: the seed is written, never parsed back. Creating the
    * file takes the per-agent turn lock; opening an existing one does not.
    *
+   * With the agent's Credentials Lock on, nothing is created or opened and the
+   * result says `editCredentials`: the renderer opens Edit credentials instead.
+   *
    * @throws LocalAgentError `not_found`, `invalid_path`, `write_failed`,
    *   `turn_in_progress`
    */
   async openCredentials(userId: string, agentId: string): Promise<OpenLocalAgentCredentialsResult> {
     const agent = this.get(userId, agentId)
     const { root, agentDir } = this.locate(userId, agentId)
+
+    // Credentials Lock R3-6: a locked agent's values live in Cinna, so `.env` is neither seeded
+    // nor opened — and the click is not refused either: the renderer opens Edit credentials.
+    if (desktopStateService.read(agentDir, kindOf(root)).credentialsLock) {
+      logger.info('open credentials on a locked agent: edit credentials instead', { agentId })
+      return { created: false, revealed: false, editCredentials: true }
+    }
 
     let created = false
     if (!existsSync(join(agentDir, ENV_FILE))) {
@@ -1520,7 +1530,7 @@ export const localAgentService = {
       }
     }
     logger.info('opened agent credentials', { agentId, created, revealed })
-    return { created, revealed }
+    return { created, revealed, editCredentials: false }
   },
 
   /**
@@ -2563,7 +2573,12 @@ export const localAgentService = {
       if (!confirmed) { credentialsLockService.dropKeyIfIdle(); return { ok: false, code: 'denied' } }
     }
     desktopStateService.setCredentialsLock(agentDir, next)
-    if (!!current !== !!next) serviceCredentialService.credentialsLockChanged(agentId)
+    if (!!current !== !!next) {
+      serviceCredentialService.credentialsLockChanged(agentId)
+      // The readiness reason names where credentials go (`.env` or the agent's credentials), so
+      // the folder is re-indexed now rather than at its next scan.
+      this.credentialsLockWrote(userId, agentId)
+    }
     // Lock on: what `.env` holds for the declared slots moves under the lock (round 2, P3 is the confirmation).
     if (next && !current) void import('../credentialsLock/autoProtect').then(({ autoProtect }) => autoProtect.lockTurnedOn(agentId)).catch(() => undefined)
     else if (next && credentialsLockService.isUnlocked(agentId)) {

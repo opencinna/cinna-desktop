@@ -41,4 +41,10 @@ describe('missingCredentialsReason', () => {
       'Add the credentials for Odoo, Slack by attaching them or configuring credentials/.env.'
     )
   })
+
+  it('points a locked agent at its credentials in Cinna, not at .env', () => {
+    expect(missingCredentialsReason([{ name: 'Odoo' }], true)).toBe(
+      'Add the credentials for Odoo by attaching them or configuring agent’s credentials.'
+    )
+  })
 })

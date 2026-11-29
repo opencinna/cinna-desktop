@@ -236,7 +236,8 @@ function readiness(
   contractStatus: ReturnType<typeof checkContractCompatibility>,
   report: ValidationReport,
   credentials: LocalAgentCredentialState[],
-  unreadableCommands: number
+  unreadableCommands: number,
+  credentialsLocked = false
 ): { readiness: LocalAgentReadiness; reason: string | null } {
   if (contractStatus.status === 'app_too_old') {
     return { readiness: 'contract_too_new', reason: contractStatus.reason }
@@ -265,7 +266,7 @@ function readiness(
   // current account. The composer names that account in its own row.
   const missing = missingCredentialSlots(credentials)
   if (missing.length > 0) {
-    return { readiness: 'credentials_needed', reason: missingCredentialsReason(missing) }
+    return { readiness: 'credentials_needed', reason: missingCredentialsReason(missing, credentialsLocked) }
   }
   const held = credentials.filter((c) => !c.satisfied)
   if (held.length > 0) {
@@ -529,13 +530,14 @@ export const scannerService = {
     const attached = attachmentMetadata(agentDir)
     const credentials = credentialStates(manifest, readEnvKeys(agentDir), attached)
     const catalog = commandsFor(agentDir, layout)
+    const desktop = desktopStateService.read(agentDir, 'kit')
     const { readiness: state, reason } = readiness(
       compatibility,
       report,
       credentials,
-      catalog.unreadable
+      catalog.unreadable,
+      !!desktop.credentialsLock
     )
-    const desktop = desktopStateService.read(agentDir, 'kit')
     // The stored Runs-on choice against the file: `runtime` below is what a
     // turn launches with, `manifest.runtime` stays the file verbatim.
     const runsOn = runtimeService.resolveRunsOn(manifest.runtime ?? null, desktop.runsOn ?? null)

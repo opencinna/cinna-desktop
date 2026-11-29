@@ -1451,6 +1451,13 @@ it('holds a slot an unavailable account fills: unsatisfied, not missing, with it
   installCredentialReadiness(() => [held])
   agent = scannerService.scanRoot(USER, root).agents[0]
   expect(agent.readinessReason).toBe('Add the credentials for beta by attaching them or configuring credentials/.env.')
+  // A locked agent's values live in Cinna, so its reason does not name `.env` (R3-9).
+  desktopStateService.setCredentialsLock(dir, { lockAfterMs: 300_000 })
+  scannerService.markRootDirty(root.id)
+  agent = scannerService.scanRoot(USER, root).agents[0]
+  expect(agent.readinessReason).toBe('Add the credentials for beta by attaching them or configuring agent’s credentials.')
+  desktopStateService.setCredentialsLock(dir, null)
+  scannerService.markRootDirty(root.id)
   // `.env` fills it: the unavailable record decides nothing.
   installCredentialReadiness(() => [held, ready])
   writeFileSync(join(dir, 'credentials/.env'), 'ACME_TOKEN=x\n')

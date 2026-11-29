@@ -65,8 +65,11 @@ export interface OpenCredentialsFile {
   outcome: (from: CredentialsOpener) => React.ReactNode
 }
 
-export function useOpenCredentialsFile(agentId: string): OpenCredentialsFile {
+export function useOpenCredentialsFile(agent: Pick<LocalAgentDto, 'id' | 'vault'>): OpenCredentialsFile {
+  const agentId = agent.id
   const openCredentials = useOpenAgentCredentials()
+  // Main's backstop (R3-6): a locked agent's click comes back as Edit credentials, never the file.
+  const editCredentials = useEditCredentials(agent)
   const [message, setMessage] = useState<{
     from: CredentialsOpener
     text: string
@@ -82,6 +85,11 @@ export function useOpenCredentialsFile(agentId: string): OpenCredentialsFile {
     openCredentials.mutate(agentId, {
       onSuccess: (result) => {
         if (shownAgentId.current !== agentId) return
+        if (result.editCredentials) {
+          setMessage(null)
+          editCredentials.backstop()
+          return
+        }
         setMessage(
           result.revealed
             ? {
@@ -121,9 +129,16 @@ export function useOpenCredentialsFile(agentId: string): OpenCredentialsFile {
 
 export function CredentialsCard({
   agent,
-  env
+  env,
+  attachedCount = 0
 }: {
   agent: LocalAgentDto
+  /**
+   * Credentials attached to the agent (the Credentials tab's list below the card). With none
+   * declared, an attached record — Protected on a locked agent — is still given to the agent, so
+   * the empty line says so rather than reading as if the agent had no credentials at all.
+   */
+  attachedCount?: number
   /**
    * The tab's one `credentials/.env` opener — see {@link useOpenCredentialsFile}.
    * Null for a vault agent: its `.env` is inside the vault, read-only here.
@@ -155,7 +170,11 @@ export function CredentialsCard({
       revealDisabled={editCredentials.pending || (locked ? false : env?.pending)}
     >
       {agent.credentials.length === 0 ? (
-        <div className={EMPTY}>This agent declares no credentials.</div>
+        <div className={EMPTY}>
+          {attachedCount > 0
+            ? 'This agent declares no credentials. The ones attached below are still given to it.'
+            : 'This agent declares no credentials.'}
+        </div>
       ) : (
         <ul className="space-y-2">
           {agent.credentials.map((slot) => (

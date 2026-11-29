@@ -56,9 +56,10 @@ vi.mock('../../../hooks/useLocalAgents', () => ({
 let locked = false
 let lockPending = false
 const editCredentials = vi.fn()
+const backstop = vi.fn()
 vi.mock('./useEditCredentials', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./useEditCredentials')>()),
-  useEditCredentials: () => ({ locked, pending: lockPending, edit: editCredentials })
+  useEditCredentials: () => ({ locked, pending: lockPending, edit: editCredentials, backstop })
 }))
 
 const { OpenInMenu } = await import('./OpenInMenu')
@@ -160,6 +161,20 @@ describe('OpenInMenu', () => {
     expect(editCredentials).toHaveBeenCalledTimes(1)
     expect(openCredentials).not.toHaveBeenCalled()
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('a stale unlocked status: main answers Edit credentials, so the dialog opens and no note is written', () => {
+    render(createElement(OpenInMenu, { agent: AGENT, onError, onNote }))
+    fireEvent.click(screen.getByRole('button', { name: /more ways to open/i }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /open credentials\/\.env/i }))
+    const [, options] = openCredentials.mock.calls[0] as [
+      unknown,
+      { onSuccess: (r: { created: boolean; revealed: boolean; editCredentials: boolean }) => void }
+    ]
+    options.onSuccess({ created: false, revealed: false, editCredentials: true })
+    expect(backstop).toHaveBeenCalledTimes(1)
+    expect(editCredentials).not.toHaveBeenCalled()
+    expect(onNote).not.toHaveBeenCalled()
   })
 
   it('while the lock status is still being read, the item is inert: neither the file nor the dialog', () => {

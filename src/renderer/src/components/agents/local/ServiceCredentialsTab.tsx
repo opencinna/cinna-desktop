@@ -31,7 +31,7 @@ function attachmentName(a: ServiceCredentialAttachmentDto): string {
 }
 export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
   const attached = useCredentialAttachments(agent.id)
-  const env = useOpenCredentialsFile(agent.id)
+  const env = useOpenCredentialsFile(agent)
   const helper = useCredentialHelperStatus(agent.id, agent.kind === 'kit')
   const [picking, setPicking] = useState(false), [pending, setPending] = useState(false), [error, setError] = useState('')
   const queryClient = useQueryClient()
@@ -144,7 +144,7 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
   const detachButton = (group: string, a: ServiceCredentialAttachmentDto, detachName: string) =>
     <SettingsIconButton disabled={pending || editingKey !== null || rowEditing} title={`Detach ${detachName}`} aria-label={`Detach ${detachName}`} onClick={() => edit(group, refs => refs.filter(r => r !== a.ref))}><Unlink size={14} /></SettingsIconButton>
   return <div className="space-y-4 text-[13px]">
-    {agent.kind === 'kit' && <CredentialsCard agent={agent} env={env} />}
+    {agent.kind === 'kit' && <CredentialsCard agent={agent} env={env} attachedCount={attached.data?.length ?? 0} />}
     {/* Only while something stays outside the lock: the one thing about it here that needs the user (rule 2). */}
     {outside.length > 0 && <SettingsRows><SettingsRow><CredentialsOutsideRow items={outside}
       action={needsHelperUpdate(outside) ? <UpdateCredentialHelperButton agentId={agent.id} disabled={pending}

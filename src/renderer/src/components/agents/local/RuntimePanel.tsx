@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, Check, Loader2, Minus } from 'lucide-react'
 import { ClaudeStatus, EngineRow } from './EngineCell'
 import {
@@ -464,6 +464,11 @@ function SecretsLine({
   const heldAccount = useHeldSlotAccounts(agent)
   // Credentials Lock on (round 3): the link edits the values in Cinna, never the file.
   const editCredentials = useEditCredentials(agent)
+  // A result for one agent must not land on another after a switch.
+  const shownAgentId = useRef(agent.id)
+  useEffect(() => {
+    shownAgentId.current = agent.id
+  }, [agent.id])
   if (agent.credentials.length === 0) return null
   // A slot held by an account that cannot supply it now is not one to add here: that would
   // duplicate it under the current account. It says whose it is instead.
@@ -515,7 +520,8 @@ function SecretsLine({
             editCredentials.edit(missing[0]?.name ?? null)
             return
           }
-          openCredentials.mutate(agent.id, {
+          const agentId = agent.id
+          openCredentials.mutate(agentId, {
             /**
              * Two outcomes the user cannot see for themselves. A refusal — a
              * read-only `credentials/`, a `.env` symlinked out of the folder —
@@ -524,7 +530,13 @@ function SecretsLine({
              * wherever nothing is registered for `.env` (ux_rules rule 6).
              * `created` needs no line: the file opens in front of the user.
              */
-            onSuccess: (result) =>
+            onSuccess: (result) => {
+              if (shownAgentId.current !== agentId) return
+              // Main found the lock on (a stale or unread status here): Edit credentials, not the file.
+              if (result.editCredentials) {
+                editCredentials.backstop(missing[0]?.name ?? null)
+                return
+              }
               onOutcome(
                 result.revealed
                   ? {
@@ -532,12 +544,15 @@ function SecretsLine({
                       tone: NOTE
                     }
                   : null
-              ),
-            onError: (err) =>
+              )
+            },
+            onError: (err) => {
+              if (shownAgentId.current !== agentId) return
               onOutcome({
                 text: unwrapIpcError(err, 'credentials/.env could not be opened.'),
                 tone: DANGER
               })
+            }
           })
         }}
         disabled={editCredentials.pending || (!editCredentials.locked && openCredentials.isPending)}

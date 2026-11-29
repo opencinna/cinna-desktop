@@ -10,7 +10,7 @@ import { LOCAL_AGENTS_KEY, localAgentKey } from '../../../hooks/useLocalAgents'
 import { autoAttachedKey, useFinishSetupStore } from '../../../stores/finishSetup.store'
 import { unwrapIpcError } from '../../../utils/ipcError'
 import { useUsers } from '../../../hooks/useAuth'
-import { useCredentialsLockStatus, useProtectedCredentials } from '../../../hooks/useCredentialsLock'
+import { credentialsLockKey, useCredentialsLockStatus, useProtectedCredentials } from '../../../hooks/useCredentialsLock'
 import {
   accountFailureSentence, accountFailureTitle, heldSlotSentence, unavailableAccountName, unavailableAccountReason, unavailableAccountReference,
   UnavailableAccountButton, useUnavailableAccountActions, type AccountButtonProps, type AccountRowHandlers
@@ -346,8 +346,16 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
           if (openEnv.isPending) return
           report(null)
           openEnv.mutate(agentId, {
-            onSuccess: (result) =>
-              report(null, result.revealed ? 'Nothing here opens .env, so credentials/.env was shown in the file manager.' : null),
+            onSuccess: (result) => {
+              if (result.editCredentials) {
+                // Main found the lock on (R3-6): this status was stale, so re-read it and become
+                // Edit credentials in place rather than opening the file.
+                void queryClient.invalidateQueries({ queryKey: credentialsLockKey(agentId) })
+                setEdit({ focus: null, seq: Date.now() })
+                return
+              }
+              report(null, result.revealed ? 'Nothing here opens .env, so credentials/.env was shown in the file manager.' : null)
+            },
             onError: (err) => report(unwrapIpcError(err, 'credentials/.env could not be opened.'))
           })
         }}

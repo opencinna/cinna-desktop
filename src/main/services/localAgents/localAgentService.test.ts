@@ -1413,11 +1413,32 @@ describe('openCredentials', () => {
 
     const result = await localAgentService.openCredentials(USER, agentId)
 
-    expect(result).toEqual({ created: true, revealed: false })
+    expect(result).toEqual({ created: true, revealed: false, editCredentials: false })
     expect(openPath).toHaveBeenCalledWith(join(agentDir, ENV))
     expect(reveal).not.toHaveBeenCalled()
     const text = readFileSync(join(agentDir, ENV), 'utf8')
     expect(text).toContain('# VENDOR_PORTAL_TOKEN=')
+  })
+
+  it('neither seeds nor opens .env for a locked agent, and answers Edit credentials instead of refusing', async () => {
+    declareCredential()
+    desktopStateService.setCredentialsLock(agentDir, { lockAfterMs: 300_000 })
+
+    const result = await localAgentService.openCredentials(USER, agentId)
+
+    expect(result).toEqual({ created: false, revealed: false, editCredentials: true })
+    expect(existsSync(join(agentDir, ENV))).toBe(false)
+    expect(openPath).not.toHaveBeenCalled()
+    expect(reveal).not.toHaveBeenCalled()
+  })
+
+  it('leaves an existing .env of a locked agent unopened', async () => {
+    writeFileSync(join(agentDir, ENV), '# mine\n')
+    desktopStateService.setCredentialsLock(agentDir, { lockAfterMs: 300_000 })
+
+    await expect(localAgentService.openCredentials(USER, agentId)).resolves.toMatchObject({ editCredentials: true })
+    expect(openPath).not.toHaveBeenCalled()
+    expect(readFileSync(join(agentDir, ENV), 'utf8')).toBe('# mine\n')
   })
 
   it('seeds a slot with no fields as a pattern under its prefix, which fills nothing', async () => {
@@ -1445,7 +1466,7 @@ describe('openCredentials', () => {
 
     const result = await localAgentService.openCredentials(USER, agentId)
 
-    expect(result).toEqual({ created: false, revealed: false })
+    expect(result).toEqual({ created: false, revealed: false, editCredentials: false })
     expect(readFileSync(join(agentDir, ENV), 'utf8')).toBe('VENDOR_PORTAL_TOKEN=already-here\n')
   })
 
@@ -1459,7 +1480,8 @@ describe('openCredentials', () => {
     // The contract's template is what gets installed in its place…
     await expect(localAgentService.openCredentials(USER, agentId)).resolves.toEqual({
       created: true,
-      revealed: false
+      revealed: false,
+      editCredentials: false
     })
     expect(readFileSync(join(agentDir, 'credentials/.gitignore'), 'utf8')).toContain('.env')
     expect(currentAgent().readiness).not.toBe('invalid')
@@ -1482,7 +1504,8 @@ describe('openCredentials', () => {
       writeFileSync(join(agentDir, ENV), '# mine\n')
       await expect(localAgentService.openCredentials(USER, agentId)).resolves.toEqual({
         created: false,
-        revealed: false
+        revealed: false,
+        editCredentials: false
       })
     } finally {
       handle.release()
@@ -1516,7 +1539,7 @@ describe('openCredentials', () => {
     try {
       const result = await localAgentService.openCredentials(USER, agentId)
 
-      expect(result).toEqual({ created: true, revealed: true })
+      expect(result).toEqual({ created: true, revealed: true, editCredentials: false })
       expect(reveal).toHaveBeenCalledWith(join(agentDir, ENV))
     } finally {
       Object.defineProperty(process, 'platform', { value: platform, configurable: true })
