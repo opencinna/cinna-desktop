@@ -51,11 +51,18 @@ export interface QuickNavChat {
   updatedAt: Stamp
 }
 
+/** One row per id, the first of each: over rows sorted latest first, the latest. */
+function uniqueById<T extends { id: string }>(rows: readonly T[]): T[] {
+  const seen = new Set<string>()
+  return rows.filter((row) => !seen.has(row.id) && seen.add(row.id))
+}
+
 /** Recent sessions: chats in the Chats list, latest first. */
 export function sessionItems(chats: readonly QuickNavChat[] | undefined): QuickNavItem[] {
-  return (chats ?? [])
+  const sorted = (chats ?? [])
     .filter((chat) => !chat.hiddenFromList)
     .sort((a, b) => time(b.updatedAt) - time(a.updatedAt))
+  return uniqueById(sorted)
     .slice(0, QUICK_NAV_LIMIT)
     .map((chat) => {
       const state: QuickNavItemState = chat.activeRunId ? 'running' : chat.taskHeld ? 'held' : 'idle'
@@ -75,8 +82,8 @@ export interface QuickNavTask {
 
 /** Root tasks, latest first. Running: a turn is live in its chat; held: it waits (blocked). */
 export function taskItems(tasks: readonly QuickNavTask[] | undefined): QuickNavItem[] {
-  return [...(tasks ?? [])]
-    .sort((a, b) => time(b.updatedAt) - time(a.updatedAt))
+  const sorted = [...(tasks ?? [])].sort((a, b) => time(b.updatedAt) - time(a.updatedAt))
+  return uniqueById(sorted)
     .slice(0, QUICK_NAV_LIMIT)
     .map((task) => {
       const state: QuickNavItemState = task.chat?.running ? 'running' : task.status === 'error' ? 'error' : task.status === 'blocked' ? 'held' : 'idle'
