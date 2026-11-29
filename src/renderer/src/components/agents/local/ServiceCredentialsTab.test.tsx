@@ -51,6 +51,7 @@ vi.mock('./CredentialAttachModal', () => ({
     createElement('button', { onClick: () => void onAttach('local', 'y'), 'data-open': String(open) }, 'fake attach y')
 }))
 const { ServiceCredentialsTab } = await import('./ServiceCredentialsTab')
+const { useFinishSetupStore } = await import('../../../stores/finishSetup.store')
 
 function renderTab(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const agent = { id: 'folder:a', kind: 'bare', credentials: [] } as unknown as LocalAgentDto
@@ -283,5 +284,193 @@ describe('ServiceCredentialsTab', () => {
       expect(within(screen.getByRole('region', { name: 'Work' })).getAllByRole('listitem')).toHaveLength(1)
       expect(screen.queryByRole('button', { name: /sign-in$/ })).toBeNull()
     })
+  })
+})
+
+describe('ServiceCredentialsTab: Credentials Lock (round 3)', () => {
+  const api = window.api as unknown as Record<string, unknown>
+  let enabled = true
+  const listProtected = vi.fn(async () => ({ ok: true, rows: [
+    { ref: 'x', source: 'local', kind: 'value', slot: 'Vendor', name: 'Cred x', type: 'api_token', serviceUri: null, protectedAt: Date.now() - 60_000,
+      fields: ['api_token', 'api_token_type', 'api_token_template'], secretFields: ['api_token'] },
+    { ref: 'core-c', source: 'cloud', kind: 'value', slot: null, name: 'Cred c', type: 'api_token', serviceUri: null, protectedAt: null, fields: [], secretFields: [],
+      cloud: { account: 'Ann', relation: 'shared', ownerEmail: 'ann@example.com', state: 'ready' } }
+  ] }))
+  const lockApi = {
+    status: vi.fn(async () => ({ enabled, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false,
+      outside: enabled ? [{ name: 'STRAY', where: 'env', reason: 'undeclared' }] : [], protectedNotice: null, sealing: 'unavailable', sealingNew: false })),
+    listProtected,
+    reveal: vi.fn(async () => ({ ok: true, kind: 'values', values: { api_token: 'sk-x' } })),
+    remove: vi.fn(async () => ({ ok: true })),
+    onChanged: () => () => {}
+  }
+  const kitAgent = { id: 'folder:a', kind: 'bare', credentials: [
+    { name: 'Vendor', attachment: { credentialId: 'x', state: 'ready' } },
+    { name: 'Mail', attachment: { credentialId: 'z', state: 'ready' } }
+  ] } as unknown as LocalAgentDto
+  const renderLocked = () => render(createElement(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+    createElement(ServiceCredentialsTab, { agent: kitAgent })))
+  const protectedRow = (ref: string) => document.querySelector(`[data-protected-ref="${ref}"]`) as HTMLElement | null
+  afterEach(() => {
+    delete api.credentialsLock
+    enabled = true
+    extra = []
+    useFinishSetupStore.setState({ editing: {} })
+    vi.clearAllMocks()
+  })
+
+  it('locked: a protected local record is the lock’s row (Protected, Reveal, Remove, Edit, Detach), before the group’s other rows', async () => {
+    api.credentialsLock = lockApi
+    stored = { local: ['z', 'x'], acct: ['c'] }; release = null
+    renderLocked()
+    await waitFor(() => expect(protectedRow('x')).toBeTruthy())
+    const row = protectedRow('x')!
+    expect(row.querySelector('[data-protected-badge]')?.textContent).toBe('Protected')
+    const actions = within(row).getAllByRole('button').map((b) => b.getAttribute('aria-label')).filter(Boolean)
+    expect(actions).toEqual(['Reveal Cred x', 'Remove Cred x', 'Edit Cred x', 'Detach Cred x'])
+    // One list for the group, then the group's other rows.
+    const group = screen.getByRole('region', { name: 'This computer' })
+    const lists = group.querySelectorAll('[data-protected-values]')
+    expect(lists).toHaveLength(1)
+    expect(lists[0].compareDocumentPosition(within(group).getByText('Cred z')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // A cloud attachment keeps its own row: Manage and Detach, nothing of the lock's.
+    const cloud = screen.getByRole('region', { name: 'Ann' })
+    expect(cloud.querySelector('[data-protected-values]')).toBeNull()
+    expect(within(cloud).queryByRole('button', { name: /^(Reveal|Remove|Edit) / })).toBeNull()
+    expect(within(cloud).getByRole('button', { name: 'Detach Cred c' })).toBeTruthy()
+    fireEvent.click(within(row).getByRole('button', { name: 'Detach Cred x' }))
+    await waitFor(() => expect(setAttachments).toHaveBeenLastCalledWith('folder:a', 'local', ['z']))
+  })
+
+  it('locked: Edit opens Edit credentials on the slot the record serves, protected or not', async () => {
+    api.credentialsLock = lockApi
+    stored = { local: ['x', 'z'] }; release = null
+    renderLocked()
+    await waitFor(() => expect(protectedRow('x')).toBeTruthy())
+    fireEvent.click(within(protectedRow('x')!).getByRole('button', { name: 'Edit Cred x' }))
+    expect(useFinishSetupStore.getState().editing['folder:a']?.focus).toBe('Vendor')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Cred z' }))
+    expect(useFinishSetupStore.getState().editing['folder:a']?.focus).toBe('Mail')
+    // Nothing opens inline while locked.
+    expect(document.querySelector('form')).toBeNull()
+  })
+
+  it('locked: what stays outside the lock is one warning line on this tab', async () => {
+    api.credentialsLock = lockApi
+    stored = { local: [] }; release = null
+    renderLocked()
+    const line = await waitFor(() => {
+      const el = document.querySelector('[data-credentials-lock-outside]')
+      expect(el).toBeTruthy()
+      return el!
+    })
+    expect(line.textContent).toBe('1 value stays in credentials/.env outside the lock')
+  })
+
+  it('unlocked: Edit opens Settings’ form inline under the row, one at a time, Detach waiting; the lock’s list is never read', async () => {
+    enabled = false
+    api.credentialsLock = lockApi
+    stored = { local: ['x', 'z'] }; release = null
+    renderLocked()
+    const edit = await screen.findByRole('button', { name: 'Edit Cred x' })
+    await waitFor(() => expect(lockApi.status).toHaveBeenCalled())
+    // A row action is an icon, as Detach beside it (R3-4).
+    expect(edit.textContent).toBe('')
+    expect(edit.querySelector('svg')).toBeTruthy()
+    expect(edit.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('[data-protected-values]')).toBeNull()
+    expect(document.querySelector('[data-credentials-lock-outside]')).toBeNull()
+    fireEvent.click(edit)
+    expect(edit.getAttribute('aria-expanded')).toBe('true')
+    // The record's form, with its values never shown: replacing them is a choice.
+    expect((await screen.findByLabelText('Name') as HTMLInputElement).value).toBe('Cred x')
+    expect((screen.getByLabelText('Replace stored values') as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByRole('button', { name: 'Edit Cred z' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Detach Cred x' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Detach Cred z' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(edit.getAttribute('aria-expanded')).toBe('false'))
+    expect((screen.getByRole('button', { name: 'Detach Cred x' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(listProtected).not.toHaveBeenCalled()
+    expect(useFinishSetupStore.getState().editing['folder:a']).toBeUndefined()
+  })
+
+  it('locked: every protected row and local row has the pencil, a row with no slot opening Edit credentials on nothing', async () => {
+    api.credentialsLock = lockApi
+    listProtected.mockResolvedValueOnce({ ok: true, rows: [
+      { ref: 'x', source: 'local', kind: 'value', slot: 'Vendor', name: 'Cred x', type: 'api_token', serviceUri: null, protectedAt: null, fields: ['api_token'], secretFields: ['api_token'] },
+      { ref: 'w', source: 'local', kind: 'value', slot: null, name: 'Cred w', type: 'api_token', serviceUri: null, protectedAt: null, fields: ['api_token'], secretFields: ['api_token'] }
+    ] } as never)
+    stored = { local: ['x', 'w', 'v'] }; release = null
+    renderLocked()
+    await waitFor(() => expect(protectedRow('w')).toBeTruthy())
+    // Protected or not, slot or not: one pencil each, named for the row.
+    for (const name of ['Cred x', 'Cred w', 'Cred v']) {
+      const pencil = screen.getByRole('button', { name: `Edit ${name}` })
+      expect(pencil.textContent).toBe('')
+      expect(pencil.querySelector('svg')).toBeTruthy()
+    }
+    fireEvent.click(within(protectedRow('w')!).getByRole('button', { name: 'Edit Cred w' }))
+    expect(useFinishSetupStore.getState().editing['folder:a']).toMatchObject({ focus: null })
+    useFinishSetupStore.setState({ editing: {} })
+    // An unprotected local record that serves no slot opens it on nothing too.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Cred v' }))
+    expect(useFinishSetupStore.getState().editing['folder:a']).toMatchObject({ focus: null })
+  })
+
+  it('locked: a protected record not ready now keeps the attachment’s warning; a ready one reads Protected', async () => {
+    api.credentialsLock = lockApi
+    extra = [{ ref: 'x', origin: 'local', group: 'local', groupLabel: 'This computer', state: 'incomplete', serverUrl: null, account: null,
+      credential: { id: 'x', origin: 'local', cloudId: null, name: 'Cred x', type: 'api_token', serviceUri: null, notes: null, status: 'incomplete', isPlaceholder: false,
+        relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null,
+        oauthStatus: null, grantedUserEmail: null } } as unknown as ServiceCredentialAttachmentDto]
+    stored = {}; release = null
+    renderLocked()
+    await waitFor(() => expect(protectedRow('x')).toBeTruthy())
+    const row = protectedRow('x')!
+    expect(within(row).getByRole('img', { name: 'Some values are missing' })).toBeTruthy()
+    expect(within(row).queryByRole('img', { name: /^Protected by Credentials Lock/ })).toBeNull()
+    // Replace… can repair it, so it stays.
+    expect(within(row).getByRole('button', { name: /Cred x/, expanded: false })).toBeTruthy()
+    expect(within(row).getByRole('button', { name: 'Reveal Cred x' })).toBeTruthy()
+  })
+
+  it('locked: a ready protected record reads Protected', async () => {
+    api.credentialsLock = lockApi
+    stored = { local: ['x'] }; release = null
+    renderLocked()
+    await waitFor(() => expect(protectedRow('x')).toBeTruthy())
+    expect(within(protectedRow('x')!).getByRole('img', { name: /^Protected by Credentials Lock/ })).toBeTruthy()
+  })
+
+  it('locked: while a protected row holds Replace… or a Remove confirm, Edit, Detach and Attach wait', async () => {
+    api.credentialsLock = lockApi
+    stored = { local: ['x', 'z'], acct: ['c'] }; release = null
+    renderLocked()
+    await waitFor(() => expect(protectedRow('x')).toBeTruthy())
+    const disabled = (name: string) => (screen.getByRole('button', { name }) as HTMLButtonElement).disabled
+    expect([disabled('Edit Cred x'), disabled('Detach Cred x'), disabled('Edit Cred z'), disabled('Detach Cred c'), disabled('Attach')]).toEqual([false, false, false, false, false])
+    fireEvent.click(within(protectedRow('x')!).getByRole('button', { name: 'Remove Cred x' }))
+    await waitFor(() => expect(disabled('Detach Cred x')).toBe(true))
+    expect([disabled('Edit Cred x'), disabled('Edit Cred z'), disabled('Detach Cred z'), disabled('Detach Cred c'), disabled('Attach')]).toEqual([true, true, true, true, true])
+    fireEvent.click(within(protectedRow('x')!).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(disabled('Detach Cred x')).toBe(false))
+    expect([disabled('Edit Cred x'), disabled('Attach')]).toEqual([false, false])
+    // Replace… too.
+    fireEvent.click(within(protectedRow('x')!).getByRole('button', { name: /Cred x/, expanded: false }))
+    await waitFor(() => expect(disabled('Detach Cred x')).toBe(true))
+    expect(disabled('Edit Cred x')).toBe(true)
+  })
+
+  it('every Edit waits while the lock status is still being read', async () => {
+    let answer: (() => void) | null = null
+    api.credentialsLock = { ...lockApi, status: vi.fn(() => new Promise((resolve) => { answer = () => resolve({ ...{ enabled: false, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null,
+      helperOutdated: false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false } }) })) }
+    stored = { local: ['x'] }; release = null
+    renderLocked()
+    const edit = await screen.findByRole('button', { name: 'Edit Cred x' }) as HTMLButtonElement
+    expect(edit.disabled).toBe(true)
+    await act(async () => { answer!() })
+    await waitFor(() => expect(edit.disabled).toBe(false))
   })
 })

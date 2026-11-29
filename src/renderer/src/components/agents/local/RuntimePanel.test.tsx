@@ -89,6 +89,14 @@ const saveBare = vi.fn(
       ? options?.onError?.(new Error('Could not save this agent’s local state.'))
       : options?.onSuccess?.())
 )
+/** Credentials Lock round 3: a locked agent's secrets link opens Edit credentials instead of the file. */
+let credentialsLocked = false
+let credentialsLockPending = false
+const editCredentials = vi.fn()
+vi.mock('./useEditCredentials', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./useEditCredentials')>()),
+  useEditCredentials: () => ({ locked: credentialsLocked, pending: credentialsLockPending, edit: editCredentials })
+}))
 vi.mock('../../../hooks/useLocalAgents', () => ({
   useOpenAgentCredentials: () => ({ mutate: openCredentials }),
   useSetLocalAgentRuntime: () => ({ mutate: save, isPending: false }),
@@ -1034,6 +1042,31 @@ describe('RuntimePanel', () => {
         expect(screen.queryByText('Add them in credentials/.env')).toBeNull()
         expect(screen.getByText('Edit credentials/.env')).toBeTruthy()
       } finally { accountAnswer.setup = undefined }
+    })
+
+    it('a locked agent: the link reads Edit credentials, opens the dialog on the first missing slot, and never the file', () => {
+      credentialsLocked = true
+      try {
+        render(<RuntimePanel agent={withSecret()} />)
+        expect(screen.queryByText('Add them in credentials/.env')).toBeNull()
+        const link = screen.getByRole('button', { name: 'Edit credentials' })
+        expect(link.getAttribute('title')).toBe('Credentials Lock keeps this agent’s values: edit them in Cinna')
+        fireEvent.click(link)
+        expect(editCredentials).toHaveBeenCalledWith(withSecret().credentials[0].name)
+        expect(openCredentials).not.toHaveBeenCalled()
+      } finally { credentialsLocked = false }
+    })
+
+    it('while the lock status is still being read, the link is inert: neither the file nor the dialog', () => {
+      credentialsLockPending = true
+      try {
+        render(<RuntimePanel agent={withSecret()} />)
+        const link = screen.getByRole('button', { name: 'Add them in credentials/.env' }) as HTMLButtonElement
+        expect(link.disabled).toBe(true)
+        fireEvent.click(link)
+        expect(openCredentials).not.toHaveBeenCalled()
+        expect(editCredentials).not.toHaveBeenCalled()
+      } finally { credentialsLockPending = false }
     })
 
     it('opens credentials/.env itself, not the folder it sits in', () => {

@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
-import { CommandsCard, CredentialsCard } from './ReadOnlyCards'
+import { CommandsCard, CredentialsCard, type OpenCredentialsFile } from './ReadOnlyCards'
+import { useFinishSetupStore } from '../../../stores/finishSetup.store'
 
 /**
  * The Commands card's "Run" button — the agent page's half of Phase 7a's
@@ -157,5 +158,98 @@ describe('CredentialsCard — a slot an unavailable account holds', () => {
   it('says nothing of an account for a slot that is simply missing', () => {
     card([slot()])
     expect(screen.queryByTestId('held-slot-label')).toBeNull()
+  })
+})
+
+describe('CredentialsCard — Credentials Lock (round 3)', () => {
+  const api = window.api as unknown as Record<string, unknown>
+  const slot = (over: Record<string, unknown> = {}) => ({
+    name: 'Vendor Portal', type: 'api_token', optional: false, envPrefix: 'VENDOR_', expectedKeys: ['VENDOR_TOKEN'], presentKeys: [], satisfied: true, attachment: null, ...over
+  })
+  const listProtected = vi.fn(async () => ({ ok: true, rows: [
+    { ref: 'r1', source: 'local', kind: 'value', slot: 'Vendor Portal', name: 'Vendor', type: 'api_token', serviceUri: null, protectedAt: 1, fields: [], secretFields: [] },
+    { ref: 'c1', source: 'cloud', kind: 'value', slot: 'Mail', name: 'Mail', type: 'api_token', serviceUri: null, protectedAt: null, fields: [], secretFields: [] }
+  ] }))
+  const lockWith = (enabled: boolean) => {
+    api.credentialsLock = {
+      status: vi.fn(async () => ({ enabled, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, outside: [], protectedNotice: null })),
+      listProtected
+    }
+  }
+  const env = { open: vi.fn(), pending: false, outcome: () => null } satisfies OpenCredentialsFile
+  const card = (over: Partial<LocalAgentDto> = {}) => render(createElement(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+    createElement(CredentialsCard, { agent: agent({ credentials: [slot(), slot({ name: 'Mail' })], ...over } as never), env })))
+  afterEach(() => {
+    delete api.credentialsLock
+    useFinishSetupStore.setState({ editing: {} })
+  })
+
+  it('locked: the header reads Edit credentials and opens the dialog, the footnote says the lock keeps the values, a protected slot wears Protected', async () => {
+    lockWith(true)
+    card()
+    const header = await screen.findByRole('button', { name: 'Edit credentials' })
+    expect(header.getAttribute('title')).toBe('Credentials Lock keeps this agent’s values: edit them in Cinna')
+    // A pencil, not the file glyph: it edits, it opens no file.
+    expect(header.querySelector('svg.lucide-pencil')).toBeTruthy()
+    expect(header.querySelector('svg.lucide-file-text')).toBeNull()
+    expect(screen.getByText(/Credentials Lock keeps these values in Cinna, never in/)).toBeTruthy()
+    expect(screen.queryByText(/Values live in/)).toBeNull()
+    await waitFor(() => expect(document.querySelectorAll('[data-protected-badge]')).toHaveLength(1))
+    // Only the slot a local protected record fills: a cloud one is the server's.
+    expect(document.querySelector('[data-protected-badge]')!.parentElement!.textContent).toContain('Vendor Portal')
+    fireEvent.click(header)
+    expect(useFinishSetupStore.getState().editing['folder:alpha']).toEqual({ focus: null, seq: expect.any(Number) })
+    expect(env.open).not.toHaveBeenCalled()
+  })
+
+  it('unlocked: the header opens credentials/.env as before, no badge, and the lock’s list is never read', async () => {
+    lockWith(false)
+    listProtected.mockClear()
+    card()
+    const header = await screen.findByRole('button', { name: 'credentials/.env' })
+    await waitFor(() => expect((api.credentialsLock as { status: ReturnType<typeof vi.fn> }).status).toHaveBeenCalled())
+    expect(screen.getByText(/Values live in/)).toBeTruthy()
+    fireEvent.click(header)
+    expect(env.open).toHaveBeenCalledWith('credentials')
+    expect(document.querySelector('[data-protected-badge]')).toBeNull()
+    expect(listProtected).not.toHaveBeenCalled()
+    expect(useFinishSetupStore.getState().editing['folder:alpha']).toBeUndefined()
+  })
+
+  it('while the lock status is still being read, the header is inert and keeps the file’s name; then it opens the dialog', async () => {
+    let answer: (() => void) | null = null
+    api.credentialsLock = {
+      status: vi.fn(() => new Promise((resolve) => { answer = () => resolve({ enabled: true, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, outside: [], protectedNotice: null }) })),
+      listProtected
+    }
+    card()
+    const header = screen.getByRole('button', { name: 'credentials/.env' }) as HTMLButtonElement
+    expect(header.disabled).toBe(true)
+    fireEvent.click(header)
+    expect(env.open).not.toHaveBeenCalled()
+    expect(header.querySelector('svg.lucide-file-text')).toBeTruthy()
+    await act(async () => { answer!() })
+    const edit = await screen.findByRole('button', { name: 'Edit credentials' }) as HTMLButtonElement
+    expect(edit.disabled).toBe(false)
+    fireEvent.click(edit)
+    expect(useFinishSetupStore.getState().editing['folder:alpha']).toBeTruthy()
+    expect(env.open).not.toHaveBeenCalled()
+  })
+
+  it('a status read that failed counts as unlocked: the header opens credentials/.env', async () => {
+    api.credentialsLock = { status: vi.fn(async () => { throw new Error('no') }), listProtected }
+    card()
+    const header = screen.getByRole('button', { name: 'credentials/.env' }) as HTMLButtonElement
+    await waitFor(() => expect(header.disabled).toBe(false))
+    fireEvent.click(header)
+    expect(env.open).toHaveBeenCalledWith('credentials')
+  })
+
+  it('a vault agent asks nothing of the lock', async () => {
+    lockWith(true)
+    card({ vault: { state: 'running' } } as never)
+    // A query that never runs is no wait: the header works as before.
+    expect((await screen.findByRole('button', { name: 'credentials/.env' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((api.credentialsLock as { status: ReturnType<typeof vi.fn> }).status).not.toHaveBeenCalled()
   })
 })

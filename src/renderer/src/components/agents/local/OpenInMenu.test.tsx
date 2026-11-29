@@ -52,6 +52,15 @@ vi.mock('../../../hooks/useLocalAgents', () => ({
   useOpenAgentCredentials: () => ({ mutate: openCredentials, isPending: false })
 }))
 
+/** Credentials Lock round 3: a locked agent's item opens Edit credentials instead of the file. */
+let locked = false
+let lockPending = false
+const editCredentials = vi.fn()
+vi.mock('./useEditCredentials', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./useEditCredentials')>()),
+  useEditCredentials: () => ({ locked, pending: lockPending, edit: editCredentials })
+}))
+
 const { OpenInMenu } = await import('./OpenInMenu')
 
 const AGENT = { id: 'folder:alpha', path: '/tmp/agents/alpha', kind: 'kit' } as LocalAgentDto
@@ -61,6 +70,8 @@ const onNote = vi.fn()
 afterEach(() => {
   vi.clearAllMocks()
   defaultTool = CLAUDE
+  locked = false
+  lockPending = false
 })
 
 describe('OpenInMenu', () => {
@@ -136,6 +147,31 @@ describe('OpenInMenu', () => {
       new Error("Error invoking remote method 'local-agent:open-credentials': The credentials folder could not be created.")
     )
     expect(onError).toHaveBeenLastCalledWith('The credentials folder could not be created.')
+  })
+
+  it('a locked agent: the item reads Edit credentials and opens the dialog, never the file', () => {
+    locked = true
+    render(createElement(OpenInMenu, { agent: AGENT, onError, onNote }))
+    fireEvent.click(screen.getByRole('button', { name: /more ways to open/i }))
+    expect(screen.queryByRole('menuitem', { name: /open credentials\/\.env/i })).toBeNull()
+    const item = screen.getByRole('menuitem', { name: 'Edit credentials' })
+    expect(item.getAttribute('title')).toBe('Credentials Lock keeps this agent’s values: edit them in Cinna')
+    fireEvent.click(item)
+    expect(editCredentials).toHaveBeenCalledTimes(1)
+    expect(openCredentials).not.toHaveBeenCalled()
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('while the lock status is still being read, the item is inert: neither the file nor the dialog', () => {
+    lockPending = true
+    render(createElement(OpenInMenu, { agent: AGENT, onError, onNote }))
+    fireEvent.click(screen.getByRole('button', { name: /more ways to open/i }))
+    // The label stays as it was until the status is known.
+    const item = screen.getByRole('menuitem', { name: /open credentials\/\.env/i }) as HTMLButtonElement
+    expect(item.disabled).toBe(true)
+    fireEvent.click(item)
+    expect(openCredentials).not.toHaveBeenCalled()
+    expect(editCredentials).not.toHaveBeenCalled()
   })
 
   it('offers no .env for a bare folder, which has no credentials file', () => {

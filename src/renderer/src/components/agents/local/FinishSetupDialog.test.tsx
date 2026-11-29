@@ -620,16 +620,35 @@ describe('a slot an unavailable account holds', () => {
   })
 })
 
-describe('a locked agent (Credentials Lock round 2)', () => {
+describe('a locked agent (Credentials Lock rounds 2 and 3)', () => {
   const api = window.api as unknown as Record<string, unknown>
   let lockEnabled = true
+  const VENDOR_ROW = {
+    ref: 'rec-1', source: 'local', kind: 'value', slot: 'vendor', name: 'vendor', type: 'api_token', serviceUri: null, protectedAt: Date.now() - 60_000,
+    fields: ['api_token', 'api_token_type', 'api_token_template'], secretFields: ['api_token']
+  }
+  const CERT_ROW = {
+    ref: 'rec-f', source: 'local', kind: 'file', slot: 'cert', name: 'cert', type: 'file', serviceUri: null, protectedAt: Date.now() - 60_000,
+    fields: ['filename', 'content_base64', 'mime_type'], secretFields: ['content_base64'],
+    file: { filename: 'cert.pem', size: 10, sha256: 'ab'.repeat(32), mimeType: null, text: false }
+  }
+  let protectedRows: unknown[] = [VENDOR_ROW]
+  const lock = () => api.credentialsLock as Record<string, ReturnType<typeof vi.fn>>
   beforeEach(() => {
     lockEnabled = true
+    protectedRows = [VENDOR_ROW]
     api.credentialsLock = {
       status: vi.fn(async () => ({ enabled: lockEnabled, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null,
         helperOutdated: false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false })),
+      listProtected: vi.fn(async () => ({ ok: true, rows: protectedRows })),
+      replace: vi.fn(async () => ({ ok: true })),
+      replaceFile: vi.fn(async () => ({ ok: false, code: 'cancelled' })),
+      reveal: vi.fn(async () => ({ ok: true, kind: 'values', values: { api_token: 'sk-shown' } })),
+      saveCopy: vi.fn(async () => ({ ok: true })),
+      remove: vi.fn(async () => ({ ok: true })),
       onChanged: () => () => {}
     }
+    useFinishSetupStore.setState({ editing: {} })
     setup = {
       oauthAccount: true, setupNeeded: false, skillSlots: [],
       slots: [slot({ name: 'vendor', envPrefix: 'VENDOR_', expectedKeys: ['VENDOR_API_TOKEN'], state: 'connected',
@@ -638,128 +657,179 @@ describe('a locked agent (Credentials Lock round 2)', () => {
   })
   afterEach(() => { delete api.credentialsLock })
 
-  it('a slot its local record fills reads Protected; Replace shows its names again, write-only, and saves through setEnvValues', async () => {
-    renderHarness()
-    fireEvent.click(screen.getByText('open'))
-    expect(await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Protected')).toBeTruthy()
-    expect(within(row('vendor')).queryByLabelText('VENDOR_API_TOKEN')).toBeNull()
-    const replace = within(row('vendor')).getByRole('button', { name: 'Replace' })
-    fireEvent.click(replace)
-    const input = field('vendor', 'VENDOR_API_TOKEN')
-    expect(input.type).toBe('password')
-    expect(input.value).toBe('')
-    fireEvent.change(input, { target: { value: 'sk-new' } })
-    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(setEnvValues).toHaveBeenCalledWith(AGENT, { VENDOR_API_TOKEN: 'sk-new' }))
-    // Saved: the fields fold away again.
-    await waitFor(() => expect(within(row('vendor')).queryByLabelText('VENDOR_API_TOKEN')).toBeNull())
+  function EditHarness({ focus }: { focus?: string }): React.JSX.Element {
+    const finish = useFinishSetup(AGENT, 'Acme Reporter')
+    return createElement('div', null,
+      createElement('button', { onClick: () => finish.open() }, 'open'),
+      createElement('button', { onClick: () => finish.open({ mode: 'edit', focus }) }, 'edit'),
+      finish.dialog)
+  }
+  function renderEdit(focus?: string) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(createElement(QueryClientProvider, { client }, createElement(EditHarness, { focus })))
+  }
+  const protectedRow = (name: string) => row(name).querySelector('[data-protected-values]') as HTMLElement
+
+  it('a slot its local record fills reads Protected, and that record is the lock’s row: Replace…, Reveal, Remove, with no second Protected badge, in both modes', async () => {
+    for (const mode of ['open', 'edit']) {
+      const view = renderEdit()
+      fireEvent.click(screen.getByText(mode))
+      expect(await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Protected', { selector: 'span.truncate' })).toBeTruthy()
+      await waitFor(() => expect(protectedRow('vendor')).toBeTruthy())
+      // The slot's header already says Protected: the row inside it does not repeat it.
+      expect(protectedRow('vendor').querySelector('[data-protected-badge]')).toBeNull()
+      expect(within(row('vendor')).getAllByText('Protected')).toHaveLength(1)
+      expect(within(row('vendor')).getByRole('button', { name: 'Reveal vendor' })).toBeTruthy()
+      expect(within(row('vendor')).getByRole('button', { name: 'Remove vendor' })).toBeTruthy()
+      // No .env names to re-enter: Replace… is the record's write-only form.
+      expect(within(row('vendor')).queryByLabelText('VENDOR_API_TOKEN')).toBeNull()
+      expect(within(row('vendor')).queryByRole('button', { name: 'Replace' })).toBeNull()
+      view.unmount()
+    }
   })
 
-  it('a protected slot without fields still offers Replace: its type’s own fields, write-only, saved into the record', async () => {
-    const replace = vi.fn(async () => ({ ok: true }))
-    ;(api.credentialsLock as Record<string, unknown>).replace = replace
-    setup = { ...setup, slots: [slot({ name: 'vendor', type: 'api_token', envPrefix: 'VENDOR_', expectedKeys: [], state: 'connected',
-      attached: { credential: record({ id: 'rec-1', origin: 'local', cloudId: null, name: 'vendor', relation: 'owned' }), state: 'ready' } })] }
-    renderHarness()
+  it('Replace… writes the record through the lock, never setEnvValues; Reveal shows the values once confirmed', async () => {
+    renderEdit()
     fireEvent.click(screen.getByText('open'))
-    await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Protected')
-    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Replace' }))
+    await waitFor(() => expect(protectedRow('vendor')).toBeTruthy())
+    fireEvent.click(within(protectedRow('vendor')).getByRole('button', { expanded: false }))
     const form = await within(row('vendor')).findByRole('form', { name: 'Replace vendor' })
-    const token = within(form).getByLabelText('API token') as HTMLInputElement
-    expect([token.type, token.value, token.placeholder]).toEqual(['password', '', 'Unchanged'])
-    expect((within(form).getByLabelText('Authentication header') as HTMLSelectElement).value).toBe('')
-    fireEvent.change(token, { target: { value: 'sk-new' } })
+    fireEvent.change(within(form).getByLabelText('API token'), { target: { value: 'sk-new' } })
     fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(replace).toHaveBeenCalledWith(AGENT, 'rec-1', { api_token: 'sk-new' }))
+    await waitFor(() => expect(lock().replace).toHaveBeenCalledWith(AGENT, 'rec-1', { api_token: 'sk-new' }))
     expect(setEnvValues).not.toHaveBeenCalled()
-    await waitFor(() => expect(within(row('vendor')).queryByRole('form', { name: 'Replace vendor' })).toBeNull())
+    // Saved: the row closes its form itself.
+    await waitFor(() => expect(protectedRow('vendor').querySelector('button[aria-expanded="false"]')).toBeTruthy())
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Reveal vendor' }))
+    expect(await within(row('vendor')).findByText('sk-shown')).toBeTruthy()
+    expect(lock().reveal).toHaveBeenCalledWith(AGENT, 'rec-1')
   })
 
-  it('a protected service account’s Replace sends only the fields its type keeps from the pasted JSON', async () => {
-    const replace = vi.fn(async () => ({ ok: true }))
-    ;(api.credentialsLock as Record<string, unknown>).replace = replace
-    setup = { ...setup, slots: [slot({ name: 'gsa', type: 'google_service_account', envPrefix: 'GSA_', expectedKeys: [], state: 'connected',
-      attached: { credential: record({ id: 'rec-g', origin: 'local', cloudId: null, name: 'gsa', relation: 'owned' }), state: 'ready' } })] }
-    renderHarness()
-    fireEvent.click(screen.getByText('open'))
-    await within(await screen.findByTestId('finish-setup-slot-gsa')).findByText('Protected')
-    fireEvent.click(within(row('gsa')).getByRole('button', { name: 'Replace' }))
-    const form = await within(row('gsa')).findByRole('form', { name: 'Replace gsa' })
-    fireEvent.change(within(form).getByLabelText('Service account JSON'), { target: { value: JSON.stringify({ type: 'service_account', project_id: 'p', private_key: 'k', client_email: 'e@x', extra_field: 'dropped' }) } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(replace).toHaveBeenCalledWith(AGENT, 'rec-g', { type: 'service_account', project_id: 'p', private_key: 'k', client_email: 'e@x' }))
+  it('Remove confirms in the row, naming the agent, then removes', async () => {
+    renderEdit()
+    fireEvent.click(screen.getByText('edit'))
+    await waitFor(() => expect(protectedRow('vendor')).toBeTruthy())
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Remove vendor' }))
+    const confirm = await within(row('vendor')).findByRole('group', { name: 'Remove vendor' })
+    expect(confirm.textContent).toContain('It is detached from Acme Reporter')
+    expect(lock().remove).not.toHaveBeenCalled()
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(lock().remove).toHaveBeenCalledWith(AGENT, 'rec-1'))
   })
 
-  it('a protected Secret file’s Replace… is main’s file picker: no form, a closed picker says nothing, a refusal shows beside it', async () => {
-    const replace = vi.fn(async () => ({ ok: true }))
-    const replaceFile = vi.fn(async () => ({ ok: false, code: 'cancelled' }))
-    Object.assign(api.credentialsLock as Record<string, unknown>, { replace, replaceFile })
+  it('a protected Secret file: Replace… opens main’s picker, Reveal and Save a copy…', async () => {
+    protectedRows = [CERT_ROW]
+    lock().reveal.mockImplementation(async () => ({ ok: true, kind: 'binary', filename: 'cert.pem', size: 10, sha256: 'ab'.repeat(32) }))
     setup = { ...setup, slots: [slot({ name: 'cert', type: 'file', envPrefix: null, expectedKeys: [], state: 'connected',
       attached: { credential: record({ id: 'rec-f', origin: 'local', cloudId: null, name: 'cert', type: 'file', relation: 'owned' }), state: 'ready' } })] }
-    renderHarness()
+    renderEdit()
     fireEvent.click(screen.getByText('open'))
-    await within(await screen.findByTestId('finish-setup-slot-cert')).findByText('Protected')
-    fireEvent.click(within(row('cert')).getByRole('button', { name: 'Replace…' }))
-    await waitFor(() => expect(replaceFile).toHaveBeenCalledWith(AGENT, 'rec-f'))
-    expect(within(row('cert')).queryByRole('form')).toBeNull()
-    expect(within(row('cert')).queryByRole('alert')).toBeNull()
-    replaceFile.mockImplementationOnce(async () => ({ ok: false, code: 'file_too_large', message: 'That file is over 1 MiB.' }))
-    fireEvent.click(within(row('cert')).getByRole('button', { name: 'Replace…' }))
-    expect(await within(row('cert')).findByRole('alert')).toHaveProperty('textContent', 'That file is over 1 MiB.')
-    expect(replace).not.toHaveBeenCalled()
+    await waitFor(() => expect(protectedRow('cert')).toBeTruthy())
+    fireEvent.click(within(protectedRow('cert')).getByRole('button', { expanded: false }))
+    const panel = await within(row('cert')).findByRole('group', { name: 'Replace cert.pem' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Replace…' }))
+    await waitFor(() => expect(lock().replaceFile).toHaveBeenCalledWith(AGENT, 'rec-f'))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await within(row('cert')).findByRole('button', { name: 'Reveal cert.pem' }))
+    fireEvent.click(await within(row('cert')).findByRole('button', { name: 'Save a copy…' }))
+    await waitFor(() => expect(lock().saveCopy).toHaveBeenCalledWith(AGENT, 'rec-f'))
     expect(setEnvValues).not.toHaveBeenCalled()
   })
 
-  it('a protected Secret file’s Replace… reads Replacing… while the picker is open, in a slot that keeps its width', async () => {
-    let answer: (value: { ok: boolean; code?: string }) => void = () => {}
-    const replaceFile = vi.fn(() => new Promise<{ ok: boolean; code?: string }>((resolve) => { answer = resolve }))
-    Object.assign(api.credentialsLock as Record<string, unknown>, { replaceFile })
-    setup = { ...setup, slots: [slot({ name: 'cert', type: 'file', envPrefix: null, expectedKeys: [], state: 'connected',
-      attached: { credential: record({ id: 'rec-f', origin: 'local', cloudId: null, name: 'cert', type: 'file', relation: 'owned' }), state: 'ready' } })] }
-    renderHarness()
+  it('until the lock’s row is read, the plain row stands in, with no actions', async () => {
+    lock().listProtected.mockImplementation(() => new Promise(() => {}))
+    renderEdit()
     fireEvent.click(screen.getByText('open'))
-    await within(await screen.findByTestId('finish-setup-slot-cert')).findByText('Protected')
-    const button = within(row('cert')).getByRole('button', { name: 'Replace…' })
-    // Both labels are laid out, the hidden one keeping the width.
-    expect(button.textContent).toBe('Replace…Replacing…')
-    fireEvent.click(button)
-    expect(await within(row('cert')).findByRole('button', { name: 'Replacing…' })).toBe(button)
-    await act(async () => { answer({ ok: false, code: 'cancelled' }) })
-    expect(await within(row('cert')).findByRole('button', { name: 'Replace…' })).toBe(button)
+    await waitFor(() => expect(within(row('vendor')).getAllByText('vendor')).toHaveLength(2))
+    expect(protectedRow('vendor')).toBeNull()
+    expect(within(row('vendor')).queryAllByRole('button')).toHaveLength(0)
   })
 
-  it('Cancel drops what was typed; Done saves an open Replace', async () => {
-    renderHarness()
+  it('Escape and the backdrop close nothing while a row’s Replace… form or Remove confirm is open', async () => {
+    renderEdit()
     fireEvent.click(screen.getByText('open'))
-    await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Protected')
-    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Replace' }))
-    fireEvent.change(field('vendor', 'VENDOR_API_TOKEN'), { target: { value: 'typed' } })
+    await waitFor(() => expect(protectedRow('vendor')).toBeTruthy())
+    fireEvent.click(within(protectedRow('vendor')).getByRole('button', { expanded: false }))
+    await within(row('vendor')).findByRole('form', { name: 'Replace vendor' })
+    fireEvent.mouseDown(document.body)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(dialog()).toBeTruthy()
     fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Cancel' }))
-    expect(within(row('vendor')).queryByLabelText('VENDOR_API_TOKEN')).toBeNull()
-    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Replace' }))
-    expect(field('vendor', 'VENDOR_API_TOKEN').value).toBe('')
-    fireEvent.change(field('vendor', 'VENDOR_API_TOKEN'), { target: { value: 'sk-done' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
-    await waitFor(() => expect(setEnvValues).toHaveBeenCalledWith(AGENT, { VENDOR_API_TOKEN: 'sk-done' }))
+    await waitFor(() => expect(protectedRow('vendor').querySelector('button[aria-expanded="false"]')).toBeTruthy())
+    // The confirm holds it too, and its own Escape cancels only the confirm.
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Remove vendor' }))
+    const confirm = await within(row('vendor')).findByRole('group', { name: 'Remove vendor' })
+    fireEvent.mouseDown(document.body)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(dialog()).toBeTruthy()
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
-  it('an incomplete slot refused by main stays in the dialog with main’s reason', async () => {
-    renderHarness()
+  it('edit mode: titled Edit credentials, says where the values are, Close and Done; Close and Done close', async () => {
+    renderEdit()
+    fireEvent.click(screen.getByText('edit'))
+    const edit = await screen.findByRole('dialog', { name: 'Edit credentials' })
+    expect(edit.firstElementChild?.textContent).toBe('Edit credentials')
+    expect(edit.textContent).toContain('Credentials Lock keeps these values in Cinna, never in files.')
+    expect(within(edit).queryByRole('button', { name: 'Finish later' })).toBeNull()
+    // Every save has already landed, so the button reads Close, not Cancel.
+    expect(within(edit).queryByRole('button', { name: 'Cancel' })).toBeNull()
+    fireEvent.click(within(edit).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(screen.getByText('edit'))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Edit credentials' })).getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // Opened plainly afterwards, it is Finish setup again.
     fireEvent.click(screen.getByText('open'))
-    await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Protected')
-    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Replace' }))
-    fireEvent.change(field('vendor', 'VENDOR_API_TOKEN'), { target: { value: 'x' } })
-    setEnvValues.mockImplementationOnce(async () => ({ ok: false, code: 'invalid_input', name: 'LocalAgentError', message: 'vendor would not be complete. Nothing was saved.' }))
-    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Save' }))
-    expect(await within(dialog()).findByRole('alert')).toHaveProperty('textContent', 'vendor would not be complete. Nothing was saved.')
-    expect(field('vendor', 'VENDOR_API_TOKEN').value).toBe('x')
+    expect(await screen.findByRole('dialog', { name: 'Finish setting up Acme Reporter' })).toBeTruthy()
   })
 
-  it('with the lock off the same slot reads Connected, with no Replace', async () => {
+  it('edit mode focuses the slot it was opened for: a protected one on its row’s header, another on its first field', async () => {
+    const scroll = vi.fn()
+    const proto = HTMLElement.prototype as unknown as { scrollIntoView?: unknown }
+    const before = proto.scrollIntoView
+    proto.scrollIntoView = scroll
+    try {
+      setup = { ...setup, slots: [...setup.slots, slot({ name: 'weather', envPrefix: 'WEATHER_', expectedKeys: ['WEATHER_API_KEY'] })] }
+      const view = renderEdit('vendor')
+      fireEvent.click(screen.getByText('edit'))
+      await waitFor(() => expect(document.activeElement).toBe(protectedRow('vendor')?.querySelector('button[aria-expanded]')))
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
+      view.unmount()
+      renderEdit('weather')
+      fireEvent.click(screen.getByText('edit'))
+      await waitFor(() => expect(document.activeElement).toBe(field('weather', 'WEATHER_API_KEY')))
+    } finally { proto.scrollIntoView = before }
+  })
+
+  it('the page answers an Edit credentials request from the store, in edit mode, and takes it', async () => {
+    renderEdit()
+    act(() => { useFinishSetupStore.getState().requestEdit(AGENT, 'vendor') })
+    expect(await screen.findByRole('dialog', { name: 'Edit credentials' })).toBeTruthy()
+    expect(useFinishSetupStore.getState().editing[AGENT]).toBeUndefined()
+  })
+
+  it('a slot with no fields offers its records but no Open credentials/.env while locked; the sentence stays', async () => {
+    setup = { ...setup, slots: [slot({ name: 'vendor', envPrefix: 'VENDOR_', options: [{ group: 'g', ref: 'v1', credential: record({ id: 'v1', cloudId: 'v1', name: 'Vendor key' }) }] })] }
+    renderEdit()
+    fireEvent.click(screen.getByText('edit'))
+    const vendor = await screen.findByTestId('finish-setup-slot-vendor')
+    await waitFor(() => expect(lock().status).toHaveBeenCalled())
+    await waitFor(() => expect(within(vendor).queryByRole('button', { name: 'Open credentials/.env' })).toBeNull())
+    expect(vendor.textContent).toContain('names in credentials/.env')
+    expect(within(vendor).getByRole('button', { name: 'Use this' })).toBeTruthy()
+    expect(openCredentials).not.toHaveBeenCalled()
+  })
+
+  it('with the lock off the same slot reads Connected, with no lock row and no lock read', async () => {
     lockEnabled = false
     renderHarness()
     fireEvent.click(screen.getByText('open'))
     expect(await within(await screen.findByTestId('finish-setup-slot-vendor')).findByText('Connected')).toBeTruthy()
-    expect(within(row('vendor')).queryByRole('button', { name: 'Replace' })).toBeNull()
+    expect(protectedRow('vendor')).toBeNull()
+    expect(within(row('vendor')).queryByRole('button', { name: /Reveal|Remove|Replace/ })).toBeNull()
+    expect(lock().listProtected).not.toHaveBeenCalled()
   })
 })

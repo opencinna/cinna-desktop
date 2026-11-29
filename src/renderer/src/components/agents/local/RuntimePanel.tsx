@@ -40,6 +40,7 @@ import {
 import type { UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
 import { credentialOptionLabel } from '../../../utils/credentialLabel'
 import { isCredentialUsable } from '../../../../../shared/credentials'
+import { EDIT_CREDENTIALS_TITLE, useEditCredentials } from './useEditCredentials'
 import { MANIFEST_FILE } from '../../../../../shared/kit/manifest'
 import {
   ANTIGRAVITY_TIER_MODEL,
@@ -461,6 +462,8 @@ function SecretsLine({
 }): React.JSX.Element | null {
   const openCredentials = useOpenAgentCredentials()
   const heldAccount = useHeldSlotAccounts(agent)
+  // Credentials Lock on (round 3): the link edits the values in Cinna, never the file.
+  const editCredentials = useEditCredentials(agent)
   if (agent.credentials.length === 0) return null
   // A slot held by an account that cannot supply it now is not one to add here: that would
   // duplicate it under the current account. It says whose it is instead.
@@ -504,7 +507,14 @@ function SecretsLine({
       <button
         type="button"
         onClick={() => {
+          // Inert until the lock status is known: a click before it never opens a locked agent's file.
+          if (editCredentials.pending) return
           onOutcome(null)
+          if (editCredentials.locked) {
+            // The first missing slot is the one the user came to fill.
+            editCredentials.edit(missing[0]?.name ?? null)
+            return
+          }
           openCredentials.mutate(agent.id, {
             /**
              * Two outcomes the user cannot see for themselves. A refusal — a
@@ -530,12 +540,12 @@ function SecretsLine({
               })
           })
         }}
-        disabled={openCredentials.isPending}
+        disabled={editCredentials.pending || (!editCredentials.locked && openCredentials.isPending)}
         className="text-[var(--color-text-muted)] underline-offset-2 transition-colors hover:text-[var(--color-text)]
           hover:underline disabled:cursor-not-allowed disabled:opacity-50"
-        title="Opens it in your text editor, creating it if it isn’t there yet — values stay on this machine"
+        title={editCredentials.locked ? EDIT_CREDENTIALS_TITLE : 'Opens it in your text editor, creating it if it isn’t there yet — values stay on this machine'}
       >
-        {missing.length > 0 ? 'Add them in credentials/.env' : 'Edit credentials/.env'}
+        {editCredentials.locked ? 'Edit credentials' : missing.length > 0 ? 'Add them in credentials/.env' : 'Edit credentials/.env'}
       </button>
     </div>
   )

@@ -41,6 +41,7 @@ const openUploads = vi.fn(async (_agentId: string) => ({ success: true as const 
 }
 
 const { FolderTab } = await import('./FolderTab')
+const { useFinishSetupStore } = await import('../../../stores/finishSetup.store')
 
 function agent(overrides: Partial<LocalAgentDto> = {}): LocalAgentDto {
   return {
@@ -270,6 +271,44 @@ describe('FolderTab — credentials/.env opens rather than reveals', () => {
       expect(notes).toHaveLength(1)
       expect(notes[0].closest('section')?.textContent).toContain('Files')
     })
+  })
+
+  it('a locked agent: the row keeps the file name, says where the values are, and opens Edit credentials, never the file', async () => {
+    const api = (window as unknown as { api: Record<string, unknown> }).api
+    api.credentialsLock = { status: vi.fn(async () => ({ enabled: true, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, outside: [], protectedNotice: null })) }
+    useFinishSetupStore.setState({ editing: {} })
+    try {
+      renderTab(kit())
+      const row = await waitFor(() => {
+        const el = document.querySelector('[data-edit-credentials]') as HTMLButtonElement | null
+        expect(el).toBeTruthy()
+        return el!
+      })
+      expect(row.textContent).toBe('credentials/.env')
+      expect(row.getAttribute('title')).toBe('Credentials Lock keeps this agent’s values: edit them in Cinna')
+      expect(screen.getByText('values kept by Credentials Lock: opens Edit credentials')).toBeTruthy()
+      expect(screen.queryByTitle(OPEN_TIP)).toBeNull()
+      fireEvent.click(row)
+      expect(useFinishSetupStore.getState().editing['folder:external:r1:alpha']?.focus).toBeNull()
+      expect(openCredentials).not.toHaveBeenCalled()
+    } finally {
+      delete api.credentialsLock
+      useFinishSetupStore.setState({ editing: {} })
+    }
+  })
+
+  it('while the lock status is still being read, the credentials/.env row is inert', async () => {
+    const api = (window as unknown as { api: Record<string, unknown> }).api
+    api.credentialsLock = { status: vi.fn(() => new Promise(() => {})) }
+    try {
+      renderTab(kit())
+      const row = screen.getByTitle(OPEN_TIP) as HTMLButtonElement
+      expect(row.disabled).toBe(true)
+      fireEvent.click(row)
+      expect(openCredentials).not.toHaveBeenCalled()
+    } finally {
+      delete api.credentialsLock
+    }
   })
 
   it('drops a result that lands after the user has switched to another agent', async () => {

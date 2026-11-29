@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, Circle, Loader2, ShieldCheck } from 'lucide-react'
-import type { CredentialSetupOption, CredentialSetupSkillSlot, CredentialSetupSlot, LocalCredentialType, ServiceCredentialDto, SlotOAuthAction, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
-import { LOCAL_CREDENTIAL_FIELDS } from '../../../../../shared/serviceCredentials'
+import type { CredentialSetupOption, CredentialSetupSkillSlot, CredentialSetupSlot, ServiceCredentialDto, SlotOAuthAction, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
+import type { ProtectedCredentialDto } from '../../../../../shared/credentialsLock'
 import { unwrapLocalAgentOutcome } from '../../../../../shared/localAgents'
 import { credentialResult, useCredentialSetup } from '../../../hooks/useServiceCredentials'
 import { useSlotAuthorize, type SlotAuthorizeState } from '../../../hooks/useSlotAuthorize'
@@ -10,16 +10,15 @@ import { LOCAL_AGENTS_KEY, localAgentKey } from '../../../hooks/useLocalAgents'
 import { autoAttachedKey, useFinishSetupStore } from '../../../stores/finishSetup.store'
 import { unwrapIpcError } from '../../../utils/ipcError'
 import { useUsers } from '../../../hooks/useAuth'
-import { credentialsLockErrorText, credentialsLockResultText, credentialsProtectedKey, replaceProtected, replaceProtectedFile, useCredentialsLockStatus } from '../../../hooks/useCredentialsLock'
-import { WriteOnlyCredentialFields, writeOnlyCredentialValues } from '../../settings/LocalCredentialForm'
+import { useCredentialsLockStatus, useProtectedCredentials } from '../../../hooks/useCredentialsLock'
 import {
   accountFailureSentence, accountFailureTitle, heldSlotSentence, unavailableAccountName, unavailableAccountReason, unavailableAccountReference,
   UnavailableAccountButton, useUnavailableAccountActions, type AccountButtonProps, type AccountRowHandlers
 } from '../../chat/composerAccountNotices'
 import { AccountReferenceLabel, CredentialRow } from '../../settings/CredentialRow'
 import { credentialHealth, credentialOwnership } from '../../settings/credentialPresentation'
-import { StableLabel } from '../../chat/ComposerNoticePanel'
 import { CANCEL, DIALOG_TEXT, DialogFooter, DialogShell, FIELD_BASE, PRIMARY, SECONDARY } from './sharing/ShareDialogs'
+import { isLocalProtectedRow, ProtectedValuesList } from './security/ProtectedValuesList'
 
 /**
  * Finish setting up a folder agent that arrived without its credentials — a
@@ -68,8 +67,15 @@ import { CANCEL, DIALOG_TEXT, DialogFooter, DialogShell, FIELD_BASE, PRIMARY, SE
  *
  * With Credentials Lock on (round 2, R2), what is typed here goes into the lock, never into
  * `credentials/.env` (main routes `setEnvValues`). A slot its attached local record fills reads
- * **Protected**, and its Replace shows the slot's names again as write-only fields: saving them
- * updates that record. Nothing stored is ever shown.
+ * **Protected**, and that record's row is the Credentials tab's (`ProtectedValuesList`):
+ * Replace… (write-only), Reveal behind presence and Remove with its confirm; a file has Replace…,
+ * Reveal and Save a copy…. Nothing stored is shown unasked. A slot that declares no `fields`
+ * offers no Open credentials/.env while locked: main moves the `<prefix><FIELD>` names that are
+ * its type's fields into the lock within seconds, and any other name there stays outside it.
+ *
+ * Edit mode (round 3, R3-3) is the same dialog titled **Edit credentials**, opened from every
+ * "Open credentials/.env" entry point of a locked agent (`useEditCredentials`), with Close and
+ * Done, and focused on the slot it was opened for.
  */
 
 export type FinishSetupStatus = 'Connected automatically' | 'Connected' | 'Protected' | 'Set on this computer' | 'Account unavailable' | 'Missing' | 'Optional'
@@ -171,9 +177,18 @@ function nonEmpty(drafts: Record<string, string>, keys: readonly string[]): Reco
   return Object.fromEntries(keys.filter((key) => (drafts[key] ?? '').trim() !== '').map((key) => [key, drafts[key]]))
 }
 
+/** How the dialog was opened: Finish setup, or Edit credentials (a locked agent's entry points). */
+export type FinishSetupMode = 'setup' | 'edit'
+
+export interface FinishSetupOpenOptions {
+  mode?: FinishSetupMode
+  /** Edit mode: the slot whose row is scrolled to and focused. */
+  focus?: string | null
+}
+
 export interface FinishSetup {
   /** Open the dialog for the page's agent. */
-  open: () => void
+  open: (options?: FinishSetupOpenOptions) => void
   /** Rendered by the page in both modes (it portals). */
   dialog: ReactNode
 }
@@ -207,6 +222,9 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
   /** Done is saving what was typed; it closes when that lands. */
   const [finishing, setFinishing] = useState(false)
   const requested = useFinishSetupStore((s) => followRequests && agentId !== null && s.pending.includes(agentId))
+  /** Edit mode, when opened as Edit credentials: the slot to focus, and which opening it was. */
+  const [edit, setEdit] = useState<{ focus: string | null; seq: number } | null>(null)
+  const editRequest = useFinishSetupStore((s) => (followRequests && agentId !== null ? s.editing[agentId] : undefined))
   // A held slot's Switch to <name> and Re-authenticate, owned here so the password prompt and the
   // answer outlive the click; a failure shows on the held line that ran it.
   const { actions: held, prompt: switchPrompt, dismissFailure } = useUnavailableAccountActions({ draftKey: options.draftKey, agentId })
@@ -215,6 +233,7 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
   // A dialog opened by hand, and anything typed into it, belongs to the agent it was opened for.
   useEffect(() => {
     setOpenedHere(false)
+    setEdit(null)
     setError(null)
     setNotice(null)
     setDrafts({})
@@ -256,6 +275,15 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
       if (items.length > 0) await refresh(id)
     }
   })
+  // An Edit credentials request (from the page's entry points) is answered here, once.
+  useEffect(() => {
+    if (!editRequest || !agentId) return
+    useFinishSetupStore.getState().clearEdit(agentId)
+    setError(null)
+    setNotice(null)
+    setEdit({ focus: editRequest.focus, seq: editRequest.seq })
+    setOpenedHere(true)
+  }, [editRequest, agentId])
   const shown = agentId !== null && (openedHere || requested)
   const askedFor = useRef<string | null>(null)
   useEffect(() => {
@@ -277,6 +305,7 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
     // A request is the page's to answer; an instance that does not follow them leaves it alone.
     if (agentId && followRequests) useFinishSetupStore.getState().clear(agentId)
     setOpenedHere(false)
+    setEdit(null)
     setError(null)
     setNotice(null)
     setDrafts({})
@@ -293,6 +322,9 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
       <FinishSetupDialog
         agentId={agentId}
         name={agentName}
+        mode={edit ? 'edit' : 'setup'}
+        focus={edit?.focus ?? null}
+        focusSeq={edit?.seq ?? 0}
         autoAttached={autoAttached ?? []}
         drafts={drafts}
         onDraft={(key, value) => setDrafts((current) => ({ ...current, [key]: value }))}
@@ -351,8 +383,9 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
     ) : null
 
   return {
-    open: () => {
+    open: (openOptions) => {
       report(null)
+      setEdit(openOptions?.mode === 'edit' ? { focus: openOptions.focus ?? null, seq: Date.now() } : null)
       setOpenedHere(true)
     },
     dialog: (
@@ -384,6 +417,9 @@ function StatusMark({ status, label = status }: { status: FinishSetupStatus; lab
 export function FinishSetupDialog({
   agentId,
   name,
+  mode = 'setup',
+  focus = null,
+  focusSeq = 0,
   autoAttached,
   drafts,
   onDraft,
@@ -404,6 +440,12 @@ export function FinishSetupDialog({
 }: {
   agentId: string
   name: string
+  /** `edit`: Edit credentials, with Close where Finish later is. */
+  mode?: FinishSetupMode
+  /** The slot whose row is scrolled to and focused once (edit mode). */
+  focus?: string | null
+  /** Which opening asked for `focus`: a new one focuses again. */
+  focusSeq?: number
   autoAttached: readonly string[]
   drafts: Record<string, string>
   onDraft: (key: string, value: string) => void
@@ -435,14 +477,37 @@ export function FinishSetupDialog({
   const skillSlots = setup.data?.skillSlots ?? []
   // Credentials Lock on: what is saved here goes into the lock, and a slot it fills reads Protected.
   const locked = !!useCredentialsLockStatus(agentId).data?.enabled
+  // The lock's local rows: a protected slot's attached record is drawn by its row, with its actions.
+  const protectedQuery = useProtectedCredentials(locked ? agentId : null)
+  const protectedRows = (protectedQuery.data ?? []).filter(isLocalProtectedRow)
+  const protectedRowOf = (slot: CredentialSetupSlot): ProtectedCredentialDto | null =>
+    isProtectedSlot(slot, locked) && slot.attached ? protectedRows.find((row) => row.ref === slot.attached!.credential.id) ?? null : null
+  /** Rows holding a Replace… form or a Remove confirm, by slot: the backdrop and Escape then close nothing. */
+  const [rowEditing, setRowEditing] = useState<Record<string, boolean>>({})
+  const editingRow = Object.values(rowEditing).some(Boolean)
   /** Held slots whose "Use another credential instead" is open, by slot name. */
   const [another, setAnother] = useState<Record<string, boolean>>({})
   const hidden = hiddenKeys(slots, another)
-  // A protected slot's names count only while its Replace is open (its drafts are empty otherwise).
-  const allKeys = [...slots.flatMap(keysOf), ...slots.filter((slot) => isProtectedSlot(slot, locked)).flatMap((slot) => slot.expectedKeys)]
-    .filter((key) => !hidden.has(key))
+  const allKeys = slots.flatMap(keysOf).filter((key) => !hidden.has(key))
   // Only what is on screen guards Escape: a folded slot's fields are cleared as it folds, and never count.
-  const guarded = unsaved && Object.entries(drafts).some(([key, value]) => value !== '' && !hidden.has(key))
+  const guarded = editingRow || (unsaved && Object.entries(drafts).some(([key, value]) => value !== '' && !hidden.has(key)))
+  const editing = mode === 'edit'
+  // Edit mode: the asked-for slot's row is scrolled to and its first control focused, once per opening.
+  // Here rather than in the row: this runs after the dialog shell focused its first button.
+  const listRef = useRef<HTMLDivElement>(null)
+  const focusedSeq = useRef<number | null>(null)
+  useEffect(() => {
+    if (!focus || focusedSeq.current === focusSeq || !setup.data || !listRef.current) return
+    const row = [...listRef.current.querySelectorAll<HTMLElement>('[data-slot-name]')].find((el) => el.dataset.slotName === focus)
+    // A protected slot waits for its row's actions to arrive before it is focused.
+    if (row?.hasAttribute('data-slot-protected') && !row.querySelector('[data-protected-ref]') && protectedQuery.isLoading) return
+    focusedSeq.current = focusSeq
+    if (!row) return
+    row.scrollIntoView?.({ block: 'nearest' })
+    const target = row.querySelector<HTMLElement>('[data-protected-ref] button[aria-expanded]') ??
+      row.querySelector<HTMLElement>('input:not([disabled]):not([readonly]), button:not([disabled]), select:not([disabled]), textarea:not([disabled])')
+    target?.focus()
+  })
   const shownError = error ?? (setup.error ? unwrapIpcError(setup.error) : null)
   const toggleAnother = (slot: CredentialSetupSlot): void => {
     if (another[slot.name]) for (const key of keysOf(slot)) if ((drafts[key] ?? '') !== '') onDraft(key, '')
@@ -451,7 +516,7 @@ export function FinishSetupDialog({
 
   return (
     <DialogShell
-      title={`Finish setting up ${name}`}
+      title={editing ? 'Edit credentials' : `Finish setting up ${name}`}
       pending={busy}
       onDismiss={guarded ? () => undefined : onLater}
       initialFocusRef={laterRef}
@@ -459,9 +524,11 @@ export function FinishSetupDialog({
       align="top"
     >
       <p className={DIALOG_TEXT}>
-        Credentials never travel with a shared agent. Connect each one here to run it on this computer.
+        {editing
+          ? 'Credentials Lock keeps these values in Cinna, never in files. Nothing stored is shown; Reveal asks you to confirm.'
+          : 'Credentials never travel with a shared agent. Connect each one here to run it on this computer.'}
       </p>
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+      <div ref={listRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto">
         {setup.isLoading && (
           <div className="flex h-[1lh] items-center gap-1.5 text-[13px] text-[var(--color-text-muted)]">
             <Loader2 size={13} className="animate-spin" aria-hidden="true" />
@@ -477,7 +544,11 @@ export function FinishSetupDialog({
               onAuthorize: () => google.authorize(slot.name), onReopen: () => google.reopen(slot.name), onCancel: () => google.cancel(slot.name) } : null}
             status={finishSetupStatus(slot, autoAttached, locked)}
             protectedSlot={isProtectedSlot(slot, locked)}
+            protectedRow={protectedRowOf(slot)}
+            locked={locked}
             agentId={agentId}
+            agentName={name}
+            onRowEditing={(open) => setRowEditing((current) => (!!current[slot.name] === open ? current : { ...current, [slot.name]: open }))}
             held={held}
             another={!!another[slot.name]}
             onAnother={() => toggleAnother(slot)}
@@ -527,7 +598,8 @@ export function FinishSetupDialog({
       {/* The shared footer: a refusal or notice goes under the buttons, and the scrolling list above gives up the room. */}
       <DialogFooter error={shownError} notice={notice}>
         <button ref={laterRef} type="button" className={CANCEL} disabled={busy} onClick={onLater}>
-          Finish later
+          {/* Edit mode: every save has already landed, so the button closes rather than cancels. */}
+          {editing ? 'Close' : 'Finish later'}
         </button>
         <button type="button" className={PRIMARY} disabled={busy} onClick={() => onDone(allKeys)}>
           {finishing ? <Loader2 size={14} className="animate-spin" aria-label="Saving" /> : 'Done'}
@@ -672,7 +744,11 @@ function SlotRow({
   authorize = null,
   status,
   protectedSlot = false,
+  protectedRow = null,
+  locked = false,
   agentId = null,
+  agentName = '',
+  onRowEditing,
   held,
   another = false,
   onAnother,
@@ -696,13 +772,21 @@ function SlotRow({
   /** A missing Google OAuth slot's authorize line; null for any other slot. */
   authorize?: AuthorizeProps | null
   status: FinishSetupStatus
-  /**
-   * Filled by a local record Credentials Lock keeps: Replace re-shows its names, write-only; a
-   * slot that declares no `fields` shows its type's own fields instead, saved into that record.
-   */
+  /** Filled by a local record Credentials Lock keeps: that record is drawn by its lock row. */
   protectedSlot?: boolean
-  /** The agent, for a fieldless protected slot's Replace (`credentials-lock:replace`). */
+  /**
+   * The lock's row for the attached record (Replace…, Reveal, Remove; a file's Save a copy…).
+   * Null until it is read, when the plain row stands in, with no actions.
+   */
+  protectedRow?: ProtectedCredentialDto | null
+  /** The agent's Credentials Lock is on: a fieldless slot offers no Open credentials/.env. */
+  locked?: boolean
+  /** The agent, for the protected row's calls. */
   agentId?: string | null
+  /** The agent's name, for the protected row's Remove confirm. */
+  agentName?: string
+  /** A Replace… form or Remove confirm opened (true) or closed (false) on the protected row. */
+  onRowEditing?: (open: boolean) => void
   held?: HeldAccountActions
   /** A held slot's "Use another credential instead" is open (owned by the dialog, which saves only what is shown). */
   another?: boolean
@@ -721,32 +805,7 @@ function SlotRow({
   /** Held by an account that cannot supply it now: what would attach another waits behind "Use another credential instead". */
   const heldSlot = slot.state === 'account_unavailable'
   const alternatives = !heldSlot || another
-  /** A protected slot's Replace is open: every name of the slot is a write-only field again. */
-  const [replacingProtected, setReplacingProtected] = useState(false)
-  /** A protected Secret file: Replace… is main's file picker (the bytes never pass through here), as in Security → Protected values. */
-  const fileProtected = protectedSlot && (slot.type === 'file' || slot.attached?.credential.type === 'file')
-  const [fileReplace, setFileReplace] = useState<{ pending: boolean; failure: string | null }>({ pending: false, failure: null })
-  const mounted = useRef(true)
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  const queryClient = useQueryClient()
-  const replaceFile = async (): Promise<void> => {
-    if (!agentId || !slot.attached || fileReplace.pending || busy) return
-    const ref = slot.attached.credential.id
-    setFileReplace({ pending: true, failure: null })
-    try {
-      const result = await replaceProtectedFile(agentId, ref)
-      if (result.ok) {
-        void queryClient.invalidateQueries({ queryKey: ['service-credentials'] })
-        void queryClient.invalidateQueries({ queryKey: credentialsProtectedKey(agentId) })
-      }
-      if (!mounted.current) return
-      // A closed picker is no answer, and says nothing.
-      setFileReplace({ pending: false, failure: result.ok || result.code === 'cancelled' ? null : credentialsLockResultText(result) })
-    } catch (error) {
-      if (mounted.current) setFileReplace({ pending: false, failure: credentialsLockErrorText(error) })
-    }
-  }
-  const keys = alternatives ? (protectedSlot && replacingProtected ? slot.expectedKeys : keysOf(slot)) : []
+  const keys = alternatives ? keysOf(slot) : []
   /** No `fields`: the kit reads any `<prefix><FIELD>`, so there is no name to ask for. */
   const fieldless = alternatives && slot.state !== 'connected' && slot.expectedKeys.length === 0 && slot.envPrefix !== null
   /** Set names the user chose to replace: they show a field again until saved or cancelled. */
@@ -764,7 +823,7 @@ function SlotRow({
       el.focus()
     }
   }
-  const editable = protectedSlot && replacingProtected ? keys : keys.filter((key) => !slot.presentKeys.includes(key) || replacing.includes(key))
+  const editable = keys.filter((key) => !slot.presentKeys.includes(key) || replacing.includes(key))
   const canSave = editable.some((key) => (drafts[key] ?? '').trim() !== '')
 
   useEffect(() => {
@@ -776,7 +835,6 @@ function SlotRow({
   const save = (): void =>
     onSave(editable, () => {
       setReplacing([])
-      setReplacingProtected(false)
       setSaved((count) => count + 1)
     })
   const replace = (key: string): void => {
@@ -793,6 +851,9 @@ function SlotRow({
     <div
       ref={rowRef}
       data-testid={testId ?? `finish-setup-slot-${slot.name}`}
+      // An agent slot is found by name for Edit credentials' focus; a skill slot is not one.
+      data-slot-name={testId ? undefined : slot.name}
+      data-slot-protected={protectedSlot || undefined}
       className="space-y-1.5 rounded-md border border-[var(--color-border)] px-3 py-2"
     >
       <div className="flex h-6 items-center gap-2">
@@ -807,51 +868,17 @@ function SlotRow({
         </div>
       )}
 
-      {slot.attached && (
+      {slot.attached && (protectedSlot && protectedRow && agentId ? (
+        <ProtectedValuesList agentId={agentId} agentName={agentName} rows={[protectedRow]} onEditingChange={onRowEditing} badge={false} />
+      ) : (
         <CredentialRow
           name={slot.attached.credential.name}
           type={slot.attached.credential.type}
           serviceUri={slot.attached.credential.serviceUri}
           health={credentialHealth(slot.attached.credential, slot.attached.state)}
           ownership={credentialOwnership(slot.attached.credential)}
-          actions={fileProtected ? (
-            <button
-              type="button"
-              data-replace-protected
-              className={`${SECONDARY} min-w-[5rem] !py-1`}
-              title={`Replace ${slot.name}: pick a new file, the stored one is not shown`}
-              aria-busy={fileReplace.pending || undefined}
-              aria-disabled={busy || fileReplace.pending}
-              onClick={() => { void replaceFile() }}
-            >
-              {/* "Replacing…" while main's picker is open, in a slot as wide as the longer label (rule 1). */}
-              <StableLabel pending={fileReplace.pending} label="Replace…" pendingLabel="Replacing…" />
-            </button>
-          ) : protectedSlot ? (
-            <button
-              type="button"
-              data-replace-protected
-              className={`${replacingProtected ? CANCEL : SECONDARY} min-w-[5rem] !py-1`}
-              title={replacingProtected ? `Keep the protected ${slot.name}` : `Replace ${slot.name}: enter new values, the stored ones are not shown`}
-              aria-expanded={replacingProtected}
-              aria-disabled={busy}
-              onClick={() => {
-                if (busy) return
-                if (replacingProtected) for (const key of slot.expectedKeys) if ((drafts[key] ?? '') !== '') onDraft(key, '')
-                setReplacingProtected((open) => !open)
-              }}
-            >
-              {replacingProtected ? 'Cancel' : 'Replace'}
-            </button>
-          ) : undefined}
         />
-      )}
-
-      {fileProtected && fileReplace.failure && <p role="alert" className="text-[13px] text-[var(--color-danger)]">{fileReplace.failure}</p>}
-
-      {protectedSlot && !fileProtected && replacingProtected && slot.expectedKeys.length === 0 && agentId && slot.attached && (
-        <ProtectedTypeReplace agentId={agentId} slot={slot} recordId={slot.attached.credential.id} onDone={() => setReplacingProtected(false)} />
-      )}
+      ))}
 
       {heldSlot && <HeldAccountLine account={slot.account} actions={held} />}
       {/* One line in both states: opening it lengthens the card below and moves nothing above (rule 1). */}
@@ -979,14 +1006,17 @@ function SlotRow({
           <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-text-secondary)]" title={`${slot.envPrefix}<FIELD>`}>
             Set <code className="font-mono">{slot.envPrefix}…</code> names in credentials/.env
           </span>
-          <button
-            type="button"
-            className={`${SECONDARY} !py-1`}
-            aria-disabled={opening}
-            onClick={onOpenEnv}
-          >
-            Open credentials/.env
-          </button>
+          {/* Locked: nothing opens the file here; the lock takes the slot type's names from it within seconds. */}
+          {!locked && (
+            <button
+              type="button"
+              className={`${SECONDARY} !py-1`}
+              aria-disabled={opening}
+              onClick={onOpenEnv}
+            >
+              Open credentials/.env
+            </button>
+          )}
         </div>
       )}
 
@@ -1002,63 +1032,5 @@ function SlotRow({
         <p role="alert" className="text-[13px] text-[var(--color-danger)]">{authorize.state.error}</p>
       )}
     </div>
-  )
-}
-
-/**
- * Replace on a protected slot that declares no `fields`: the kit reads any `<prefix><FIELD>`, so
- * there are no names to ask for, and the type's own fields are offered instead — Settings'
- * labels and controls, write-only ({@link WriteOnlyCredentialFields}) — saved straight into the
- * record the lock keeps (as Security → Protected values does). Nothing stored is shown.
- */
-function ProtectedTypeReplace({ agentId, slot, recordId, onDone }: {
-  agentId: string
-  slot: CredentialSetupSlot
-  recordId: string
-  onDone: () => void
-}): React.JSX.Element {
-  const queryClient = useQueryClient()
-  const type = slot.type as LocalCredentialType
-  const [values, setValues] = useState<Record<string, string>>({})
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState<string | null>(null)
-  const anyFilled = Object.values(values).some((value) => value.trim() !== '')
-  const save = async (): Promise<void> => {
-    if (pending || !anyFilled) return
-    let filled: Record<string, string>
-    // Only the type's fields, as Security → Protected values sends (`row.fields`): a pasted service account JSON carries more.
-    try { filled = writeOnlyCredentialValues(type, values, LOCAL_CREDENTIAL_FIELDS[type]) } catch (error) { setFailure(error instanceof Error ? error.message : String(error)); return }
-    if (Object.keys(filled).length === 0) return
-    setPending(true)
-    setFailure(null)
-    try {
-      const result = await replaceProtected(agentId, recordId, filled)
-      void queryClient.invalidateQueries({ queryKey: ['service-credentials'] })
-      if (result.ok) onDone()
-      else setFailure(credentialsLockResultText(result))
-    } catch (error) {
-      setFailure(credentialsLockErrorText(error))
-    } finally {
-      setPending(false)
-    }
-  }
-  return (
-    <form
-      aria-label={`Replace ${slot.name}`}
-      data-replace-protected-form
-      className="space-y-2"
-      onSubmit={(event) => { event.preventDefault(); void save() }}
-    >
-      <fieldset disabled={pending}>
-        <WriteOnlyCredentialFields compact type={type} values={values} autoFocus inputClass={`w-full ${FIELD_BASE} !py-1`}
-          onChange={(key, value) => setValues((current) => ({ ...current, [key]: value }))} />
-      </fieldset>
-      <div className="flex justify-end">
-        <button type="submit" className={`${SECONDARY} min-w-[5rem] !py-1`} disabled={!anyFilled} aria-disabled={pending}>
-          {pending ? <Loader2 size={13} className="animate-spin" aria-label="Saving" /> : 'Save'}
-        </button>
-      </div>
-      {failure && <p role="alert" className="text-[13px] text-[var(--color-danger)]">{failure}</p>}
-    </form>
   )
 }

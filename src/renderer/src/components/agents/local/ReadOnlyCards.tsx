@@ -10,7 +10,11 @@ import { MANIFEST_FILE } from '../../../../../shared/kit/manifest'
 import { heldByUnavailableAccount, type LocalAgentDto } from '../../../../../shared/localAgents'
 import { heldSlotLabel, heldSlotTitle, useHeldSlotAccounts } from '../../chat/composerAccountNotices'
 import { unwrapIpcError } from '../../../utils/ipcError'
+import { useProtectedCredentials } from '../../../hooks/useCredentialsLock'
+import { Pencil } from 'lucide-react'
 import { AgentCard } from './AgentCard'
+import { isLocalProtectedRow, ProtectedBadge } from './security/ProtectedValuesList'
+import { EDIT_CREDENTIALS_TITLE, useEditCredentials } from './useEditCredentials'
 
 /**
  * The cards the desktop only reads.
@@ -128,6 +132,12 @@ export function CredentialsCard({
 }): React.JSX.Element {
   // A slot held by an account that cannot supply it now is not missing: it says whose it is.
   const heldAccount = useHeldSlotAccounts(agent)
+  // Credentials Lock on (round 3): the values are the lock's, so the header edits them in Cinna,
+  // and a slot a protected record fills says so. Never for a vault agent.
+  const editCredentials = useEditCredentials(agent)
+  const locked = editCredentials.locked
+  const protectedRows = useProtectedCredentials(locked ? agent.id : null).data ?? []
+  const protectedSlot = (name: string): boolean => locked && protectedRows.some((row) => isLocalProtectedRow(row) && row.slot === name)
   return (
     <AgentCard
       title="Credentials"
@@ -137,9 +147,12 @@ export function CredentialsCard({
       // user to find (or create) the file. Main creates it when it is missing,
       // and the one outcome a click cannot show for itself — a fallback to the
       // file manager, or a refusal — is said in the line below the card's text.
-      revealTitle="Open credentials/.env in your text editor, creating it if it isn't there yet"
-      onReveal={env ? () => env.open('credentials') : undefined}
-      revealDisabled={env?.pending}
+      revealTitle={locked ? EDIT_CREDENTIALS_TITLE : "Open credentials/.env in your text editor, creating it if it isn't there yet"}
+      revealLabel={locked ? 'Edit credentials' : undefined}
+      revealIcon={locked ? Pencil : undefined}
+      // Inert until the lock status is known: a click before it never opens a locked agent's file.
+      onReveal={locked ? () => editCredentials.edit() : env ? () => { if (!editCredentials.pending) env.open('credentials') } : undefined}
+      revealDisabled={editCredentials.pending || (locked ? false : env?.pending)}
     >
       {agent.credentials.length === 0 ? (
         <div className={EMPTY}>This agent declares no credentials.</div>
@@ -167,6 +180,7 @@ export function CredentialsCard({
                       optional
                     </span>
                   )}
+                  {protectedSlot(slot.name) && <ProtectedBadge scale="chrome" />}
                   {!slot.satisfied && heldByUnavailableAccount(slot) && (
                     <span data-testid="held-slot-label" className="ml-1.5 text-[10px] text-[var(--color-warning)]"
                       title={heldSlotTitle(heldAccount(slot.name))}>
@@ -187,7 +201,11 @@ export function CredentialsCard({
         </ul>
       )}
       <div className="mt-3 text-[10px] text-[var(--color-text-muted)]">
-        {env ? (
+        {locked ? (
+          <>
+            Credentials Lock keeps these values in Cinna, never in <code>credentials/.env</code>.
+          </>
+        ) : env ? (
           <>
             Values live in <code>credentials/.env</code>, which stays on this machine. Cinna reads only
             which variable names are set.

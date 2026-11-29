@@ -1,19 +1,26 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { Plus, Unlink } from 'lucide-react'
+import { Pencil, Plus, Unlink } from 'lucide-react'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
-import type { OAuthConnectFlow, ServiceCredentialAttachmentDto, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
+import type { LocalCredentialType, OAuthConnectFlow, ServiceCredentialAttachmentDto, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
+import type { ProtectedCredentialDto } from '../../../../../shared/credentialsLock'
+import { useCredentialsLockStatus, useProtectedCredentials } from '../../../hooks/useCredentialsLock'
+import { needsHelperUpdate } from '../../../utils/credentialsLockText'
 import { credentialResult, oauthFlowKey, useAgentCredentialAccounts, useCredentialAttachOptions, useCredentialAttachments, useOAuthConnectFlow } from '../../../hooks/useServiceCredentials'
 import { useUsers } from '../../../hooks/useAuth'
 import { accountFailureSentence, accountFailureTitle, unavailableAccountLabel, unavailableAccountName, unavailableAccountReference, UnavailableAccountButton, useUnavailableAccountActions } from '../../chat/composerAccountNotices'
 import { unwrapIpcError } from '../../../utils/ipcError'
 import { CredentialAttachModal } from './CredentialAttachModal'
 import { UpdateCredentialHelperButton, useCredentialHelperStatus } from './UpdateCredentialHelperButton'
-import { credentialTypeName, credentialTypeTitle } from '../../settings/LocalCredentialForm'
+import { credentialTypeName, credentialTypeTitle, LocalCredentialForm } from '../../settings/LocalCredentialForm'
+import { AnimatedCollapse } from '../../ui/AnimatedCollapse'
+import { isLocalProtectedRow, ProtectedValuesList } from './security/ProtectedValuesList'
+import { CredentialsOutsideRow } from './security/CredentialsOutsideRow'
+import { useEditCredentials } from './useEditCredentials'
 import { CredentialsCard, useOpenCredentialsFile } from './ReadOnlyCards'
 import { VaultDetailsGate } from './security/VaultLockedCard'
 import { AccountReferenceLabel, CredentialRow, ManageCredentialButton } from '../../settings/CredentialRow'
-import { SettingsButton, SettingsIconButton, SettingsInfoTip, SettingsSection } from '../../settings/SettingsLayout'
+import { SettingsButton, SettingsIconButton, SettingsInfoTip, SettingsRow, SettingsRows, SettingsSection } from '../../settings/SettingsLayout'
 import { accountReference, credentialHealth, credentialManageUrl, credentialOwnership, oauthFlowHealth, type AccountReference } from '../../settings/credentialPresentation'
 
 /** The row's name: the record's, or what stands in for a record that cannot be read. */
@@ -33,6 +40,28 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
   const unavailable = useAgentCredentialAccounts(agent)
   const { actions: accountActions, prompt: switchPrompt } = useUnavailableAccountActions()
   const { data: users } = useUsers()
+  // Credentials Lock on (round 3): the tab is the one home of what it keeps. A local record it keeps is
+  // drawn by its lock row (Protected, Replace…, Reveal, Remove), and Edit opens Edit credentials.
+  const editCredentials = useEditCredentials(agent)
+  const locked = editCredentials.locked
+  const lockStatus = useCredentialsLockStatus(agent.vault ? null : agent.id).data
+  const outside = locked ? lockStatus?.outside ?? [] : []
+  const protectedQuery = useProtectedCredentials(locked ? agent.id : null)
+  const protectedRows = locked ? (protectedQuery.data ?? []).filter(isLocalProtectedRow) : []
+  const protectedOf = (a: ServiceCredentialAttachmentDto): ProtectedCredentialDto | undefined =>
+    a.origin === 'local' ? protectedRows.find(row => row.ref === a.ref) : undefined
+  // The declared slot a local attachment serves, as the scanner matched it.
+  const slotOf = (a: ServiceCredentialAttachmentDto): string | null => agent.credentials.find(c => c.attachment?.credentialId === a.ref)?.name ?? null
+  /** Unlocked: the attachment (`group:ref`) whose inline edit form is open; one at a time. */
+  const [editingKey, setEditingKey] = useState<string | null>(null)
+  /**
+   * Groups whose lock rows hold a Replace… form or panel, or a Remove confirm: while one does, every
+   * Edit, Detach and Attach waits, so nothing drops what is typed there or changes the list under it.
+   */
+  const [lockEditing, setLockEditing] = useState<Record<string, boolean>>({})
+  const rowEditing = Object.values(lockEditing).some(Boolean)
+  /** An Edit opens nothing until the lock status is known, nor while a row holds a form. */
+  const editBlocked = pending || rowEditing || editCredentials.pending
   // Reconnect starts the flow here and opens the attach modal on it: the modal shows a waiting flow.
   const reconnect = async (group: string, ref: string) => {
     setPending(true); setError('')
@@ -112,8 +141,14 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
       groups.push({ key: flow.group, label: option?.label ?? 'Signed-in account', reference: null, detail: option?.detail, items: [], flow })
     }
   }
+  const detachButton = (group: string, a: ServiceCredentialAttachmentDto, detachName: string) =>
+    <SettingsIconButton disabled={pending || editingKey !== null || rowEditing} title={`Detach ${detachName}`} aria-label={`Detach ${detachName}`} onClick={() => edit(group, refs => refs.filter(r => r !== a.ref))}><Unlink size={14} /></SettingsIconButton>
   return <div className="space-y-4 text-[13px]">
     {agent.kind === 'kit' && <CredentialsCard agent={agent} env={env} />}
+    {/* Only while something stays outside the lock: the one thing about it here that needs the user (rule 2). */}
+    {outside.length > 0 && <SettingsRows><SettingsRow><CredentialsOutsideRow items={outside}
+      action={needsHelperUpdate(outside) ? <UpdateCredentialHelperButton agentId={agent.id} disabled={pending}
+        onStart={() => { setPending(true); setError('') }} onFinish={(failure) => { if (failure) setError(failure); setPending(false) }} /> : undefined} /></SettingsRow></SettingsRows>}
     {agent.credentials.some(c => c.overlappingKeys?.length) && <p className="text-[var(--color-text-muted)]">Attached credentials take precedence over these .env fields: {agent.credentials.flatMap(c => c.overlappingKeys ?? []).join(', ')}.</p>}
     <SettingsSection title="Attached Credentials" info={<SettingsInfoTip label="About attached credentials">
         <p>Cinna generates a credentials file from everything attached here{agent.kind === 'bare'
@@ -121,7 +156,7 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
           : <> — <code>credentials/credentials.json</code> in this agent’s folder</>}. The agent’s scripts find it through <code>CINNA_CREDENTIALS_PATH</code>; values never go into environment variables or the prompt, which lists only names, types, Service URIs and availability.</p>
         <p className="mt-2">Attach credentials stored on this computer or shared from a signed-in Cinna account. Values in the file are readable by the executing agent{agent.kind === 'kit' && <>, and attached credentials take precedence over matching fields in <code>.env</code></>}.</p>
         <p className="mt-2">Detach removes a credential from the generated file; the credential itself remains.</p>
-      </SettingsInfoTip>} action={<SettingsButton disabled={pending} onClick={() => setPicking(true)}><Plus size={14} />Attach</SettingsButton>}>
+      </SettingsInfoTip>} action={<SettingsButton disabled={pending || rowEditing} onClick={() => setPicking(true)}><Plus size={14} />Attach</SettingsButton>}>
     {attached.data?.length === 0 && !flow && <p className="text-[var(--color-text-muted)]">No credentials attached.</p>}
     {groups.map(group => <section key={group.key} aria-label={group.label} className="space-y-2">
       <h4 className="flex items-center gap-2 text-[12px] font-semibold text-[var(--color-text-muted)]">{(() => {
@@ -133,14 +168,40 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
           : <span className="min-w-0 flex-1 truncate">{group.label}</span>
       })()}
       {group.held && <UnavailableAccountButton account={group.held} actions={accountActions} Button={SettingsButton} iconSize={14} />}</h4>
-      <ul className="space-y-2">{group.items.map(a => {
+      {(() => {
+        // The lock's rows for this group's local records, drawn by one list before the group's other rows.
+        const kept = group.items.flatMap(a => { const row = protectedOf(a); return row ? [row] : [] })
+        const attachmentOf = (row: ProtectedCredentialDto) => group.items.find(item => item.ref === row.ref)!
+        return kept.length > 0 && <ProtectedValuesList agentId={agent.id} agentName={agent.name || agent.id} rows={kept}
+          // A record not ready now (incomplete, sealed, expired…) keeps the attachment's warning or error;
+          // Replace… stays, since it can repair it.
+          healthOf={row => { const a = attachmentOf(row); return a.state === 'ready' ? null : credentialHealth(a.credential, a.state) }}
+          onEditingChange={open => setLockEditing(current => !!current[group.key] === open ? current : { ...current, [group.key]: open })}
+          extraActions={row => {
+          const a = attachmentOf(row)
+          const label = row.kind === 'file' && row.file ? row.file.filename : row.name
+          // Every protected row has the pencil, so the icons line up (rule 19); with no slot it opens
+          // Edit credentials focused on nothing.
+          return <>
+            <SettingsIconButton disabled={editBlocked} title={`Edit ${label} in Edit credentials`} aria-label={`Edit ${label}`} onClick={() => editCredentials.edit(row.slot ?? null)}><Pencil size={14} /></SettingsIconButton>
+            {detachButton(group.key, a, a.credential?.name ?? row.name)}
+          </>
+        }} />
+      })()}
+      {(group.items.some(a => !protectedOf(a)) || group.flow) && <ul className="space-y-2">{group.items.filter(a => !protectedOf(a)).map(a => {
         const name = attachmentName(a), unavailable = a.state === 'account_unavailable'
         const manage = unavailable ? null : credentialManageUrl(a.credential?.cloudId, a.serverUrl)
         const detachName = a.credential?.name ?? (unavailable ? 'credential of a signed-out account' : 'missing credential')
         const reconnecting = flowRecord === a ? flow : null
         // Only the owner can sign a record in again: a shared one's health names whom to ask instead.
         const canReconnect = !reconnecting && (a.state === 'pending_authorization' || a.state === 'reauth_required') && a.credential?.relation === 'owned'
-        return <li key={`${a.group}:${a.ref}`}><CredentialRow name={name} type={a.credential?.type} typeTitle={a.credential ? credentialTypeTitle(a.credential) : undefined} serviceUri={a.credential?.serviceUri} file={a.credential?.file}
+        // Edit on a local record (R3-4): locked, Edit credentials on the slot it serves; unlocked, the
+        // Settings form inline under the row, which replaces values without showing the old ones.
+        const key = `${a.group}:${a.ref}`
+        const lockedEdit = locked && a.origin === 'local' && !!a.credential
+        const inlineEdit = !locked && a.origin === 'local' && !!a.credential
+        const formOpen = editingKey === key
+        return <li key={key}><CredentialRow name={name} type={a.credential?.type} typeTitle={a.credential ? credentialTypeTitle(a.credential) : undefined} serviceUri={a.credential?.serviceUri} file={a.credential?.file}
           account={a.credential?.grantedUserEmail} health={reconnecting ? oauthFlowHealth(reconnecting)
             : group.held ? { tone: 'warning', label: unavailableAccountLabel(group.held) } : credentialHealth(a.credential, a.state)}
           ownership={a.credential ? credentialOwnership(a.credential) : a.origin === 'local' ? credentialOwnership({ origin: 'local', relation: 'owned', ownerEmail: null }) : null}
@@ -151,14 +212,25 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
             {a.state === 'sealed' && a.credential &&
               <SettingsButton disabled={pending} aria-label={`Unseal ${a.credential.name}`} title="Confirm with Touch ID or your Mac password to give it to this agent" onClick={() => void unseal()}>Unseal…</SettingsButton>}
             {manage && a.credential && <ManageCredentialButton name={a.credential.name} url={manage} onError={setError} />}
-            <SettingsIconButton disabled={pending} title={`Detach ${detachName}`} aria-label={`Detach ${detachName}`} onClick={() => edit(group.key, refs => refs.filter(r => r !== a.ref))}><Unlink size={14} /></SettingsIconButton>
-          </>} /></li>
+            {lockedEdit && a.credential && <SettingsIconButton disabled={editBlocked} title={`Edit ${a.credential.name} in Edit credentials`} aria-label={`Edit ${a.credential.name}`} onClick={() => editCredentials.edit(slotOf(a))}><Pencil size={14} /></SettingsIconButton>}
+            {inlineEdit && a.credential && <SettingsIconButton disabled={editBlocked || (editingKey !== null && !formOpen)} aria-expanded={formOpen} aria-label={`Edit ${a.credential.name}`}
+              title={formOpen ? `Close the form for ${a.credential.name}` : `Replace ${a.credential.name}’s values; the stored ones are not shown`}
+              onClick={() => setEditingKey(formOpen ? null : key)}><Pencil size={14} /></SettingsIconButton>}
+            {detachButton(group.key, a, detachName)}
+          </>}>
+          {inlineEdit && a.credential && <AnimatedCollapse open={formOpen}>
+            <div className="border-t border-[var(--color-border)] px-4 py-3">
+              <LocalCredentialForm key={key} framed={false} type={a.credential.type as LocalCredentialType} record={a.credential}
+                onClose={() => { setEditingKey(null); void attached.refetch() }} />
+            </div>
+          </AnimatedCollapse>}
+        </CredentialRow></li>
       })}
       {group.flow && (() => {
         const name = credentialTypeName(group.flow.type)
         return <li key={`flow:${group.flow.id}`}><CredentialRow name={name} type={group.flow.type} health={oauthFlowHealth(group.flow)}
           ownership={credentialOwnership({ origin: 'cloud', relation: 'owned', ownerEmail: null })} actions={flowActions(group.flow, name)} /></li>
-      })()}</ul>
+      })()}</ul>}
     </section>)}
     </SettingsSection>
     {(error || attached.error) && <p role="alert" className="text-[var(--color-danger)]">{error || unwrapIpcError(attached.error)}</p>}

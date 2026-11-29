@@ -10,8 +10,7 @@ import {
   type CredentialsLockMethod,
   type CredentialsLockResult,
   type CredentialsLockSealing,
-  type CredentialsLockStatusDto,
-  type CredentialsOutsideItem
+  type CredentialsLockStatusDto
 } from '../../../../../../shared/credentialsLock'
 import { formatVaultCountdown } from '../../../../../../shared/vault/types'
 import {
@@ -20,10 +19,8 @@ import {
   useCredentialsLockStatus,
   useLockCredentialsNow,
   useLockOnPreview,
-  useProtectedCredentials,
   useSetCredentialsLock
 } from '../../../../hooks/useCredentialsLock'
-import { needsHelperUpdate, outsideCountText, outsideDetailsTitle } from '../../../../utils/credentialsLockText'
 import {
   SettingsButton,
   SettingsLabel,
@@ -37,7 +34,6 @@ import {
 import { UpdateCredentialHelperButton } from '../UpdateCredentialHelperButton'
 import { lockAfterLabel } from './vaultText'
 import { VaultConfirmDialog } from './VaultDialog'
-import { ProtectedValuesList } from './ProtectedValuesList'
 
 /** How an unlock is confirmed on this machine, in words (plan §3.1, §4.2). */
 export const CREDENTIALS_LOCK_METHOD_TEXT: Record<CredentialsLockMethod, string> = {
@@ -131,6 +127,9 @@ function useHasSchedules(agent: LocalAgentDto): boolean {
  * nothing (rules 1, 19). A refusal (`denied`, `helper_outdated`, …) arrives as
  * data and is said once, last in the section, so it moves nothing above it;
  * any other action of the section clears it. Nothing closes (rule 6).
+ *
+ * Only the lock setting itself lives here (round 3, R3-1): what it keeps, and what stays outside
+ * it, are on the agent's Credentials tab (`ProtectedValuesList`, `CredentialsOutsideRow`).
  */
 export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): React.JSX.Element | null {
   // Read afresh on every visit: the helper can change on disk with no push.
@@ -143,7 +142,6 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
   // P3: turning the lock on reads first what it would move, so the confirm opens filled.
   const preview = useLockOnPreview()
   const [moving, setMoving] = useState<{ values: string[]; files: string[] } | null>(null)
-  const protectedRows = useProtectedCredentials(!agent.vault && status?.enabled ? agent.id : null)
   if (agent.vault) return null
 
   const enabled = status?.enabled ?? false
@@ -158,7 +156,6 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
   const failure = (refusedForHelper || confirming ? null : failureText(set.data, set.error)) ?? failureText(lockNow.data, lockNow.error) ??
     failureText(preview.data, preview.error) ?? helperError
   const clear = (): void => { set.reset(); lockNow.reset(); preview.reset(); setHelperError(null) }
-  const outside = status?.outside ?? []
   const switchId = `credentials-lock-${agent.id}`
   const turnOn = (): void => {
     set.mutate({ agentId: agent.id, lockAfterMs: DEFAULT_CREDENTIALS_LOCK_AFTER_MS }, {
@@ -235,21 +232,9 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
                 set.mutate({ agentId: agent.id, lockAfterMs })
               }}
             />
-            {/* Only while something stays outside: the one thing here that needs the user (rule 2). */}
-            {outside.length > 0 && (
-              <SettingsRow>
-                <OutsideRow
-                  items={outside}
-                  action={needsHelperUpdate(outside) ? <UpdateCredentialHelperButton agentId={agent.id} onStart={clear} onFinish={setHelperError} /> : undefined}
-                />
-              </SettingsRow>
-            )}
           </>
         )}
       </SettingsRows>
-      {enabled && (protectedRows.data?.length ?? 0) > 0 && (
-        <ProtectedValuesList agentId={agent.id} agentName={agent.name || agent.id} rows={protectedRows.data!} />
-      )}
       {/* Last in the section: it appears after the user acted and moves nothing above it (rules 1, 12). */}
       {failure && <p role="alert" className="text-[13px] text-[var(--color-danger)]">{failure}</p>}
       {moving && (
@@ -272,23 +257,6 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
         </VaultConfirmDialog>
       )}
     </SettingsSection>
-  )
-}
-
-/**
- * What stays in `credentials/` outside the lock (round 2), in one warning line (rule 12): how
- * many, with each name and why in the line's `title`. A file the old credential helper cannot
- * serve (P4) puts **Update credential helper** on the line, the fact beside its fix (rule 12).
- */
-function OutsideRow({ items, action }: { items: readonly CredentialsOutsideItem[]; action?: ReactNode }): React.JSX.Element {
-  const label = outsideCountText(items)
-  return (
-    <SettingsStatusRow
-      tone="warning"
-      action={action}
-      label={<span data-credentials-lock-outside={items.length} className="block truncate" title={`${label}:\n${outsideDetailsTitle(items)}`}>{label}</span>}
-      detail={<span className="block truncate" title={items.map((item) => item.name).join(', ')}>{items.map((item) => item.name).join(', ')}</span>}
-    />
   )
 }
 

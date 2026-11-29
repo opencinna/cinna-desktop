@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Eye, EyeOff, FileUp, Loader2, Save, Trash2 } from 'lucide-react'
 import type { CredentialsLockResult, ProtectedCredentialDto } from '../../../../../../shared/credentialsLock'
-import type { LocalCredentialType, ServiceCredentialDto } from '../../../../../../shared/serviceCredentials'
+import type { LocalCredentialType } from '../../../../../../shared/serviceCredentials'
 import {
   credentialsLockErrorText,
   credentialsLockResultText,
@@ -18,9 +18,9 @@ import { formatAgo } from '../../../../utils/telemetryFormat'
 import { secretFileSizeText } from '../../../../utils/secretFile'
 import { AnimatedCollapse } from '../../../ui/AnimatedCollapse'
 import { CredentialRow } from '../../../settings/CredentialRow'
-import { credentialHealth, credentialOwnership, type CredentialHealth } from '../../../settings/credentialPresentation'
+import { credentialOwnership, type CredentialHealth } from '../../../settings/credentialPresentation'
 import { WriteOnlyCredentialFields, writeOnlyCredentialValues } from '../../../settings/LocalCredentialForm'
-import { SettingsButton, SettingsIconButton } from '../../../settings/SettingsLayout'
+import { SettingsBadge, SettingsButton, SettingsIconButton } from '../../../settings/SettingsLayout'
 
 /**
  * How long revealed values stay on screen (R3: 30 s). Tests shorten `ms`; an E2E run sets the
@@ -38,32 +38,41 @@ function revealMs(): number {
 }
 
 export const PROTECTED_TEXT = {
-  title: 'Protected values',
+  /** The list's accessible name (it has no heading: its rows sit in the Credentials tab and Finish setup). */
+  label: 'Protected credentials',
+  badge: 'Protected',
+  badgeTitle: 'Credentials Lock keeps its values in Cinna, never in a file',
   denied: 'You did not confirm, so nothing was shown.',
   copyDenied: 'You did not confirm, so nothing was saved.',
   revealing: 'Waiting for your confirmation…',
   saved: 'Saved.',
   saveCopy: 'Save a copy…',
-  replaceFile: 'Replace…',
-  cloud: 'Cloud · managed on the server'
+  replaceFile: 'Replace…'
 } as const
 
-/** The cloud row's status sentence (its glyph's tooltip): whose it is and that the server manages it. */
-export function protectedCloudHealthText(account: string): string {
-  return `A cloud credential from ${account}, managed on the server`
+/**
+ * The **Protected** badge a record or slot Credentials Lock keeps wears (round 3, R3-2): a
+ * `SettingsBadge` at the Settings scale, or the app-chrome scale's 9px tag on an agent-page card.
+ */
+export function ProtectedBadge({ scale = 'settings' }: { scale?: 'settings' | 'chrome' }): React.JSX.Element {
+  return scale === 'settings' ? (
+    <span data-protected-badge className="inline-flex shrink-0">
+      <SettingsBadge title={PROTECTED_TEXT.badgeTitle}>{PROTECTED_TEXT.badge}</SettingsBadge>
+    </span>
+  ) : (
+    <span data-protected-badge title={PROTECTED_TEXT.badgeTitle}
+      className="ml-1.5 rounded bg-[var(--color-bg-tertiary)] px-1 py-px text-[9px] text-[var(--color-text-secondary)]">
+      {PROTECTED_TEXT.badge}
+    </span>
+  )
 }
 
 /**
- * A cloud row's status: ready, whose it is; otherwise why it is not delivered, in the words and
- * tone the agent's Credentials tab uses for that attachment state, then whose it is.
+ * A row the lock keeps on this computer (Replace…, Reveal, Remove apply), not a cloud credential
+ * it only lists. Compared with `cloud`, the other side of the union, as the list always has.
  */
-export function protectedCloudHealth(cloud: NonNullable<ProtectedCredentialDto['cloud']>): CredentialHealth {
-  const where = protectedCloudHealthText(cloud.account)
-  if (cloud.state === 'ready') return { tone: 'ok', label: where }
-  // Only the ownership facts are known here: enough for a shared Google record to name whom to ask.
-  const facts = { relation: cloud.relation, ownerEmail: cloud.ownerEmail } as unknown as ServiceCredentialDto
-  const health = credentialHealth(facts, cloud.state)
-  return { tone: health.tone === 'ok' ? 'warning' : health.tone, label: `${health.label}. ${where}` }
+export function isLocalProtectedRow(row: Pick<ProtectedCredentialDto, 'source'>): boolean {
+  return row.source !== 'cloud'
 }
 
 /** "Hides in 24 s": how long revealed values stay, counted down where they are shown. */
@@ -93,14 +102,22 @@ function rowLabel(row: ProtectedCredentialDto): string {
 }
 
 /**
- * Security → Credentials Lock → Protected values (round 2, R3): the local records the lock keeps
- * for this agent, drawn as the same record is in Settings → Local credentials (rule 13:
- * `CredentialRow` with its type badge, ownership glyph and Service URI; the slot it serves as
- * inline code; a collapsible card whose header opens the inline form, row actions as icons
+ * The rows of the local records Credentials Lock keeps for an agent (round 2, R3; round 3 moved
+ * them out of Security onto the agent's Credentials tab and into Finish setup / Edit credentials).
+ * Each is drawn as the same record is in Settings → Local credentials (rule 13: `CredentialRow`
+ * with its type badge, a **Protected** badge, ownership glyph and Service URI; the slot it serves
+ * as inline code; a collapsible card whose header opens the inline form, row actions as icons
  * naming the row, the confirm inside the card). The header opens **Replace…**, a write-only form
  * with Settings' own fields; the eye is **Reveal**, which main gates on presence, and the trash
- * is **Remove** with its own confirm. The cloud credentials the agent attaches from an account
- * follow, each marked as one (`source: 'cloud'`), with no actions: the server manages them.
+ * is **Remove** with its own confirm. `extraActions` follow them (the Credentials tab's Edit and
+ * Detach). Only local rows are drawn: a cloud credential is the server's, and its caller keeps
+ * its own row for it, with no Replace, Reveal or Remove.
+ *
+ * `onEditingChange` says whether a Replace… form, a file's Replace panel or a Remove confirm is
+ * open, so a dialog around the list can keep its backdrop and Escape from closing it; `focusRef`
+ * scrolls to and focuses that row's header once, when it is present. `healthOf` replaces a row's
+ * Protected status where the record is not ready now; `badge={false}` drops the Protected badge
+ * where the slot around the row already wears it (Finish setup / Edit credentials).
  *
  * A Secret file (`kind: 'file'`) is named by its filename, with its size and short SHA-256 in
  * the header. Its Replace… is main's file picker (the bytes never pass through here; a closed
@@ -114,11 +131,26 @@ function rowLabel(row: ProtectedCredentialDto): string {
  * so neither the new values nor its outcome depend on the form staying mounted.
  * Nothing is drawn while the list is empty (rule 2).
  */
-export function ProtectedValuesList({ agentId, agentName, rows }: {
+export function ProtectedValuesList({ agentId, agentName, rows: allRows, extraActions, onEditingChange, focusRef = null, healthOf, badge = true }: {
   agentId: string
   agentName: string
+  /** The lock's rows to draw; cloud rows among them are skipped. */
   rows: readonly ProtectedCredentialDto[]
+  /** Appended after Reveal and Remove on each row. */
+  extraActions?: (row: ProtectedCredentialDto) => ReactNode
+  /** True while a Replace… form or panel, or a Remove confirm, is open on a row. */
+  onEditingChange?: (editing: boolean) => void
+  /** The ref of a row to scroll to and focus (its header), once per value. */
+  focusRef?: string | null
+  /**
+   * A row's status in place of "Protected by Credentials Lock…", or null to keep it: the Credentials
+   * tab passes the attachment's own health for a record not ready now (incomplete, sealed…).
+   */
+  healthOf?: (row: ProtectedCredentialDto) => CredentialHealth | null
+  /** Each row wears the Protected badge; false where the slot around it already says Protected. */
+  badge?: boolean
 }): React.JSX.Element | null {
+  const rows = allRows.filter(isLocalProtectedRow)
   const now = useRelativeNow()
   const queryClient = useQueryClient()
   const remove = useRemoveProtected()
@@ -150,6 +182,30 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
       if (maskTimer.current) clearTimeout(maskTimer.current)
     }
   }, [])
+  // A dialog around the list closes nothing while a row holds a form or a confirm.
+  const editing = open?.mode === 'replace' || open?.mode === 'remove'
+  const editingChange = useRef(onEditingChange)
+  editingChange.current = onEditingChange
+  const reported = useRef(false)
+  useEffect(() => {
+    if (reported.current === editing) return
+    reported.current = editing
+    editingChange.current?.(editing)
+  }, [editing])
+  useEffect(() => () => { if (reported.current) editingChange.current?.(false) }, [])
+  // Scroll to and focus the asked-for row's header once it is drawn, once per value.
+  const listRef = useRef<HTMLElement>(null)
+  const focused = useRef<string | null>(null)
+  const focusPresent = !!focusRef && rows.some((row) => row.ref === focusRef)
+  useEffect(() => {
+    if (!focusRef) { focused.current = null; return }
+    if (!focusPresent || focused.current === focusRef) return
+    const wrapper = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-protected-ref]') ?? [])].find((el) => el.dataset.protectedRef === focusRef)
+    if (!wrapper) return
+    focused.current = focusRef
+    wrapper.scrollIntoView?.({ block: 'nearest' })
+    wrapper.querySelector<HTMLElement>('button[aria-expanded]')?.focus()
+  }, [focusRef, focusPresent])
   // A row that left the list takes its revealed values with it.
   useEffect(() => {
     if (revealed && !rows.some((row) => row.ref === revealed.ref)) mask()
@@ -245,10 +301,8 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
   }
 
   return (
-    <section aria-label={PROTECTED_TEXT.title} data-protected-values className="space-y-2">
-      <h4 className="text-[12px] font-semibold text-[var(--color-text-muted)]">{PROTECTED_TEXT.title}</h4>
+    <section ref={listRef} aria-label={PROTECTED_TEXT.label} data-protected-values className="space-y-2">
       {rows.map((row) => {
-        if (row.source === 'cloud') return <CloudRow key={`cloud:${row.ref}`} row={row} />
         const isOpen = open?.ref === row.ref
         const shown = revealed?.ref === row.ref ? revealed : null
         const label = rowLabel(row)
@@ -256,14 +310,15 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
         // "Protected <time>" is the status glyph's sentence (its tooltip), not a sub-line.
         const since = row.protectedAt === null ? '' : ` ${formatAgo(row.protectedAt, now.getTime())} (${new Date(row.protectedAt).toLocaleString()})`
         return (
-          <div key={row.ref} data-protected-row={row.name} data-protected-kind={row.kind}>
+          <div key={row.ref} data-protected-row={row.name} data-protected-kind={row.kind} data-protected-ref={row.ref}>
             <CredentialRow
               name={label}
               type={row.type}
+              badge={badge ? <ProtectedBadge /> : undefined}
               serviceUri={row.serviceUri}
               slot={row.slot && row.slot !== label ? { name: row.slot, title: `For the slot ${row.slot}` } : null}
               file={isFile && row.file ? { size: row.file.size, sha256: row.file.sha256 } : null}
-              health={{ tone: 'ok', label: `Protected by Credentials Lock${since}` }}
+              health={healthOf?.(row) ?? { tone: 'ok', label: `Protected by Credentials Lock${since}` }}
               ownership={LOCAL_OWNERSHIP}
               expandable={{ expanded: isOpen && open?.mode === 'replace', onToggle: () => openRow(row.ref, 'replace'), disabled: pending || (formOpen && !isOpen) }}
               actions={
@@ -285,6 +340,7 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
                   >
                     <Trash2 size={14} />
                   </SettingsIconButton>
+                  {extraActions?.(row)}
                 </>
               }
             >
@@ -345,32 +401,6 @@ export function ProtectedValuesList({ agentId, agentName, rows }: {
         )
       })}
     </section>
-  )
-}
-
-/**
- * A cloud credential the agent attaches from an account: drawn as a local row is (name, type
- * badge, slot, a file's size and SHA-256, the status and ownership glyphs, Service URI), with no
- * Replace, Reveal or Remove, since the server manages it; where the actions would be, the row
- * says so. One not delivered now (expired, incomplete, not downloaded…) wears the warning or
- * error glyph with its reason.
- */
-function CloudRow({ row }: { row: ProtectedCredentialDto }): React.JSX.Element {
-  const label = rowLabel(row)
-  const cloud = row.cloud ?? { account: 'an account', relation: 'owned' as const, ownerEmail: null, state: 'ready' as const }
-  return (
-    <div data-protected-row={row.name} data-protected-kind={row.kind} data-protected-source="cloud">
-      <CredentialRow
-        name={label}
-        type={row.type}
-        serviceUri={row.serviceUri}
-        slot={row.slot && row.slot !== label ? { name: row.slot, title: `For the slot ${row.slot}` } : null}
-        file={row.kind === 'file' && row.file ? { size: row.file.size, sha256: row.file.sha256 } : null}
-        health={protectedCloudHealth(cloud)}
-        ownership={credentialOwnership({ origin: 'cloud', relation: cloud.relation, ownerEmail: cloud.ownerEmail })}
-        actions={<span data-protected-cloud className="whitespace-nowrap text-[12px] text-[var(--color-text-muted)]">{PROTECTED_TEXT.cloud}</span>}
-      />
-    </div>
   )
 }
 

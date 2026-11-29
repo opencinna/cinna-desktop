@@ -26,6 +26,16 @@ interface FinishSetupStore {
   autoAttached: Record<string, string[]>
   /** Agents whose page should show Finish setup until it is closed. */
   pending: string[]
+  /**
+   * Agents whose page should open Edit credentials (Finish setup in edit mode, Credentials Lock
+   * round 3), with the slot to focus; `seq` tells two requests for one slot apart. Answered by
+   * the page's `useFinishSetup` (the one that follows requests), which clears it at once.
+   */
+  editing: Record<string, { focus: string | null; seq: number }>
+  /** Ask the agent's page to open Edit credentials, focused on `focus` when given. */
+  requestEdit: (agentId: string, focus?: string | null) => void
+  /** The page took the edit request for `agentId`. */
+  clearEdit: (agentId: string) => void
   /** Record a Get / Update / Use the team's version result for `agentId`. */
   record: (agentId: string, result: Pick<AgentShareResult, 'done' | 'autoAttached' | 'setupNeeded'>) => void
   /** Remember slots main attached without asking for `agentId` (skill slots when Finish setup opens). */
@@ -39,9 +49,19 @@ function merged(current: Record<string, string[]>, agentId: string, items: reado
   return keys.length ? { ...current, [agentId]: [...new Set([...(current[agentId] ?? []), ...keys])] } : current
 }
 
+let editSeq = 0
+
 export const useFinishSetupStore = create<FinishSetupStore>((set) => ({
   autoAttached: {},
   pending: [],
+  editing: {},
+  requestEdit: (agentId, focus = null) => set((state) => ({ editing: { ...state.editing, [agentId]: { focus: focus ?? null, seq: ++editSeq } } })),
+  clearEdit: (agentId) => set((state) => {
+    if (!(agentId in state.editing)) return state
+    const editing = { ...state.editing }
+    delete editing[agentId]
+    return { editing }
+  }),
   record: (agentId, result) => {
     if (!result.done) return
     set((state) => ({
@@ -50,5 +70,9 @@ export const useFinishSetupStore = create<FinishSetupStore>((set) => ({
     }))
   },
   remember: (agentId, items) => set((state) => ({ autoAttached: merged(state.autoAttached, agentId, items) })),
-  clear: (agentId) => set((state) => ({ pending: state.pending.filter((id) => id !== agentId) }))
+  clear: (agentId) => set((state) => {
+    const editing = { ...state.editing }
+    delete editing[agentId]
+    return { pending: state.pending.filter((id) => id !== agentId), editing }
+  })
 }))

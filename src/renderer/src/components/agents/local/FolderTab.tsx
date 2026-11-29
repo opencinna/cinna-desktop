@@ -9,6 +9,7 @@ import {
   type LocalAgentDto
 } from '../../../../../shared/localAgents'
 import { AgentCard } from './AgentCard'
+import { EDIT_CREDENTIALS_TITLE, useEditCredentials } from './useEditCredentials'
 import {
   PublishedCard,
   RunsCard,
@@ -24,6 +25,9 @@ const EMPTY = 'text-[10px] italic text-[var(--color-text-muted)]'
  * file does not exist yet, `showItemInFolder` is a silent no-op.
  */
 const CREDENTIALS_FILE = 'credentials/.env'
+
+/** The `credentials/.env` row's line for a locked agent, whose row opens Edit credentials. */
+const LOCKED_CREDENTIALS_WHAT = 'values kept by Credentials Lock: opens Edit credentials'
 
 /** The files the page reads, in the order the folder model lists them. */
 const FILES: { rel: string; label?: string; what: string }[] = [
@@ -198,6 +202,9 @@ function FilesCard({
 }): React.JSX.Element {
   const openPath = useOpenAgentPath()
   const uploads = useOpenAgentUploads()
+  // Credentials Lock on (round 3): the `credentials/.env` row edits the values in Cinna instead.
+  const editCredentials = useEditCredentials(agent)
+  const locked = editCredentials.locked
   return (
     <AgentCard
       title="Files"
@@ -209,15 +216,17 @@ function FilesCard({
           <li key={file.label ?? file.rel} className="flex items-center gap-2 text-xs">
             <button
               type="button"
-              disabled={file.rel === CREDENTIALS_FILE && env.pending}
+              // Inert until the lock status is known: a click before it never opens a locked agent's file.
+              disabled={file.rel === CREDENTIALS_FILE && (editCredentials.pending || (!locked && env.pending))}
               onClick={() =>
                 file.rel === CREDENTIALS_FILE
-                  ? env.open('files')
+                  ? editCredentials.pending ? undefined : locked ? editCredentials.edit() : env.open('files')
                   : openPath.mutate({ agentId: agent.id, relPath: file.rel || undefined })
               }
+              data-edit-credentials={file.rel === CREDENTIALS_FILE && locked ? '' : undefined}
               title={
                 file.rel === CREDENTIALS_FILE
-                  ? "Open credentials/.env in your text editor, creating it if it isn't there yet"
+                  ? locked ? EDIT_CREDENTIALS_TITLE : "Open credentials/.env in your text editor, creating it if it isn't there yet"
                   : file.rel
                     ? `Reveal ${file.rel}`
                     : 'Reveal the folder'
@@ -229,7 +238,8 @@ function FilesCard({
               <span className="truncate">{file.label ?? file.rel}</span>
             </button>
             <span className="min-w-0 flex-1 truncate text-[10px] text-[var(--color-text-muted)]">
-              {file.what}
+              {/* Locked: the name stays the file's (it is a list of files), the line says where the values are. */}
+              {file.rel === CREDENTIALS_FILE && locked ? LOCKED_CREDENTIALS_WHAT : file.what}
             </span>
           </li>
         ))}

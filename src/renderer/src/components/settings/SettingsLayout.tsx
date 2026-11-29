@@ -427,6 +427,7 @@ export function SettingsIconButton({
   disabled,
   title,
   'aria-label': ariaLabel,
+  'aria-expanded': ariaExpanded,
   danger = false,
   children
 }: {
@@ -434,6 +435,8 @@ export function SettingsIconButton({
   disabled?: boolean
   title: string
   'aria-label': string
+  /** An icon that opens a form below its row (the Credentials tab's Edit pencil). */
+  'aria-expanded'?: boolean
   danger?: boolean
   children: ReactNode
 }): React.JSX.Element {
@@ -444,6 +447,7 @@ export function SettingsIconButton({
       disabled={disabled}
       title={title}
       aria-label={ariaLabel}
+      aria-expanded={ariaExpanded}
       className={`shrink-0 rounded-md border border-[var(--color-border)] bg-[var(--color-bg-secondary)]
         p-1.5 text-[var(--color-text-secondary)] transition-colors disabled:opacity-40 ${
           danger

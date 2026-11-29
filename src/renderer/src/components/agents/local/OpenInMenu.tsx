@@ -13,6 +13,7 @@ import {
 import { usePopover } from '../../ui/usePopover'
 import { useDefaultTool, useOpenIn, useSetDefaultTool } from '../../../hooks/useLocalTools'
 import { useCopyAgentInitPrompt, useOpenAgentCredentials } from '../../../hooks/useLocalAgents'
+import { EDIT_CREDENTIALS_TITLE, useEditCredentials } from './useEditCredentials'
 import { actionForTool, type DetectedTool } from '../../../../../shared/localTools'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
 import { unwrapIpcError } from '../../../utils/ipcError'
@@ -88,6 +89,8 @@ export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.J
   const openIn = useOpenIn()
   const copyInitPrompt = useCopyAgentInitPrompt()
   const openCredentials = useOpenAgentCredentials()
+  // Credentials Lock on (round 3): the item edits the values in Cinna instead of opening the file.
+  const editCredentials = useEditCredentials(agent)
   const menu = usePopover<HTMLButtonElement>('below-right')
   const [copied, setCopied] = useState(false)
   const [copyError, setCopyError] = useState<string | null>(null)
@@ -144,9 +147,15 @@ export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.J
    * fallback waits up to 15 s, and a second click would launch a second editor.
    */
   const openEnv = (): void => {
+    // Inert until the lock status is known: a click before it never opens a locked agent's file.
+    if (editCredentials.pending) return
     const agentId = agent.id
     onError(null)
     menu.setOpen(false)
+    if (editCredentials.locked) {
+      editCredentials.edit()
+      return
+    }
     openCredentials.mutate(agentId, {
       onSuccess: (result) => {
         if (shownAgentId.current !== agentId) return
@@ -246,17 +255,18 @@ export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.J
           type="button"
           role="menuitem"
           className={MENU_ITEM}
-          disabled={openCredentials.isPending}
-          title="Open credentials/.env in your text editor, creating it if it isn't there yet"
+          disabled={editCredentials.pending || (!editCredentials.locked && openCredentials.isPending)}
+          title={editCredentials.locked ? EDIT_CREDENTIALS_TITLE : "Open credentials/.env in your text editor, creating it if it isn't there yet"}
           onClick={openEnv}
         >
           <KeyRound size={12} />
           {/*
             The whole name, as every other surface on this page says it (rule 7):
             the menu is announced as "Open this folder in", and "Open .env"
-            after that named a file nothing else here calls that.
+            after that named a file nothing else here calls that. A locked agent's
+            values are not in that file: the item edits them in Cinna.
           */}
-          Open credentials/.env
+          {editCredentials.locked ? 'Edit credentials' : 'Open credentials/.env'}
         </button>
       )}
       <button

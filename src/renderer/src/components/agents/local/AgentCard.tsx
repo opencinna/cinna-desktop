@@ -1,4 +1,4 @@
-import { FileText } from 'lucide-react'
+import { FileText, type LucideIcon } from 'lucide-react'
 
 interface AgentCardProps {
   title: string
@@ -25,6 +25,13 @@ interface AgentCardProps {
    * would open a second one.
    */
   revealDisabled?: boolean
+  /**
+   * The reveal's visible name in place of the file's path, where it opens something else than
+   * the file (a locked agent's Credentials: Edit credentials). Also its accessible name.
+   */
+  revealLabel?: string
+  /** The reveal's glyph in place of the file's, where it opens something else (Edit credentials' pencil). */
+  revealIcon?: LucideIcon
   /** Right-aligned controls: a save indicator, an "add", a disabled action. */
   actions?: React.ReactNode
   children: React.ReactNode
@@ -37,6 +44,8 @@ export function AgentCard({
   onReveal,
   revealTitle,
   revealDisabled,
+  revealLabel,
+  revealIcon: RevealIcon = FileText,
   actions,
   children
 }: AgentCardProps): React.JSX.Element {
@@ -50,11 +59,11 @@ export function AgentCard({
             onClick={onReveal}
             disabled={revealDisabled}
             title={revealTitle ?? `Reveal ${file}`}
-            className="flex items-center gap-1 text-[10px] font-mono text-[var(--color-text-muted)]
-              hover:text-[var(--color-text-secondary)] transition-colors min-w-0 disabled:cursor-wait disabled:opacity-50"
+            className={`flex items-center gap-1 text-[10px] ${revealLabel ? '' : 'font-mono'} text-[var(--color-text-muted)]
+              hover:text-[var(--color-text-secondary)] transition-colors min-w-0 disabled:cursor-wait disabled:opacity-50`}
           >
-            <FileText size={11} className="shrink-0" />
-            <span className="truncate">{file}</span>
+            <RevealIcon size={11} className="shrink-0" />
+            <span className="truncate">{revealLabel ?? file}</span>
           </button>
         ) : (
           <span className="flex items-center gap-1 text-[10px] font-mono text-[var(--color-text-muted)] min-w-0">

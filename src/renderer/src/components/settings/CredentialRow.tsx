@@ -85,9 +85,11 @@ export function ManageCredentialButton({ name, url, onError, disabled }: { name:
  * form). The toggle is a real button for keyboard use; the whole header also
  * takes the click, and `actions` stop their clicks from reaching it.
  */
-export function CredentialRow({ name, type, typeTitle, serviceUri, account, slot, file, health, ownership, actions, expandable, compact = false, children }: {
+export function CredentialRow({ name, type, typeTitle, badge, serviceUri, account, slot, file, health, ownership, actions, expandable, compact = false, children }: {
   name: string
   type?: string
+  /** A badge right after the type badge (a `SettingsBadge`: Protected, for a record Credentials Lock keeps). */
+  badge?: ReactNode
   /** Tooltip and accessible name of the type icon, when it says more than the badge. */
   typeTitle?: string
   serviceUri?: string | null
@@ -118,6 +120,7 @@ export function CredentialRow({ name, type, typeTitle, serviceUri, account, slot
       : <TypeIcon size={compact ? 14 : 16} aria-hidden className="shrink-0 text-[var(--color-accent)]" />)}
     <span title={name} className={`min-w-0 shrink truncate font-medium ${compact ? 'text-xs' : 'text-[14px]'}`}>{name}</span>
     {type && typeName !== name && <SettingsBadge title={titled ? typeTitle : undefined}>{typeName}</SettingsBadge>}
+    {badge}
     {account && <span title={account} className={`min-w-0 shrink-[2] truncate text-[var(--color-text-muted)] ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{account}</span>}
     {slot && <code data-credential-slot title={slot.title ?? slot.name} className={`min-w-0 shrink-[2] truncate font-mono text-[var(--color-text-muted)] ${compact ? 'text-[11px]' : 'text-[12px]'}`}>{slot.name}</code>}
     {file && <>

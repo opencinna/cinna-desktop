@@ -43,6 +43,9 @@ export function useCredentialsLockStatus(agentId: string | null, options: { refe
     // The push is what moves it; a refetch on focus would only repeat the push. A
     // surface that also shows what no push announces (the helper's version) reads on mount.
     staleTime: Infinity,
+    // An IPC read: never paused while the system reports offline, since the entry points to a
+    // locked agent's credentials wait for this answer (`useEditCredentials`).
+    networkMode: 'always',
     ...(options.refetchOnMount ? { refetchOnMount: options.refetchOnMount } : {})
   })
 }
