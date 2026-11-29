@@ -2,7 +2,7 @@
 
 ## Purpose
 
-A per-agent switch under Security. With it on, the agent's [service credentials](../service_credentials/README.md) are never written to a file: its scripts read them from a loopback broker inside Cinna, and the first read after a lock asks for the user's presence (Touch ID or the Mac password on macOS, a confirm dialog in Cinna elsewhere). It covers the middle ground between plain files in the folder and [Agent Vault](../vault/vault.md): other agents, backups, sync and disk-scanning malware find nothing to read, without moving the agent into a VM.
+A per-agent switch under Security; what it keeps is listed on the agent's Credentials tab. With it on, the agent's [service credentials](../service_credentials/README.md) are never written to a file: its scripts read them from a loopback broker inside Cinna, and the first read after a lock asks for the user's presence (Touch ID or the Mac password on macOS, a confirm dialog in Cinna elsewhere). It covers the middle ground between plain files in the folder and [Agent Vault](../vault/vault.md): other agents, backups, sync and disk-scanning malware find nothing to read, without moving the agent into a VM.
 
 ## What it protects, and what it does not
 
@@ -11,7 +11,7 @@ This is the text behind the switch's (?) in the Security tab, and the two must s
 - **Protected:** the credentials from other agents, backups, sync and disk-scanning malware, because there is no file. A key file a library needs a path for exists only while unlocked, in a private scratch folder.
 - **Not protected:** anything running as the same user while the agent is unlocked, the engine's own login, and a compromised Cinna. Agent Vault covers those.
 - **A linked cloud agent keeps its own copy**, outside the lock.
-- **`credentials/.env` and the files directly in `credentials/` are in plain text until Cinna protects them**, usually within 2–3 seconds ([automatic protection](#automatic-protection-of-credentialsenv), [of files](#automatic-protection-of-files-in-credentials)); a name no slot declares, an incomplete slot or a type with no local record stays in the file, a file over 1 MiB, a link, or any file while the kit's credential helper is older than 1.30.0 stays where it is, and the Security tab says so. A vault agent gets no secret files at all (the lock and the vault exclude each other, and the vault takes text files only).
+- **`credentials/.env` and the files directly in `credentials/` are in plain text until Cinna protects them**, usually within 2–3 seconds ([automatic protection](#automatic-protection-of-credentialsenv), [of files](#automatic-protection-of-files-in-credentials)); a name no slot declares, an incomplete slot or a type with no local record stays in the file, a file over 1 MiB, a link, or any file while the kit's credential helper is older than 1.30.0 stays where it is, and the agent's Credentials tab says so. A vault agent gets no secret files at all (the lock and the vault exclude each other, and the vault takes text files only).
 - **A scheduled run's read waits up to 90 s** for the user; then a command fails, and for a command or a prompt run the Inbox says so.
 
 The lock is a policy Cinna enforces. On Apple silicon with macOS 15+ it is also storage ([sealed storage](#sealed-storage-apple-silicon)); elsewhere nothing but Cinna's own process stops a same-user process that can read Cinna's memory or database, and the doc does not claim more.
@@ -80,15 +80,28 @@ Turning the lock on lists the files beside the `.env` names in its confirmation 
 
 ### Protected values
 
-Security → **Protected values** lists the credentials the lock keeps for the agent: names, types and field names, never a value.
+The agent's **Credentials** tab is the one home of what the lock keeps. Security holds only the lock setting (switch, unlock method, lock-after, Lock now, sealed-storage state); it lists no credential and carries no outside line. A value is changed or shown where the credential is, and a second list in Security would have been a second place to look for the same record.
 
-- **A cloud credential the agent attaches from an account is listed too**, after the local rows, marked *Cloud · managed on the server* with its owner glyph and its attachment state (ready, or why it is not delivered: expired, incomplete, not downloaded). It has no Replace, Reveal or Remove: the server manages it, and every action refuses a cloud ref, so a stale window cannot change or read one through this tab. It is listed so the user sees everything the lock serves.
+Each local record the lock keeps is a row in the tab's attachment groups, with a **Protected** badge (the same badge on the slot in Finish setup and Edit credentials), its type, service URI and the slot it serves; names, types and field names, never a value. Row actions, in order: **Replace…**, **Reveal**, **Remove** (a file also has **Save a copy…**), then an **Edit** pencil and **Detach**. A record that is not ready now (incomplete, sealed, expired) keeps the attachment's own warning in place of "Protected", and Replace… stays because it can repair it.
+
+- **A cloud credential the agent attaches from an account is a plain attachment row**, as without the lock, with no lock actions. The server manages it, and every lock action refuses a cloud ref, so a stale window cannot change or read one through the lock.
 - **Replace** is write-only: the new fields are merged over the stored ones and must stay complete. No presence check, because nothing is read out. A record other agents attach too is copied. What `.env` holds for the slot at that moment never overwrites the new value later.
 - **Reveal** asks for presence first (reason "Show *Credential* for *Agent*"; with sealed storage the helper's unlock, which also opens a sealed record). The values show for 30 s and are masked again. Refused: "You did not confirm, so nothing was shown." It is the only path by which a value reaches a window.
-- **Remove** detaches the record from this agent and deletes it only when no other agent attaches it.
+- **Remove** detaches the record from this agent and deletes it only when no other agent attaches it. It asks to confirm.
 - **A Secret file's row** shows its filename, size and SHA-256, never its content. **Replace…** opens a file picker (main opens it; no presence check, because nothing is read out); the record keeps its filename when it serves a declared `file` slot, and otherwise takes the chosen file's name unless that name is not a valid one or another file of the agent has it. **Reveal** asks for presence: a UTF-8 text file shows as text for 30 s like a value; any other file shows only its size and SHA-256, because bytes never reach a window. **Save a copy…** asks for presence and then writes the file where the user picks, mode `0600`; it exists for the binary file Reveal cannot show. Finish setup's **Replace…** on a protected Secret file is the same picker.
+- **While a row holds a Replace… form or a Remove confirm**, every Edit, Detach and Attach on the tab waits, so nothing drops what is typed there or changes the list under it. In Finish setup / Edit credentials the same state keeps the backdrop and Escape from closing the dialog.
+- **The outside-the-lock line** sits at the top of the tab, under the Credentials card, only while something stays outside (a warning, with **Update credential helper** when the old helper is the reason). Nothing else about the lock needs the user there.
+- **Edit** on a protected record opens Edit credentials focused on the slot it serves (with no slot, focused on nothing). On an attached local record of an *unlocked* agent, Edit opens the Settings form inline under the row; it replaces the values and never shows the stored ones.
 - Replace and Remove need the lock on; Reveal does not.
 - A banner dismiss (`dismiss-protected`) clears only the notice, never a value.
+
+### Edit credentials
+
+With the lock on, every **Open credentials/.env** entry point reads **Edit credentials** and opens the agent page's Finish setup dialog in edit mode (titled *Edit credentials*, with Close and Done) scrolled to and focused on the slot it was opened for: the Credentials card's header, the Open in menu item, the Folder tab's Files row and the Runs-with panel's secrets link. A locked agent's values are not in `.env`, so opening the file would show nothing, and an edit made there would sit in plain text until the next scan. Unlocked agents keep **Open credentials/.env**, and a vault agent keeps neither (its credentials are inside the vault).
+
+- **Inert until the lock status is known.** Each entry point is disabled while the status loads for the first time, so a click in that moment can never open the file of a locked agent. A failed read counts as unlocked, as before the lock existed.
+- **A slot with no declared fields** (the kit reads any `<prefix>…` name) offers no free-form name/value pairs, because the lock keeps only a whole record of the slot's declared type. Main protects, and Finish setup saves, `<prefix><FIELD>` names whose FIELD is a field of that type (`FOO_API_TOKEN` for an `api_token` slot) as one record; any other name under the prefix stays outside (`unknown_field`), an incomplete set stays outside (`incomplete`), and a `file` type is refused. So while locked such a slot shows the sentence "Set <prefix>… names in credentials/.env" with no button, plus any records that fit it (**Use this**). The names are then moved within seconds, like any `.env` value.
+- **What stays in the composer.** **Tell agent** and the auto-protection notices are the composer's; Edit credentials replaces only the entry points that opened `.env`.
 
 Turning the lock on first reads what it would move and asks once ("Turn on Credentials Lock?", the names listed, no values); the confirmation can be cancelled with nothing changed. The Security tab's (?) says a value written into `.env` is in plain text until Cinna protects it.
 
@@ -119,7 +132,7 @@ script -> kit reader / skill-runtime reader -> POST /credentials/all (loopback, 
 
 autoProtect (watcher: credentials/ changed, 2 s still) -> importLocalRecords(shared hold) -> records attached, .env lines commented
 
-Security tab -> window.api.credentialsLock -> credentials-lock:* IPC -> credentialsLockApi / localAgentService
+Security tab and Credentials tab -> window.api.credentialsLock -> credentials-lock:* IPC -> credentialsLockApi / localAgentService
 ```
 
 ## Integration Points
@@ -145,3 +158,5 @@ Security tab -> window.api.credentialsLock -> credentials-lock:* IPC -> credenti
 - **Status can show a half-rewritten `.env` as incomplete** until the next settled scan.
 - **A writer that keeps a file open past the last check is not detected.** Protecting a file reads it once under the hold, then, right before deleting the original, checks that its size, mtime and SHA-256 are still those of the bytes in the record and rolls the record back on any change. That closes every write that lands before the check, not one after it. A process that holds the file open (or is stalled mid-write) and writes after the check writes into an unlinked inode: those bytes go nowhere and the record keeps the earlier content. A writer that reopens the path creates a new file with the later content, which the next scan sees and protects as a new file (a replacement of the record if the name serves a slot). So a late write is lost or arrives one scan later, never half-merged into the record.
 - **Two core readers of a Secret file differ in order.** The skill-runtime fork (`core.cinna_api`) matches a file by its slot (`service_uri`) before its record name, as core's env-side reader does; the vendored kit reader (`cinna_credentials.py`) still matches the record name first when no manifest slot matches. They agree whenever a slot decides, and differ only for a name that is one record's name and another's slot. The kit reader is core's file, so the fix is a follow-up for core, not edited here.
+- **`openCredentials` does not check the lock itself.** The renderer gates it (`useEditCredentials`), so a caller that bypasses the entry points can still open `.env` of a locked agent.
+- **The composer's readiness reason still says "…configuring credentials/.env"** for a locked agent: that text comes from main and was not changed with the entry points.
