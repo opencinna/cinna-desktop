@@ -11,7 +11,7 @@ Implementation reference for [Agents Tab & Agent Page](agents_tab.md). Path conv
   - `BLOCKED_WRITE_ERROR_CODE` (`turn_in_progress`) and `isBlockedWriteError(error)`, beside the existing `STALE_WRITE_ERROR_CODES` / `isStaleWriteError`
   - `LocalAgentDocDto`, `ReadLocalAgentDocInput`, `LOCAL_AGENT_PROMPT_PATHS`, `fieldFilePath(update)`
   - `DraftLocalAgentResult`, `LocalAgentDraftParts`
-  - `OpenLocalAgentCredentialsResult` (`{created, revealed}`) — what `local-agent:open-credentials` answers with: whether the file had to be seeded, and whether nothing on this machine would open it so it was revealed in the file manager instead
+  - `OpenLocalAgentCredentialsResult` (`{created, revealed, editCredentials}`) — what `local-agent:open-credentials` answers with: whether the file had to be seeded, and whether nothing on this machine would open it so it was revealed in the file manager instead, and `editCredentials` when the agent's Credentials Lock is on so nothing was seeded or opened (the renderer opens Edit credentials)
   - The `{ field: 'stamp_identity' }` variant of `LocalAgentFieldUpdate` — value-less by design: the UUID is minted in main, and a `value` here would be an id-setter any other card could reach
   - `describeAgentSlug(name)` / `AgentSlugCheck` / `AgentSlugProblem`, sharing `reduceToSlugCharacters` with `slugifyAgentName`
   - `CreateLocalAgentInput.description` is **optional** (absent, not blank — the form omits the key); `local-agent:delete` now takes `DeleteLocalAgentInput` (`{agentId, trashFolder}`) and answers `DeleteLocalAgentResult` (`{agentId, trashed}` — no longer always `true`)
