@@ -19,7 +19,7 @@ import type { SpeechStatus, SpeechStreamEvent } from '../../src/shared/speech'
  * double click to one sent message (or none after a cancel), and that an
  * unknown message or a newer protocol does not break the link.
  *
- * What it does not: Web Serial (the probe, the baud switch), a real device's
+ * What it does not: Web Serial (the probe, the line noise before a hello), a real device's
  * timing, real speech recognition, the ping timeout (three unanswered pings).
  */
 
