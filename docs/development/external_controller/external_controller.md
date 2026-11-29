@@ -18,11 +18,11 @@ Lets a small physical controller (directional input and a button, optionally a m
 ## User Stories / Flows
 
 1. Off (the default): no serial permission is granted, no port is opened, no socket listens, no icon, no overlay, no discovery file. Nothing in the app shows the feature exists except the switch.
-2. The user turns the switch on and plugs the controller in. There is no pairing: Cinna recognises a known USB-serial bridge, opens it, hears the controller's hello and connects. The "Controller Active" icon appears within a few seconds. Unplugging removes it; plugging back in restores it.
+2. The user turns the switch on and plugs the controller in. There is no pairing: Cinna recognises a known USB-serial bridge, opens it at a fixed 2 000 000 baud, hears the controller's hello and connects. The "Controller Active" icon appears within a few seconds. Unplugging removes it; plugging back in restores it.
 3. Clicking the icon opens a modal listing every link: device name, Connected or Unsupported protocol, firmware, id, protocol, port label, and a "Drives Cinna" tag on the primary.
 4. A **long click** opens Quick Navigation. Up/down move within a column, left/right move between columns (a sound cue marks an edge). **Click** opens the focused session or task and closes the overlay; **double click** opens the focused session and starts dictation in it (a task opens without dictation); **long click** closes it. The keyboard does the same: arrows, Enter, Esc. A test hook, `window.__cinnaExternalController.openQuickNav()`, opens it without a device.
 5. With nothing open, a **double click** in an open session starts dictating into its composer; with no open session it goes to the main dashboard and records nothing. Moves and a single click do nothing when nothing is open.
-6. While recording, **click** stops and sends the message once; **long click** cancels and sends nothing, and the words dictated so far leave the draft again.
+6. While recording, **click** stops and sends the message once; **long click** cancels and sends nothing: only this dictation's words leave the draft, and text typed before it stays.
 7. The controller's screens follow along: the recent list or task list in Quick Navigation, the open session's title and state when idle, a recording timer and level while recording, and a short word ("Sent", "Not sent", "Voice unavailable") after an answer. The word stays until the next controller event.
 8. Turning the switch off closes every link (the controller is told), removes the icon, closes the overlay and removes the discovery file.
 
@@ -33,7 +33,7 @@ Lets a small physical controller (directional input and a button, optionally a m
 - **Context decides what an event does** (the interaction map):
   - Idle, nothing open: moves and click do nothing; double click starts voice in the open session, or goes to the main dashboard; long click opens Quick Navigation.
   - Quick Navigation open: moves move the focus; click opens; double click opens and starts voice (sessions only); long click closes.
-  - Recording: click stops and sends; long click cancels; everything else is ignored.
+  - Recording: click stops and sends; long click cancels (removing only this dictation's words and keeping the text typed before it); everything else is ignored.
   - Starting or sending voice: every event is ignored, so a second gesture cannot race the first.
 - **Only the primary link is heard.** Events, microphone state and audio from a non-primary link are dropped; screens and sounds go only to the primary.
 - **First run first.** The router is mounted inside the first-run gate: until onboarding is over the controller does nothing (no overlay, no dashboard jump, no voice).

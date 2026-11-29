@@ -3,7 +3,7 @@
 ## File Locations
 
 **Shared (pure, no DOM/Node/Electron)** — `src/shared/externalController/`
-- `protocol.ts` — message types, `PROTO_VERSION`, event list, baud constants, the known-USB-id table, `parseDeviceMessage()`.
+- `protocol.ts` — message types, `PROTO_VERSION`, event list, `SERIAL_BAUD_RATE`, the known-USB-id table, `parseDeviceMessage()`.
 - `framing.ts` — `SerialDecoder`, `encodeLine()`, `encodeAudioFrame()`, `crc8()`, `encodeWsAudio()`, `decodeWsBinary()`.
 - `link.ts` — main ↔ renderer shapes: `ExternalControllerStatus`, link messages, `EXTERNAL_CONTROLLER_LINK_CHANNEL`, `EXTERNAL_CONTROLLER_SERIAL_ENV`.
 - `src/shared/appSettings.ts` — the `experimentalControllerApi` field.
@@ -58,9 +58,9 @@ None. One app setting, `experimentalControllerApi` (boolean, default false), in 
 - `serialPermission.ts:decideDevicePermission()` — grants only `deviceType: 'serial'`, setting on, serial not disabled by env, origin not `null`, and a USB id in the known table. HID and USB are always refused.
 - `loopbackServer.ts` — listens on 127.0.0.1 port 0 (HTTP 426 for anything but an upgrade); a token of 32 random bytes compared in constant time; `ws` payload cap 64 KB; each authorised socket becomes a relayed link labelled `Loopback N`; `stop('off' | 'quit')` sends `bye`, closes every socket and port, removes the discovery file.
 - `rendererReadiness.ts` — cleared on main-frame navigation or renderer death, because the subscription died with the page. Sockets arriving while it is not ready are closed with 1013 "host not ready" rather than posted to a renderer that would drop them silently.
-- `session.ts:ControllerLink` — see the handshake in [the LLM reference](external_controller_llm.md#lifecycle). A link starts a fresh generation on every hello; stale awaits (baud ack, reopen) are abandoned when the generation moved. Audio frames are accepted only for type 1 and only while the status is `ok`.
-- `serialTransport.ts:startSerialProbe()` — enumeration never opens a port; the probe opens only known ids at 115 200, waits 3 s for a hello and hands the hello to the session as `replay`. `scan()` runs every 2 s and on the serial `connect` event. A port with no hello is closed and recorded as probed until re-plugged (a re-plugged device is a new object, and `disconnect` clears the mark). An open that fails with `InvalidStateError` (our own previous session still closing) is not marked, so the next scan retries; any other failure is.
-- `serialTransport.ts:SerialPortTransport.switchBaud()` — Web Serial cannot change the rate in place: after the device's ack, wait 50 ms, detach the reader/writer, `close()`, `open()` at 2 000 000, reset the decoder, reattach. If the reopen fails the transport closes itself.
+- `session.ts:ControllerLink` — see the handshake in [the LLM reference](external_controller_llm.md#lifecycle). Every hello starts a fresh session synchronously (welcome, mode, both screens) and restarts the ping timer. Audio frames are accepted only for type 1 and only while the status is `ok`.
+- `serialTransport.ts:startSerialProbe()` — enumeration never opens a port; the probe opens only known ids, once, at 2 000 000, waits 3 s for a hello and hands the hello to the session as `replay`. `scan()` runs every 2 s and on the serial `connect` event. A port with no hello is closed and recorded as probed until re-plugged (a re-plugged device is a new object, and `disconnect` clears the mark). An open that fails with `InvalidStateError` (our own previous session still closing) is not marked, so the next scan retries; any other failure is.
+- `framing.ts:SerialDecoder` — the serial transport passes `isHello`, so binary framing starts only at the first hello (see [Framing](external_controller_llm.md#framing)). Without it a noise `0x00` with a plausible header would hold back up to 4 KB, which is longer than the probe window of hellos. Each opened port gets a new decoder. A controller that resets while the port stays open is read with framing on, so its boot noise can hold hellos back until the ping timeout closes the port.
 - `store.ts` — `registerControllerLink()`, `getPrimaryControllerLink()`, `onPrimaryController{Event,Mic,Change}`, `subscribePrimaryControllerPcm()` (shaped as a `PcmSource`), `sendToPrimaryController()`, `setControllerFreshSessionState()`.
 - `router.ts:decide()` — the interaction map as a pure function; `decideMic()`, `decideLinkLost()`, `decideDictationEnded()`. The runner waits up to 2 s for a session opened from Quick Navigation to register its composer, and up to 500 ms after `mic stop` for the device's `mic off` before sending.
 - `publisher.ts:derive()` — mode and both screens from app state; `createPublisher()` sends only what changed since the last send to the primary, and a fresh session's handshake records what it sent. Eye 1 carries the list, the session title or the recording meter; eye 2 the focused item's status or a short word.
@@ -77,7 +77,7 @@ None. One app setting, `experimentalControllerApi` (boolean, default false), in 
 - Setting `experimentalControllerApi` — Settings → Development → Testing → Enable experimental API.
 - `CINNA_EXTERNAL_CONTROLLER_SERIAL=0` — no serial permission is granted and the renderer never touches Web Serial (the loopback still works). For E2E and CI; a developer's real controller may be plugged into the test machine.
 - Discovery file `<userData>/external-controller.json` — `{ url, token, pid }`, mode 0600 (re-chmodded, since a stale file keeps its old mode), written when the server listens, removed on stop.
-- Logger scope `external-controller` in main and renderer: sync, loopback listening/refused/open/close, probe results, session start, controller `log` messages, protocol refusals, ping timeouts, baud fallbacks.
+- Logger scope `external-controller` in main and renderer: sync, loopback listening/refused/open/close, probe results, session start, controller `log` messages, protocol refusals, ping timeouts.
 
 ## Security
 
@@ -95,7 +95,7 @@ None. One app setting, `experimentalControllerApi` (boolean, default false), in 
 
 ## Known limits
 
-- **Web Serial against a real device, the baud reopen and real speech have not been verified.** Everything on serial is tested against fakes.
-- **Reopening the port may reset the board.** The device side reports that opening a port resets it and closing does not; Web Serial cannot change a rate in place, so the audio-rate switch is a close plus an open. Whether the board resets (and recovers into a fresh hello, which the session handles as a new session) at that step is unmeasured.
+- **Web Serial against a real device and real speech have not been verified.** Everything on serial is tested against fakes.
+- **Opening the port resets the board.** The device side reports that opening a port resets it and closing does not. The host therefore opens once and never reopens to change anything; the reopen after a ping timeout resets it again, and the session starts from the fresh hello.
 - The probe's no-hello opens also reset a board; accepted for an experimental, off-by-default switch.
 - Several controllers: the modal lists all, only the primary drives.

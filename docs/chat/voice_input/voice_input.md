@@ -46,7 +46,7 @@ Off until the user turns on Settings → Features → Voice and Audio → **Enab
 
 ### From an external controller
 
-With the experimental external controller API on, a linked controller can dictate into the open session's composer: its audio replaces the microphone, with no permission prompt and no device picker, and everything else is the same live dictation. A click on the controller sends once, and a long click cancels, taking the dictated words out of the draft again and sending nothing. This is the one place voice input is cancelled and *removed* rather than kept. It reaches only the main chat view's composer, never an agent page, a dashboard panel or the new-chat screen. See [External Controller API](../../development/external_controller/external_controller.md).
+With the experimental external controller API on, a linked controller can dictate into the open session's composer: its audio replaces the microphone, with no permission prompt and no device picker, and everything else is the same live dictation. A click on the controller sends once, and a long click cancels, taking only this dictation's words out of the draft (text typed before it stays) and sending nothing. This is the one place voice input is cancelled and *removed* rather than kept. It reaches only the main chat view's composer, never an agent page, a dashboard panel or the new-chat screen. See [External Controller API](../../development/external_controller/external_controller.md).
 
 ### Choosing the microphone
 1. Right-click the microphone. A menu lists **System default** and every audio input, with a check on the one in use.
@@ -131,7 +131,7 @@ Startup: main -> speechService.startProbe() -> cinna-speech probe -> speech:stat
 
 ## Integration Points
 
-- [External Controller API](../../development/external_controller/external_controller.md) — a controller's audio is an alternative PCM source for live dictation, and its cancel removes the dictation's text.
+- [External Controller API](../../development/external_controller/external_controller.md) — a controller's audio is an alternative PCM source for live dictation, and its cancel removes only that dictation's text.
 - [Conversation UI](../conversation_ui/conversation_ui.md) — dictation is appended to the composer draft, which outlives the composer; that is why a late transcription still lands.
 - [Pending Messages](../pending_messages/pending_messages.md) — the headphone double click uses the same Send rules, including Stop standing in for Send on an empty input during a turn.
 - [Settings](../../ui/settings/settings.md) — the Features → Voice and Audio **Audio input** and **Cloud transcription** (Mode and Service) rows.

@@ -16,8 +16,10 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 ## Framing
 
 - **Serial** is one byte stream. Control: one JSON object per `\n`-terminated UTF-8 line, under 1 KB (`MAX_LINE_BYTES`; a longer line is discarded to its `\n`). Audio: `0x00 type:u8 len:u16le payload crc8`; payload at most 4096 (`MAX_FRAME_PAYLOAD`); CRC-8 poly 0x07, init 0, no reflection, no final xor, over type + len + payload. Type 1 = PCM s16le mono 16 kHz (about 100 ms = 3200 B).
-- Outside a frame, bytes that cannot occur in a UTF-8 line (control bytes, DEL, 0xC0, 0xC1, 0xF5–0xFF: the boot 0xFF) are dropped, and lines that are not JSON are dropped (boot banners share the port). A bad CRC, type 0 or an oversize length abandons the frame and resyncs on the bytes after its `0x00`. The decoder is reset after a baud change.
-- **WebSocket**: a text message is one JSON object; a binary message is `type:u8` + payload. No framing, no baud.
+- Outside a frame, bytes that cannot occur in a UTF-8 line (control bytes, DEL, 0xC0, 0xC1, 0xF5–0xFF: the boot 0xFF) are dropped, and lines that are not JSON are dropped (boot banners share the port). A bad CRC, type 0 or an oversize length abandons the frame and resyncs on the bytes after its `0x00`.
+- **Serial rate**: fixed 2 000 000 baud 8N1 from the start (`SERIAL_BAUD_RATE`). There is no rate negotiation and no reopen; audio needs 32 KB/s. A `{"t":"baud"}` from a device is an unknown `t`.
+- **Before the first hello** on a port the decoder reads text only (`SerialDecoder`'s `isHello`), because boot text sent at another rate reads as noise that may contain `0x00`: no frame is opened, noise glued to the front of a line is cut at the last `{"t":`, and a line over the cap keeps its latest 1 KB instead of being discarded. Frames and the cap apply as above from the first hello until the port is closed; a later hello does not go back.
+- **WebSocket**: a text message is one JSON object; a binary message is `type:u8` + payload. No framing, no serial rate.
 - The host sends no binary frames in v1.
 
 ## Events (device → host `ev`)
@@ -31,7 +33,6 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 | `hello` | `proto` int, `dev`, `fw`, `id` strings (required), `caps?` (`events`, `screens[{w,h,round?}]`, `mic{rate,fmt,ch}`, `speaker`) | Repeated by the device until a `welcome`; each one restarts the session. `caps` is parsed but not acted on. |
 | `ev` | `ev`, `rep?` | Ignored unless the session is live. |
 | `mic` | `state: on \| off \| error`, `msg?` | `error` while recording discards the dictation and plays the error cue. `off` releases the wait after `mic stop`. |
-| `baud` | `ok` bool | The ack of the host's `baud`. |
 | `pong` | `n` | Any pong resets the missed count. |
 | `log` | `lvl`, `msg` | Written to the renderer logger. |
 | anything else (`dbg`, …) | | Ignored. |
@@ -42,9 +43,8 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 |---|---|---|
 | `welcome` | `proto: 1`, `host: "desktop"`, `ver` (app version) | First answer to a hello. |
 | `bye` | `reason: off \| proto \| quit` | `off`: switch turned off; `proto`: unsupported protocol; `quit`: app or window going away. |
-| `baud` | `rate: 2000000` | Serial only, after `welcome`; required before audio (115 200 baud is about 11.5 KB/s, audio needs 32 KB/s). |
-| `mode` | `mode: idle \| quicknav \| recording \| sending` | After the baud step and on every change. |
-| `scr` | `eye: 1 \| 2` plus `kind` fields | After the baud step and on every change. |
+| `mode` | `mode: idle \| quicknav \| recording \| sending` | In every fresh session and on every change. |
+| `scr` | `eye: 1 \| 2` plus `kind` fields | In every fresh session and on every change. |
 | `mic` | `cmd: start \| stop \| cancel` | The device never records on its own. `start` is sent when dictation began; `stop` on click; `cancel` on long click, a mic error or a dictation ended elsewhere. |
 | `snd` | `cue: done \| error \| attention \| cancel \| edge` | `edge` at a list end, `done`/`error` after a send, `cancel` after a cancel, `error` for voice unavailable. |
 | `ping` | `n` | Every 2 s while live. |
@@ -59,11 +59,10 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 
 1. **hello** → proto check: a different `proto` gets `bye proto` and the link is listed `unsupported`, nothing else is sent.
 2. **welcome** (`proto`, `host`, `ver`).
-3. **baud** — serial only, and only if the port is not marked `noBaud` and is not already at 2 000 000: send `baud`, wait up to 2 s for the ack, then 50 ms, close and reopen at 2 000 000. No ack in time: stay at 115 200 and continue. A reopen failure closes the link.
-4. **mode**, then **scr** eye 1 and eye 2 (the publisher's current state). Status becomes `ok`; the primary may change.
-5. **ping** every 2 s; the host drops the link when three pings went unanswered and a fourth tick arrives (about 8 s of silence). On serial the port is then closed and probed again; a link that timed out at 2 000 000 marks the port `noBaud`, so later sessions stay at 115 200.
-6. A link lost while recording discards the dictation and sends nothing.
-7. Switch off → `bye off` on every link (loopback: main; serial: renderer), ports closed. App or window quit → `bye quit`.
+3. **mode**, then **scr** eye 1 and eye 2 (the publisher's current state). Status becomes `ok`; the primary may change.
+4. **ping** every 2 s; the host drops the link when three pings went unanswered and a fourth tick arrives (about 8 s of silence). On serial the port is then closed and probed again.
+5. A link lost while recording discards the dictation and sends nothing.
+6. Switch off → `bye off` on every link (loopback: main; serial: renderer), ports closed. App or window quit → `bye quit`.
 
 ## Interaction map
 
@@ -71,7 +70,7 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 |---|---|---|---|---|
 | Idle, no overlay | nothing | nothing | open session: start voice in it; no open session: dashboard view | open Quick Navigation |
 | Quick Navigation open | up/down within a column, left/right between columns; `edge` cue at the ends and toward an empty column | open the focused session or task, close the overlay (empty column: just close) | open the focused session and start voice (a task: open, no voice) | close the overlay |
-| Recording | nothing | stop and send once | nothing | cancel, discard the draft text, send nothing |
+| Recording | nothing | stop and send once | nothing | cancel: remove only this dictation's words (text typed before it stays), send nothing |
 | Starting / sending voice | nothing | nothing | nothing | nothing |
 
 "Open session" means the chat view with an active chat. Quick Navigation opens with focus on the first recent session; Recent sessions are Chats-list chats (hidden ones excluded), latest first; Tasks are root tasks, latest first; at most 20 rows each, tasks refreshed every 5 s while the overlay is open.
@@ -80,14 +79,14 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 
 **Web Serial (renderer).** `setDevicePermissionHandler` in main auto-grants serial devices whose USB id is known (no gesture; `requestPort` is not used). Known ids: `1a86:55d3` (the USB-serial bridge used by the reference controller). The renderer probe:
 - enumerates with `getPorts()` every 2 s and on the serial `connect` event; enumeration never opens a port;
-- opens a known port at 115 200 and waits 3 s for a hello; none → close, and not probed again until re-plugged (`disconnect` clears the mark) or the app restarts; a busy or vanished port is likewise not retried; `InvalidStateError` is not marked and is retried next scan;
+- opens a known port once at 2 000 000 and waits 3 s for a hello; none → close, and not probed again until re-plugged (`disconnect` clears the mark) or the app restarts; a busy or vanished port is likewise not retried; `InvalidStateError` is not marked and is retried next scan;
 - passes the hello to the session as a replay; closing sends `bye` first, with up to 200 ms for the write to flush.
 
 **Loopback (main).** 127.0.0.1, port 0 (OS-picked), only while the setting is on. Discovery `<userData>/external-controller.json` `{ url, token, pid }`, mode 0600. Client sends `Authorization: Bearer <token>` or `?token=`; a bad token gets 401. Each socket is relayed to the main window over its own `MessageChannelMain`, wrapped by the preload; a socket arriving before the renderer subscribed (or with no window) is closed 1013 "host not ready". Labels `Loopback 1`, `Loopback 2`, …; serial labels `Serial 1`, ….
 
 ## Dictation path
 
-Router → `ControllerVoiceTarget` registered by `VoiceInputButton` of the main chat view's composer (`ChatInput controllerVoice`) → `useVoiceRecorder.startFrom({ subscribe: subscribePrimaryControllerPcm })`. Same live-dictation path as the microphone, so engine choice, cloud mark and relay offer are unchanged. `send()` resolves whether a message went out; `discard()` removes the dictation's confirmed text and the spaces around it and sends nothing.
+Router → `ControllerVoiceTarget` registered by `VoiceInputButton` of the main chat view's composer (`ChatInput controllerVoice`) → `useVoiceRecorder.startFrom({ subscribe: subscribePrimaryControllerPcm })`. Same live-dictation path as the microphone, so engine choice, cloud mark and relay offer are unchanged. `send()` resolves whether a message went out; `discard()` removes only this dictation's confirmed text and the spaces around it, keeps the text typed before it, and sends nothing.
 
 ## Testing
 
@@ -96,4 +95,4 @@ Router → `ControllerVoiceTarget` registered by `VoiceInputButton` of the main 
 
 ## Not verified
 
-Web Serial with a real device, the baud close+reopen (it may reset the board), real speech through the controller, the ping timeout end to end.
+Web Serial with a real device (opening the port resets the controller), the noise before a hello as a real device produces it, real speech through the controller, the ping timeout end to end.
