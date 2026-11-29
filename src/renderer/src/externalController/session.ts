@@ -1,7 +1,6 @@
 import type { DecodedItem } from '../../../shared/externalController/framing'
 import {
   AUDIO_TYPE_PCM,
-  BAUD_AUDIO,
   parseDeviceMessage,
   PROTO_VERSION,
   type ByeReason,
@@ -59,14 +58,12 @@ export interface ControllerSessionOptions {
   transport: ControllerTransport
   /** Sent in `welcome` as `ver`. */
   hostVersion: string
-  /** Read on every fresh session, after the baud step. */
+  /** Read on every fresh session. */
   freshState?: () => FreshSessionState
   /** Items the transport already delivered before the session subscribed (the probe's `hello`). */
   replay?: DecodedItem[]
   pingIntervalMs?: number
   missedPongLimit?: number
-  /** How long to wait for `{"t":"baud","ok":…}` before staying at the control rate. */
-  baudAckTimeoutMs?: number
   log?: ControllerLog
 }
 
@@ -74,7 +71,7 @@ let nextLinkId = 0
 
 /**
  * One controller link: the protocol session over a transport. Every `hello`
- * starts a fresh session (welcome → baud on serial → mode → scr ×2); a proto
+ * starts a fresh session (welcome → mode → scr ×2); a proto
  * mismatch answers `bye proto` and the link stays listed as `unsupported`.
  * While live it pings every 2 s and drops the link after 3 unanswered pings.
  * Unknown messages are ignored.
@@ -84,11 +81,9 @@ export class ControllerLink {
   private _meta: ControllerLinkMeta
   private readonly transport: ControllerTransport
   private readonly options: Required<Omit<ControllerSessionOptions, 'replay' | 'transport'>>
-  private generation = 0
   private pingTimer: ReturnType<typeof setInterval> | null = null
   private pingN = 0
   private missed = 0
-  private baudWaiter: ((ok: boolean) => void) | null = null
   private closeReason: ControllerCloseReason | null = null
   private readonly unsubscribe: (() => void)[] = []
 
@@ -105,7 +100,6 @@ export class ControllerLink {
       freshState: options.freshState ?? (() => PLACEHOLDER_SESSION_STATE),
       pingIntervalMs: options.pingIntervalMs ?? 2000,
       missedPongLimit: options.missedPongLimit ?? 3,
-      baudAckTimeoutMs: options.baudAckTimeoutMs ?? 2000,
       log: options.log ?? NO_LOG
     }
     this._meta = {
@@ -179,17 +173,10 @@ export class ControllerLink {
     if (!message) return
     switch (message.t) {
       case 'hello':
-        void this.startSession(message)
+        this.startSession(message)
         return
       case 'pong':
         this.missed = 0
-        return
-      case 'baud':
-        if (this.baudWaiter) {
-          const waiter = this.baudWaiter
-          this.baudWaiter = null
-          waiter(message.ok)
-        }
         return
       case 'ev':
         if (this._meta.status === 'ok') this.eventListeners.emit(message)
@@ -203,10 +190,8 @@ export class ControllerLink {
     }
   }
 
-  private async startSession(hello: HelloMessage): Promise<void> {
-    const generation = ++this.generation
+  private startSession(hello: HelloMessage): void {
     this.stopPing()
-    this.cancelBaudWait()
     const identity = { dev: hello.dev, fw: hello.fw, id: hello.id, proto: hello.proto }
     if (hello.proto !== PROTO_VERSION) {
       this.transport.send({ t: 'bye', reason: 'proto' })
@@ -217,30 +202,6 @@ export class ControllerLink {
     this.setMeta({ ...identity, status: 'handshake' })
     this.transport.send({ t: 'welcome', proto: PROTO_VERSION, host: 'desktop', ver: this.options.hostVersion })
 
-    if (this.transport.switchBaud && this.transport.canSwitchBaud?.()) {
-      const ack = new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => {
-          if (this.baudWaiter === waiter) this.baudWaiter = null
-          resolve(false)
-        }, this.options.baudAckTimeoutMs)
-        const waiter = (ok: boolean): void => {
-          clearTimeout(timer)
-          resolve(ok)
-        }
-        this.baudWaiter = waiter
-      })
-      this.transport.send({ t: 'baud', rate: BAUD_AUDIO })
-      const ok = await ack
-      if (generation !== this.generation || this.closed) return
-      if (ok) {
-        const reopened = await this.transport.switchBaud(BAUD_AUDIO)
-        if (generation !== this.generation || this.closed) return
-        if (!reopened) return
-      } else {
-        this.options.log.warn('controller did not accept the audio rate', { label: this._meta.label })
-      }
-    }
-
     const fresh = this.options.freshState()
     this.transport.send({ t: 'mode', mode: fresh.mode })
     this.transport.send(fresh.screens[0])
@@ -248,12 +209,6 @@ export class ControllerLink {
     this.setMeta({ status: 'ok' })
     this.options.log.info('controller session', { label: this._meta.label, dev: hello.dev, fw: hello.fw })
     this.startPing()
-  }
-
-  private cancelBaudWait(): void {
-    const waiter = this.baudWaiter
-    this.baudWaiter = null
-    waiter?.(false)
   }
 
   private startPing(): void {
@@ -277,9 +232,7 @@ export class ControllerLink {
   private finish(reason: ControllerCloseReason): void {
     if (this.closeReason) return
     this.closeReason = reason
-    this.generation += 1
     this.stopPing()
-    this.cancelBaudWait()
     for (const off of this.unsubscribe) off()
     this.transport.close()
     this.setMeta({ status: 'closed' })

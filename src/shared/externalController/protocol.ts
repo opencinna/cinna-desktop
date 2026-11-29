@@ -14,10 +14,8 @@ export const PROTO_VERSION = 1
 export const CONTROLLER_EVENTS = ['up', 'down', 'left', 'right', 'click', 'double-click', 'long-click'] as const
 export type ControllerEvent = (typeof CONTROLLER_EVENTS)[number]
 
-/** Control rate every port opens at; the handshake runs here. */
-export const BAUD_CONTROL = 115_200
-/** The rate audio needs (115200 ≈ 11.5 KB/s < 32 KB/s of 16 kHz s16le). */
-export const BAUD_AUDIO = 2_000_000
+/** The one serial rate, 8N1, from the start (audio needs 32 KB/s of 16 kHz s16le). */
+export const SERIAL_BAUD_RATE = 2_000_000
 
 /** Binary frame type 1: PCM s16le mono 16 kHz. */
 export const AUDIO_TYPE_PCM = 1
@@ -75,11 +73,6 @@ export interface MicStateMessage {
   msg?: string
 }
 
-export interface BaudAckMessage {
-  t: 'baud'
-  ok: boolean
-}
-
 export interface PongMessage {
   t: 'pong'
   n: number
@@ -91,7 +84,7 @@ export interface LogMessage {
   msg: string
 }
 
-export type DeviceMessage = HelloMessage | EventMessage | MicStateMessage | BaudAckMessage | PongMessage | LogMessage
+export type DeviceMessage = HelloMessage | EventMessage | MicStateMessage | PongMessage | LogMessage
 
 // ---------------------------------------------------------------- host → device
 
@@ -126,10 +119,6 @@ export interface ByeMessage {
   t: 'bye'
   reason: ByeReason
 }
-export interface BaudRequestMessage {
-  t: 'baud'
-  rate: number
-}
 export interface ModeMessage {
   t: 'mode'
   mode: ControllerMode
@@ -150,7 +139,6 @@ export interface PingMessage {
 export type HostMessage =
   | WelcomeMessage
   | ByeMessage
-  | BaudRequestMessage
   | ModeMessage
   | ScreenMessage
   | MicCommandMessage
@@ -218,9 +206,6 @@ export function parseDeviceMessage(text: string): DeviceMessage | null {
     case 'mic':
       if (raw.state !== 'on' && raw.state !== 'off' && raw.state !== 'error') return null
       return { t: 'mic', state: raw.state, ...(typeof raw.msg === 'string' ? { msg: raw.msg } : {}) }
-    case 'baud':
-      if (typeof raw.ok !== 'boolean') return null
-      return { t: 'baud', ok: raw.ok }
     case 'pong':
       if (typeof raw.n !== 'number') return null
       return { t: 'pong', n: raw.n }

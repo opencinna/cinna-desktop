@@ -7,6 +7,11 @@
  * are dropped (a board's boot `0xFF`, line noise). A frame with a bad CRC is
  * dropped and the decoder resyncs on the bytes after its `0x00`.
  *
+ * A decoder given `isHello` starts text only, until a line passes it: a device
+ * sends no audio before its hello, and what precedes it can be noise (boot text
+ * sent at another rate). So a `0x00` there opens no frame, noise in front of the
+ * hello is cut off its line, and a long run without `\n` cannot discard it.
+ *
  * The WebSocket form needs no framing: a text message is one JSON object, a
  * binary message is `type:u8` + payload.
  */
@@ -50,6 +55,14 @@ function isLineByte(b: number): boolean {
 
 type FrameStage = 'type' | 'len0' | 'len1' | 'payload' | 'crc'
 
+/** Where a hello may start in a line that has noise in front of it. */
+const MESSAGE_START = '{"t":'
+
+export interface SerialDecoderOptions {
+  /** Read text only until a line passes this. Without it, frames are read from the first byte. */
+  isHello?: (text: string) => boolean
+}
+
 export class SerialDecoder {
   private line: number[] = []
   private discarding = false
@@ -58,6 +71,11 @@ export class SerialDecoder {
   private frame: number[] = []
   private frameLen = 0
   private readonly utf8 = new TextDecoder('utf-8')
+  private awaitingHello: boolean
+
+  constructor(private readonly options: SerialDecoderOptions = {}) {
+    this.awaitingHello = options.isHello !== undefined
+  }
 
   /** Feed received bytes; returns every complete item, in order. */
   push(bytes: Uint8Array): DecodedItem[] {
@@ -77,13 +95,6 @@ export class SerialDecoder {
     return out
   }
 
-  /** Drop every partial line and frame (a reopened port starts clean). */
-  reset(): void {
-    this.line = []
-    this.discarding = false
-    this.resetFrame()
-  }
-
   private resetFrame(): void {
     this.inFrame = false
     this.stage = 'type'
@@ -94,7 +105,7 @@ export class SerialDecoder {
   /** One byte. Returns bytes to re-read when a frame turned out not to be one. */
   private step(b: number, out: DecodedItem[]): number[] | null {
     if (this.inFrame) return this.stepFrame(b, out)
-    if (b === FRAME_START) {
+    if (b === FRAME_START && !this.awaitingHello) {
       this.inFrame = true
       this.stage = 'type'
       this.frame = []
@@ -102,7 +113,7 @@ export class SerialDecoder {
     }
     if (b === NEWLINE) {
       if (!this.discarding && this.line.length > 0) {
-        out.push({ kind: 'json', text: this.utf8.decode(new Uint8Array(this.line)) })
+        out.push({ kind: 'json', text: this.lineText() })
       }
       this.line = []
       this.discarding = false
@@ -110,12 +121,28 @@ export class SerialDecoder {
     }
     if (!isLineByte(b) || this.discarding) return null
     if (this.line.length >= MAX_LINE_BYTES) {
+      if (this.awaitingHello) {
+        // Keep the latest bytes: the hello may be at the end of the noise.
+        this.line.shift()
+        this.line.push(b)
+        return null
+      }
       this.line = []
       this.discarding = true
       return null
     }
     this.line.push(b)
     return null
+  }
+
+  private lineText(): string {
+    const text = this.utf8.decode(new Uint8Array(this.line))
+    if (!this.awaitingHello) return text
+    // The last one: the noise itself may contain it, a hello does not repeat it.
+    const at = text.lastIndexOf(MESSAGE_START)
+    const message = at > 0 ? text.slice(at) : text
+    if (this.options.isHello?.(message)) this.awaitingHello = false
+    return message
   }
 
   private stepFrame(b: number, out: DecodedItem[]): number[] | null {

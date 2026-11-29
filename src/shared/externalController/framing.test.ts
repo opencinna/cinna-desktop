@@ -134,13 +134,42 @@ describe('SerialDecoder', () => {
     const line = 'y'.repeat(MAX_LINE_BYTES)
     expect(texts(new SerialDecoder().push(ascii(`${line}\n`)))).toEqual([line])
   })
+})
 
-  it('reset drops a partial line and frame', () => {
-    const d = new SerialDecoder()
-    d.push(ascii('{"t":"po'))
-    d.push(new Uint8Array([0x00, 0x01]))
-    d.reset()
-    expect(texts(d.push(ascii('{"t":"pong","n":7}\n')))).toEqual(['{"t":"pong","n":7}'])
+describe('SerialDecoder before the first hello', () => {
+  const HELLO = '{"t":"hello","proto":1,"dev":"d","fw":"f","id":"i"}'
+  const hunting = (): SerialDecoder => new SerialDecoder({ isHello: (text) => text.startsWith('{"t":"hello"') })
+  /** What a wrong-rate burst can look like: a 0x00, then a plausible type and length (4096). */
+  const falseFrame = new Uint8Array([0x00, 0x01, 0x00, 0x10])
+
+  it('does not let a noise 0x00 swallow the hello as a binary frame', () => {
+    const out = hunting().push(concat(falseFrame, ascii(`\n${HELLO}\n`)))
+    expect(texts(out)).toContain(HELLO)
+  })
+
+  it('finds a hello with noise glued to the front of its line', () => {
+    const out = hunting().push(concat(falseFrame, ascii('~x{f'), new Uint8Array([0xfc, 0xc3, 0x00, 0xe0]), ascii(`${HELLO}\n`)))
+    expect(texts(out)).toEqual([HELLO])
+  })
+
+  it('cuts at the last message start when the noise contains one too', () => {
+    const out = hunting().push(ascii(`ab{"t":${HELLO}\n`))
+    expect(texts(out)).toEqual([HELLO])
+  })
+
+  it('finds a hello after more noise than a line may hold, with no newline', () => {
+    const out = hunting().push(concat(ascii('x'.repeat(MAX_LINE_BYTES * 3)), ascii(`${HELLO}\n`)))
+    expect(texts(out)).toEqual([HELLO])
+  })
+
+  it('reads binary frames from the hello on, in the same chunk and later', () => {
+    const d = hunting()
+    const frame = encodeAudioFrame(1, new Uint8Array([7, 8]))
+    const audio: DecodedItem = { kind: 'audio', type: 1, payload: new Uint8Array([7, 8]) }
+    expect(d.push(concat(ascii(`${HELLO}\n`), frame)).at(-1)).toEqual(audio)
+    expect(d.push(frame)).toEqual([audio])
+    // And an overlong line is discarded again, not slid over.
+    expect(texts(d.push(ascii(`${'x'.repeat(MAX_LINE_BYTES + 5)}{"t":"pong","n":1}\n`)))).toEqual([])
   })
 })
 

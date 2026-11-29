@@ -8,25 +8,11 @@ class FakeTransport implements ControllerTransport {
   readonly meta: { kind: TransportKind; label: string }
   sent: HostMessage[] = []
   closed = false
-  baudSwitches: number[] = []
-  switchResult = true
-  allowBaud: boolean
   private items = new Listeners<[DecodedItem]>()
   private closes = new Listeners<[]>()
   constructor(kind: TransportKind) {
     this.meta = { kind, label: kind === 'serial' ? 'Serial 1' : 'Loopback 1' }
-    this.allowBaud = kind === 'serial'
-    if (kind === 'serial') {
-      this.canSwitchBaud = () => this.allowBaud && !this.baudSwitches.length
-      this.switchBaud = async (rate: number) => {
-        this.baudSwitches.push(rate)
-        if (!this.switchResult) this.close()
-        return this.switchResult
-      }
-    }
   }
-  canSwitchBaud?: () => boolean
-  switchBaud?: (rate: number) => Promise<boolean>
   send(message: HostMessage): void {
     this.sent.push(message)
   }
@@ -58,84 +44,30 @@ class FakeTransport implements ControllerTransport {
 
 const HELLO = { t: 'hello', proto: 1, dev: 'kind', fw: '0.1.0', id: 'abc' }
 
-const flush = async (): Promise<void> => {
-  for (let i = 0; i < 5; i++) await Promise.resolve()
-}
-
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe('ControllerLink handshake', () => {
-  it('on serial: welcome → baud → (ack, reopen) → mode → scr ×2, then ok', async () => {
-    const t = new FakeTransport('serial')
+  it.each(['serial', 'ws'] as const)('on %s: welcome → mode → scr ×2 at once, then ok', (kind) => {
+    const t = new FakeTransport(kind)
     const link = new ControllerLink({ transport: t, hostVersion: '0.14.0' })
     expect(link.meta.status).toBe('handshake')
     t.device(HELLO)
     expect(t.sent).toEqual([
       { t: 'welcome', proto: 1, host: 'desktop', ver: '0.14.0' },
-      { t: 'baud', rate: 2_000_000 }
+      { t: 'mode', mode: 'idle' },
+      ...PLACEHOLDER_SESSION_STATE.screens
     ])
-    t.device({ t: 'baud', ok: true })
-    await flush()
-    expect(t.baudSwitches).toEqual([2_000_000])
-    expect(t.types()).toEqual(['welcome', 'baud', 'mode', 'scr', 'scr'])
-    expect(t.sent.slice(2)).toEqual([{ t: 'mode', mode: 'idle' }, ...PLACEHOLDER_SESSION_STATE.screens])
-    expect(link.meta).toMatchObject({ status: 'ok', dev: 'kind', fw: '0.1.0', id: 'abc', proto: 1, transport: 'serial', label: 'Serial 1' })
+    expect(link.meta).toMatchObject({ status: 'ok', dev: 'kind', fw: '0.1.0', id: 'abc', proto: 1, transport: kind })
   })
 
-  it('on the loopback socket skips baud', () => {
-    const t = new FakeTransport('ws')
-    const link = new ControllerLink({ transport: t, hostVersion: '1' })
-    t.device(HELLO)
-    expect(t.types()).toEqual(['welcome', 'mode', 'scr', 'scr'])
-    expect(link.meta.status).toBe('ok')
-  })
-
-  it('on a noBaud serial port skips baud', () => {
+  it('ignores a baud message, which is not part of the protocol', () => {
     const t = new FakeTransport('serial')
-    t.allowBaud = false
-    new ControllerLink({ transport: t, hostVersion: '1' })
-    t.device(HELLO)
-    expect(t.types()).toEqual(['welcome', 'mode', 'scr', 'scr'])
-  })
-
-  it('stays at the control rate when the ack never comes or says no', async () => {
-    const t = new FakeTransport('serial')
-    const link = new ControllerLink({ transport: t, hostVersion: '1', baudAckTimeoutMs: 1000 })
-    t.device(HELLO)
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(t.baudSwitches).toEqual([])
-    expect(t.types()).toEqual(['welcome', 'baud', 'mode', 'scr', 'scr'])
-    expect(link.meta.status).toBe('ok')
-
-    const u = new FakeTransport('serial')
-    new ControllerLink({ transport: u, hostVersion: '1' })
-    u.device(HELLO)
-    u.device({ t: 'baud', ok: false })
-    await flush()
-    expect(u.baudSwitches).toEqual([])
-    expect(u.types()).toEqual(['welcome', 'baud', 'mode', 'scr', 'scr'])
-  })
-
-  it('waits 2 s for the baud ack by default', async () => {
-    const t = new FakeTransport('serial')
-    new ControllerLink({ transport: t, hostVersion: '1' })
-    t.device(HELLO)
-    await vi.advanceTimersByTimeAsync(1999)
-    expect(t.types()).toEqual(['welcome', 'baud'])
-    await vi.advanceTimersByTimeAsync(1)
-    expect(t.types()).toEqual(['welcome', 'baud', 'mode', 'scr', 'scr'])
-  })
-
-  it('ends the session when the reopen at the audio rate fails', async () => {
-    const t = new FakeTransport('serial')
-    t.switchResult = false
     const link = new ControllerLink({ transport: t, hostVersion: '1' })
     t.device(HELLO)
     t.device({ t: 'baud', ok: true })
-    await flush()
-    expect(link.meta.status).toBe('closed')
-    expect(t.types()).toEqual(['welcome', 'baud'])
+    expect(t.types()).toEqual(['welcome', 'mode', 'scr', 'scr'])
+    expect(link.meta.status).toBe('ok')
   })
 
   it('takes mode and screens from the fresh-state provider on every session', () => {
@@ -167,17 +99,15 @@ describe('ControllerLink handshake', () => {
     expect(link.meta.status).toBe('ok')
   })
 
-  it('a later hello starts a fresh session, abandoning a pending baud step', async () => {
+  it('a later hello starts a fresh session with one ping timer', async () => {
     const t = new FakeTransport('serial')
     const link = new ControllerLink({ transport: t, hostVersion: '1' })
     t.device(HELLO)
-    t.allowBaud = false
     t.device({ ...HELLO, fw: '0.2.0' })
-    await flush()
-    expect(t.types()).toEqual(['welcome', 'baud', 'welcome', 'mode', 'scr', 'scr'])
+    expect(t.types()).toEqual(['welcome', 'mode', 'scr', 'scr', 'welcome', 'mode', 'scr', 'scr'])
     expect(link.meta.fw).toBe('0.2.0')
     await vi.advanceTimersByTimeAsync(2000)
-    expect(t.types().filter((x) => x === 'mode')).toHaveLength(1)
+    expect(t.types().filter((x) => x === 'ping')).toHaveLength(1)
   })
 })
 

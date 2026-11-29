@@ -55,13 +55,12 @@ describe('parseDeviceMessage', () => {
   it('ignores an unknown ev and an unknown t', () => {
     expect(parseDeviceMessage('{"t":"ev","ev":"triple-click"}')).toBeNull()
     expect(parseDeviceMessage('{"t":"config","x":1}')).toBeNull()
+    expect(parseDeviceMessage('{"t":"baud","ok":true}')).toBeNull()
   })
 
-  it('parses mic, baud, pong and log', () => {
+  it('parses mic, pong and log', () => {
     expect(parseDeviceMessage('{"t":"mic","state":"error","msg":"m"}')).toEqual({ t: 'mic', state: 'error', msg: 'm' })
     expect(parseDeviceMessage('{"t":"mic","state":"maybe"}')).toBeNull()
-    expect(parseDeviceMessage('{"t":"baud","ok":true}')).toEqual({ t: 'baud', ok: true })
-    expect(parseDeviceMessage('{"t":"baud","rate":2000000}')).toBeNull()
     expect(parseDeviceMessage('{"t":"pong","n":7}')).toEqual({ t: 'pong', n: 7 })
     expect(parseDeviceMessage('{"t":"log","lvl":"warn","msg":"x"}')).toEqual({ t: 'log', lvl: 'warn', msg: 'x' })
   })

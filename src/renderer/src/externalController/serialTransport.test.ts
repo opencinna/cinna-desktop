@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { encodeLine } from '../../../shared/externalController/framing'
+import { encodeAudioFrame, encodeLine } from '../../../shared/externalController/framing'
 import { startSerialProbe, type SerialLike, type SerialPortLike, type SerialProbe } from './serialTransport'
 import { ControllerLink } from './session'
 
@@ -30,10 +30,6 @@ class FakePort implements SerialPortLike {
 
   get isOpen(): boolean {
     return this.readable !== null
-  }
-
-  get rate(): number | undefined {
-    return this.opens.at(-1)
   }
 
   get lastWritten(): Record<string, unknown>[] {
@@ -129,11 +125,10 @@ class FakeSerial implements SerialLike {
 
 const HELLO = { t: 'hello', proto: 1, dev: 'kind', fw: '0.1.0', id: 'abc' }
 
-/** A well-behaved device: hello on every open, acks baud, answers pings (unless told not to). */
-function scriptedDevice(port: FakePort, options: { answerPings?: (rate: number | undefined) => boolean } = {}): void {
+/** A well-behaved device: answers pings (unless told not to). The test says its hello. */
+function scriptedDevice(port: FakePort, options: { answerPings?: () => boolean } = {}): void {
   port.device = (message, p) => {
-    if (message.t === 'baud') p.say({ t: 'baud', ok: true })
-    if (message.t === 'ping' && (options.answerPings?.(p.rate) ?? true)) p.say({ t: 'pong', n: message.n })
+    if (message.t === 'ping' && (options.answerPings?.() ?? true)) p.say({ t: 'pong', n: message.n })
   }
 }
 
@@ -182,7 +177,7 @@ describe('serial probe', () => {
     serial.ports.push(port)
     start()
     await vi.advanceTimersByTimeAsync(0)
-    expect(port.opens).toEqual([115_200])
+    expect(port.opens).toEqual([2_000_000])
     await vi.advanceTimersByTimeAsync(2_999)
     expect(port.isOpen).toBe(true)
     await vi.advanceTimersByTimeAsync(1)
@@ -213,7 +208,7 @@ describe('serial probe', () => {
     expect(port.isOpen).toBe(false)
   })
 
-  it('a hello within 3 s starts a session that switches to the audio rate by reopening', async () => {
+  it('a hello within 3 s starts a session on the one open at 2 000 000', async () => {
     const port = new FakePort()
     scriptedDevice(port)
     serial.ports.push(port)
@@ -223,48 +218,53 @@ describe('serial probe', () => {
     port.say(HELLO)
     await vi.advanceTimersByTimeAsync(0)
     expect(links).toHaveLength(1)
-    expect(port.written[0].map((m) => m.t)).toEqual(['welcome', 'baud'])
-    expect(port.written[0][1]).toEqual({ t: 'baud', rate: 2_000_000 })
-    // The ack arrived at once; the switch waits 50 ms, then closes and reopens.
-    await vi.advanceTimersByTimeAsync(49)
-    expect(port.opens).toEqual([115_200])
-    await vi.advanceTimersByTimeAsync(1)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(port.opens).toEqual([115_200, 2_000_000])
-    expect(port.closes).toBe(1)
-    expect(port.written[1].map((m) => m.t)).toEqual(['mode', 'scr', 'scr'])
+    expect(port.written[0].map((m) => m.t)).toEqual(['welcome', 'mode', 'scr', 'scr'])
     expect(links[0].meta.status).toBe('ok')
-
-    // Live at 2 M: pings go out and are answered.
     await vi.advanceTimersByTimeAsync(10_000)
     expect(links[0].meta.status).toBe('ok')
-    expect(port.written[1].filter((m) => m.t === 'ping').length).toBeGreaterThanOrEqual(4)
+    expect(port.written[0].filter((m) => m.t === 'ping').length).toBeGreaterThanOrEqual(4)
+    expect(port.opens).toEqual([2_000_000])
+    expect(port.closes).toBe(0)
   })
 
-  it('marks a port noBaud when the link at 2 M stops answering, and reopens it at 115200 without a baud step', async () => {
+  it('gets the hello through noise that looks like the start of a binary frame, then reads audio', async () => {
     const port = new FakePort()
-    scriptedDevice(port, { answerPings: (rate) => rate !== 2_000_000 })
+    scriptedDevice(port)
+    serial.ports.push(port)
+    start()
+    await vi.advanceTimersByTimeAsync(0)
+    // A 0x00, a type and a length of 4096, then stray printable bytes and no newline.
+    port.bytes(new Uint8Array([0xfc, 0x00, 0x01, 0x00, 0x10, 0x7e, 0x78, 0x00, 0xe0]))
+    port.say(HELLO)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(links).toHaveLength(1)
+    const pcm: number[][] = []
+    links[0].onAudio((chunk) => pcm.push(Array.from(chunk)))
+    port.bytes(encodeAudioFrame(1, new Uint8Array([1, 2])))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pcm).toEqual([[1, 2]])
+  })
+
+  it('closes a port whose link stopped answering pings and probes it again', async () => {
+    const port = new FakePort()
+    let answering = false
+    scriptedDevice(port, { answerPings: () => answering })
     serial.ports.push(port)
     start()
     await vi.advanceTimersByTimeAsync(0)
     port.say(HELLO)
-    await vi.advanceTimersByTimeAsync(100)
-    expect(port.opens).toEqual([115_200, 2_000_000])
     // Three unanswered pings, then the drop.
     await vi.advanceTimersByTimeAsync(8_000)
     expect(links[0].meta.status).toBe('closed')
     await vi.advanceTimersByTimeAsync(0)
     expect(port.isOpen).toBe(false)
-    // The next scan reopens it at the control rate.
+    answering = true
     await vi.advanceTimersByTimeAsync(2_000)
-    expect(port.opens).toEqual([115_200, 2_000_000, 115_200])
+    expect(port.opens).toEqual([2_000_000, 2_000_000])
     port.say(HELLO)
-    await vi.advanceTimersByTimeAsync(100)
-    expect(links).toHaveLength(2)
-    expect(port.lastWritten.map((m) => m.t)).toEqual(['welcome', 'mode', 'scr', 'scr'])
     await vi.advanceTimersByTimeAsync(10_000)
+    expect(links).toHaveLength(2)
     expect(links[1].meta.status).toBe('ok')
-    expect(port.opens).toHaveLength(3)
   })
 
   it('leaves a port it cannot open alone until it is re-plugged', async () => {
@@ -280,7 +280,7 @@ describe('serial probe', () => {
     serial.unplug(port)
     serial.plug(port)
     await vi.advanceTimersByTimeAsync(0)
-    expect(port.opens).toEqual([115_200])
+    expect(port.opens).toEqual([2_000_000])
   })
 
   it('ignores a boot banner and a debug line before hello, and the session works', async () => {
@@ -297,24 +297,17 @@ describe('serial probe', () => {
     expect(links[0].meta.status).toBe('ok')
   })
 
-  it('a close during the baud reopen releases the port that just opened', async () => {
+  it('a stop while the port is still opening releases it', async () => {
     const port = new FakePort()
-    scriptedDevice(port)
+    let release = (): void => {}
+    port.openGate = new Promise<void>((resolve) => (release = resolve))
     serial.ports.push(port)
     const p = start()
     await vi.advanceTimersByTimeAsync(0)
-    port.say(HELLO)
-    await vi.advanceTimersByTimeAsync(0)
-    let release = (): void => {}
-    // The first open is done; hold the reopen.
-    await vi.advanceTimersByTimeAsync(49)
-    port.openGate = new Promise<void>((resolve) => (release = resolve))
-    await vi.advanceTimersByTimeAsync(10)
     p.stop('off')
-    await vi.advanceTimersByTimeAsync(300)
     release()
     await vi.advanceTimersByTimeAsync(300)
-    expect(port.opens).toEqual([115_200, 2_000_000])
+    expect(port.opens).toEqual([2_000_000])
     expect(port.isOpen).toBe(false)
     probe = null
   })
@@ -327,13 +320,12 @@ describe('serial probe', () => {
     await vi.advanceTimersByTimeAsync(0)
     port.say(HELLO)
     await vi.advanceTimersByTimeAsync(100)
-    expect(port.rate).toBe(2_000_000)
     first.stop('off')
     // On again at once: the old close is waiting for its last write to flush.
     start()
     await vi.advanceTimersByTimeAsync(2_500)
     await vi.advanceTimersByTimeAsync(0)
-    expect(port.opens.at(-1)).toBe(115_200)
+    expect(port.opens).toHaveLength(2)
     port.say(HELLO)
     await vi.advanceTimersByTimeAsync(100)
     expect(links).toHaveLength(2)

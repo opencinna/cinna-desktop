@@ -22,17 +22,6 @@ export interface ControllerTransport {
   /** Fires once, when the link is gone (unplugged, socket closed, `close()`). Returns an unsubscribe. */
   onClose(listener: () => void): () => void
   close(): void
-  /**
-   * Serial only: whether this link may move to the audio rate now (false on
-   * a port marked `noBaud`, and on the loopback socket, which has no rate).
-   */
-  canSwitchBaud?(): boolean
-  /**
-   * Serial only: after the device's baud ack, wait 50 ms, close and reopen at
-   * `rate` (Web Serial cannot change the rate in place). Resolves whether the
-   * port reopened; on false the transport has closed itself.
-   */
-  switchBaud?(rate: number): Promise<boolean>
 }
 
 /** A tiny listener set; `emit` copies first so a listener may unsubscribe itself. */

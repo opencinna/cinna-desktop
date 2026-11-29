@@ -5,8 +5,7 @@ import { Listeners, type ControllerTransport } from './transports'
 
 /**
  * A loopback socket relayed by main: a text message is one JSON control
- * message, a binary one is `type:u8` + payload. No baud: the socket has no
- * rate, so the session skips that step.
+ * message, a binary one is `type:u8` + payload.
  */
 export function createWsTransport(meta: ExternalControllerLinkMeta, link: ExternalControllerLinkPort): ControllerTransport {
   const items = new Listeners<[DecodedItem]>()
