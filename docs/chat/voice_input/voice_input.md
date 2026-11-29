@@ -44,6 +44,10 @@ Off until the user turns on Settings → Features → Voice and Audio → **Enab
 2. A double click while idle sends the draft exactly as Send would, and does nothing where Send is disabled or where Stop stands in its place. A double click never stops a turn.
 3. A double click while recording stops, waits for the last words and sends once they are in the draft. A double click while the last words are finishing sends once they land. Any failure (permission denied, an error, a cancel or a freeze) drops the send, so a draft without the dictation never goes out.
 
+### From an external controller
+
+With the experimental external controller API on, a linked controller can dictate into the open session's composer: its audio replaces the microphone, with no permission prompt and no device picker, and everything else is the same live dictation. A click on the controller sends once, and a long click cancels, taking the dictated words out of the draft again and sending nothing. This is the one place voice input is cancelled and *removed* rather than kept. It reaches only the main chat view's composer, never an agent page, a dashboard panel or the new-chat screen. See [External Controller API](../../development/external_controller/external_controller.md).
+
 ### Choosing the microphone
 1. Right-click the microphone. A menu lists **System default** and every audio input, with a check on the one in use.
 2. The choice is remembered on this machine. A remembered microphone that is unplugged records from the system default, and the menu shows System default checked.
@@ -127,6 +131,7 @@ Startup: main -> speechService.startProbe() -> cinna-speech probe -> speech:stat
 
 ## Integration Points
 
+- [External Controller API](../../development/external_controller/external_controller.md) — a controller's audio is an alternative PCM source for live dictation, and its cancel removes the dictation's text.
 - [Conversation UI](../conversation_ui/conversation_ui.md) — dictation is appended to the composer draft, which outlives the composer; that is why a late transcription still lands.
 - [Pending Messages](../pending_messages/pending_messages.md) — the headphone double click uses the same Send rules, including Stop standing in for Send on an empty input during a turn.
 - [Settings](../../ui/settings/settings.md) — the Features → Voice and Audio **Audio input** and **Cloud transcription** (Mode and Service) rows.

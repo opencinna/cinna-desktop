@@ -40,6 +40,8 @@ Working on composer dictation. Behaviour: [voice_input.md](voice_input.md); file
 - `recorderWorklet.js` and `silence.wav` load by URL (`?url&no-inline`, `?no-inline`): the CSP blocks `blob:`/`data:` modules.
 - WAV, not WebM: AVFoundation cannot read WebM, and every engine takes WAV.
 
+- **A PCM source is not the microphone.** An external controller dictates through `useVoiceRecorder.startFrom()` (live dictation only; false without `speech.stream`). A sourced session never reopens the mic, so a relay-offer continuation only replays the saved audio. The controller's cancel is `discard`, which removes the confirmed text and its first final's spaces (`dictationSpan.ts:removeDictated`); Esc, by contrast, keeps confirmed text. See [External Controller API](../../development/external_controller/external_controller_llm.md#dictation-path).
+
 ## Build and packaging
 
 - `resources/speech/` is gitignored and built by `scripts/build-speech-helper.sh`; it ships through **mac-only** `extraResources` and is excluded from `files` (an executable must sit outside the asar). `afterPack` fails a darwin package without an executable helper; Linux and Windows never look for it.
