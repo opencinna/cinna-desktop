@@ -8,11 +8,15 @@ import { useUIStore } from '../stores/ui.store'
 import type { TaskListSnapshot } from '../../../shared/tasks'
 import { sessionItems, taskItems, type QuickNavColumns } from './quickNavModel'
 import { createPublisher, derive, type PublisherInput } from './publisher'
-import { startControllerRouter, type ControllerRouter, type RouterState } from './router'
+import { inScrollContext, startControllerRouter, type ControllerRouter, type RouterState } from './router'
+import { createScrollDriver, useControllerScrollStore, type ScrollDriver } from './scrollDriver'
+import { getTranscriptScroller } from '../components/chat/transcriptScroller'
 import {
   onPrimaryControllerChange,
   onPrimaryControllerEvent,
   onPrimaryControllerMic,
+  onPrimaryControllerScroll,
+  primaryControllerCanScroll,
   sendToPrimaryController,
   setControllerFreshSessionState,
   subscribePrimaryControllerPcm
@@ -52,6 +56,8 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
   const activeView = useUIStore((s) => s.activeView)
   const activeChatId = useChatStore((s) => s.activeChatId)
   const voice = useControllerVoiceStore()
+  const scrollPosition = useControllerScrollStore((s) => s.position)
+  const scrollContext = inScrollContext({ activeView, activeChatId, quickNav: { open: quickNavOpen } })
   const { data: chats } = useChatList()
   // Same cache entry as the Tasks view's roots; read only while the overlay is open.
   const { data: tasks } = useQuery({
@@ -79,6 +85,40 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
     return sessionItems([{ ...chat, hiddenFromList: false }])[0] ?? null
   }, [activeView, activeChatId, chats])
 
+  // The open session's transcript, scrolled by the controller: the streamed
+  // speed of a scroll-capable one, the fixed up/down step of any other.
+  const scrollDriver = useRef<ScrollDriver | null>(null)
+  useEffect(() => {
+    const scrollTarget = (): HTMLElement | null => {
+      const { quickNavOpen: open, activeView: view } = useUIStore.getState()
+      const chatId = useChatStore.getState().activeChatId
+      if (!chatId || !inScrollContext({ activeView: view, activeChatId: chatId, quickNav: { open } })) return null
+      return getTranscriptScroller(chatId)
+    }
+    const driver = createScrollDriver({
+      getTarget: scrollTarget,
+      onEdge: () => sendToPrimaryController({ t: 'snd', cue: 'edge' }),
+      onPosition: (position) => useControllerScrollStore.setState({ position })
+    })
+    scrollDriver.current = driver
+    const offScroll = onPrimaryControllerScroll((v) => {
+      if (scrollTarget()) driver.setSpeed(v)
+      else driver.halt()
+    })
+    const offPrimary = onPrimaryControllerChange(() => driver.halt())
+    return () => {
+      offScroll()
+      offPrimary()
+      driver.dispose()
+      scrollDriver.current = null
+      useControllerScrollStore.setState({ position: null })
+    }
+  }, [])
+  // Leaving the context, or another session opening, stops the scroll and its gauge.
+  useEffect(() => {
+    scrollDriver.current?.halt()
+  }, [scrollContext, activeChatId])
+
   const router = useRef<ControllerRouter | null>(null)
   useEffect(() => {
     const ui = useUIStore.getState
@@ -103,6 +143,7 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
       openTask: (taskId) => openTaskRef.current(taskId),
       // The default dashboard: whatever the dashboard view opens on.
       goDashboard: () => ui().setActiveView('dashboard'),
+      scrollStep: (direction) => scrollDriver.current?.step(direction),
       send: sendToPrimaryController,
       pcm: { subscribe: subscribePrimaryControllerPcm },
       setVoice: (patch) => useControllerVoiceStore.setState(patch),
@@ -126,7 +167,9 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
     quickNav: { open: quickNavOpen, column: quickNavColumn, index: quickNavIndex },
     columns,
     voice: { phase: voice.phase, secs: voice.secs, level: voice.level, notice: voice.notice },
-    session
+    session,
+    scrollContext,
+    scrollPosition
   }
   const inputRef = useRef(input)
   inputRef.current = input
@@ -135,7 +178,7 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
 
   const publisher = useRef<ReturnType<typeof createPublisher> | null>(null)
   useEffect(() => {
-    const instance = createPublisher(sendToPrimaryController)
+    const instance = createPublisher(sendToPrimaryController, primaryControllerCanScroll)
     publisher.current = instance
     // A fresh session sends the state itself; when it is the link that just
     // became primary (the same call), it already has everything.

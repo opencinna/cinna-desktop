@@ -5,7 +5,7 @@ import type { ControllerLinkMeta } from './session'
 import { resetExternalControllerStoreForTests, useExternalControllerStore } from './store'
 
 const link = (linkId: string, over: Partial<ControllerLinkMeta> = {}): ControllerLinkMeta => ({
-  linkId, transport: 'ws', label: `Loopback ${linkId}`, status: 'ok', dev: 'kind', fw: '0.1.0', id: `id-${linkId}`, proto: 1, ...over
+  linkId, transport: 'ws', label: `Loopback ${linkId}`, status: 'ok', dev: 'kind', fw: '0.1.0', id: `id-${linkId}`, proto: 1, canScroll: false, ...over
 })
 
 afterEach(() => resetExternalControllerStoreForTests())

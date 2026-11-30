@@ -14,6 +14,19 @@ export const PROTO_VERSION = 1
 export const CONTROLLER_EVENTS = ['up', 'down', 'left', 'right', 'click', 'double-click', 'long-click'] as const
 export type ControllerEvent = (typeof CONTROLLER_EVENTS)[number]
 
+/**
+ * `hello.caps.events` entry of a controller that can stream an analog scroll
+ * speed (`{t:'ev',ev:'scroll',v}`) once the host turns it on with
+ * `{t:'scroll',on:true}`. Not one of {@link CONTROLLER_EVENTS}: it is a
+ * stream, not a finished event the router decides on.
+ */
+export const SCROLL_CAP = 'scroll'
+
+/** Whether a controller's `hello` caps announce the scroll stream. */
+export function controllerCanScroll(caps: { events?: string[] } | undefined | null): boolean {
+  return caps?.events?.includes(SCROLL_CAP) ?? false
+}
+
 /** The one serial rate, 8N1, from the start (audio needs 32 KB/s of 16 kHz s16le). */
 export const SERIAL_BAUD_RATE = 2_000_000
 
@@ -67,6 +80,17 @@ export interface EventMessage {
   rep?: boolean
 }
 
+/**
+ * Streamed scroll speed, only while the host has scroll on: `v` in −1..1,
+ * positive = towards older messages (up), negative = towards the latest.
+ * About 30 Hz while non-zero, then exactly one `v: 0`.
+ */
+export interface ScrollEventMessage {
+  t: 'ev'
+  ev: 'scroll'
+  v: number
+}
+
 export interface MicStateMessage {
   t: 'mic'
   state: 'on' | 'off' | 'error'
@@ -84,7 +108,7 @@ export interface LogMessage {
   msg: string
 }
 
-export type DeviceMessage = HelloMessage | EventMessage | MicStateMessage | PongMessage | LogMessage
+export type DeviceMessage = HelloMessage | EventMessage | ScrollEventMessage | MicStateMessage | PongMessage | LogMessage
 
 // ---------------------------------------------------------------- host → device
 
@@ -131,6 +155,11 @@ export interface SoundMessage {
   t: 'snd'
   cue: SoundCue
 }
+/** Turn the scroll stream on or off. Every `welcome` and `bye` resets it to off on the device. */
+export interface ScrollModeMessage {
+  t: 'scroll'
+  on: boolean
+}
 export interface PingMessage {
   t: 'ping'
   n: number
@@ -143,10 +172,11 @@ export type HostMessage =
   | ScreenMessage
   | MicCommandMessage
   | SoundMessage
+  | ScrollModeMessage
   | PingMessage
 
 /** What a feature (router, publisher) may send to a live controller; the session owns the rest. */
-export type ControllerOutput = ModeMessage | ScreenMessage | MicCommandMessage | SoundMessage
+export type ControllerOutput = ModeMessage | ScreenMessage | MicCommandMessage | SoundMessage | ScrollModeMessage
 
 // ---------------------------------------------------------------- parsing
 
@@ -201,6 +231,10 @@ export function parseDeviceMessage(text: string): DeviceMessage | null {
       return { t: 'hello', proto: raw.proto as number, dev: raw.dev, fw: raw.fw, id: raw.id, ...(caps ? { caps } : {}) }
     }
     case 'ev':
+      if (raw.ev === SCROLL_CAP) {
+        if (typeof raw.v !== 'number' || !Number.isFinite(raw.v)) return null
+        return { t: 'ev', ev: 'scroll', v: Math.max(-1, Math.min(1, raw.v)) }
+      }
       if (!isControllerEvent(raw.ev)) return null
       return { t: 'ev', ev: raw.ev, ...(raw.rep === true ? { rep: true } : {}) }
     case 'mic':

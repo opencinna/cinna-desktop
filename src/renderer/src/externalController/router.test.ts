@@ -35,8 +35,20 @@ const ev = (e: ControllerEvent, rep = false): EventMessage => ({ t: 'ev', ev: e,
 const MOVES: ControllerEvent[] = ['up', 'down', 'left', 'right']
 
 describe('decide: idle, no overlay, not recording', () => {
-  it('moves and a click do nothing (D8)', () => {
-    for (const e of [...MOVES, 'click'] as ControllerEvent[]) expect(decide(state(), ev(e))).toEqual([])
+  it('left, right and a click do nothing (D8)', () => {
+    for (const e of ['left', 'right', 'click'] as ControllerEvent[]) expect(decide(state(), ev(e))).toEqual([])
+  })
+
+  it('up and down step the open session’s transcript; auto-repeats too', () => {
+    expect(decide(state(), ev('up'))).toEqual([{ type: 'scroll-step', direction: 'up' }])
+    expect(decide(state(), ev('down', true))).toEqual([{ type: 'scroll-step', direction: 'down' }])
+  })
+
+  it('outside a chat with a session, up and down do nothing', () => {
+    for (const e of MOVES) {
+      expect(decide(state({ activeView: 'tasks' }), ev(e))).toEqual([])
+      expect(decide(state({ activeChatId: null }), ev(e))).toEqual([])
+    }
   })
 
   it('a double click starts voice in the open session', () => {
@@ -109,11 +121,24 @@ describe('decide: Quick Navigation open', () => {
 })
 
 describe('decide: recording', () => {
-  it('a click stops and sends, a long click cancels, the rest do nothing', () => {
+  it('a click stops and sends, a long click cancels, up/down scroll, the rest do nothing', () => {
     const s = state({ voice: 'recording' })
     expect(decide(s, ev('click'))).toEqual([{ type: 'stop-and-send' }])
     expect(decide(s, ev('long-click'))).toEqual([{ type: 'cancel-voice' }])
-    for (const e of [...MOVES, 'double-click'] as ControllerEvent[]) expect(decide(s, ev(e))).toEqual([])
+    expect(decide(s, ev('up'))).toEqual([{ type: 'scroll-step', direction: 'up' }])
+    expect(decide(s, ev('down'))).toEqual([{ type: 'scroll-step', direction: 'down' }])
+    for (const e of ['left', 'right', 'double-click'] as ControllerEvent[]) expect(decide(s, ev(e))).toEqual([])
+    // Not in a chat: nothing to scroll.
+    expect(decide(state({ voice: 'recording', activeView: 'tasks' }), ev('up'))).toEqual([])
+  })
+
+  it('while starting or sending, up and down still scroll the open session; clicks wait', () => {
+    for (const voice of ['starting', 'sending'] as ControllerVoicePhase[]) {
+      expect(decide(state({ voice }), ev('down'))).toEqual([{ type: 'scroll-step', direction: 'down' }])
+      for (const e of ['left', 'right', 'click', 'double-click', 'long-click'] as ControllerEvent[]) {
+        expect(decide(state({ voice }), ev(e))).toEqual([])
+      }
+    }
   })
 
   it('while a start waits for its composer or a send runs, every event waits', () => {
@@ -177,6 +202,7 @@ function harness(initial: Parameters<typeof state>[0] = {}) {
     },
     openTask: (taskId) => calls.push(`task:${taskId}`),
     goDashboard: () => calls.push('dashboard'),
+    scrollStep: (direction) => calls.push(`scroll:${direction}`),
     send: (out) => {
       sent.push(out)
       return true
@@ -391,6 +417,14 @@ describe('the router runner', () => {
     h.router.stop()
     h.event('long-click')
     expect(h.calls).toEqual(['open'])
+  })
+
+  it('up and down in the open session go to the scroll step, not to Quick Navigation', () => {
+    const h = harness()
+    h.event('up')
+    h.event('down')
+    expect(h.calls).toEqual(['scroll:up', 'scroll:down'])
+    expect(h.sent).toEqual([])
   })
 
   it('an edge cue goes to the device', () => {

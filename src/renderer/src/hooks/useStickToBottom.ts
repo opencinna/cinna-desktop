@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
  * does not silently unpin the view, narrow enough that a deliberate scroll of
  * one wheel notch does.
  */
-const BOTTOM_THRESHOLD_PX = 64
+export const BOTTOM_THRESHOLD_PX = 64
 
 /**
  * How long an upward wheel gesture suspends sticking.
@@ -49,6 +49,21 @@ export const LEAVE_BOTTOM_EVENT = 'cinna:leave-bottom'
 /** Ask the transcript that owns `container` to stop following the bottom. */
 export function leaveBottom(container: HTMLElement): void {
   container.dispatchEvent(new Event(LEAVE_BOTTOM_EVENT))
+}
+
+/**
+ * Dispatched on the scroll container by something that scrolls it up
+ * programmatically (the external controller), the way an upward wheel gesture
+ * would: sticking is suspended for {@link WHEEL_SUSPEND_MS}, so a chunk landing
+ * mid-gesture cannot pull the view back while it is still inside the bottom
+ * band. Leaving the band is the caller's {@link leaveBottom}; a release inside
+ * it sticks back to the bottom when the window closes, as a wheel does.
+ */
+export const SUSPEND_STICK_EVENT = 'cinna:suspend-stick'
+
+/** Ask the transcript that owns `container` to hold off sticking, as an upward wheel does. */
+export function suspendStick(container: HTMLElement): void {
+  container.dispatchEvent(new Event(SUSPEND_STICK_EVENT))
 }
 
 export interface StickToBottom {
@@ -339,6 +354,10 @@ export function useStickToBottom(
       leftRef.current = false
       settle()
     }
+    const onSuspend = (): void => {
+      suspendTopRef.current = el.scrollTop
+      arm()
+    }
     const onLeave = (): void => {
       releaseSuspension()
       leftRef.current = true
@@ -348,10 +367,12 @@ export function useStickToBottom(
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: true })
     el.addEventListener(LEAVE_BOTTOM_EVENT, onLeave)
+    el.addEventListener(SUSPEND_STICK_EVENT, onSuspend)
     return () => {
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('wheel', onWheel)
       el.removeEventListener(LEAVE_BOTTOM_EVENT, onLeave)
+      el.removeEventListener(SUSPEND_STICK_EVENT, onSuspend)
       // The flag as well as the timer. Dropping the timer alone would leave a
       // suspension that nothing is left to lift, and sticking would never
       // resume.

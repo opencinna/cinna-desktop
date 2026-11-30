@@ -59,6 +59,7 @@ import {
 import { PermissionRequestBlock } from './PermissionRequestBlock'
 import { useAgentRequests } from '../../hooks/useAgentRequests'
 import { useStickToBottom } from '../../hooks/useStickToBottom'
+import { registerTranscriptScroller } from './transcriptScroller'
 import { MessageMetaFooter } from './MessageMetaFooter'
 import { QueuedMessages, useQueuedMessages } from './QueuedMessages'
 import { holdCollapseAnchor, keepAnchor } from './transcriptAnchor'
@@ -731,6 +732,11 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
   const { containerRef, contentRef, pinned, scrollToBottom } = useStickToBottom(chatId, {
     hold: holdForAnswer
   })
+  // Lets code outside the transcript (the external controller) find what scrolls it.
+  useEffect(() => {
+    const el = containerRef.current
+    return el ? registerTranscriptScroller(chatId, el) : undefined
+  }, [chatId, containerRef])
   // Which blocks the user opened, for "Collapse expanded". One per chat: this
   // component is not remounted when the active chat changes, and a new chat
   // must not inherit the last one's registrations.

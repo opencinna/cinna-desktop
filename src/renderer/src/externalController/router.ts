@@ -33,6 +33,8 @@ export type RouterAction =
   /** Lost link, a device mic error, the dictation ending on its own: drop it, send nothing. */
   | { type: 'discard-voice'; error?: string; tellDevice: boolean }
   | { type: 'go-dashboard' }
+  /** A controller without the scroll stream: one fixed step of the open session's transcript. */
+  | { type: 'scroll-step'; direction: 'up' | 'down' }
 
 const EDGE: RouterAction[] = [{ type: 'cue', cue: 'edge' }]
 
@@ -79,9 +81,19 @@ function quickNav(state: RouterState, event: ControllerEvent): RouterAction[] {
   }
 }
 
+/**
+ * Where the controller scrolls the open session's transcript (D10): the chat
+ * view with a session, Quick Navigation closed, whatever the voice phase.
+ */
+export function inScrollContext(state: { activeView: string; activeChatId: string | null; quickNav: { open: boolean } }): boolean {
+  return state.activeView === 'chat' && !!state.activeChatId && !state.quickNav.open
+}
+
 /** What one finished event does now. Auto-repeated moves (`rep`) are moves. */
 export function decide(state: RouterState, event: EventMessage | { ev: ControllerEvent }): RouterAction[] {
   const ev = event.ev
+  // Up and down scroll the open session, during a dictation too.
+  if ((ev === 'up' || ev === 'down') && inScrollContext(state)) return [{ type: 'scroll-step', direction: ev }]
   switch (state.voice) {
     case 'recording':
       if (ev === 'click') return [{ type: 'stop-and-send' }]
@@ -99,7 +111,7 @@ export function decide(state: RouterState, event: EventMessage | { ev: Controlle
     if (state.activeView === 'chat' && state.activeChatId) return [{ type: 'start-voice', chatId: state.activeChatId, wait: false }]
     return [{ type: 'go-dashboard' }]
   }
-  // Nothing open: moves and a click do nothing for now (D8).
+  // Nothing open: left, right and a click do nothing for now (D8).
   return []
 }
 
@@ -140,6 +152,8 @@ export interface ControllerRouterDeps {
   openSession(chatId: string): void
   openTask(taskId: string): void
   goDashboard(): void
+  /** One fixed step of the open session's transcript. */
+  scrollStep(direction: 'up' | 'down'): void
   send(output: ControllerOutput): boolean
   /** The primary link's PCM. */
   pcm: PcmSource
@@ -246,6 +260,9 @@ export function startControllerRouter(deps: ControllerRouterDeps): ControllerRou
           break
         case 'go-dashboard':
           deps.goDashboard()
+          break
+        case 'scroll-step':
+          deps.scrollStep(action.direction)
           break
         case 'start-voice':
           void startVoice(action.chatId, action.wait)

@@ -17,6 +17,7 @@ export const useExternalControllerStore = create<ExternalControllerState>(() => 
 
 const registry = new Map<string, ControllerLink>()
 const primaryEvents = new Listeners<[EventMessage]>()
+const primaryScroll = new Listeners<[number]>()
 const primaryMic = new Listeners<[MicStateMessage]>()
 const primaryPcm = new Listeners<[Uint8Array]>()
 const primaryChange = new Listeners<[ControllerLinkMeta | null]>()
@@ -55,6 +56,9 @@ export function registerControllerLink(link: ControllerLink): void {
   link.onEvent((event) => {
     if (isPrimary(link)) primaryEvents.emit(event)
   })
+  link.onScroll((v) => {
+    if (isPrimary(link)) primaryScroll.emit(v)
+  })
   link.onMic((message) => {
     if (isPrimary(link)) primaryMic.emit(message)
   })
@@ -80,6 +84,16 @@ export function onPrimaryControllerEvent(listener: (event: EventMessage) => void
   return primaryEvents.add(listener)
 }
 
+/** Streamed scroll speed (−1..1, positive = towards older messages) of the primary link only. */
+export function onPrimaryControllerScroll(listener: (v: number) => void): () => void {
+  return primaryScroll.add(listener)
+}
+
+/** Whether the primary link announced the scroll stream in its latest `hello`. */
+export function primaryControllerCanScroll(): boolean {
+  return getPrimaryControllerLink()?.meta.canScroll ?? false
+}
+
 /** The primary link's microphone state: on, off, error. */
 export function onPrimaryControllerMic(listener: (message: MicStateMessage) => void): () => void {
   return primaryMic.add(listener)
@@ -98,7 +112,7 @@ export function onPrimaryControllerChange(listener: (meta: ControllerLinkMeta | 
   return primaryChange.add(listener)
 }
 
-/** Send a mode, screen, mic command or sound cue to the primary link. Returns whether it went out. */
+/** Send a mode, screen, mic command, sound cue or scroll switch to the primary link. Returns whether it went out. */
 export function sendToPrimaryController(output: ControllerOutput): boolean {
   return getPrimaryControllerLink()?.send(output) ?? false
 }
@@ -120,6 +134,7 @@ export function controllerFreshSessionState(): FreshSessionState {
 export function resetExternalControllerStoreForTests(): void {
   registry.clear()
   primaryEvents.clear()
+  primaryScroll.clear()
   primaryMic.clear()
   primaryPcm.clear()
   primaryChange.clear()

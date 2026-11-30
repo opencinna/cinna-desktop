@@ -80,7 +80,8 @@ describe('ControllerLink handshake', () => {
         screens: [
           { t: 'scr', eye: 1, kind: 'list', title: 'Recent', items: [`a${n}`], sel: 0 },
           { t: 'scr', eye: 2, kind: 'status', title: 'Task', state: 'running' }
-        ]
+        ],
+        scroll: false
       }
     }
     new ControllerLink({ transport: t, hostVersion: '1', freshState })
@@ -108,6 +109,58 @@ describe('ControllerLink handshake', () => {
     expect(link.meta.fw).toBe('0.2.0')
     await vi.advanceTimersByTimeAsync(2000)
     expect(t.types().filter((x) => x === 'ping')).toHaveLength(1)
+  })
+})
+
+describe('ControllerLink scroll stream', () => {
+  const SCROLL_HELLO = { ...HELLO, caps: { events: ['up', 'down', 'scroll'] } }
+  const wanting = (scroll: boolean) => (): FreshSessionState => ({ ...PLACEHOLDER_SESSION_STATE, scroll })
+
+  it('a controller that announces it and a host that wants it: scroll on after the screens', () => {
+    const t = new FakeTransport('ws')
+    const link = new ControllerLink({ transport: t, hostVersion: '1', freshState: wanting(true) })
+    t.device(SCROLL_HELLO)
+    expect(t.types()).toEqual(['welcome', 'mode', 'scr', 'scr', 'scroll'])
+    expect(t.sent.at(-1)).toEqual({ t: 'scroll', on: true })
+    expect(link.meta.canScroll).toBe(true)
+  })
+
+  it('nothing about scroll when the host does not want it or the controller did not announce it', () => {
+    const off = new FakeTransport('ws')
+    new ControllerLink({ transport: off, hostVersion: '1', freshState: wanting(false) })
+    off.device(SCROLL_HELLO)
+    expect(off.types()).toEqual(['welcome', 'mode', 'scr', 'scr'])
+    const old = new FakeTransport('ws')
+    const link = new ControllerLink({ transport: old, hostVersion: '1', freshState: wanting(true) })
+    old.device(HELLO)
+    expect(old.types()).toEqual(['welcome', 'mode', 'scr', 'scr'])
+    expect(link.meta.canScroll).toBe(false)
+  })
+
+  it('a later hello without the cap takes canScroll back', () => {
+    const t = new FakeTransport('ws')
+    const link = new ControllerLink({ transport: t, hostVersion: '1', freshState: wanting(true) })
+    t.device(SCROLL_HELLO)
+    t.device(HELLO)
+    expect(link.meta.canScroll).toBe(false)
+    expect(t.types().slice(5)).toEqual(['welcome', 'mode', 'scr', 'scr'])
+  })
+
+  it('delivers scroll speeds of a live session apart from the finished events', () => {
+    const t = new FakeTransport('ws')
+    const link = new ControllerLink({ transport: t, hostVersion: '1' })
+    const speeds: number[] = []
+    const events: unknown[] = []
+    link.onScroll((v) => speeds.push(v))
+    link.onEvent((e) => events.push(e))
+    t.device({ t: 'ev', ev: 'scroll', v: 0.5 }) // before hello: ignored
+    t.device(SCROLL_HELLO)
+    t.device({ t: 'ev', ev: 'scroll', v: 0.42 })
+    t.device({ t: 'ev', ev: 'scroll', v: 0 })
+    t.device({ t: 'ev', ev: 'scroll', v: 'fast' })
+    t.device({ t: 'ev', ev: 'up' })
+    expect(speeds).toEqual([0.42, 0])
+    expect(events).toEqual([{ t: 'ev', ev: 'up' }])
   })
 })
 

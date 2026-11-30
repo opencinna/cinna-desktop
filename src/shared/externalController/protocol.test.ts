@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isKnownControllerUsbId, parseDeviceMessage, PROTO_VERSION } from './protocol'
+import { controllerCanScroll, isKnownControllerUsbId, parseDeviceMessage, PROTO_VERSION, SCROLL_CAP } from './protocol'
 
 const HELLO = {
   t: 'hello',
@@ -50,6 +50,25 @@ describe('parseDeviceMessage', () => {
   it('parses events, keeping rep only when true', () => {
     expect(parseDeviceMessage('{"t":"ev","ev":"down","rep":true}')).toEqual({ t: 'ev', ev: 'down', rep: true })
     expect(parseDeviceMessage('{"t":"ev","ev":"long-click","rep":false,"x":1}')).toEqual({ t: 'ev', ev: 'long-click' })
+  })
+
+  it('parses a scroll speed, clamped to −1..1; rejects one without a finite number', () => {
+    expect(parseDeviceMessage('{"t":"ev","ev":"scroll","v":0.42,"x":1}')).toEqual({ t: 'ev', ev: 'scroll', v: 0.42 })
+    expect(parseDeviceMessage('{"t":"ev","ev":"scroll","v":-0.3}')).toEqual({ t: 'ev', ev: 'scroll', v: -0.3 })
+    expect(parseDeviceMessage('{"t":"ev","ev":"scroll","v":0}')).toEqual({ t: 'ev', ev: 'scroll', v: 0 })
+    expect(parseDeviceMessage('{"t":"ev","ev":"scroll","v":3}')).toEqual({ t: 'ev', ev: 'scroll', v: 1 })
+    expect(parseDeviceMessage('{"t":"ev","ev":"scroll","v":-7.5}')).toEqual({ t: 'ev', ev: 'scroll', v: -1 })
+    expect(parseDeviceMessage('{"t":"ev","ev":"scroll","v":"0.4"}')).toBeNull()
+    expect(parseDeviceMessage('{"t":"ev","ev":"scroll"}')).toBeNull()
+    expect(parseDeviceMessage('{"t":"ev","ev":"scroll","v":null}')).toBeNull()
+  })
+
+  it('knows the scroll stream from hello caps', () => {
+    expect(SCROLL_CAP).toBe('scroll')
+    expect(controllerCanScroll({ events: ['up', 'scroll'] })).toBe(true)
+    expect(controllerCanScroll({ events: ['up', 'down'] })).toBe(false)
+    expect(controllerCanScroll({})).toBe(false)
+    expect(controllerCanScroll(undefined)).toBe(false)
   })
 
   it('ignores an unknown ev and an unknown t', () => {

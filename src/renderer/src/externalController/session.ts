@@ -1,6 +1,7 @@
 import type { DecodedItem } from '../../../shared/externalController/framing'
 import {
   AUDIO_TYPE_PCM,
+  controllerCanScroll,
   parseDeviceMessage,
   PROTO_VERSION,
   type ByeReason,
@@ -27,6 +28,8 @@ export interface ControllerLinkMeta {
   fw: string | null
   id: string | null
   proto: number | null
+  /** The latest `hello` announced the scroll stream (`caps.events` has "scroll"). */
+  canScroll: boolean
 }
 
 /** Why a link ended. `ping-timeout`: three pings went unanswered. */
@@ -36,6 +39,8 @@ export type ControllerCloseReason = 'transport' | 'ping-timeout' | 'host'
 export interface FreshSessionState {
   mode: ControllerMode
   screens: [ScreenMessage, ScreenMessage]
+  /** The scroll stream is wanted; sent as `scroll on` only to a link that announced it. */
+  scroll: boolean
 }
 
 /** Until a publisher exists: idle and two text placeholders. */
@@ -44,7 +49,8 @@ export const PLACEHOLDER_SESSION_STATE: FreshSessionState = {
   screens: [
     { t: 'scr', eye: 1, kind: 'text', title: 'Cinna' },
     { t: 'scr', eye: 2, kind: 'text', title: 'Connected' }
-  ]
+  ],
+  scroll: false
 }
 
 export interface ControllerLog {
@@ -71,7 +77,8 @@ let nextLinkId = 0
 
 /**
  * One controller link: the protocol session over a transport. Every `hello`
- * starts a fresh session (welcome → mode → scr ×2); a proto
+ * starts a fresh session (welcome → mode → scr ×2, then `scroll on` when
+ * wanted and announced); a proto
  * mismatch answers `bye proto` and the link stays listed as `unsupported`.
  * While live it pings every 2 s and drops the link after 3 unanswered pings.
  * Unknown messages are ignored.
@@ -89,6 +96,7 @@ export class ControllerLink {
 
   private readonly metaListeners = new Listeners<[ControllerLinkMeta]>()
   private readonly eventListeners = new Listeners<[EventMessage]>()
+  private readonly scrollListeners = new Listeners<[number]>()
   private readonly micListeners = new Listeners<[MicStateMessage]>()
   private readonly audioListeners = new Listeners<[Uint8Array]>()
   private readonly closeListeners = new Listeners<[ControllerCloseReason]>()
@@ -110,7 +118,8 @@ export class ControllerLink {
       dev: null,
       fw: null,
       id: null,
-      proto: null
+      proto: null,
+      canScroll: false
     }
     this.unsubscribe.push(this.transport.onItem((item) => this.handleItem(item)))
     this.unsubscribe.push(this.transport.onClose(() => this.finish('transport')))
@@ -132,6 +141,10 @@ export class ControllerLink {
   onEvent(listener: (event: EventMessage) => void): () => void {
     return this.eventListeners.add(listener)
   }
+  /** Streamed scroll speed (−1..1, positive = towards older messages) of a live session. */
+  onScroll(listener: (v: number) => void): () => void {
+    return this.scrollListeners.add(listener)
+  }
   /** The device's microphone state: on, off, error. */
   onMic(listener: (message: MicStateMessage) => void): () => void {
     return this.micListeners.add(listener)
@@ -144,7 +157,7 @@ export class ControllerLink {
     return this.closeListeners.add(listener)
   }
 
-  /** Send a mode, screen, mic command or sound cue. Only while the session is live; returns whether it went out. */
+  /** Send a mode, screen, mic command, sound cue or scroll switch. Only while the session is live; returns whether it went out. */
   send(output: ControllerOutput): boolean {
     if (this._meta.status !== 'ok') return false
     this.transport.send(output)
@@ -179,7 +192,9 @@ export class ControllerLink {
         this.missed = 0
         return
       case 'ev':
-        if (this._meta.status === 'ok') this.eventListeners.emit(message)
+        if (this._meta.status !== 'ok') return
+        if (message.ev === 'scroll') this.scrollListeners.emit(message.v)
+        else this.eventListeners.emit(message)
         return
       case 'mic':
         if (this._meta.status === 'ok') this.micListeners.emit(message)
@@ -192,7 +207,7 @@ export class ControllerLink {
 
   private startSession(hello: HelloMessage): void {
     this.stopPing()
-    const identity = { dev: hello.dev, fw: hello.fw, id: hello.id, proto: hello.proto }
+    const identity = { dev: hello.dev, fw: hello.fw, id: hello.id, proto: hello.proto, canScroll: controllerCanScroll(hello.caps) }
     if (hello.proto !== PROTO_VERSION) {
       this.transport.send({ t: 'bye', reason: 'proto' })
       this.options.log.warn('controller protocol not supported', { label: this._meta.label, proto: hello.proto })
@@ -206,6 +221,8 @@ export class ControllerLink {
     this.transport.send({ t: 'mode', mode: fresh.mode })
     this.transport.send(fresh.screens[0])
     this.transport.send(fresh.screens[1])
+    // `welcome` already reset the device to scroll off, so only on is ever sent here.
+    if (fresh.scroll && this._meta.canScroll) this.transport.send({ t: 'scroll', on: true })
     this.setMeta({ status: 'ok' })
     this.options.log.info('controller session', { label: this._meta.label, dev: hello.dev, fw: hello.fw })
     this.startPing()
@@ -239,6 +256,7 @@ export class ControllerLink {
     this.closeListeners.emit(reason)
     this.metaListeners.clear()
     this.eventListeners.clear()
+    this.scrollListeners.clear()
     this.micListeners.clear()
     this.audioListeners.clear()
     this.closeListeners.clear()

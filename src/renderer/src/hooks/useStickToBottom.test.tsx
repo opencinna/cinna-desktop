@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render } from '@testing-library/react'
-import { leaveBottom, useStickToBottom } from './useStickToBottom'
+import { leaveBottom, suspendStick, useStickToBottom } from './useStickToBottom'
 
 /**
  * jsdom has no layout and no ResizeObserver, so both are supplied here: the
@@ -167,6 +167,26 @@ describe('useStickToBottom', () => {
     // Once the window closes the state has caught up with where the view is.
     passWheelWindow()
     expect(pinnedText()).toBe('free')
+  })
+
+  it('a suspend request holds off sticking inside the band without unpinning, then sticks back', () => {
+    const { scroller, pinnedText } = setup()
+    act(() => fireResize())
+    const bottom = CONTENT_HEIGHT - VIEWPORT_HEIGHT
+
+    // A programmatic upward move of a few pixels, still inside the band, and a chunk lands.
+    act(() => {
+      scroller.scrollTop = bottom - 10
+      suspendStick(scroller)
+      scroller.dispatchEvent(new Event('scroll'))
+      fireResize()
+    })
+    expect(scroller.scrollTop).toBe(bottom - 10)
+    expect(pinnedText()).toBe('pinned')
+
+    // Released inside the band: the bottom is where it belongs.
+    passWheelWindow()
+    expect(scroller.scrollTop).toBe(bottom)
   })
 
   it('re-pins when the user scrolls back to the bottom mid-stream', () => {

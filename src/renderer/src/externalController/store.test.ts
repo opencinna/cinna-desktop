@@ -6,6 +6,8 @@ import {
   getPrimaryControllerLink,
   onPrimaryControllerChange,
   onPrimaryControllerEvent,
+  onPrimaryControllerScroll,
+  primaryControllerCanScroll,
   registerControllerLink,
   resetExternalControllerStoreForTests,
   sendToPrimaryController,
@@ -147,6 +149,26 @@ describe('controller store via the loopback bootstrap', () => {
     runtime.stop()
   })
 
+  it('scroll speeds and canScroll follow the primary', async () => {
+    const fake = fakeApi()
+    const runtime = startExternalController({ api: fake.api, getSerial: () => null, log: LOG })
+    const a = fake.relay('A')
+    const b = fake.relay('B')
+    await flush()
+    expect(primaryControllerCanScroll()).toBe(false)
+    a.say({ ...HELLO, caps: { events: ['up', 'scroll'] } })
+    b.say(HELLO)
+    expect(primaryControllerCanScroll()).toBe(true)
+    const speeds: number[] = []
+    onPrimaryControllerScroll((v) => speeds.push(v))
+    a.say({ t: 'ev', ev: 'scroll', v: 0.5 })
+    b.say({ t: 'ev', ev: 'scroll', v: -0.5 })
+    expect(speeds).toEqual([0.5])
+    a.close()
+    expect(primaryControllerCanScroll()).toBe(false)
+    runtime.stop()
+  })
+
   it('keeps the primary while it is live, even when an earlier link goes live later', async () => {
     const fake = fakeApi()
     const runtime = startExternalController({ api: fake.api, getSerial: () => null, log: LOG })
@@ -179,7 +201,8 @@ describe('controller store via the loopback bootstrap', () => {
       screens: [
         { t: 'scr', eye: 1, kind: 'rec', secs: 1, level: 0.5 },
         { t: 'scr', eye: 2, kind: 'text', title: 'Listening' }
-      ]
+      ],
+      scroll: false
     }))
     const fake = fakeApi()
     const runtime = startExternalController({ api: fake.api, getSerial: () => null, log: LOG })

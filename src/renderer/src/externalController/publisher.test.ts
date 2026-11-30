@@ -13,6 +13,8 @@ function input(over: Partial<PublisherInput> = {}): PublisherInput {
     columns: { recent, tasks: [item('t1', 'held', 'Blocked')] },
     voice: { phase: 'idle', secs: 0, level: 0, notice: null },
     session: { title: 'Refactor auth', state: 'running', sub: 'Running' },
+    scrollContext: false,
+    scrollPosition: null,
     ...over
   }
 }
@@ -24,7 +26,8 @@ describe('derive', () => {
       screens: [
         { t: 'scr', eye: 1, kind: 'text', title: 'Refactor auth' },
         { t: 'scr', eye: 2, kind: 'status', title: 'Refactor auth', sub: 'Running', state: 'running' }
-      ]
+      ],
+      scroll: false
     })
   })
 
@@ -60,12 +63,39 @@ describe('derive', () => {
   it('recording: seconds and level on eye 1, "Listening" on eye 2; sending: "Sending"', () => {
     expect(derive(input({ voice: { phase: 'recording', secs: 4, level: 0.4, notice: null } }))).toEqual({
       mode: 'recording',
-      screens: [{ t: 'scr', eye: 1, kind: 'rec', secs: 4, level: 0.4 }, { t: 'scr', eye: 2, kind: 'text', title: 'Listening' }]
+      screens: [{ t: 'scr', eye: 1, kind: 'rec', secs: 4, level: 0.4 }, { t: 'scr', eye: 2, kind: 'text', title: 'Listening' }],
+      scroll: false
     })
     const sending = derive(input({ voice: { phase: 'sending', secs: 4, level: 0.4, notice: null } }))
     expect(sending.mode).toBe('sending')
     expect(sending.screens[1]).toEqual({ t: 'scr', eye: 2, kind: 'text', title: 'Sending' })
     expect(derive(input({ voice: { phase: 'idle', secs: 0, level: 0, notice: 'Sent' } })).screens[1])
+      .toEqual({ t: 'scr', eye: 2, kind: 'text', title: 'Sent' })
+  })
+})
+
+describe('derive: the scroll context', () => {
+  it('wants the scroll stream exactly in the scroll context, in every voice phase', () => {
+    expect(derive(input()).scroll).toBe(false)
+    expect(derive(input({ scrollContext: true })).scroll).toBe(true)
+    expect(derive(input({ scrollContext: true, voice: { phase: 'recording', secs: 1, level: 0, notice: null } })).scroll).toBe(true)
+    expect(derive(input({ scrollContext: true, voice: { phase: 'sending', secs: 1, level: 0, notice: null } })).scroll).toBe(true)
+  })
+
+  it('while scrolling, eye 2 is the position gauge with the session’s status', () => {
+    expect(derive(input({ scrollContext: true, scrollPosition: 37 })).screens).toEqual([
+      { t: 'scr', eye: 1, kind: 'text', title: 'Refactor auth' },
+      { t: 'scr', eye: 2, kind: 'status', title: 'Refactor auth', sub: 'Running', value: 37, unit: '%', state: 'running' }
+    ])
+  })
+
+  it('a voice screen and a notice outrank the gauge', () => {
+    const scrolling = { scrollContext: true, scrollPosition: 37 }
+    expect(derive(input({ ...scrolling, voice: { phase: 'recording', secs: 2, level: 0, notice: null } })).screens[1])
+      .toEqual({ t: 'scr', eye: 2, kind: 'text', title: 'Listening' })
+    expect(derive(input({ ...scrolling, voice: { phase: 'sending', secs: 2, level: 0, notice: null } })).screens[1])
+      .toEqual({ t: 'scr', eye: 2, kind: 'text', title: 'Sending' })
+    expect(derive(input({ ...scrolling, voice: { phase: 'idle', secs: 0, level: 0, notice: 'Sent' } })).screens[1])
       .toEqual({ t: 'scr', eye: 2, kind: 'text', title: 'Sent' })
   })
 })
@@ -102,6 +132,41 @@ describe('createPublisher', () => {
     publisher.reset()
     publisher.publish(state)
     expect(send).toHaveBeenCalledTimes(3)
+  })
+
+  it('scroll on and off go out on a change of context, only to a primary that can scroll', () => {
+    const sent: ControllerOutput[] = []
+    let canScroll = true
+    const publisher = createPublisher((out) => { sent.push(out); return true }, () => canScroll)
+    publisher.publish(derive(input()))
+    expect(sent.filter((o) => o.t === 'scroll')).toEqual([{ t: 'scroll', on: false }])
+    publisher.publish(derive(input({ scrollContext: true })))
+    publisher.publish(derive(input({ scrollContext: true })))
+    publisher.publish(derive(input()))
+    expect(sent.filter((o) => o.t === 'scroll')).toEqual([{ t: 'scroll', on: false }, { t: 'scroll', on: true }, { t: 'scroll', on: false }])
+    canScroll = false
+    publisher.publish(derive(input({ scrollContext: true })))
+    expect(sent.filter((o) => o.t === 'scroll')).toHaveLength(3)
+  })
+
+  it('a fresh session’s scroll on is not repeated; after reset (a new primary) it is', () => {
+    const send = vi.fn((_out: ControllerOutput) => true)
+    const publisher = createPublisher(send, () => true)
+    const state = derive(input({ scrollContext: true }))
+    publisher.markSent(state)
+    publisher.publish(state)
+    expect(send).not.toHaveBeenCalled()
+    publisher.reset()
+    publisher.publish(state)
+    expect(send.mock.calls.map(([o]) => o).filter((o) => o.t === 'scroll')).toEqual([{ t: 'scroll', on: true }])
+  })
+
+  it('a controller without the stream never hears of it', () => {
+    const send = vi.fn((_out: ControllerOutput) => true)
+    const publisher = createPublisher(send)
+    publisher.publish(derive(input({ scrollContext: true })))
+    publisher.publish(derive(input()))
+    expect(send.mock.calls.map(([o]) => o.t)).not.toContain('scroll')
   })
 
   it('retries what did not go out (no live primary)', () => {
