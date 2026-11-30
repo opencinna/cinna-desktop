@@ -15,7 +15,8 @@
  *    desktop-owned `app-data/desktop.json` is summarised without its token.
  */
 
-import type { LocalAgentVaultInfo } from './vault/types'
+import { buildName, type LocalAgentVaultInfo } from './vault/types'
+import type { HelperFlavor } from './vault/protocol'
 import type {
   AgentPublication,
   AgentRuntimeRef,
@@ -288,6 +289,28 @@ export function missingCredentialSlots<T extends { satisfied: boolean; attachmen
   return slots.filter((slot) => !slot.satisfied && !heldByUnavailableAccount(slot))
 }
 
+/**
+ * The attachment state of a record sealed by a Credentials Lock key this build cannot open
+ * (another build of Cinna sharing the profile, another Mac). Its values are still saved, and
+ * the build that sealed them can open them; here the slot needs them entered again.
+ */
+export const SEALED_OTHER_BUILD = 'sealed_other_build'
+
+/** Whether a slot's attachment is sealed by another build: unsatisfied here, but not a credential that was never set. */
+export function sealedByOtherBuild(slot: { attachment?: { state: string } | null }): boolean {
+  return slot.attachment?.state === SEALED_OTHER_BUILD
+}
+
+/**
+ * What a folder whose only unfilled slots are sealed by another build is told (the scanner's
+ * reason, the composer's credentials row, Finish setup's slot line): the values exist, and are
+ * entered again to be used here. `sealedBy`: that build's helper flavor, when known.
+ */
+export function otherBuildCredentialsReason(slots: readonly { name: string }[], sealedBy?: HelperFlavor | null): string {
+  const names = slots.map((c) => c.name).join(', ')
+  return `${names} — sealed by ${buildName(sealedBy)}; enter ${slots.length > 1 ? 'them' : 'it'} again to use ${slots.length > 1 ? 'them' : 'it'} here.`
+}
+
 /** The scanner's `credentials_needed` reason when every unsatisfied slot is held by an unavailable account. */
 export function unavailableCredentialsReason(count: number): string {
   return count === 1
@@ -341,8 +364,9 @@ export interface LocalAgentCredentialState {
   /**
    * The attached service credential this slot is judged by, when one matches
    * it (a ready one preferred); its readiness decides `satisfied` over `.env`.
+   * `sealedBy`: for `sealed_other_build`, the build whose lock key sealed it, when main can tell.
    */
-  attachment?: { credentialId: string; state: string } | null
+  attachment?: { credentialId: string; state: string; sealedBy?: HelperFlavor | null } | null
   satisfied: boolean
 }
 

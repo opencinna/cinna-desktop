@@ -128,6 +128,17 @@ const BUILD_THAT_MADE_IT: Record<HelperFlavor, string> = {
 }
 
 /**
+ * The same names for any surface that names a build by its helper flavor (Credentials Lock's
+ * values another build sealed too); a flavor that cannot be told reads as another build.
+ */
+export function buildName(flavor: HelperFlavor | null | undefined): string {
+  return flavor ? BUILD_NAME[flavor] : 'another build of Cinna'
+}
+export function buildShortName(flavor: HelperFlavor | null | undefined): string {
+  return flavor ? BUILD_SHORT[flavor] : 'another build'
+}
+
+/**
  * Why a vault another build made can't be opened, in full: the message of
  * the `tampered` error its unlock (and any gated call) answers with, so every
  * surface that prints the error says it the same way. Each build keeps its

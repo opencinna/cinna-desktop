@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ServiceCredentialDto } from '../../../../shared/serviceCredentials'
-import { accountReference, credentialHealth, credentialManageUrl, credentialOwnership, oauthFlowHealth, profileReference } from './credentialPresentation'
+import { accountReference, attachmentDtoHealth, credentialHealth, credentialManageUrl, credentialOwnership, oauthFlowHealth, profileReference, sealedOtherBuildHealth } from './credentialPresentation'
 
 const dto: ServiceCredentialDto = {
   id: 'c', origin: 'cloud', cloudId: 'core-id', name: 'Token', type: 'api_token', serviceUri: null, notes: null,
@@ -45,6 +45,25 @@ describe('credentialHealth', () => {
     expect(credentialHealth({ ...shared, ownerEmail: null }, 'reauth_required').label).toBe('Google access expired — ask the owner to reconnect')
     // An attachment state still wins: main has already resolved it.
     expect(credentialHealth({ ...google, oauthStatus: 'reauth_required' }, 'ready')).toEqual({ tone: 'ok', label: 'Ready' })
+  })
+})
+
+describe('a record another build sealed', () => {
+  it('names the build that can still open it, by its short name, as a warning', () => {
+    expect(sealedOtherBuildHealth('test')).toEqual({ tone: 'warning', label: 'Sealed by a test build — can’t be opened here' })
+    expect(sealedOtherBuildHealth('fake')).toEqual({ tone: 'warning', label: 'Sealed by a test build — can’t be opened here' })
+    expect(sealedOtherBuildHealth('dev')).toEqual({ tone: 'warning', label: 'Sealed by a development build — can’t be opened here' })
+    expect(sealedOtherBuildHealth('release')).toEqual({ tone: 'warning', label: 'Sealed by the released app — can’t be opened here' })
+    expect(sealedOtherBuildHealth(null)).toEqual({ tone: 'warning', label: 'Sealed by another build — can’t be opened here' })
+  })
+
+  it('an attachment row reads it, never as missing values', () => {
+    const local: ServiceCredentialDto = { ...dto, origin: 'local', cloudId: null }
+    expect(attachmentDtoHealth({ credential: local, state: 'sealed_other_build', sealedBy: 'dev' })).toEqual({ tone: 'warning', label: 'Sealed by a development build — can’t be opened here' })
+    expect(attachmentDtoHealth({ credential: local, state: 'sealed_other_build' }).label).toBe('Sealed by another build — can’t be opened here')
+    expect(credentialHealth(local, 'sealed_other_build').label).toBe('Sealed by another build — can’t be opened here')
+    // Any other state reads as credentialHealth does.
+    expect(attachmentDtoHealth({ credential: local, state: 'incomplete', sealedBy: 'dev' })).toEqual({ tone: 'warning', label: 'Some values are missing' })
   })
 })
 

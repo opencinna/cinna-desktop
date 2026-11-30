@@ -470,8 +470,8 @@ function attachmentState(row?: ServiceCredentialRow, withoutLock = false): Exclu
   if (!m.localUseAllowed) return 'local_use_not_allowed'
   if (oauthUnavailable(m)) return m.oauthStatus === 'reauth_required' ? 'reauth_required' : 'pending_authorization'
   if (!row.payload_enc) return m.isPlaceholder || m.status !== 'complete' ? 'incomplete' : 'not_cached'
-  // Sealed by a lock key this build cannot open (another build or Mac): its values must be entered again.
-  if (row.sealed === 1 && credentialsSealing.stateNow() === 'other-build') return 'incomplete'
+  // Sealed by a lock key this build cannot open (another build or Mac): still saved, but entered again to be used here.
+  if (row.sealed === 1 && credentialsSealing.stateNow() === 'other-build') return 'sealed_other_build'
   // A Secret file whose delivery held no file (an older Core, an empty draft): nothing to read.
   if (m.type === 'file' && !m.file) return 'incomplete'
   if (withoutLock && row.sealed === 1 && !credentialsSealing.holdsKey()) return 'sealed'
@@ -624,7 +624,8 @@ async function candidate(attached: Resolved[]): Promise<{ bundles: ServiceCreden
     const synthetic = async (bundle: ServiceCredentialBundle) => [{ bundle, shape: await shapeOf(bundle), account: v.account, unopened: false }]
     if (v.row && status === 'key_unavailable') return synthetic(unavailableBundle(v.row))
     if (v.row && (status === 'pending_authorization' || status === 'reauth_required')) return synthetic(oauthUnavailableBundle(v.row))
-    if (!v.row || !['ready', 'incomplete'].includes(status)) return []
+    // Another build's sealed row still takes part (by its stored shape): its slot gets the token-less `sealed_other_build` entry.
+    if (!v.row || !['ready', 'incomplete', 'sealed_other_build'].includes(status)) return []
     const opened = await openRow(v.row)
     if (!opened) return []
     // Sealed and not openable now: its slot gets a token-less entry, never nothing.
@@ -653,6 +654,7 @@ async function candidate(attached: Resolved[]): Promise<{ bundles: ServiceCreden
 function promptState(row: ServiceCredentialRow, withoutLock = false): string {
   const state = attachmentState(row, withoutLock)
   if (state === 'sealed') return 'unavailable — sealed by Credentials Lock; the user can unseal it in this agent’s Credentials tab'
+  if (state === 'sealed_other_build') return 'unavailable — sealed by another build of Cinna; the user can enter it again in this agent’s Credentials tab'
   if (state === 'pending_authorization') return 'unavailable — the Google account is not connected yet'
   if (state === 'reauth_required') return 'unavailable — Google needs the account reconnected'
   if (state !== 'key_unavailable') return state
@@ -1226,9 +1228,14 @@ async function syncPass(account: Account, g: Guard, light = false): Promise<void
 }
 function toAttachmentDto(v: Resolved, withoutLock = false): ServiceCredentialAttachmentDto {
   const account = v.group === 'local' ? undefined : accounts.get(v.group)
+  const dtoState = v.available ? attachmentState(v.row, withoutLock) : 'account_unavailable'
   return { ref: v.ref, origin: v.origin, group: v.group, groupLabel: v.group === 'local' ? 'This computer' : account?.label ?? 'Signed-out account',
-    credential: v.available && v.row ? credentialDto(v.row) : null, state: v.available ? attachmentState(v.row, withoutLock) : 'account_unavailable',
-    serverUrl: account?.serverUrl ?? null, account: account ? { name: account.name, email: account.email } : null }
+    credential: v.available && v.row ? credentialDto(v.row) : null, state: dtoState,
+    serverUrl: account?.serverUrl ?? null, account: account ? { name: account.name, email: account.email } : null, ...sealedByOf(dtoState) }
+}
+/** `sealedBy` for a record another build sealed: which build can still open it (Credentials tab, Finish setup). */
+function sealedByOf(state: ServiceCredentialAttachmentDto['state']): Pick<ServiceCredentialAttachmentDto, 'sealedBy'> {
+  return state === 'sealed_other_build' ? { sealedBy: credentialsSealing.sealedBy() } : {}
 }
 
 /** The current profile's account, when it is a signed-in Cinna account: the one the team library belongs to. */
@@ -1248,10 +1255,11 @@ function envFilled(slot: LocalAgentCredentialState): boolean {
 function slotState(slot: LocalAgentCredentialState): CredentialSetupSlot['state'] {
   // Held by an account that cannot supply it now: not missing, so nothing attaches a duplicate unasked.
   // A sealed record is attached and only waits for an unseal (Credentials tab): connected, so
-  // auto-attach never adds a second record for the slot.
+  // auto-attach never adds a second record for the slot. One another build sealed is not missing
+  // either (no second record), nor connected (the agent cannot read it): its values are entered again.
   if (slot.attachment) {
     const s = slot.attachment.state
-    return s === 'ready' || s === 'sealed' ? 'connected' : s === ACCOUNT_UNAVAILABLE ? ACCOUNT_UNAVAILABLE : 'missing'
+    return s === 'ready' || s === 'sealed' ? 'connected' : s === ACCOUNT_UNAVAILABLE ? ACCOUNT_UNAVAILABLE : s === 'sealed_other_build' ? 'other_build' : 'missing'
   }
   return envFilled(slot) ? 'env' : 'missing'
 }
@@ -1624,7 +1632,8 @@ function slotTarget(a: LocalAgentDto, setup: CredentialSetupDto, slotKey: string
     const declared = setup.skillSlots.filter(slot => slot.slot === name)
     // One Service URI two skills declare with different types: the missing Google one is the one to authorize.
     const slot = declared.find(v => isGoogleOAuthType(v.type) && v.state === 'missing') ?? declared.find(v => isGoogleOAuthType(v.type)) ?? declared.find(v => v.state === 'missing') ?? declared[0]
-    return slot ? { type: slot.type, serviceUri: slot.slot, missing: slot.state !== 'connected', judged: [slot.attached?.credential ?? null, slot.notReady] } : null
+    // Sealed by another build: entered again, never authorized into a second record.
+    return slot ? { type: slot.type, serviceUri: slot.slot, missing: slot.state === 'missing' || slot.state === ACCOUNT_UNAVAILABLE, judged: [slot.attached?.credential ?? null, slot.notReady] } : null
   }
   const slot = setup.slots.find(v => v.name === slotKey)
   if (!slot) return null
@@ -1858,9 +1867,10 @@ export const serviceCredentialService = {
    * (a slot they fit is held, not missing) and never delivered or shown; with neither, the slot
    * stays plainly missing.
    */
-  metadataForPath(path: string): (ServiceCredentialDto & { state: ServiceCredentialAttachmentDto['state'] })[] {
+  metadataForPath(path: string): (ServiceCredentialDto & Pick<ServiceCredentialAttachmentDto, 'state' | 'sealedBy'>)[] {
     const a = { path, kind: 'kit' as const }
-    return [...attachedMetadata(a), ...heldRecords(a).map(h => h.dto)]
+    // One another build sealed carries that build, so the scanner's reason can name it.
+    return [...attachedMetadata(a).map(m => ({ ...m, ...sealedByOf(m.state) })), ...heldRecords(a).map(h => h.dto)]
   },
   /**
    * The accounts a folder agent's attached Core credentials are stored under that cannot supply
@@ -2249,12 +2259,13 @@ export const serviceCredentialService = {
       return {
         name: slot.name, type: slot.type, optional: slot.optional, envPrefix: slot.envPrefix,
         state: verdict,
-        attached: judged ? { credential: attachedDto!, state: attachmentState(judged.row, !lockSetting(a)) } : null,
+        attached: judged ? (() => { const judgedState = attachmentState(judged.row, !lockSetting(a)); return { credential: attachedDto!, state: judgedState, ...sealedByOf(judgedState) } })() : null,
         expectedKeys: slot.expectedKeys, presentKeys: slot.presentKeys,
         options,
         notReady,
         account: heldAccountOf,
-        oauth: slotOAuth(slot.type, verdict !== 'connected' && verdict !== 'env', renewable(account, [attachedDto, notReady]))
+        // Sealed by another build: its record is entered again (Enter again…), never authorized into a second one.
+        oauth: slotOAuth(slot.type, verdict === 'missing' || verdict === ACCOUNT_UNAVAILABLE, renewable(account, [attachedDto, notReady]))
       }
     })
     const attached = attachedMetadata(a)
@@ -2262,20 +2273,22 @@ export const serviceCredentialService = {
       const judgedSkill = judgeSkillSlot(slot, [...attached, ...held.map(h => h.dto)])
       const heldSkill = judgedSkill.attachment?.state === ACCOUNT_UNAVAILABLE ? heldBy(judgedSkill.attachment.id) : null
       const { filled, typeMismatch } = judgedSkill, attachment = heldSkill ? null : judgedSkill.attachment
+      const otherBuild = !filled && !heldSkill && attachment?.state === 'sealed_other_build'
       const options = filled ? [] : offered(skillSlotSpec(slot))
       const notLocal = filled || options.length > 0 ? null : pool.find(m => m.relation !== 'owned' && m.type === slot.type && m.serviceUri === slot.slot && !m.localUseAllowed) ?? null
       const notReady = filled || options.length > 0 ? null : notReadyFor(skillSlotSpec(slot))
       return {
         slot: slot.slot, type: slot.type, skills: slot.skills, description: slot.description,
-        state: filled ? 'connected' : heldSkill ? ACCOUNT_UNAVAILABLE : 'missing',
-        attached: attachment ? { credential: withoutState(attachment), state: attachment.state } : null,
+        // Sealed by another build: set, so never missing (nothing attaches a second record), as an agent slot.
+        state: filled ? 'connected' : heldSkill ? ACCOUNT_UNAVAILABLE : otherBuild ? 'other_build' : 'missing',
+        attached: attachment ? { credential: withoutState(attachment), state: attachment.state, ...sealedByOf(attachment.state) } : null,
         account: heldSkill,
         typeMismatch: typeMismatch ? withoutState(typeMismatch) : null,
         notLocal,
         notReady,
         options,
         provision: provisionOf(account, slot),
-        oauth: slotOAuth(slot.type, !filled, renewable(account, [attachment ? withoutState(attachment) : null, notReady]))
+        oauth: slotOAuth(slot.type, !filled && !otherBuild, renewable(account, [attachment ? withoutState(attachment) : null, notReady]))
       }
     })
     // Skill slots never decide setupNeeded: they warn, as in Core, and never open the dialog.

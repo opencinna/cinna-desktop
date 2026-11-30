@@ -21,7 +21,7 @@ import { CredentialsCard, useOpenCredentialsFile } from './ReadOnlyCards'
 import { VaultDetailsGate } from './security/VaultLockedCard'
 import { AccountReferenceLabel, CredentialRow, ManageCredentialButton } from '../../settings/CredentialRow'
 import { SettingsButton, SettingsIconButton, SettingsInfoTip, SettingsRow, SettingsRows, SettingsSection } from '../../settings/SettingsLayout'
-import { accountReference, credentialHealth, credentialManageUrl, credentialOwnership, oauthFlowHealth, type AccountReference } from '../../settings/credentialPresentation'
+import { accountReference, attachmentDtoHealth, credentialManageUrl, credentialOwnership, oauthFlowHealth, type AccountReference } from '../../settings/credentialPresentation'
 
 /** The row's name: the record's, or what stands in for a record that cannot be read. */
 function attachmentName(a: ServiceCredentialAttachmentDto): string {
@@ -175,7 +175,9 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
         return kept.length > 0 && <ProtectedValuesList agentId={agent.id} agentName={agent.name || agent.id} rows={kept}
           // A record not ready now (incomplete, sealed, expired…) keeps the attachment's warning or error;
           // Replace… stays, since it can repair it.
-          healthOf={row => { const a = attachmentOf(row); return a.state === 'ready' ? null : credentialHealth(a.credential, a.state) }}
+          healthOf={row => { const a = attachmentOf(row); return a.state === 'ready' ? null : attachmentDtoHealth(a) }}
+          // Sealed by another build: its values are entered again here, in the row's Replace… form.
+          enterAgain={row => attachmentOf(row).state === 'sealed_other_build'}
           onEditingChange={open => setLockEditing(current => !!current[group.key] === open ? current : { ...current, [group.key]: open })}
           extraActions={row => {
           const a = attachmentOf(row)
@@ -203,7 +205,7 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
         const formOpen = editingKey === key
         return <li key={key}><CredentialRow name={name} type={a.credential?.type} typeTitle={a.credential ? credentialTypeTitle(a.credential) : undefined} serviceUri={a.credential?.serviceUri} file={a.credential?.file}
           account={a.credential?.grantedUserEmail} health={reconnecting ? oauthFlowHealth(reconnecting)
-            : group.held ? { tone: 'warning', label: unavailableAccountLabel(group.held) } : credentialHealth(a.credential, a.state)}
+            : group.held ? { tone: 'warning', label: unavailableAccountLabel(group.held) } : attachmentDtoHealth(a)}
           ownership={a.credential ? credentialOwnership(a.credential) : a.origin === 'local' ? credentialOwnership({ origin: 'local', relation: 'owned', ownerEmail: null }) : null}
           actions={<>
             {reconnecting && a.credential && flowActions(reconnecting, a.credential.name)}
@@ -211,6 +213,10 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
               <SettingsButton disabled={pending} aria-label={`Reconnect ${a.credential.name}`} title="Sign in to Google again" onClick={() => void reconnect(group.key, a.ref)}>Reconnect</SettingsButton>}
             {a.state === 'sealed' && a.credential &&
               <SettingsButton disabled={pending} aria-label={`Unseal ${a.credential.name}`} title="Confirm with Touch ID or your Mac password to give it to this agent" onClick={() => void unseal()}>Unseal…</SettingsButton>}
+            {/* Another build sealed it: entered again in the form Edit opens (locked: Edit credentials on its slot). A cloud one: the label only. */}
+            {a.state === 'sealed_other_build' && a.origin === 'local' && a.credential && (lockedEdit || inlineEdit) &&
+              <SettingsButton disabled={editBlocked || (inlineEdit && editingKey !== null)} aria-label={`Enter ${a.credential.name} again`} title={`Enter ${a.credential.name}’s values again on this computer`}
+                onClick={() => lockedEdit ? editCredentials.edit(slotOf(a)) : setEditingKey(key)}>Enter again…</SettingsButton>}
             {manage && a.credential && <ManageCredentialButton name={a.credential.name} url={manage} onError={setError} />}
             {lockedEdit && a.credential && <SettingsIconButton disabled={editBlocked} title={`Edit ${a.credential.name} in Edit credentials`} aria-label={`Edit ${a.credential.name}`} onClick={() => editCredentials.edit(slotOf(a))}><Pencil size={14} /></SettingsIconButton>}
             {inlineEdit && a.credential && <SettingsIconButton disabled={editBlocked || (editingKey !== null && !formOpen)} aria-expanded={formOpen} aria-label={`Edit ${a.credential.name}`}
@@ -221,7 +227,7 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
           {inlineEdit && a.credential && <AnimatedCollapse open={formOpen}>
             <div className="border-t border-[var(--color-border)] px-4 py-3">
               <LocalCredentialForm key={key} framed={false} type={a.credential.type as LocalCredentialType} record={a.credential}
-                onClose={() => { setEditingKey(null); void attached.refetch() }} />
+                mustReplace={a.state === 'sealed_other_build'} onClose={() => { setEditingKey(null); void attached.refetch() }} />
             </div>
           </AnimatedCollapse>}
         </CredentialRow></li>

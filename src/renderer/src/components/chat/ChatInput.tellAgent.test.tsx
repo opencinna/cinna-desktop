@@ -102,7 +102,7 @@ describe('Tell the agent', () => {
   it('on the new-chat screen the warning sends nothing and makes no chat until Tell agent is pressed', async () => {
     lockStatus.current = {
       enabled: true, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false,
-      outside: [{ name: 'huge.bin', where: 'file', reason: 'too_large' }], protectedNotice: null, sealing: 'unavailable', sealingNew: false
+      outside: [{ name: 'huge.bin', where: 'file', reason: 'too_large' }], protectedNotice: null, sealing: 'unavailable', sealingNew: false, sealedBy: null
     }
     const onNewChat = vi.fn(async () => true)
     mount({ chatId: null, draftKey: 'new-chat', onNewChat, onNewChatLike: vi.fn() })

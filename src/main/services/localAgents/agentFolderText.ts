@@ -6,6 +6,7 @@
  * (`vault/vaultAgentDetails.ts`), and both parse the same way.
  */
 import type { ServiceCredentialDto } from '../../../shared/serviceCredentials'
+import type { HelperFlavor } from '../../../shared/vault/protocol'
 import { slotEnvPrefix, type CinnaAgentManifest, type CredentialSlot } from '../../../shared/kit/manifest'
 import { ACCOUNT_UNAVAILABLE, type LocalAgentCredentialState, type LocalAgentStatusSummary } from '../../../shared/localAgents'
 import { parseFrontmatter } from '../../kit/miniYaml'
@@ -99,7 +100,7 @@ function presentKeysFor(prefix: string | null, expectedKeys: string[], envKeys: 
 export function credentialStates(
   manifest: CinnaAgentManifest,
   envKeys: ReadonlySet<string>,
-  attached: (ServiceCredentialDto & { state: string })[] = []
+  attached: (ServiceCredentialDto & { state: string; sealedBy?: HelperFlavor | null })[] = []
 ): LocalAgentCredentialState[] {
   const slots = Array.isArray(manifest.credentials) ? manifest.credentials : []
   return slots
@@ -136,7 +137,7 @@ export function credentialStates(
         expectedKeys,
         presentKeys,
         overlappingKeys: attachment && attachment.state !== ACCOUNT_UNAVAILABLE ? presentKeys : [],
-        attachment: attachment ? { credentialId: attachment.id, state: attachment.state } : null,
+        attachment: attachment ? { credentialId: attachment.id, state: attachment.state, ...(attachment.sealedBy !== undefined ? { sealedBy: attachment.sealedBy } : {}) } : null,
         // A matching attachment decides; without one, `.env` must hold every
         // expected name, or — for a slot with no `fields` — any name under its
         // prefix. A slot whose name yields no prefix can only be filled by an

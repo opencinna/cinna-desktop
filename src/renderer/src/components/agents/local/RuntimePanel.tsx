@@ -76,7 +76,7 @@ import {
 } from '../../../../../shared/runtimeModelCatalog'
 import { SettingsInfoTip } from '../../settings/SettingsLayout'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
-import { heldByUnavailableAccount, isStaleWriteError, missingCredentialSlots } from '../../../../../shared/localAgents'
+import { heldByUnavailableAccount, isStaleWriteError, missingCredentialSlots, otherBuildCredentialsReason, sealedByOtherBuild } from '../../../../../shared/localAgents'
 import {
   defaultRuntimeModelId,
   modelBelongsElsewhere,
@@ -485,6 +485,8 @@ function SecretsLine({
           title={
             !slot.satisfied && heldByUnavailableAccount(slot)
               ? heldSlotTitle(heldAccount(slot.name))
+              : !slot.satisfied && sealedByOtherBuild(slot)
+              ? otherBuildCredentialsReason([slot], slot.attachment?.sealedBy)
               : slot.expectedKeys.length === 0
               ? 'No variable names declared'
               : slot.expectedKeys
@@ -494,7 +496,7 @@ function SecretsLine({
         >
           {slot.satisfied ? (
             <Check size={11} className="text-[var(--color-success)]" />
-          ) : heldByUnavailableAccount(slot) ? (
+          ) : heldByUnavailableAccount(slot) || sealedByOtherBuild(slot) ? (
             <AlertTriangle size={11} aria-hidden="true" className="text-[var(--color-warning)]" />
           ) : (
             <Minus
@@ -506,6 +508,9 @@ function SecretsLine({
           {slot.optional && <span className="text-[var(--color-text-muted)]">(optional)</span>}
           {!slot.satisfied && heldByUnavailableAccount(slot) && (
             <span data-testid="held-slot-label" className="text-[var(--color-warning)]">{heldSlotLabel(heldAccount(slot.name))}</span>
+          )}
+          {!slot.satisfied && sealedByOtherBuild(slot) && (
+            <span data-testid="other-build-slot-label" className="text-[var(--color-warning)]">Enter again</span>
           )}
         </span>
       ))}
@@ -560,7 +565,8 @@ function SecretsLine({
           hover:underline disabled:cursor-not-allowed disabled:opacity-50"
         title={editCredentials.locked ? EDIT_CREDENTIALS_TITLE : 'Opens it in your text editor, creating it if it isn’t there yet — values stay on this machine'}
       >
-        {editCredentials.locked ? 'Edit credentials' : missing.length > 0 ? 'Add them in credentials/.env' : 'Edit credentials/.env'}
+        {/* One another build sealed is not added in the file: its attached record decides over .env. */}
+        {editCredentials.locked ? 'Edit credentials' : missing.some((slot) => !sealedByOtherBuild(slot)) ? 'Add them in credentials/.env' : 'Edit credentials/.env'}
       </button>
     </div>
   )

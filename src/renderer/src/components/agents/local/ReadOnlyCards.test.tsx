@@ -158,6 +158,16 @@ describe('CredentialsCard — a slot an unavailable account holds', () => {
   it('says nothing of an account for a slot that is simply missing', () => {
     card([slot()])
     expect(screen.queryByTestId('held-slot-label')).toBeNull()
+    expect(screen.queryByTestId('other-build-slot-label')).toBeNull()
+  })
+
+  it('says Enter again in the warning tone for a slot another build sealed, the build in its title', () => {
+    card([slot({ attachment: { credentialId: 'r', state: 'sealed_other_build', sealedBy: null } })])
+    const label = screen.getByTestId('other-build-slot-label')
+    expect(label.textContent).toBe('Enter again')
+    expect(label.className).toContain('--color-warning')
+    expect(label.getAttribute('title')).toBe('Vendor Portal — sealed by another build of Cinna; enter it again to use it here.')
+    expect(screen.queryByTestId('held-slot-label')).toBeNull()
   })
 })
 

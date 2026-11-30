@@ -1,4 +1,5 @@
 import type { ServiceCredentialAttachmentState } from './serviceCredentials'
+import type { HelperFlavor } from './vault/protocol'
 /**
  * Credentials Lock: a per-agent setting under which a folder agent's credentials are
  * never written to disk. Scripts read them from Cinna's loopback broker, and the first
@@ -67,6 +68,11 @@ export interface CredentialsLockStatusDto {
    * the section says once that sealed local records do not move to another Mac.
    */
   sealingNew: boolean
+  /**
+   * `other-build` only: the build whose lock key sealed this profile's protected values, by its
+   * helper flavor; null in every other state, or when it cannot be told (unknown, or this build's own flavor).
+   */
+  sealedBy: HelperFlavor | null
 }
 
 export type CredentialsLockErrorCode =

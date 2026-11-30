@@ -1,4 +1,6 @@
-import type { OAuthConnectFlow, ServiceCredentialAttachmentState, ServiceCredentialDto } from '../../../../shared/serviceCredentials'
+import type { OAuthConnectFlow, ServiceCredentialAttachmentDto, ServiceCredentialAttachmentState, ServiceCredentialDto } from '../../../../shared/serviceCredentials'
+import type { HelperFlavor } from '../../../../shared/vault/protocol'
+import { buildShortName } from '../../../../shared/vault/types'
 
 /**
  * What the service-credential rows say about a record, as pure functions so the
@@ -26,7 +28,19 @@ const attachmentHealth: Record<ServiceCredentialAttachmentState, CredentialHealt
   // No "reconnect" here: only the agent tab offers it, beside the label (rule 12).
   reauth_required: { tone: 'error', label: 'Google access expired' },
   // Unseal… beside it asks for Touch ID or the password, then this agent gets it.
-  sealed: { tone: 'warning', label: 'Sealed by Credentials Lock — not delivered here until unsealed' }
+  sealed: { tone: 'warning', label: 'Sealed by Credentials Lock — not delivered here until unsealed' },
+  // Named by the build when main knows it (`sealedOtherBuildHealth`); Enter again… beside a local one.
+  sealed_other_build: sealedOtherBuildHealth(null)
+}
+
+/** A record another build of Cinna sealed: still saved, and that build can open it; this one can't. */
+export function sealedOtherBuildHealth(sealedBy: HelperFlavor | null | undefined): CredentialHealth {
+  return { tone: 'warning', label: `Sealed by ${buildShortName(sealedBy)} — can’t be opened here` }
+}
+
+/** An attachment's status as main judged it, naming the build for one another build sealed. */
+export function attachmentDtoHealth(a: Pick<ServiceCredentialAttachmentDto, 'credential' | 'state' | 'sealedBy'>): CredentialHealth {
+  return a.state === 'sealed_other_build' ? sealedOtherBuildHealth(a.sealedBy) : credentialHealth(a.credential, a.state)
 }
 
 /**

@@ -10,8 +10,9 @@ import { useCheckAgentReadiness } from '../../hooks/useAgents'
 import { useProviders } from '../../hooks/useProviders'
 import { useLocalAgents, useOpenAgentPath } from '../../hooks/useLocalAgents'
 import { isSkillFinding } from '../../../../shared/kit/findings'
-import { folderReadinessBlocksTurn, missingCredentialSlots, missingCredentialsReason, type LocalAgentDto, type LocalAgentSkill, type LocalAgentSkillCredential } from '../../../../shared/localAgents'
-import { useFinishSetup } from '../agents/local/FinishSetupDialog'
+import { folderReadinessBlocksTurn, missingCredentialSlots, missingCredentialsReason, otherBuildCredentialsReason, sealedByOtherBuild, type LocalAgentDto, type LocalAgentSkill, type LocalAgentSkillCredential } from '../../../../shared/localAgents'
+import { useFinishSetup, type FinishSetupOpenOptions } from '../agents/local/FinishSetupDialog'
+import type { HelperFlavor } from '../../../../shared/vault/protocol'
 import { useSlotAuthorize, type SlotAuthorizeState } from '../../hooks/useSlotAuthorize'
 import { credentialTypeName } from '../settings/LocalCredentialForm'
 import { isGoogleOAuthType, type CredentialSetupDto, type SlotOAuthAction } from '../../../../shared/serviceCredentials'
@@ -542,10 +543,27 @@ function authorizeNotice(key: string, skill: string | null, authorize: ComposerA
  * missing slot is a Google OAuth one (`authorize`), the action is Authorize
  * instead, with no dialog.
  */
-export function folderCredentialsNotice(folder: LocalAgentDto | null, onFinishSetup: () => void, authorize: ComposerAuthorize | null = null, credentialsLocked = false): ComposerNotice | null {
+export function folderCredentialsNotice(folder: LocalAgentDto | null, onFinishSetup: (options?: FinishSetupOpenOptions) => void, authorize: ComposerAuthorize | null = null, credentialsLocked = false,
+  sealedBy: HelperFlavor | null = null): ComposerNotice | null {
   // Slots an account that cannot supply them now holds are the account row's to tell
   // (`useAccountNotices`): Finish setup would attach a duplicate under the current account.
-  const missing = folder ? missingCredentialSlots(folder.credentials) : []
+  const unfilled = folder ? missingCredentialSlots(folder.credentials) : []
+  // A slot another build of Cinna sealed was set: it is never called missing. Only when nothing else
+  // is missing does the row say so, with its action on that slot (Edit credentials, locked).
+  const missing = unfilled.filter((slot) => !sealedByOtherBuild(slot))
+  if (folder && missing.length === 0 && unfilled.length > 0) {
+    const text = otherBuildCredentialsReason(unfilled, sealedBy)
+    const focus = unfilled[0].name
+    return {
+      key: 'folder-credentials',
+      tone: 'warning',
+      icon: KeyRound,
+      text,
+      title: text,
+      // One name for the act wherever it is offered: Enter again… (the dialog opens on that slot, locked; Finish setup, unlocked).
+      action: <NoticeButton onClick={() => credentialsLocked ? onFinishSetup({ mode: 'edit', focus }) : onFinishSetup()}><KeyRound size={12} aria-hidden="true" />Enter again…</NoticeButton>
+    }
+  }
   if (!folder || missing.length === 0) return null
   if (authorize && authorize.slot.slotKey === folderGoogleSlot(folder)?.slotKey) return authorizeNotice('folder-credentials', null, authorize)
   const text = folder.readiness === 'credentials_needed' && folder.readinessReason
@@ -557,7 +575,7 @@ export function folderCredentialsNotice(folder: LocalAgentDto | null, onFinishSe
     icon: KeyRound,
     text,
     title: text,
-    action: <NoticeButton onClick={onFinishSetup}><KeyRound size={12} aria-hidden="true" />Finish setup</NoticeButton>
+    action: <NoticeButton onClick={() => onFinishSetup()}><KeyRound size={12} aria-hidden="true" />Finish setup</NoticeButton>
   }
 }
 
@@ -906,7 +924,7 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   const skillPrompt = folderId
     ? skillCredentialsNotice(folder, prompted, finishSetup.open, () => useSkillCredentialPromptStore.getState().dismiss(folderId), authorizeOf(skillGoogle))
     : null
-  const { credentials, skillCredentials } = credentialRows(folderCredentialsNotice(folder, finishSetup.open, authorizeOf(folderGoogle), !!lockStatus.data?.enabled), skillPrompt)
+  const { credentials, skillCredentials } = credentialRows(folderCredentialsNotice(folder, finishSetup.open, authorizeOf(folderGoogle), !!lockStatus.data?.enabled, lockStatus.data?.sealedBy ?? null), skillPrompt)
   const notices = assembleNoticeRows({
     folder,
     readinessItem: readinessNoticeItem(readiness, reasonId),

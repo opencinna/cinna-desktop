@@ -12,7 +12,7 @@ import type {
   CredentialsRevealResult,
   ProtectedCredentialDto
 } from '../../../../../../shared/credentialsLock'
-import { CredentialsLockSection } from './CredentialsLockSection'
+import { CredentialsLockSection, credentialsLockSealingText } from './CredentialsLockSection'
 import { PROTECTED_REVEAL_MS_KEY } from './ProtectedValuesList'
 import { useCredentialsLockWatch } from '../../../../hooks/useCredentialsLock'
 
@@ -54,7 +54,7 @@ const serviceCredentials = {
 const localSchedules = { list: vi.fn(async () => schedules) }
 
 const OFF: CredentialsLockStatusDto = {
-  enabled: false, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false
+  enabled: false, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false, sealedBy: null
 }
 
 const VENDOR: ProtectedCredentialDto = {
@@ -148,14 +148,27 @@ describe('CredentialsLockSection', () => {
     status = { ...status, sealingNew: false }
     await push()
     await waitFor(() => expect(line()).toBe('Sealed by this Mac’s Secure Enclave'))
-    status = { ...status, sealing: 'other-build' }
+    status = { ...status, sealing: 'other-build', sealedBy: 'test' }
     await push()
-    await waitFor(() => expect(line()).toBe('Sealed by another build: enter this agent’s local credentials again here'))
+    await waitFor(() => expect(line()).toBe('Sealed by a test build: enter local credentials again here'))
     expect(document.querySelector('[data-credentials-lock-sealing]')?.getAttribute('data-credentials-lock-sealing')).toBe('other-build')
+    // Why, behind the (?) beside the line: never "version".
+    fireEvent.click(screen.getByRole('button', { name: 'About values sealed by another build' }))
+    expect(screen.getByRole('dialog', { name: 'About values sealed by another build' }).textContent)
+      .toBe('They’re still saved, and that build can open them. This build can’t, because each build keeps its own key.')
     status = { ...status, sealing: 'unavailable' }
     await push()
     await waitFor(() => expect(document.querySelector('[data-credentials-lock-sealing]')).toBeNull())
     expect(screen.getByText('Unlocks with Touch ID or your Mac password')).toBeTruthy()
+  })
+
+  it('names the build that sealed the values, or another build when it cannot be told', () => {
+    expect(credentialsLockSealingText('other-build', false, 'release')).toBe('Sealed by the released app: enter local credentials again here')
+    expect(credentialsLockSealingText('other-build', false, 'dev')).toBe('Sealed by a development build: enter local credentials again here')
+    expect(credentialsLockSealingText('other-build', false)).toBe('Sealed by another build: enter local credentials again here')
+    expect(credentialsLockSealingText('other-build', false, null)).toBe('Sealed by another build: enter local credentials again here')
+    // Only other-build names a build.
+    expect(credentialsLockSealingText('on', false, 'dev')).toBe('Sealed by this Mac’s Secure Enclave')
   })
 
   it('says the in-app method where there is no system check', async () => {

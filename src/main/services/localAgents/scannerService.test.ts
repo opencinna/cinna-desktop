@@ -1434,6 +1434,30 @@ it('fills a slot that declares no .env names with a ready attachment, and names 
   installCredentialReadiness(() => [])
 })
 
+it('a slot whose record another build sealed: unsatisfied, never named missing, its own reason after a genuinely missing slot', () => {
+  const dir = scaffold('other-build-agent')
+  const manifest = readManifest(manifestPath(dir))
+  manifest.credentials = [{ name: 'acme', type: 'api_token', service_uri: 'acme-api' }, { name: 'beta', type: 'api_token', service_uri: 'beta-api' }]
+  writeManifest(manifestPath(dir), manifest)
+  const sealed = { id: 'row-sealed', name: 'Acme', type: 'api_token', serviceUri: 'acme-api', state: 'sealed_other_build' } as never
+  const ready = { id: 'row-beta', name: 'Beta', type: 'api_token', serviceUri: 'beta-api', state: 'ready' } as never
+  installCredentialReadiness(() => [sealed, ready])
+  let agent = scannerService.scanRoot(USER, root).agents[0]
+  expect(agent.credentials[0]).toMatchObject({ satisfied: false, attachment: { credentialId: 'row-sealed', state: 'sealed_other_build' } })
+  expect(agent.readiness).toBe('credentials_needed')
+  expect(agent.readinessReason).toBe('acme — sealed by another build of Cinna; enter it again to use it here.')
+  // Main names the build that sealed it: the reason names it too.
+  installCredentialReadiness(() => [{ ...(sealed as object), sealedBy: 'dev' } as never, ready])
+  agent = scannerService.scanRoot(USER, root).agents[0]
+  expect(agent.credentials[0].attachment).toMatchObject({ state: 'sealed_other_build', sealedBy: 'dev' })
+  expect(agent.readinessReason).toBe('acme — sealed by a development build of Cinna; enter it again to use it here.')
+  // A slot that was never set comes first, and only it is asked for.
+  installCredentialReadiness(() => [sealed])
+  agent = scannerService.scanRoot(USER, root).agents[0]
+  expect(agent.readinessReason).toBe('Add the credentials for beta by attaching them or configuring credentials/.env.')
+  installCredentialReadiness(() => [])
+})
+
 it('holds a slot an unavailable account fills: unsatisfied, not missing, with its own reason; .env and live records still decide', () => {
   const dir = scaffold('held-agent')
   const manifest = readManifest(manifestPath(dir))

@@ -47,7 +47,7 @@ vi.mock('../../db/credentialsLockKey', () => ({ credentialsLockKeyRepo: {
   get: () => world.keyRecord, put: (r: any) => { world.keyRecord = r },
   fingerprintKey: () => world.fingerprintKey, putFingerprintKeyIfAbsent: (v: string) => { world.fingerprintKey ??= v; return world.fingerprintKey }
 } }))
-vi.mock('../localAgents/localAgentService', () => ({ localAgentService: { list: () => ({ agents: world.agents, roots: [], homeAccess: 'ready', homeMissing: false }), get: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return a } } }))
+vi.mock('../localAgents/localAgentService', () => ({ localAgentService: { credentialsLockWrote: () => {}, list: () => ({ agents: world.agents, roots: [], homeAccess: 'ready', homeMissing: false }), get: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return a } } }))
 vi.mock('../localAgents/scannerService', () => ({ markAllRootsDirty() {} }))
 vi.mock('../../shell/env', () => ({ getShellEnv: async () => process.env, usableTool: async (bin: string) => bin }))
 vi.mock('./cloud', () => ({ serviceCredentialCloud: { list: (...args: unknown[]) => world.list(...args), materialize: (...args: unknown[]) => world.fetch(...args), provisionLocal: async () => ({ slots: [] }),
@@ -340,7 +340,9 @@ describe('Credentials Lock sealed storage (Phase 2)', () => {
     seal.avail = { ok: true, flavor: 'dev', seKeyId: 'se-1' }
     installSeal()
     expect((await credentialsLockApi.status('__default__', a.id)).sealing).toBe('other-build')
-    expect(service.attachments(a.id)[0].state).toBe('incomplete')
+    // Not "incomplete": still saved, sealed by the test build (the stored key's flavor), which can open it.
+    expect(service.attachments(a.id)[0]).toMatchObject({ state: 'sealed_other_build', sealedBy: 'test' })
+    expect((await credentialsLockApi.status('__default__', a.id)).sealedBy).toBe('test')
     // The read asks with Phase 1's prompt, and gets the slot's token-less entry, never a value or nothing.
     answer('approve')
     const got = await read(a)
@@ -368,6 +370,64 @@ except CredentialError as e: print(json.dumps(['error', str(e)]))`], { env })).s
     const d = await service.save({ name: 'Other', type: 'api_token', serviceUri: 'other', values: { api_token: 'other-secret-789' } })
     await service.setAttachments(a.id, 'local', [c.id, d.id]); await settle(a.id)
     expect(world.rows.get(d.id).sealed).toBe(0)
+  })
+
+  it('another build’s sealed record: named by its build, a slot neither missing nor connected, the agent told, and entering it again makes it ready', async () => {
+    const a = addAgent('kit')
+    const c = await localToken(a)
+    await lockOn(a)
+    seal.avail = { ok: true, flavor: 'release', seKeyId: 'se-1' }
+    installSeal()
+    expect(await credentialsSealing.state()).toBe('other-build')
+    expect(credentialsSealing.sealedBy()).toBe('test')
+    // The slot it fills: not missing (nothing attaches a second record), not connected (unreadable here).
+    Object.assign(a, { credentials: [{ name: 'Vendor API', type: 'api_token', optional: false, envPrefix: 'VENDOR_API_', expectedKeys: ['VENDOR_API_API_TOKEN'], presentKeys: [],
+      attachment: { credentialId: c.id, state: 'sealed_other_build' }, satisfied: false }] })
+    const slot = service.setupState(a.id).slots[0]
+    expect(slot).toMatchObject({ name: 'Vendor API', state: 'other_build', attached: { state: 'sealed_other_build', sealedBy: 'test' } })
+    expect(service.attachments(a.id)[0].state).toBe('sealed_other_build')
+    // A skill slot the same record fills: other_build too, never missing, and no Authorize (not a Google type here either way).
+    Object.assign(a, { skills: [{ name: 'vendor-skill', description: '', version: null, source: 'authored', path: '', deliverable: true, issues: [],
+      credentials: [{ slot: 'api', type: 'api_token', description: null }] }] })
+    expect(service.setupState(a.id).skillSlots[0]).toMatchObject({ slot: 'api', state: 'other_build', attached: { state: 'sealed_other_build', sealedBy: 'test' }, oauth: null })
+    Object.assign(a, { skills: [] })
+    // What the scanner judges the folder by carries the build too, for its readiness reason.
+    expect(service.metadataForPath(a.path)[0]).toMatchObject({ state: 'sealed_other_build', sealedBy: 'test' })
+    // The agent is told it exists and where the user enters it again.
+    expect((await prepare(a.id)).prompt).toContain('Vendor API (api_token; slot api): unavailable — sealed by another build of Cinna; the user can enter it again in this agent’s Credentials tab')
+    // Its build's own flavor on another key (another Mac, a restored backup): not named.
+    seal.avail = { ok: true, flavor: 'test', seKeyId: 'se-other' }
+    installSeal()
+    expect(await credentialsSealing.state()).toBe('other-build')
+    expect(credentialsSealing.sealedBy()).toBeNull()
+    expect(service.attachments(a.id)[0]).toMatchObject({ state: 'sealed_other_build', sealedBy: null })
+    // Enter again… (the protected row's Replace…): written unsealed, since this build cannot seal, and ready.
+    // A partial Replace: no unlock opens another build's seal, so the whole record is asked for, not an unlock.
+    expect(await credentialsLockApi.replace('__default__', a.id, c.id, { api_token_type: 'custom' }))
+      .toEqual({ ok: false, code: 'invalid_input', message: 'Vendor API was sealed by another build: enter every field it needs.' })
+    expect(await credentialsLockApi.replace('__default__', a.id, c.id, { api_token: 'entered-again-321' })).toEqual({ ok: true })
+    await settle(a.id)
+    expect(world.rows.get(c.id).sealed).toBe(0)
+    expect(service.attachments(a.id)[0]).toMatchObject({ state: 'ready' })
+    expect(service.attachments(a.id)[0].sealedBy).toBeUndefined()
+  })
+
+  it('another build’s sealed record entered again through the Settings form (Edit, lock off) is written unsealed and ready', async () => {
+    const a = addAgent('kit')
+    const c = await localToken(a)
+    await lockOn(a)
+    seal.avail = { ok: true, flavor: 'dev', seKeyId: 'se-1' }
+    installSeal()
+    expect(await credentialsSealing.state()).toBe('other-build')
+    await lockOff(a)
+    expect(world.rows.get(c.id).sealed).toBe(1)
+    expect(service.attachments(a.id)[0].state).toBe('sealed_other_build')
+    // The lock off still names the build that sealed it (the Security tab, the composer), without asking the helper.
+    expect(await credentialsLockApi.status('__default__', a.id)).toMatchObject({ enabled: false, sealedBy: 'test' })
+    await service.save({ id: c.id, name: 'Vendor API', type: 'api_token', serviceUri: 'api', values: { api_token: 'entered-again-654' } })
+    await settle(a.id)
+    expect(world.rows.get(c.id).sealed).toBe(0)
+    expect(service.attachments(a.id)[0].state).toBe('ready')
   })
 
   it('where the helper cannot seal, Phase 1 stays as built: nothing sealed, no key, the host prompt', async () => {

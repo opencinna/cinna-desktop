@@ -70,15 +70,17 @@ function defaults(type: LocalCredentialType): Record<string, string | boolean> {
 }
 /**
  * `framed={false}` renders the form without its own card or title, for the body
- * of a list row whose header already names the record.
+ * of a list row whose header already names the record. `mustReplace`: the stored values cannot
+ * be kept (another build sealed them), so the value fields are open from the start, with no
+ * "Replace stored values" box, and a Secret file needs a file picked.
  */
-export function LocalCredentialForm({ type, record, onBack, onClose, framed = true }: { type: LocalCredentialType; record?: ServiceCredentialDto; onBack?: () => void; onClose: () => void; framed?: boolean }) {
+export function LocalCredentialForm({ type, record, onBack, onClose, framed = true, mustReplace = false }: { type: LocalCredentialType; record?: ServiceCredentialDto; onBack?: () => void; onClose: () => void; framed?: boolean; mustReplace?: boolean }) {
   const id = useId()
   const [name, setName] = useState(record?.name ?? '')
   const [serviceUri, setServiceUri] = useState(record?.serviceUri ?? '')
   const [notes, setNotes] = useState(record?.notes ?? '')
   const [values, setValues] = useState<Record<string, string | boolean>>(() => defaults(type))
-  const [replace, setReplace] = useState(!record)
+  const [replace, setReplace] = useState(!record || mustReplace)
   const [error, setError] = useState(''), [pending, setPending] = useState(false)
   // A Secret file: the file picked (its bytes go to main on Save, never on screen) and a refusal said beside the picker.
   const [picked, setPicked] = useState<PickedSecretFile | null>(null)
@@ -86,7 +88,7 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
   const isFile = type === 'file'
   const form = <form className="space-y-3" onSubmit={async e => {
       e.preventDefault()
-      if (isFile && !record && !picked) return
+      if (isFile && (!record || mustReplace) && !picked) return
       setPending(true); setError(''); setFileError(null)
       try {
         let data: Record<string, unknown> | undefined
@@ -120,7 +122,7 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
           // A new record is named after its file until the user names it.
           if (!record && !name.trim()) setName(file.filename)
         }} onRefused={text => { setPicked(null); setFileError(text) }} />}
-        {record && !isFile && <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />Replace stored values</label>}
+        {record && !mustReplace && !isFile && <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />Replace stored values</label>}
         {replace && !isFile && <>
           {fields[type].map(field => <div key={field.key} className="space-y-1">
             {field.type === 'checkbox' ? <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" checked={values[field.key] === true} onChange={e => setValues(v => ({ ...v, [field.key]: e.target.checked }))} />{field.label}</label>
@@ -134,7 +136,7 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
         </>}
         <details><summary className="cursor-pointer text-[13px] font-medium text-[var(--color-accent)]">More options</summary><div className="mt-3 space-y-1"><SettingsLabel htmlFor={`${id}-notes`}>Notes</SettingsLabel><textarea id={`${id}-notes`} className={settingsInputClass} value={notes} onChange={e => setNotes(e.target.value)} /></div></details>
       </fieldset>
-      <div className="flex justify-end gap-2 pt-1"><SettingsButton disabled={pending} onClick={onClose}>Cancel</SettingsButton><button type="submit" disabled={pending || !name.trim() || (isFile && !record && !picked)} className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-[14px] font-medium text-white transition-colors hover:bg-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-30">{pending ? 'Saving…' : 'Save'}</button></div>
+      <div className="flex justify-end gap-2 pt-1"><SettingsButton disabled={pending} onClick={onClose}>Cancel</SettingsButton><button type="submit" disabled={pending || !name.trim() || (isFile && (!record || mustReplace) && !picked)} className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-[14px] font-medium text-white transition-colors hover:bg-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-30">{pending ? 'Saving…' : 'Save'}</button></div>
       {error && <p role="alert" className="text-[var(--color-danger)] text-[13px]">{error}</p>}
     </form>
   return framed ? <SettingsCard>{form}</SettingsCard> : form

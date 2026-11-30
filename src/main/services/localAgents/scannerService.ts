@@ -1,5 +1,6 @@
 import { readPublications } from '../../kit/publications'
 import type { ServiceCredentialDto } from '../../../shared/serviceCredentials'
+import type { HelperFlavor } from '../../../shared/vault/protocol'
 /**
  * The scanner — the one place a folder on disk becomes an `agents` row.
  *
@@ -59,6 +60,8 @@ import {
   legacyFolderAgentId,
   missingCredentialSlots,
   missingCredentialsReason,
+  otherBuildCredentialsReason,
+  sealedByOtherBuild,
   unavailableCredentialsReason,
   type FileStamp,
   type LocalAgentIdentity,
@@ -83,7 +86,7 @@ import type { BareInstructionsFile } from '../../../shared/localAgents'
 import { isSecureAgentsName } from '../../../shared/vault/types'
 
 const logger = createLogger('local-agent-scan')
-let attachmentMetadata: (path: string) => (ServiceCredentialDto & { state: string })[] = () => []
+let attachmentMetadata: (path: string) => (ServiceCredentialDto & { state: string; sealedBy?: HelperFlavor | null })[] = () => []
 export function installCredentialReadiness(lookup: typeof attachmentMetadata): void { attachmentMetadata = lookup; markAllRootsDirty() }
 
 export { ENV_FILE }
@@ -264,9 +267,16 @@ function readiness(
   // A slot held by an account that cannot supply it now (signed out, locked, removed) is
   // unsatisfied but not missing: asking to attach it again would duplicate it under the
   // current account. The composer names that account in its own row.
+  // A slot whose record another build of Cinna sealed was set: it is named apart, never as missing.
   const missing = missingCredentialSlots(credentials)
+  const unset = missing.filter((c) => !sealedByOtherBuild(c))
+  if (unset.length > 0) {
+    return { readiness: 'credentials_needed', reason: missingCredentialsReason(unset, credentialsLocked) }
+  }
   if (missing.length > 0) {
-    return { readiness: 'credentials_needed', reason: missingCredentialsReason(missing, credentialsLocked) }
+    // One stored lock key sealed them all: any slot's attachment names the build.
+    const sealedBy = missing.find((c) => c.attachment?.sealedBy)?.attachment?.sealedBy ?? null
+    return { readiness: 'credentials_needed', reason: otherBuildCredentialsReason(missing, sealedBy) }
   }
   const held = credentials.filter((c) => !c.satisfied)
   if (held.length > 0) {

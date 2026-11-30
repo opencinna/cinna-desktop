@@ -27,11 +27,12 @@ import { credentialsLockKeyRepo, type CredentialsLockKeyRecord } from '../../db/
 import { runtimeHost } from '../../host/runtimeHost'
 import { createLogger } from '../../logger/logger'
 import { openWith, publicKeyOf, sealTo } from './sealCrypto'
-import type { CredentialsApproveAction, CredentialsSealAvailability, CredentialsUnlockPurpose } from '../../../shared/vault/protocol'
+import type { CredentialsApproveAction, CredentialsSealAvailability, CredentialsUnlockPurpose, HelperFlavor } from '../../../shared/vault/protocol'
 import type { CredentialsLockSealing } from '../../../shared/credentialsLock'
 
 const logger = createLogger('credentials-lock-sealing')
 
+const HELPER_FLAVORS: readonly HelperFlavor[] = ['release', 'dev', 'test', 'fake']
 /** The envelope a sealed bundle wears inside the keystore layer. */
 const ENVELOPE = 'cinna-sealed-v1:'
 /** Fingerprints in a process where nothing can be sealed: no secret, nothing stored with it. */
@@ -142,6 +143,18 @@ export const credentialsSealing = {
   stateNow(): CredentialsLockSealing | null {
     if (!enabled) return 'unavailable'
     return availability ? stateOf(availability, credentialsLockKeyRepo.get()) : null
+  },
+
+  /**
+   * While `other-build`: the build whose key sealed the records, named by the stored key's helper
+   * flavor, so the UI can say which build can still open them. Null in any other state, for a flavor
+   * this build does not know, and when the flavor is this build's own (another Mac's or a restored
+   * key): naming this build would be wrong, so the UI says "another build" then.
+   */
+  sealedBy(): HelperFlavor | null {
+    if (this.stateNow() !== 'other-build' || !availability?.ok) return null
+    const flavor = credentialsLockKeyRepo.get()?.flavor
+    return flavor && flavor !== availability.flavor && HELPER_FLAVORS.includes(flavor as HelperFlavor) ? flavor as HelperFlavor : null
   },
 
   /** The key pair made this session: the Security tab says once that sealed records stay on this Mac. */

@@ -688,6 +688,86 @@ describe('a locked agent (Credentials Lock rounds 2 and 3)', () => {
     }
   })
 
+  const otherBuildSlot = (sealedBy: 'dev' | null) => slot({ name: 'vendor', envPrefix: 'VENDOR_', expectedKeys: ['VENDOR_API_TOKEN'], state: 'other_build',
+    attached: { credential: record({ id: 'rec-1', origin: 'local', cloudId: null, name: 'vendor', relation: 'owned' }), state: 'sealed_other_build', sealedBy },
+    options: [{ group: 'local', ref: 'other-1', credential: record({ id: 'other-1', origin: 'local', cloudId: null, name: 'Vendor (spare)', relation: 'owned' }) }] })
+  const toggle = () => within(row('vendor')).getByRole('button', { name: /Use another credential instead|Keep this credential/ })
+
+  it('locked: a slot whose record another build sealed says Enter again, names the build once, and Enter again… opens the record’s Replace… form', async () => {
+    setup = { ...setup, slots: [otherBuildSlot('dev')] }
+    renderEdit('vendor')
+    fireEvent.click(screen.getByText('edit'))
+    const slotRow = await screen.findByTestId('finish-setup-slot-vendor')
+    expect(within(slotRow).getByText('Enter again', { selector: 'span.truncate' })).toBeTruthy()
+    expect(within(slotRow).queryByText('Missing')).toBeNull()
+    expect(within(slotRow).queryByText('Protected', { selector: 'span.truncate' })).toBeNull()
+    // Said once, by the record's own row: no sentence under the slot's name repeats it.
+    expect(within(slotRow).queryByText(/enter it again to use it here/)).toBeNull()
+    await waitFor(() => expect(protectedRow('vendor')).toBeTruthy())
+    expect(within(slotRow).getAllByRole('img', { name: 'Sealed by a development build — can’t be opened here' })).toHaveLength(1)
+    // What would replace it waits behind the disclosure: nothing to Use, no .env name.
+    expect(within(slotRow).queryByText('Use this')).toBeNull()
+    expect(within(slotRow).queryByLabelText('VENDOR_API_TOKEN')).toBeNull()
+    const enter = within(slotRow).getByRole('button', { name: 'Enter vendor again' })
+    expect(enter.textContent).toBe('Enter again…')
+    fireEvent.click(enter)
+    const form = await within(slotRow).findByRole('form', { name: 'Replace vendor' })
+    fireEvent.change(within(form).getByLabelText('API token'), { target: { value: 'sk-again' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(lock().replace).toHaveBeenCalledWith(AGENT, 'rec-1', { api_token: 'sk-again' }))
+    expect(setEnvValues).not.toHaveBeenCalled()
+  })
+
+  it('locked: the disclosure opens the alternatives one line below, and typed names still go into the lock', async () => {
+    setup = { ...setup, slots: [otherBuildSlot('dev')] }
+    renderEdit('vendor')
+    fireEvent.click(screen.getByText('edit'))
+    await waitFor(() => expect(protectedRow('vendor')).toBeTruthy())
+    expect(toggle().parentElement!.className).toContain('h-5')
+    fireEvent.click(toggle())
+    expect(toggle().textContent).toBe('Keep this credential')
+    expect(within(row('vendor')).getByTitle('Use Vendor (spare)')).toBeTruthy()
+    fireEvent.change(field('vendor', 'VENDOR_API_TOKEN'), { target: { value: 'sk-typed' } })
+    fireEvent.click(within(row('vendor')).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(setEnvValues).toHaveBeenCalledWith(AGENT, { VENDOR_API_TOKEN: 'sk-typed' }))
+  })
+
+  it('unlocked: Enter again… opens the record’s Settings form under its row, which guards Escape and saves the record itself', async () => {
+    lockEnabled = false
+    const save = vi.fn(async () => ({ ok: true, value: record({ id: 'rec-1', origin: 'local' }) }))
+    const credentials = (window.api as unknown as { serviceCredentials: Record<string, unknown> }).serviceCredentials
+    credentials.save = save
+    try {
+      setup = { ...setup, slots: [otherBuildSlot(null)],
+        skillSlots: [skillSlot({ slot: 'erp-api', state: 'other_build', attached: { credential: record({ id: 'rec-s', origin: 'local', cloudId: null, name: 'ERP', relation: 'owned' }), state: 'sealed_other_build', sealedBy: null } })] }
+      renderEdit()
+      fireEvent.click(screen.getByText('open'))
+      const slotRow = await screen.findByTestId('finish-setup-slot-vendor')
+      expect(within(slotRow).getByText('Enter again', { selector: 'span.truncate' })).toBeTruthy()
+      expect(within(slotRow).getByRole('img', { name: 'Sealed by another build — can’t be opened here' })).toBeTruthy()
+      // .env never fills a slot an attachment decides: its names wait behind the disclosure, with the offers.
+      expect(within(slotRow).queryByLabelText('VENDOR_API_TOKEN')).toBeNull()
+      expect(within(slotRow).queryByText('Use this')).toBeNull()
+      fireEvent.click(within(slotRow).getByRole('button', { name: 'Enter vendor again' }))
+      const name = await within(slotRow).findByLabelText('Name') as HTMLInputElement
+      expect(name.value).toBe('vendor')
+      // A form holding input: Escape closes nothing.
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(screen.getByRole('dialog', { name: 'Finish setting up Acme Reporter' })).toBeTruthy()
+      // Another build's values cannot be kept: the fields are open, with no "Replace stored values" box.
+      expect(within(slotRow).queryByLabelText('Replace stored values')).toBeNull()
+      fireEvent.change(within(slotRow).getByLabelText('API token'), { target: { value: 'sk-again' } })
+      fireEvent.click(within(slotRow).getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: 'rec-1', name: 'vendor', type: 'api_token', values: expect.objectContaining({ api_token: 'sk-again' }) })))
+      expect(setEnvValues).not.toHaveBeenCalled()
+      // The skill slot the same way: Enter again, never Missing, with its own Enter again….
+      const skill = screen.getByTestId('finish-setup-skill-slot-erp-api')
+      expect(within(skill).getByText('Enter again', { selector: 'span.truncate' })).toBeTruthy()
+      expect(within(skill).queryByText('Missing')).toBeNull()
+      expect(within(skill).getByRole('button', { name: 'Enter ERP again' })).toBeTruthy()
+    } finally { delete credentials.save }
+  })
+
   it('Replace… writes the record through the lock, never setEnvValues; Reveal shows the values once confirmed', async () => {
     renderEdit()
     fireEvent.click(screen.getByText('open'))

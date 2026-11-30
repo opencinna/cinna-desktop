@@ -7,7 +7,7 @@ import { useOpenAgentCredentials, useOpenAgentPath } from '../../../hooks/useLoc
 import { useNewChatFlow } from '../../../hooks/useNewChatFlow'
 import { useUIStore } from '../../../stores/ui.store'
 import { MANIFEST_FILE } from '../../../../../shared/kit/manifest'
-import { heldByUnavailableAccount, type LocalAgentDto } from '../../../../../shared/localAgents'
+import { heldByUnavailableAccount, otherBuildCredentialsReason, sealedByOtherBuild, type LocalAgentDto } from '../../../../../shared/localAgents'
 import { heldSlotLabel, heldSlotTitle, useHeldSlotAccounts } from '../../chat/composerAccountNotices'
 import { unwrapIpcError } from '../../../utils/ipcError'
 import { useProtectedCredentials } from '../../../hooks/useCredentialsLock'
@@ -181,7 +181,7 @@ export function CredentialsCard({
             <li key={slot.name} className="flex items-start gap-2">
               {slot.satisfied ? (
                 <Check size={12} className="mt-0.5 shrink-0 text-[var(--color-success)]" />
-              ) : heldByUnavailableAccount(slot) ? (
+              ) : heldByUnavailableAccount(slot) || sealedByOtherBuild(slot) ? (
                 <AlertTriangle size={12} aria-hidden="true" className="mt-0.5 shrink-0 text-[var(--color-warning)]" />
               ) : (
                 <Minus
@@ -204,6 +204,13 @@ export function CredentialsCard({
                     <span data-testid="held-slot-label" className="ml-1.5 text-[10px] text-[var(--color-warning)]"
                       title={heldSlotTitle(heldAccount(slot.name))}>
                       {heldSlotLabel(heldAccount(slot.name))}
+                    </span>
+                  )}
+                  {/* Sealed by another build: set, so never drawn as missing; Finish setup's word for it. */}
+                  {!slot.satisfied && sealedByOtherBuild(slot) && (
+                    <span data-testid="other-build-slot-label" className="ml-1.5 text-[10px] text-[var(--color-warning)]"
+                      title={otherBuildCredentialsReason([slot], slot.attachment?.sealedBy)}>
+                      Enter again
                     </span>
                   )}
                 </div>

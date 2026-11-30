@@ -23,7 +23,7 @@ const lockNow = vi.fn(async (_agentId: string): Promise<unknown> => ({ ok: true 
 const { AgentChip } = await import('./AgentChip')
 
 const status = (over: Partial<CredentialsLockStatusDto>): CredentialsLockStatusDto => ({
-  enabled: true, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false, ...over
+  enabled: true, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false, sealedBy: null, ...over
 })
 
 function openMenu(lock: CredentialsLockStatusDto): void {

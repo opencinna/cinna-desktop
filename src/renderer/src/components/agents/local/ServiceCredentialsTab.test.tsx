@@ -435,6 +435,65 @@ describe('ServiceCredentialsTab: Credentials Lock (round 3)', () => {
     expect(within(row).getByRole('button', { name: 'Reveal Cred x' })).toBeTruthy()
   })
 
+  const sealedByOther = (ref: string, origin: 'local' | 'cloud', sealedBy: 'test' | null): ServiceCredentialAttachmentDto => ({
+    ref, origin, group: origin === 'local' ? 'local' : 'acct', groupLabel: origin === 'local' ? 'This computer' : 'Ann', state: 'sealed_other_build', sealedBy,
+    serverUrl: origin === 'local' ? null : 'https://core.example.com', account: origin === 'local' ? null : { name: 'Ann Lee', email: 'ann@example.com' },
+    credential: { id: ref, origin, cloudId: origin === 'local' ? null : `core-${ref}`, name: `Cred ${ref}`, type: 'api_token', serviceUri: null, notes: null, status: 'complete', isPlaceholder: false,
+      relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null,
+      oauthStatus: null, grantedUserEmail: null } })
+
+  it('locked: a protected record another build sealed names that build, and Enter again… opens its Replace… form', async () => {
+    api.credentialsLock = lockApi
+    extra = [sealedByOther('x', 'local', 'test')]
+    stored = {}; release = null
+    renderLocked()
+    await waitFor(() => expect(protectedRow('x')).toBeTruthy())
+    const row = protectedRow('x')!
+    // Its name and fields stay; the status says it exists and who can open it, never "missing".
+    expect(within(row).getByText('Cred x')).toBeTruthy()
+    expect(within(row).getByRole('img', { name: 'Sealed by a test build — can’t be opened here' })).toBeTruthy()
+    expect(within(row).queryByRole('img', { name: 'Some values are missing' })).toBeNull()
+    const enter = within(row).getByRole('button', { name: 'Enter Cred x again' })
+    expect(enter.textContent).toBe('Enter again…')
+    expect(within(row).getByRole('button', { name: /Cred x/, expanded: false })).toBeTruthy()
+    fireEvent.click(enter)
+    await waitFor(() => expect(within(row).getByRole('button', { name: /Cred x/, expanded: true })).toBeTruthy())
+    expect((enter as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('unlocked: a local record another build sealed opens Settings’ form inline from Enter again…; a cloud one has the label only', async () => {
+    enabled = false
+    api.credentialsLock = lockApi
+    extra = [sealedByOther('x', 'local', null), sealedByOther('c', 'cloud', 'test')]
+    stored = {}; release = null
+    renderLocked()
+    const enter = await screen.findByRole('button', { name: 'Enter Cred x again' })
+    await waitFor(() => expect(lockApi.status).toHaveBeenCalled())
+    expect(screen.getByRole('img', { name: 'Sealed by another build — can’t be opened here' })).toBeTruthy()
+    const cloud = screen.getByRole('region', { name: 'Ann' })
+    expect(within(cloud).getByRole('img', { name: 'Sealed by a test build — can’t be opened here' })).toBeTruthy()
+    expect(within(cloud).queryByRole('button', { name: /^Enter / })).toBeNull()
+    fireEvent.click(enter)
+    expect((await screen.findByLabelText('Name') as HTMLInputElement).value).toBe('Cred x')
+    expect(screen.getByRole('button', { name: 'Edit Cred x' }).getAttribute('aria-expanded')).toBe('true')
+    // Another build's values cannot be kept: the fields are open, with no "Replace stored values" box.
+    expect(screen.queryByLabelText('Replace stored values')).toBeNull()
+    expect(screen.getByLabelText('API token')).toBeTruthy()
+  })
+
+  it('locked: a local record another build sealed, not yet in the lock’s list, opens Edit credentials on its slot', async () => {
+    api.credentialsLock = lockApi
+    listProtected.mockResolvedValueOnce({ ok: true, rows: [] } as never)
+    extra = [sealedByOther('z', 'local', 'test')]
+    stored = {}; release = null
+    renderLocked()
+    await waitFor(() => expect(listProtected).toHaveBeenCalled())
+    const enter = await screen.findByRole('button', { name: 'Enter Cred z again' })
+    await waitFor(() => expect((enter as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(enter)
+    expect(useFinishSetupStore.getState().editing['folder:a']?.focus).toBe('Mail')
+  })
+
   it('locked: a ready protected record reads Protected', async () => {
     api.credentialsLock = lockApi
     stored = { local: ['x'] }; release = null

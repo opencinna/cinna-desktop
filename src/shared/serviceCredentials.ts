@@ -1,4 +1,5 @@
 /** Service values are write-only. Renderer reads metadata and attachment state. */
+import type { HelperFlavor } from './vault/protocol'
 export const SERVICE_CREDENTIALS_CHANGED = 'service-credentials:changed'
 export const LOCAL_CREDENTIAL_TYPES = ['api_token', 'email_imap', 'email_smtp', 'odoo', 'google_service_account', 'file'] as const
 export type LocalCredentialType = typeof LOCAL_CREDENTIAL_TYPES[number]
@@ -94,6 +95,8 @@ export interface ServiceCredentialAttachmentDto {
   serverUrl: string | null
   /** The account the group belongs to, for its "Name <email> host" heading. Null for local references and unavailable accounts. */
   account: { name: string; email: string } | null
+  /** `sealed_other_build` only: the build whose lock key sealed it, by helper flavor; null (or absent) when it cannot be told. */
+  sealedBy?: HelperFlavor | null
 }
 export type ServiceCredentialAttachmentState = 'ready' | 'missing' | 'incomplete' | 'local_use_not_allowed' | 'not_cached' | 'expired' | 'account_unavailable' | 'key_unavailable'
   /** Google OAuth: consent not finished yet, or Google rejected the grant and the owner must reconnect. */
@@ -103,6 +106,12 @@ export type ServiceCredentialAttachmentState = 'ready' | 'missing' | 'incomplete
    * an agent without the lock, which it delivers nothing to until it is unsealed (an unlock).
    */
   | 'sealed'
+  /**
+   * Credentials Lock Phase 2: sealed to a lock key this build cannot open (another build of Cinna
+   * sharing the profile, another Mac, a restored backup). The values are still saved and the build
+   * that sealed them can open them; here they must be entered again.
+   */
+  | 'sealed_other_build'
 /**
  * One agent's Google connect in progress (New in Attach credential, or Reconnect), owned by main so it
  * survives the modal closing. `waiting`: the browser was opened and main polls Core's list. `failed`:
@@ -173,11 +182,16 @@ export interface CredentialSetupSlot {
   /**
    * `connected`: its matching attachment is ready; `env`: no attachment and `.env` fills it (every name, or any name under `envPrefix` for a slot with no `fields`);
    * `account_unavailable`: its only matching attachment is stored under a Cinna account that cannot supply it now (named in `account`):
-   * not missing, so nothing attaches another unasked; else `missing`.
+   * not missing, so nothing attaches another unasked; `other_build`: its attachment is sealed by another build of Cinna
+   * (`sealed_other_build`): not missing either (nothing attaches a second record), not connected (the agent cannot read it);
+   * else `missing`.
    */
-  state: 'connected' | 'env' | 'account_unavailable' | 'missing'
-  /** The attached record the slot is judged by — ready when `connected`, otherwise the reason it does not count. */
-  attached: { credential: ServiceCredentialDto; state: ServiceCredentialAttachmentState } | null
+  state: 'connected' | 'env' | 'account_unavailable' | 'other_build' | 'missing'
+  /**
+   * The attached record the slot is judged by — ready when `connected`, otherwise the reason it does not count.
+   * `sealedBy`: as `ServiceCredentialAttachmentDto.sealedBy`, for `sealed_other_build`.
+   */
+  attached: { credential: ServiceCredentialDto; state: ServiceCredentialAttachmentState; sealedBy?: HelperFlavor | null } | null
   /** `<envPrefix><FIELD>` names the slot reads from `credentials/.env`; empty when it declares no `fields`. */
   expectedKeys: string[]
   /** As `LocalAgentCredentialState.presentKeys`: for a slot with no `fields`, every set name under `envPrefix`. */
@@ -225,10 +239,10 @@ export interface CredentialSetupSkillSlot {
   skills: string[]
   /** The first declaring skill's description of it, if any. */
   description: string | null
-  /** `connected`: a strictly matching attachment is ready; `account_unavailable`: held, as `CredentialSetupSlot.state`. */
-  state: 'connected' | 'account_unavailable' | 'missing'
-  /** The strictly matching attachment the slot is judged by, ready when `connected`. */
-  attached: { credential: ServiceCredentialDto; state: ServiceCredentialAttachmentState } | null
+  /** `connected`: a strictly matching attachment is ready; `account_unavailable`: held, and `other_build`: sealed by another build, as `CredentialSetupSlot.state`. */
+  state: 'connected' | 'account_unavailable' | 'other_build' | 'missing'
+  /** The strictly matching attachment the slot is judged by, ready when `connected`; `sealedBy` as `CredentialSetupSlot.attached`. */
+  attached: { credential: ServiceCredentialDto; state: ServiceCredentialAttachmentState; sealedBy?: HelperFlavor | null } | null
   /** An attached record with this Service URI but another type: the skill's `by_slot` would find it, and it does not fit. */
   typeMismatch: ServiceCredentialDto | null
   /** As `CredentialSetupSlot.account`. */

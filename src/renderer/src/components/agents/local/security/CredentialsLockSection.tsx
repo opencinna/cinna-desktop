@@ -12,7 +12,8 @@ import {
   type CredentialsLockSealing,
   type CredentialsLockStatusDto
 } from '../../../../../../shared/credentialsLock'
-import { formatVaultCountdown } from '../../../../../../shared/vault/types'
+import { buildShortName, formatVaultCountdown } from '../../../../../../shared/vault/types'
+import type { HelperFlavor } from '../../../../../../shared/vault/protocol'
 import {
   credentialsLockErrorText,
   credentialsLockResultText,
@@ -23,6 +24,7 @@ import {
 } from '../../../../hooks/useCredentialsLock'
 import {
   SettingsButton,
+  SettingsInfoTip,
   SettingsLabel,
   SettingsRow,
   SettingsRows,
@@ -57,17 +59,21 @@ export const CREDENTIALS_LOCK_TEXT = {
   lockOnAfter: 'After that, Cinna protects new values on its own.'
 } as const
 
+/** Behind the (?) beside the `other-build` line: why values that are still saved must be entered again. */
+export const CREDENTIALS_LOCK_OTHER_BUILD_TIP = 'They’re still saved, and that build can open them. This build can’t, because each build keeps its own key.'
+
 /**
  * Phase 2 in words, under the unlock method (plan §6). Phase 1 says nothing about it. `fresh`:
- * the key was made this session, so it is said once that sealed records stay on this Mac.
+ * the key was made this session, so it is said once that sealed records stay on this Mac. `sealedBy`:
+ * for `other-build`, the build whose key sealed them, when main can tell.
  */
-export function credentialsLockSealingText(sealing: CredentialsLockSealing, fresh: boolean): string | null {
+export function credentialsLockSealingText(sealing: CredentialsLockSealing, fresh: boolean, sealedBy: HelperFlavor | null = null): string | null {
   if (sealing === 'on') {
     return fresh
       ? 'Sealed by this Mac’s Secure Enclave. Sealed local credentials don’t move to another Mac: enter them again there'
       : 'Sealed by this Mac’s Secure Enclave'
   }
-  if (sealing === 'other-build') return 'Sealed by another build: enter this agent’s local credentials again here'
+  if (sealing === 'other-build') return `Sealed by ${buildShortName(sealedBy)}: enter local credentials again here`
   if (sealing === 'temporarily-unavailable') return 'Sealed credentials can’t be opened right now: the vault helper isn’t answering'
   return null
 }
@@ -301,7 +307,7 @@ function LockStateRow({ status, hasSchedules, pending, onLockNow }: {
     CREDENTIALS_LOCK_TEXT.unlockedUntilQuit
   )
   const method = CREDENTIALS_LOCK_METHOD_TEXT[status.method]
-  const sealing = credentialsLockSealingText(status.sealing ?? 'unavailable', status.sealingNew ?? false)
+  const sealing = credentialsLockSealingText(status.sealing ?? 'unavailable', status.sealingNew ?? false, status.sealedBy ?? null)
   return (
     <SettingsStatusRow
       tone={unlocked ? 'neutral' : 'ok'}
@@ -309,7 +315,13 @@ function LockStateRow({ status, hasSchedules, pending, onLockNow }: {
       detail={
         <>
           <span className="block truncate" title={method}>{method}</span>
-          {sealing && <span data-credentials-lock-sealing={status.sealing} className="block truncate" title={sealing}>{sealing}</span>}
+          {sealing && (status.sealing === 'other-build' ? (
+            // One line that fits; why the values must be entered again sits behind the (?).
+            <span data-credentials-lock-sealing={status.sealing} className="flex min-w-0 items-center gap-1">
+              <span className="truncate" title={sealing}>{sealing}</span>
+              <SettingsInfoTip label="About values sealed by another build">{CREDENTIALS_LOCK_OTHER_BUILD_TIP}</SettingsInfoTip>
+            </span>
+          ) : <span data-credentials-lock-sealing={status.sealing} className="block truncate" title={sealing}>{sealing}</span>)}
           {hasSchedules && <span data-credentials-lock-scheduled className="block truncate">{CREDENTIALS_LOCK_TEXT.scheduled}</span>}
         </>
       }

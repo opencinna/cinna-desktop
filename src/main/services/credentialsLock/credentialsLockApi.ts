@@ -169,14 +169,17 @@ export const credentialsLockApi = {
     if (!located?.setting) {
       const live = credentialsLockService.status(agentId)
       return { enabled: false, lockAfterMs: DEFAULT_CREDENTIALS_LOCK_AFTER_MS, state: 'locked', until: null, method: live.method, pending: null,
-        helperOutdated: located ? helperOutdated(agentId) : false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false }
+        helperOutdated: located ? helperOutdated(agentId) : false, outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false,
+        // What this session already knows, never a helper call: records another build sealed stay sealed after the lock is turned off.
+        sealedBy: credentialsSealing.sealedBy() }
     }
     const sealing = await credentialsSealing.state().catch(() => 'unavailable' as const)
     // Read after the await: the window may have moved meanwhile.
     const live = credentialsLockService.status(agentId)
     return { enabled: true, lockAfterMs: located.setting.lockAfterMs, ...live, helperOutdated: helperOutdated(agentId),
       outside: autoProtect.outside(located), protectedNotice: autoProtect.notice(agentId),
-      sealing, sealingNew: sealing === 'on' && credentialsSealing.keyCreatedThisSession() }
+      sealing, sealingNew: sealing === 'on' && credentialsSealing.keyCreatedThisSession(),
+      sealedBy: sealing === 'other-build' ? credentialsSealing.sealedBy() : null }
   },
 
   /**
@@ -239,6 +242,10 @@ export const credentialsLockApi = {
       const merged = { ...stored, ...given }
       const type = row.type as LocalCredentialType
       if ((type === 'api_token' && !apiTokenHeader(merged)) || !localComplete(type, merged)) {
+        // Another build's key sealed it: no unlock here opens it, so the whole record is entered again.
+        if (sealed && credentialsSealing.stateNow() === 'other-build') {
+          return { ok: false, code: 'invalid_input', message: `${row.name} was sealed by another build: enter every field it needs.` }
+        }
         return sealed
           ? { ok: false, code: 'record_sealed', message: `Unlock ${row.name} first, or enter every field it needs.` }
           : { ok: false, code: 'invalid_input', message: `${row.name} would not be complete: the lock keeps a credential only whole.` }

@@ -283,6 +283,40 @@ describe('skillCredentialsNotice', () => {
   })
 })
 
+describe('a slot whose record another build sealed', () => {
+  const slot = (name: string, state: string | null, satisfied = false) => ({ name, type: 'api_token', optional: false, envPrefix: null, serviceUri: null, expectedKeys: [], presentKeys: [], satisfied,
+    attachment: state ? { credentialId: `rec-${name}`, state } : null })
+  const folderOf = (credentials: ReturnType<typeof slot>[], reason: string) => ({ id: 'folder:kit', readiness: 'credentials_needed', readinessReason: reason, credentials, skills: [] }) as never
+
+  it('is never told as missing: it names the build, and Enter again… opens Edit credentials on that slot (locked)', () => {
+    const open = vi.fn()
+    const folder = folderOf([slot('vendor', 'sealed_other_build'), slot('mail', 'ready', true)], 'vendor — sealed by another build of Cinna; enter it again to use it here.')
+    const notice = folderCredentialsNotice(folder, open, null, true, 'dev')!
+    expect(notice).toMatchObject({ key: 'folder-credentials', tone: 'warning', text: 'vendor — sealed by a development build of Cinna; enter it again to use it here.' })
+    expect(String(notice.text)).not.toMatch(/Add the credentials|not set|missing/i)
+    render(<ComposerNoticePanel notices={[notice]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Enter again…' }))
+    expect(open).toHaveBeenCalledWith({ mode: 'edit', focus: 'vendor' })
+  })
+
+  it('without the lock: Enter again… opens Finish setup, and another build when the build cannot be told', () => {
+    const open = vi.fn()
+    const notice = folderCredentialsNotice(folderOf([slot('vendor', 'sealed_other_build')], 'x'), open, null, false)!
+    expect(notice.text).toBe('vendor — sealed by another build of Cinna; enter it again to use it here.')
+    render(<ComposerNoticePanel notices={[notice]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Enter again…' }))
+    expect(open).toHaveBeenCalledWith()
+  })
+
+  it('a slot that was never set beside it is still asked for, by name, without the sealed one', () => {
+    const folder = folderOf([slot('vendor', 'sealed_other_build'), slot('weather', null)], 'Add the credentials for weather by attaching them or configuring agent’s credentials.')
+    const notice = folderCredentialsNotice(folder, vi.fn(), null, true, 'dev')!
+    expect(notice.text).toBe('Add the credentials for weather by attaching them or configuring agent’s credentials.')
+    const fallback = folderCredentialsNotice({ ...(folder as object), readiness: 'invalid' } as never, vi.fn(), null, true, 'dev')!
+    expect(fallback.text).toBe('Add the credentials for weather by attaching them or configuring agent’s credentials.')
+  })
+})
+
 describe('Authorize on a credential row', () => {
   const slot = (name: string, type: string, satisfied = false) => ({ name, type, optional: false, envPrefix: null, serviceUri: null, expectedKeys: [], presentKeys: [], satisfied, attachment: null })
   const folderOf = (credentials: ReturnType<typeof slot>[], skills: unknown[] = []) => ({ id: 'folder:kit', readiness: 'credentials_needed', readinessReason: 'Missing credential: mail.', credentials, skills }) as never

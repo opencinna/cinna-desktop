@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, Circle, Loader2, ShieldCheck } from 'lucide-react'
-import type { CredentialSetupOption, CredentialSetupSkillSlot, CredentialSetupSlot, ServiceCredentialDto, SlotOAuthAction, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
+import type { CredentialSetupOption, CredentialSetupSkillSlot, CredentialSetupSlot, LocalCredentialType, ServiceCredentialDto, SlotOAuthAction, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
 import type { ProtectedCredentialDto } from '../../../../../shared/credentialsLock'
 import { unwrapLocalAgentOutcome } from '../../../../../shared/localAgents'
 import { credentialResult, useCredentialSetup } from '../../../hooks/useServiceCredentials'
@@ -16,7 +16,9 @@ import {
   UnavailableAccountButton, useUnavailableAccountActions, type AccountButtonProps, type AccountRowHandlers
 } from '../../chat/composerAccountNotices'
 import { AccountReferenceLabel, CredentialRow } from '../../settings/CredentialRow'
-import { credentialHealth, credentialOwnership } from '../../settings/credentialPresentation'
+import { LocalCredentialForm } from '../../settings/LocalCredentialForm'
+import { AnimatedCollapse } from '../../ui/AnimatedCollapse'
+import { attachmentDtoHealth, credentialHealth, credentialOwnership } from '../../settings/credentialPresentation'
 import { CANCEL, DIALOG_TEXT, DialogFooter, DialogShell, FIELD_BASE, PRIMARY, SECONDARY } from './sharing/ShareDialogs'
 import { isLocalProtectedRow, ProtectedValuesList } from './security/ProtectedValuesList'
 
@@ -78,7 +80,7 @@ import { isLocalProtectedRow, ProtectedValuesList } from './security/ProtectedVa
  * in its footer, and focused on the slot it was opened for.
  */
 
-export type FinishSetupStatus = 'Connected automatically' | 'Connected' | 'Protected' | 'Set on this computer' | 'Account unavailable' | 'Missing' | 'Optional'
+export type FinishSetupStatus = 'Connected automatically' | 'Connected' | 'Protected' | 'Set on this computer' | 'Account unavailable' | 'Enter again' | 'Missing' | 'Optional'
 
 /** A slot of a locked agent filled by its attached local record: the lock keeps its values. */
 export function isProtectedSlot(slot: CredentialSetupSlot, locked: boolean): boolean {
@@ -90,6 +92,8 @@ export function finishSetupStatus(slot: CredentialSetupSlot, autoAttached: reado
   if (slot.state === 'connected') return autoAttached.includes(slot.name) ? 'Connected automatically' : 'Connected'
   if (slot.state === 'env') return 'Set on this computer'
   if (slot.state === 'account_unavailable') return 'Account unavailable'
+  // Set, but sealed by another build of Cinna: never "Missing"; its values are entered again here.
+  if (slot.state === 'other_build') return 'Enter again'
   return slot.optional ? 'Optional' : 'Missing'
 }
 
@@ -97,6 +101,7 @@ export function finishSetupStatus(slot: CredentialSetupSlot, autoAttached: reado
 export function skillSlotStatus(slot: CredentialSetupSkillSlot, autoAttached: readonly string[]): FinishSetupStatus {
   if (slot.state === 'connected') return autoAttached.includes(autoAttachedKey({ slot: slot.slot, skill: true })) ? 'Connected automatically' : 'Connected'
   if (slot.state === 'account_unavailable') return 'Account unavailable'
+  if (slot.state === 'other_build') return 'Enter again'
   return 'Missing'
 }
 
@@ -158,9 +163,14 @@ export { heldSlotSentence }
 /** What a held slot's account line can do, wired by `useFinishSetup` (which outlives the click). */
 export type HeldAccountActions = AccountRowHandlers
 
-/** `.env` names of held slots whose "Use another credential instead" is folded: never saved, never "unsaved". */
+/** Slots whose alternatives wait behind "Use another credential instead": held by an account, or sealed by another build. */
+function behindDisclosure(slot: Pick<CredentialSetupSlot, 'state'>): boolean {
+  return slot.state === 'account_unavailable' || slot.state === 'other_build'
+}
+
+/** `.env` names of such slots while the disclosure is folded: never saved, never "unsaved". */
 function hiddenKeys(slots: readonly CredentialSetupSlot[], another: Readonly<Record<string, boolean>>): Set<string> {
-  return new Set(slots.filter((slot) => slot.state === 'account_unavailable' && !another[slot.name]).flatMap(keysOf))
+  return new Set(slots.filter((slot) => behindDisclosure(slot) && !another[slot.name]).flatMap(keysOf))
 }
 
 /** An offered record by its group and ref: a local record's id and Core's id share no namespace. */
@@ -407,7 +417,7 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
 
 function StatusMark({ status, label = status }: { status: FinishSetupStatus; label?: string }): React.JSX.Element {
   const ok = status === 'Connected automatically' || status === 'Connected' || status === 'Protected' || status === 'Set on this computer'
-  const warn = status === 'Missing' || status === 'Account unavailable'
+  const warn = status === 'Missing' || status === 'Account unavailable' || status === 'Enter again'
   const Icon = status === 'Protected' ? ShieldCheck : ok ? CheckCircle2 : warn ? AlertTriangle : Circle
   const tone = ok
     ? 'text-[var(--color-severity-ok-text)]'
@@ -489,8 +499,10 @@ export function FinishSetupDialog({
   // The lock's local rows: a protected slot's attached record is drawn by its row, with its actions.
   const protectedQuery = useProtectedCredentials(locked ? agentId : null)
   const protectedRows = (protectedQuery.data ?? []).filter(isLocalProtectedRow)
-  const protectedRowOf = (slot: CredentialSetupSlot): ProtectedCredentialDto | null =>
-    isProtectedSlot(slot, locked) && slot.attached ? protectedRows.find((row) => row.ref === slot.attached!.credential.id) ?? null : null
+  // A slot another build sealed is drawn by its lock row too (locked), whose Enter again… opens Replace….
+  const protectedRowOf = (slot: Pick<CredentialSetupSlot, 'state' | 'attached'>): ProtectedCredentialDto | null =>
+    slot.attached && slot.attached.credential.origin === 'local' && locked && (slot.state === 'connected' || slot.state === 'other_build')
+      ? protectedRows.find((row) => row.ref === slot.attached!.credential.id) ?? null : null
   /** Rows holding a Replace… form or a Remove confirm, by slot: the backdrop and Escape then close nothing. */
   const [rowEditing, setRowEditing] = useState<Record<string, boolean>>({})
   const editingRow = Object.values(rowEditing).some(Boolean)
@@ -587,6 +599,11 @@ export function FinishSetupDialog({
                 authorize={skillSlot.oauth ? { action: skillSlot.oauth, account: oauthAccount, state: google.stateOf(`skill:${skillSlot.slot}`),
                   onAuthorize: () => google.authorize(`skill:${skillSlot.slot}`), onReopen: () => google.reopen(`skill:${skillSlot.slot}`), onCancel: () => google.cancel(`skill:${skillSlot.slot}`) } : null}
                 status={skillSlotStatus(skillSlot, autoAttached)}
+                protectedRow={skillSlot.state === 'other_build' ? protectedRowOf(skillSlot) : null}
+                locked={locked}
+                agentId={agentId}
+                agentName={name}
+                onRowEditing={(open) => setRowEditing((current) => (!!current[`skill:${skillSlot.slot}`] === open ? current : { ...current, [`skill:${skillSlot.slot}`]: open }))}
                 held={held}
                 another={!!another[`skill:${skillSlot.slot}`]}
                 onAnother={() => setAnother((current) => ({ ...current, [`skill:${skillSlot.slot}`]: !current[`skill:${skillSlot.slot}`] }))}
@@ -815,7 +832,24 @@ function SlotRow({
   const rowRef = useRef<HTMLDivElement>(null)
   /** Held by an account that cannot supply it now: what would attach another waits behind "Use another credential instead". */
   const heldSlot = slot.state === 'account_unavailable'
-  const alternatives = !heldSlot || another
+  /**
+   * Sealed by another build: its record is entered again (Enter again…), since an attachment decides over `.env`;
+   * what would replace it waits behind the same disclosure.
+   */
+  const otherBuild = slot.state === 'other_build'
+  const alternatives = !behindDisclosure(slot) || another
+  /** Unlocked: Enter again… opens the record's Settings form under its row (the Credentials tab's path). */
+  const enterInline = otherBuild && !locked && slot.attached?.credential.origin === 'local'
+  const [entering, setEntering] = useState(false)
+  const enter = (open: boolean): void => {
+    setEntering(open)
+    onRowEditing?.(open)
+  }
+  // Read again as entered (or changed elsewhere): the form goes with the state, and stops guarding Escape.
+  useEffect(() => {
+    if (entering && !enterInline) enter(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entering, enterInline])
   const keys = alternatives ? keysOf(slot) : []
   /** No `fields`: the kit reads any `<prefix><FIELD>`, so there is no name to ask for. */
   const fieldless = alternatives && slot.state !== 'connected' && slot.expectedKeys.length === 0 && slot.envPrefix !== null
@@ -864,7 +898,7 @@ function SlotRow({
       data-testid={testId ?? `finish-setup-slot-${slot.name}`}
       // An agent slot is found by name for Edit credentials' focus; a skill slot is not one.
       data-slot-name={testId ? undefined : slot.name}
-      data-slot-protected={protectedSlot || undefined}
+      data-slot-protected={protectedSlot || (otherBuild && locked) || undefined}
       className="space-y-1.5 rounded-md border border-[var(--color-border)] px-3 py-2"
     >
       <div className="flex h-6 items-center gap-2">
@@ -879,21 +913,44 @@ function SlotRow({
         </div>
       )}
 
-      {slot.attached && (protectedSlot && protectedRow && agentId ? (
-        <ProtectedValuesList agentId={agentId} agentName={agentName} rows={[protectedRow]} onEditingChange={onRowEditing} badge={false} />
+      {slot.attached && ((protectedSlot || otherBuild) && protectedRow && agentId ? (
+        // Another build's: its health says it once, and Enter again… opens the row's Replace… form.
+        <ProtectedValuesList agentId={agentId} agentName={agentName} rows={[protectedRow]} onEditingChange={onRowEditing} badge={false}
+          {...(otherBuild ? { healthOf: () => attachmentDtoHealth(slot.attached!), enterAgain: () => true } : {})} />
       ) : (
         <CredentialRow
           name={slot.attached.credential.name}
           type={slot.attached.credential.type}
           serviceUri={slot.attached.credential.serviceUri}
-          health={credentialHealth(slot.attached.credential, slot.attached.state)}
+          health={attachmentDtoHealth({ credential: slot.attached.credential, state: slot.attached.state, sealedBy: slot.attached.sealedBy })}
           ownership={credentialOwnership(slot.attached.credential)}
-        />
+          actions={enterInline ? (
+            <button
+              type="button"
+              className={`${SECONDARY} !py-1`}
+              title={`Enter ${slot.attached.credential.name}’s values again on this computer`}
+              aria-label={`Enter ${slot.attached.credential.name} again`}
+              aria-expanded={entering}
+              disabled={entering}
+              onClick={() => enter(true)}
+            >
+              Enter again…
+            </button>
+          ) : undefined}
+        >
+          {enterInline && (
+            <AnimatedCollapse open={entering}>
+              <div className="border-t border-[var(--color-border)] px-4 py-3">
+                {entering && <LocalCredentialForm framed={false} type={slot.attached.credential.type as LocalCredentialType} record={slot.attached.credential} mustReplace onClose={() => enter(false)} />}
+              </div>
+            </AnimatedCollapse>
+          )}
+        </CredentialRow>
       ))}
 
       {heldSlot && <HeldAccountLine account={slot.account} actions={held} />}
       {/* One line in both states: opening it lengthens the card below and moves nothing above (rule 1). */}
-      {heldSlot && (slot.options.length > 0 || slot.expectedKeys.length > 0 || slot.envPrefix !== null || !!authorize) && (
+      {behindDisclosure(slot) && (slot.options.length > 0 || slot.expectedKeys.length > 0 || slot.envPrefix !== null || !!authorize) && (
         <div className="flex h-5 items-center">
           <button
             type="button"
@@ -901,7 +958,7 @@ function SlotRow({
             className="text-[13px] leading-5 text-[var(--color-accent)] underline underline-offset-2 hover:text-[var(--color-accent-hover)]"
             onClick={onAnother}
           >
-            {another ? 'Keep the account’s credential' : 'Use another credential instead'}
+            {another ? (heldSlot ? 'Keep the account’s credential' : 'Keep this credential') : 'Use another credential instead'}
           </button>
         </div>
       )}

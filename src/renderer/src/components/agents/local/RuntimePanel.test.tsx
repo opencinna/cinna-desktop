@@ -1044,6 +1044,18 @@ describe('RuntimePanel', () => {
       } finally { accountAnswer.setup = undefined }
     })
 
+    it('draws a secret another build sealed as Enter again in the warning tone, naming the build, and leaves it out of "Add them"', () => {
+      const sealed = withSecret()
+      sealed.credentials[0] = { ...sealed.credentials[0], attachment: { credentialId: 'r', state: 'sealed_other_build', sealedBy: 'dev' } }
+      render(<RuntimePanel agent={sealed} />)
+      const label = screen.getByTestId('other-build-slot-label')
+      expect(label.textContent).toBe('Enter again')
+      expect(label.className).toContain('--color-warning')
+      expect(label.parentElement!.getAttribute('title')).toBe('Vendor Portal — sealed by a development build of Cinna; enter it again to use it here.')
+      expect(screen.queryByText('Add them in credentials/.env')).toBeNull()
+      expect(screen.getByText('Edit credentials/.env')).toBeTruthy()
+    })
+
     it('a locked agent: the link reads Edit credentials, opens the dialog on the first missing slot, and never the file', () => {
       credentialsLocked = true
       try {

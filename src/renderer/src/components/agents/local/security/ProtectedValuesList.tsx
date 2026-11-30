@@ -47,7 +47,9 @@ export const PROTECTED_TEXT = {
   revealing: 'Waiting for your confirmation…',
   saved: 'Saved.',
   saveCopy: 'Save a copy…',
-  replaceFile: 'Replace…'
+  replaceFile: 'Replace…',
+  /** A record another build of Cinna sealed: opens its Replace… form, so its values are entered again here. */
+  enterAgain: 'Enter again…'
 } as const
 
 /**
@@ -131,7 +133,7 @@ function rowLabel(row: ProtectedCredentialDto): string {
  * so neither the new values nor its outcome depend on the form staying mounted.
  * Nothing is drawn while the list is empty (rule 2).
  */
-export function ProtectedValuesList({ agentId, agentName, rows: allRows, extraActions, onEditingChange, focusRef = null, healthOf, badge = true }: {
+export function ProtectedValuesList({ agentId, agentName, rows: allRows, extraActions, onEditingChange, focusRef = null, healthOf, badge = true, enterAgain }: {
   agentId: string
   agentName: string
   /** The lock's rows to draw; cloud rows among them are skipped. */
@@ -149,6 +151,11 @@ export function ProtectedValuesList({ agentId, agentName, rows: allRows, extraAc
   healthOf?: (row: ProtectedCredentialDto) => CredentialHealth | null
   /** Each row wears the Protected badge; false where the slot around it already says Protected. */
   badge?: boolean
+  /**
+   * Rows whose values this build cannot open (another build sealed them): an **Enter again…** before
+   * Reveal opens the row's Replace… form (a file's Replace panel), the header's own action, named.
+   */
+  enterAgain?: (row: ProtectedCredentialDto) => boolean
 }): React.JSX.Element | null {
   const rows = allRows.filter(isLocalProtectedRow)
   const now = useRelativeNow()
@@ -323,6 +330,16 @@ export function ProtectedValuesList({ agentId, agentName, rows: allRows, extraAc
               expandable={{ expanded: isOpen && open?.mode === 'replace', onToggle: () => openRow(row.ref, 'replace'), disabled: pending || (formOpen && !isOpen) }}
               actions={
                 <>
+                  {enterAgain?.(row) && (
+                    <SettingsButton
+                      disabled={pending || formOpen}
+                      title={`Enter ${label}’s values again on this computer`}
+                      aria-label={`Enter ${label} again`}
+                      onClick={() => openRow(row.ref, 'replace')}
+                    >
+                      {PROTECTED_TEXT.enterAgain}
+                    </SettingsButton>
+                  )}
                   <SettingsIconButton
                     disabled={pending || formOpen || (revealing !== null && revealing !== row.ref)}
                     title={shown ? `Hide ${label}` : `Reveal ${label}`}

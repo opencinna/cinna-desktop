@@ -14,7 +14,7 @@ let status: CredentialsLockStatusDto
 let slots: unknown[]
 const OFF: CredentialsLockStatusDto = {
   enabled: false, lockAfterMs: 300_000, state: 'locked', until: null, method: 'system', pending: null, helperOutdated: false,
-  outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false
+  outside: [], protectedNotice: null, sealing: 'unavailable', sealingNew: false, sealedBy: null
 }
 
 beforeEach(() => {
