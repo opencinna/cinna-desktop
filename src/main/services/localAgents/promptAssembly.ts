@@ -44,6 +44,7 @@ import { dashboardDesignGuide, type DashboardDesignGuide } from '../dashboards/d
 import { desktopStateService } from './desktopStateService'
 import { deliverableSkills } from '../../kit/skills'
 import { deliveredSkillRows } from '../pluginSkills'
+import { getBundledContractDir } from '../../kit/contractStore'
 
 /** Longest any one included document may be. A guard, not a design limit. */
 const MAX_SECTION_BYTES = 64 * 1024
@@ -189,6 +190,93 @@ function kitDesktopNotesPath(agentDir: string): string | null {
     if (isFile(notes)) return relative(resolve(agentDir), notes).split(sep).join('/')
   }
   return null
+}
+
+/** A guide row of the kit's `README.md` index: its kit-relative path and its trigger. */
+export interface KitGuideRow {
+  /** `guides/16-agent-details.md`, relative to the kit root. */
+  path: string
+  /** The "Read when" cell, without its closing full stop. */
+  trigger: string
+}
+
+/** A `| \`guides/<file>.md\` | <trigger> |` row of the kit index table. */
+const KIT_GUIDE_ROW = /^\|\s*`(guides\/[^`|]+\.md)`\s*\|\s*(.+?)\s*\|\s*$/
+
+/**
+ * The guide rows of a kit `README.md`, in their order. Only `guides/*` rows:
+ * the `assistants/` notes are picked by the desktop itself, and the schema,
+ * protocol and template rows are for host implementers, not a builder.
+ */
+export function parseKitGuideIndex(readme: string): KitGuideRow[] {
+  const rows: KitGuideRow[] = []
+  for (const line of readme.split('\n')) {
+    const match = KIT_GUIDE_ROW.exec(line.trim())
+    if (!match) continue
+    rows.push({ path: match[1], trigger: match[2].replace(/\.$/, '') })
+  }
+  return rows
+}
+
+/** The bundled kit's guide rows, parsed once per process and bundle path. */
+let bundledGuideIndexMemo: { dir: string; rows: KitGuideRow[] } | null = null
+
+/**
+ * The guide index of the kit **bundled with this build** — the copy every app
+ * update replaces — so a guide a kit sync adds reaches every existing agent on
+ * its next turn, where a line added to the agent template reaches only folders
+ * scaffolded after it. Empty when the bundle cannot be read: the prompt then
+ * goes without the index rather than failing.
+ */
+function bundledKitGuideIndex(): KitGuideRow[] {
+  let dir: string
+  try {
+    dir = getBundledContractDir()
+  } catch {
+    return []
+  }
+  if (bundledGuideIndexMemo?.dir !== dir) {
+    const readme = readTextFile(join(dir, 'README.md'))
+    bundledGuideIndexMemo = { dir, rows: readme ? parseKitGuideIndex(readme) : [] }
+  }
+  return bundledGuideIndexMemo.rows
+}
+
+/**
+ * The bundled kit's guide index as `trigger → path` lines, each path relative to
+ * `agentDir` and named only when that guide exists in the nearest of up to
+ * {@link KIT_DESKTOP_NOTES_MAX_ANCESTORS} ancestors' `.cinna-kit/` — the copy
+ * the model can actually open. A kit the user downloaded without a guide never
+ * gets a pointer to it. Empty when no ancestor has a kit.
+ */
+function kitGuideIndexLines(agentDir: string): string[] {
+  const rows = bundledKitGuideIndex()
+  if (rows.length === 0) return []
+  const agent = resolve(agentDir)
+  let dir = agent
+  for (let level = 0; level < KIT_DESKTOP_NOTES_MAX_ANCESTORS; level++) {
+    const parent = dirname(dir)
+    if (parent === dir) return []
+    dir = parent
+    const kit = join(dir, KIT_DESKTOP_NOTES[0])
+    if (!isDirectory(kit)) continue
+    return rows
+      .filter((row) => isFile(join(kit, ...row.path.split('/'))))
+      .map((row) => {
+        const rel = relative(agent, join(kit, ...row.path.split('/'))).split(sep).join('/')
+        return `  - ${row.trigger} → \`${rel}\``
+      })
+  }
+  return []
+}
+
+/** True when `path` is a directory. */
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -378,7 +466,14 @@ function buildingModeSection(
    */
   memoryNote = 'the instructions above were read before your edits',
   /** Agent-relative path of the kit's desktop notes, when the workshop has them. */
-  desktopNotes: string | null = null
+  desktopNotes: string | null = null,
+  /**
+   * The kit's guide index ({@link kitGuideIndexLines}), kit agents only. Inlined
+   * rather than left behind the kit `README.md` hop: an agent's own `AGENTS.md`
+   * is frozen at scaffold time, so for an older folder this list is the only
+   * place a newly synced guide is named.
+   */
+  kitGuides: string[] = []
 ): string[] {
   return [
     '## Building mode',
@@ -390,6 +485,12 @@ function buildingModeSection(
     ...(desktopNotes
       ? [
           `- Before you build, read \`${desktopNotes}\`: it covers what is different about building inside Cinna Desktop, and where it and the kit disagree, it wins.`
+        ]
+      : []),
+    ...(kitGuides.length > 0
+      ? [
+          '- Before you change anything, read each kit guide whose trigger matches the request:',
+          ...kitGuides
         ]
       : []),
     `- In building mode you may edit ${editable}. Say which files you changed.`,
@@ -430,7 +531,8 @@ function desktopContextSection(agentDir: string, context: DesktopPromptContext):
       guide,
       'whatever in this folder the change needs — `docs/`, `scripts/`, `knowledge/`, `config/`, `cinna-agent.json`, `pyproject.toml` — but never `app-data/desktop.json`, which belongs to Cinna Desktop',
       undefined,
-      kitDesktopNotesPath(agentDir)
+      kitDesktopNotesPath(agentDir),
+      kitGuideIndexLines(agentDir)
     ),
     // A folder whose manifest or command catalog fails validation still runs
     // (`folderReadinessBlocksTurn`); its findings are shown beside the person's

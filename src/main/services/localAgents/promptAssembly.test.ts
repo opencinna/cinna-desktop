@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -7,14 +7,20 @@ import {
   assembleBareAgentPrompt,
   assembleBareNativePrompt,
   listKnowledgeTopics,
+  parseKitGuideIndex,
   resolveDesktopPromptContext,
   stripHtmlComments,
   type DesktopPromptContext
 } from './promptAssembly'
+import { installRuntimeHost } from '../../host/runtimeHost'
 import type { CinnaAgentManifest } from '../../../shared/kit/manifest'
 
 /** Where the catalog skill cache says a pinned revision is; `missing` unless a test puts one there. */
 const catalogCache = vi.hoisted(() => ({ ready: new Map<string, string>() }))
+// The building-mode guide index reads the bundled kit through `contractStore`,
+// which resolves it from the host's app path; in development that is the repo.
+installRuntimeHost({ isPackaged: false, getAppPath: () => process.cwd() } as never)
+
 vi.mock('../catalogSkillCache', () => ({
   catalogSkillCache: {
     resolve: (ref: { packageUuid: string; revisionNumber: number | null }) => {
@@ -334,6 +340,67 @@ describe('assembleAgentPrompt', () => {
       // The bare-folder prompts are not kit agents and never carry it.
       writeFileSync(join(agentDir, 'AGENT.md'), '# Bare\n\nDo things.')
       expect(assembleBareAgentPrompt(agentDir, 'Invoices', CONTEXT)).not.toContain('Before you build')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reads every guide row of the bundled kit index', () => {
+    // The guard on `make kit-sync`: if core reshapes the README table, the
+    // building-mode index would silently go empty on every agent.
+    const readme = readFileSync(join(process.cwd(), 'resources', 'cinna-agent-kit', 'README.md'), 'utf8')
+    const rows = parseKitGuideIndex(readme)
+    expect(rows.length).toBeGreaterThanOrEqual(16)
+    expect(rows.every((row) => /^guides\/[^/]+\.md$/.test(row.path) && row.trigger.length > 0)).toBe(true)
+    expect(rows).toContainEqual({
+      path: 'guides/16-agent-details.md',
+      trigger: 'The user asks for a Details page for the agent'
+    })
+    // Not the assistant notes, schemas or skills.
+    expect(rows.some((row) => !row.path.startsWith('guides/'))).toBe(false)
+  })
+
+  it('lists the bundled kit guides in building mode, only those the workshop kit has', () => {
+    // An agent's own AGENTS.md is frozen at scaffold time, so a guide a later
+    // kit sync adds reaches an older agent only through this list.
+    const root = mkdtempSync(join(tmpdir(), 'cinna-prompt-guides-'))
+    try {
+      const agentDir = join(root, 'Local', 'invoices')
+      mkdirSync(join(agentDir, 'docs'), { recursive: true })
+      writeFileSync(join(agentDir, 'docs', 'WORKFLOW_PROMPT.md'), '# A\n\nreal text')
+      const header = '- Before you change anything, read each kit guide whose trigger matches the request:'
+      const details = '  - The user asks for a Details page for the agent → `../../.cinna-kit/guides/16-agent-details.md`'
+      const github = '  - The user wants to work on a GitHub repository → `../../.cinna-kit/guides/15-github-repos.md`'
+
+      // No workshop kit: nothing to point at.
+      expect(assembleAgentPrompt(agentDir, manifest(), CONTEXT)).not.toContain(header)
+
+      // A kit without guides: still nothing.
+      mkdirSync(join(root, '.cinna-kit', 'guides'), { recursive: true })
+      expect(assembleAgentPrompt(agentDir, manifest(), CONTEXT)).not.toContain(header)
+
+      // Only the guides that exist in the workshop copy are named.
+      writeFileSync(join(root, '.cinna-kit', 'guides', '16-agent-details.md'), '# Details')
+      let prompt = assembleAgentPrompt(agentDir, manifest(), CONTEXT)
+      let lines = prompt.split('\n')
+      const at = lines.indexOf(header)
+      expect(at, prompt).toBeGreaterThan(lines.indexOf('## Building mode'))
+      expect(lines[at + 1]).toBe(details)
+      expect(prompt).not.toContain(github)
+      expect(prompt).not.toContain('# Details')
+
+      writeFileSync(join(root, '.cinna-kit', 'guides', '15-github-repos.md'), '# GitHub')
+      prompt = assembleAgentPrompt(agentDir, manifest(), CONTEXT)
+      lines = prompt.split('\n')
+      // In the bundled README's order.
+      expect(lines.indexOf(github)).toBeGreaterThan(lines.indexOf(header))
+      expect(lines.indexOf(details)).toBeGreaterThan(lines.indexOf(github))
+      // Stable bytes: Codex keys its pooled process on the prompt.
+      expect(prompt).toBe(assembleAgentPrompt(agentDir, manifest(), CONTEXT))
+
+      // Bare folders do not follow the kit and never carry it.
+      writeFileSync(join(agentDir, 'AGENT.md'), '# Bare\n\nDo things.')
+      expect(assembleBareAgentPrompt(agentDir, 'Invoices', CONTEXT)).not.toContain(header)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
