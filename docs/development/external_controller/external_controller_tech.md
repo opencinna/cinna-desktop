@@ -34,6 +34,8 @@
 - `useQuickNavController.ts` — hooks the router, publisher and test hook to the app's state.
 - `QuickNavOverlay.tsx` — the overlay (dialog "Quick Navigation", listboxes per column).
 - `ControllerStatusButton.tsx` — the sidebar icon and the "External controllers" dialog (`Sidebar.tsx` footer).
+- `scrollDriver.ts` — `createScrollDriver()` (frames, clock and timers injectable), `useControllerScrollStore` (the gauge's `position`), `transcriptPosition()`.
+- `components/chat/transcriptScroller.ts` — registry of the mounted transcript's scroll element by chat id; `MessageStream` registers it. `hooks/useStickToBottom.ts` — `suspendStick`, `BOTTOM_THRESHOLD_PX`.
 - `voiceBridge.ts` — the voice target registry, voice phase store, recording meter.
 - Voice side: `components/chat/voice/useVoiceRecorder.ts` (`startFrom`, `PcmSource`, `appendPcmBytes`), `VoiceInputButton.tsx` (registers the target), `dictationSpan.ts` (`insertionPads`, `removeDictated`), `liveDictation.store.ts` (`discard`); `ChatInput.tsx` prop `controllerVoice`, set by `ChatWorkspace.tsx` only for the main view.
 - `stores/ui.store.ts` — `quickNavOpen/Column/Index`, never persisted. `DevelopmentSettingsSection.tsx` — the switch.
@@ -65,12 +67,26 @@ None. One app setting, `experimentalControllerApi` (boolean, default false), in 
 - `router.ts:decide()` — the interaction map as a pure function; `decideMic()`, `decideLinkLost()`, `decideDictationEnded()`. The runner waits up to 2 s for a session opened from Quick Navigation to register its composer, and up to 500 ms after `mic stop` for the device's `mic off` before sending.
 - `publisher.ts:derive()` — mode and both screens from app state; `createPublisher()` sends only what changed since the last send to the primary, and a fresh session's handshake records what it sent. Eye 1 carries the list, the session title or the recording meter; eye 2 the focused item's status or a short word.
 - `voiceBridge.ts` — `registerControllerVoiceTarget()` (last registered wins), `waitForControllerVoiceTarget()`, `useControllerVoiceStore` (`idle | starting | recording | sending`, seconds, level, notice).
+- `router.ts:inScrollContext()` — chat view, an active chat, Quick Navigation closed; the one definition shared by `decide()` (up/down become `scroll-step` in any voice phase, ahead of the phase rules), the publisher's `scroll` flag and the driver's target.
+- `store.ts:onPrimaryControllerScroll()` / `primaryControllerCanScroll()` — the primary's scroll stream and its announced capability. `session.ts` parses `caps.events` into `meta.canScroll` on every hello and routes `ev scroll` to `onScroll`, never to the event listeners.
+- `publisher.ts` — `derive()` adds `scroll` (the context flag) and eye 2's gauge; `createPublisher(send, canScroll)` sends `scroll` on a change, only to a primary that can; for any other it counts as sent. `reset()` (new primary) forgets it, so the current value is re-sent.
+- `useQuickNavController.ts` — owns the driver: speed goes to it only while a target exists, else `halt()`; `halt()` also on a primary change, a context change and an active-chat change.
 - `useVoiceRecorder.ts:startFrom(source)` — records from a PCM source with no microphone and no audio graph; streaming only, so it returns false without live dictation or `speech.stream`, or while a dictation runs. An odd trailing byte waits for the next chunk. A continuation (the cloud offer) only replays; it never opens the microphone for a sourced session.
 
 ## Renderer Components
 
 - `QuickNavOverlay` — null while the setting is off (and closes an open overlay when it turns off); fades in and out; moves focus into itself and returns it on close; keys captured ahead of the composer (arrows, Enter = click, Esc = long click), except from a modal opened above it; rows are clickable.
 - `ControllerStatusButton` — a Gamepad icon labelled "Controller Active", shown while a link said hello; `ControllerLinksDialog` lists the links (`data-testid="controller-link"`).
+
+## Scrolling the open session
+
+- **Speed.** `v` (−1..1, positive = towards older) times `SCROLL_MAX_PX_PER_S` (3000) times the frame time, integrated per animation frame with the sub-pixel remainder carried. A frame is counted as at most 50 ms, so a stalled or throttled window does not jump.
+- **Watchdog.** Every speed update re-arms a 250 ms timer; when it fires, or on `v: 0`, motion stops.
+- **Edge cue.** At the top (going up) or bottom (going down) the driver sends `snd edge` once and keeps waiting; it re-arms on `v: 0`, a change of direction or the watchdog.
+- **Follow-latest.** An upward frame calls `leaveBottom` once the view is past the 64 px bottom band and `suspendStick` inside it (see [scroll following](../../chat/conversation_ui/scroll_following_tech.md)). Reaching the bottom is the hook's own scroll handler re-pinning.
+- **Compat step.** A controller without the capability steps 120 px, smooth, per up or down (`suspendStick` first when going up), also during voice phases. At an end it sends the edge cue.
+- **Gauge.** `transcriptPosition()` is 0–100, 100 at the latest message (also when nothing scrolls). Reported at most every 200 ms (the last value always delivered, including the settling of a smooth step) and lingering 1.5 s after the last movement. The publisher puts it on eye 2 as `status` with `value`, `unit: "%"`; voice screens and a notice ("Sent", "Voice unavailable") win over it.
+- **Halts.** Link change of primary, leaving the context (a session no longer open or Quick Navigation opening), a different active chat, unmount: speed 0, no frame, no watchdog, gauge cleared.
 
 ## Configuration
 
@@ -98,4 +114,5 @@ None. One app setting, `experimentalControllerApi` (boolean, default false), in 
 - **Web Serial against a real device and real speech have not been verified.** Everything on serial is tested against fakes.
 - **Opening the port resets the board.** The device side reports that opening a port resets it and closing does not. The host therefore opens once and never reopens to change anything; the reopen after a ping timeout resets it again, and the session starts from the fresh hello.
 - The probe's no-hello opens also reset a board; accepted for an experimental, off-by-default switch.
+- **Scroll for a non-primary link.** A scroll-capable link that is not primary is sent `scroll on` at its own handshake (the fresh-session state is global, not per primary); it is corrected only when it becomes primary and the publisher resets. Its stream is ignored meanwhile.
 - Several controllers: the modal lists all, only the primary drives.
