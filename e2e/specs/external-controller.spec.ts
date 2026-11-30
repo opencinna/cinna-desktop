@@ -441,4 +441,133 @@ test.describe('external controller', () => {
       await expect.poll(() => existsSync(discoveryFile)).toBe(false)
     })
   })
+
+  test('scroll stream: the session transcript scrolls from the controller, with a step fallback', async ({ cinna }, testInfo) => {
+    test.setTimeout(180_000)
+    const page = cinna.page
+    const TITLE = 'Scrolly chat'
+    const scroller = page.locator('[data-transcript-scroll]')
+    const pill = page.getByRole('button', { name: 'Jump to latest' })
+    const top = (): Promise<number> => scroller.evaluate((el) => el.scrollTop)
+    const maxTop = (): Promise<number> => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)
+    const scrollOn = (f: FakeController, on: boolean): number => f.of('scroll').filter((m) => m.on === on).length
+    /** Stream `v` every 33 ms for `ms`, from the test side. */
+    const push = async (f: FakeController, v: number, ms: number): Promise<void> => {
+      const end = Date.now() + ms
+      while (Date.now() < end) {
+        f.send({ t: 'ev', ev: 'scroll', v })
+        await new Promise((resolve) => setTimeout(resolve, 33))
+      }
+    }
+    const withScroll = { caps: { events: ['click', 'scroll'], screens: [{ w: 240, h: 240, round: true }], mic: { rate: 16000, fmt: 's16le', ch: 1 }, speaker: true } }
+
+    await cinna.skipOnboarding()
+    await page.evaluate(async (title) => {
+      await window.api.settings.set('autoChatTitles', false)
+      const chat = await window.api.chat.create()
+      await window.api.chat.update(chat.id, { title })
+      await window.api.chat.showInList(chat.id)
+      for (let i = 0; i < 40; i++) {
+        await window.api.chat.addMessage(chat.id, { role: i % 2 ? 'assistant' : 'user', content: `Message ${i}. ` + 'A line of filler text that makes the message tall enough to scroll. '.repeat(6) })
+      }
+    }, TITLE)
+    await page.evaluate(() => window.api.settings.set('experimentalControllerApi', true))
+    await expect.poll(() => existsSync(join(cinna.sandbox.userData, 'external-controller.json'))).toBe(true)
+
+    // The host answers 1013 "host not ready" until the renderer listens: connect again until it takes.
+    let fake!: FakeController
+    await expect.poll(async () => {
+      fake = new FakeController(cinna.sandbox.userData)
+      await fake.connect(withScroll)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      return fake.closed === null
+    }, { timeout: 20_000 }).toBe(true)
+    await expect.poll(() => fake.of('scr').length).toBeGreaterThanOrEqual(2)
+    expect(scrollOn(fake, true)).toBe(0)
+
+    await test.step('entering the session turns scroll on; Quick Navigation and leaving turn it off', async () => {
+      await page.getByRole('button', { name: 'Chats', exact: true }).click()
+      await page.getByText(TITLE, { exact: true }).first().click()
+      await expect(scroller).toBeVisible()
+      await expect.poll(maxTop).toBeGreaterThan(1000)
+      await expect.poll(() => scrollOn(fake, true)).toBe(1)
+      fake.ev('long-click')
+      await expect(overlay(cinna)).toBeVisible()
+      await expect.poll(() => scrollOn(fake, false)).toBe(1)
+      fake.ev('long-click')
+      await expect(overlay(cinna)).toHaveCount(0)
+      await expect.poll(() => scrollOn(fake, true)).toBe(2)
+    })
+
+    await test.step('v 0.8 scrolls up and unpins, v 0 stops', async () => {
+      await expect(pill).toBeHidden()
+      const start = await top()
+      await push(fake, 0.8, 600)
+      await expect(pill).toBeVisible()
+      expect(await top()).toBeLessThan(start - 200)
+      await push(fake, 0.8, 300)
+      fake.send({ t: 'ev', ev: 'scroll', v: 0 })
+      await page.waitForTimeout(150)
+      const stopped = await top()
+      await page.waitForTimeout(400)
+      expect(await top()).toBe(stopped)
+      await page.screenshot({ path: testInfo.outputPath('scrolled-up-pill.png') })
+    })
+
+    await test.step('eye 2 shows the position in % while scrolling', async () => {
+      const mark = fake.mark()
+      await push(fake, 0.5, 400)
+      fake.send({ t: 'ev', ev: 'scroll', v: 0 })
+      await expect.poll(() => fake.messages.slice(mark).some((m) => m.t === 'scr' && m.eye === 2 && m.kind === 'status' && typeof m.value === 'number' && m.unit === '%')).toBe(true)
+    })
+
+    await test.step('negative v reaches the bottom, re-pins, and the edge cue sounds once', async () => {
+      const mark = fake.mark()
+      await push(fake, -1, 3500)
+      await expect.poll(async () => (await maxTop()) - (await top())).toBeLessThanOrEqual(2)
+      await expect(pill).toBeHidden()
+      await push(fake, -1, 400)
+      fake.send({ t: 'ev', ev: 'scroll', v: 0 })
+      expect(fake.messages.slice(mark).filter((m) => m.t === 'snd' && m.cue === 'edge')).toHaveLength(1)
+    })
+
+    await test.step('the watchdog stops a scroll whose stream went silent', async () => {
+      fake.send({ t: 'ev', ev: 'scroll', v: 1 })
+      await page.waitForTimeout(450)
+      const stopped = await top()
+      await page.waitForTimeout(400)
+      expect(await top()).toBe(stopped)
+      expect(await maxTop() - stopped).toBeGreaterThan(0)
+    })
+
+    await test.step('leaving the session turns scroll off', async () => {
+      const before = scrollOn(fake, false)
+      const user = await page.evaluate(() => window.api.auth.getCurrent())
+      await page.getByRole('button', { name: user?.displayName ?? 'User', exact: true }).click()
+      await page.getByRole('button', { name: 'Settings', exact: true }).click()
+      await expect.poll(() => scrollOn(fake, false)).toBe(before + 1)
+      await backToChats(cinna)
+    })
+
+    await test.step('a controller without scroll steps with up/down and never receives scroll', async () => {
+      fake.close()
+      await expect.poll(() => fake.closed !== null).toBe(true)
+      const plain = new FakeController(cinna.sandbox.userData)
+      await plain.connect()
+      await expect.poll(() => plain.of('scr').length).toBeGreaterThanOrEqual(2)
+      // Make sure the transcript is showing, and at the bottom.
+      await expect(scroller).toBeVisible()
+      await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight })
+      const start = await top()
+      plain.ev('up')
+      await expect.poll(async () => start - (await top())).toBeGreaterThan(100)
+      await expect.poll(async () => start - (await top())).toBeLessThanOrEqual(125)
+      await expect(pill).toBeVisible()
+      plain.ev('down')
+      await expect.poll(async () => Math.abs(start - (await top()))).toBeLessThanOrEqual(2)
+      await page.waitForTimeout(300)
+      expect(plain.of('scroll')).toHaveLength(0)
+      plain.close()
+    })
+  })
 })
