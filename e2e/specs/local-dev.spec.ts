@@ -92,8 +92,9 @@ test('a declined local-dev consent is remembered across a restart', async ({ cin
  *
  * It is now `cinna-integration.spec.ts`, run by `make e2e-integration` against
  * a server named in `.env` — it asserts exactly what the fixme described
- * (`consent` for the instance host, then `ready` at `<AgentsHome>/Cloud/<host>`
- * with a real account token on disk) and rather more besides. The note stays
+ * (`consent` for the instance host, then `ready` at `<AgentsHome>/Cloud/<host>~<account id>`
+ * with a real account token on disk) and rather more besides; `local-dev-accounts.spec.ts`
+ * covers the per-account folders against a fake server and cinna-cli. The note stays
  * here so the next person reading this file finds the coverage rather than
  * concluding there is none.
  */

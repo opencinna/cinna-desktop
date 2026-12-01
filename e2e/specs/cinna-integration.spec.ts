@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test, expect } from '../fixtures/app'
 import {
   approveDesktopAuth,
@@ -239,7 +239,9 @@ test.describe('desktop + cinna-core + cinna-cli', () => {
 
       // Inside the sandbox HOME, never the developer's own agents folder.
       expect(workspacePath.startsWith(cinna.sandbox.home)).toBe(true)
-      expect(workspacePath.endsWith(join('Cloud', host.replace(/:/g, '_')))).toBe(true)
+      // One workspace per account: `Cloud/<host>~<backend user id>`.
+      expect(workspacePath.startsWith(join(dirname(workspacePath), `${host.replace(/:/g, '_')}~`))).toBe(true)
+      expect(dirname(workspacePath).endsWith('Cloud')).toBe(true)
 
       // The file cinna-cli owns. The desktop only ever asks whether it exists;
       // reading it here is the test proving the setup token was really
