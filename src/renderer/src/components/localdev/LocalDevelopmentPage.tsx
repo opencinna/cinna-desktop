@@ -83,12 +83,10 @@ function DevelopmentWorkspace(): React.JSX.Element {
                 {(state.phase === 'installing' || context.isFetching) && <Loader2 size={15} className="animate-spin" />}
                 {state.phase === 'installing' ? 'Preparing your build workspace' : context.isFetching ? 'Checking your workspace and runtime' : 'Let’s get ready to build'}
               </div>
-              <ErrorText className="text-sm text-[var(--color-text-secondary)]" text={state.phase === 'installing' ? state.step : state.phase === 'attention' ? state.detail : blocker ?? 'Finish setup for this Cinna account. The composer will appear here when everything is ready.'} />
-              {/* cinna-cli's own detail above ends by telling the user to open a
-                  terminal, and Retry setup looks like it might do instead. Close
-                  both loops here rather than letting the buttons imply it: the
-                  terminal is not needed, and the obvious button cannot work. */}
-              {state.phase === 'attention' && state.reason === 'account_mismatch' && <p className="text-xs text-[var(--color-text-muted)]">No terminal needed: Reconnect renames that folder beside the new one and sets this account up here. Retry setup cannot fix this one — it asks the server for the same account again.</p>}
+              <ErrorText className="text-sm text-[var(--color-text-secondary)] break-words" text={state.phase === 'installing' ? state.step : state.phase === 'attention' ? state.detail : blocker ?? 'Finish setup for this Cinna account. The composer will appear here when everything is ready.'} />
+              {/* The detail above names both accounts; this says what the one
+                  button does, so nobody reaches for a terminal instead. */}
+              {state.phase === 'attention' && state.reason === 'account_mismatch' && <p className="text-xs text-[var(--color-text-muted)]">Reconnect moves that workspace aside and sets up a new one for this account. No terminal needed.</p>}
               {!!state.tasks?.length && state.phase !== 'ready' && <LocalDevTaskList tasks={state.tasks} />}
               <div className="flex flex-wrap gap-2">
                 {state.phase === 'attention' && <>
@@ -96,14 +94,17 @@ function DevelopmentWorkspace(): React.JSX.Element {
                       one does. Never behind a re-auth: that waits on a browser
                       the user may simply have closed, and ten minutes of dead
                       buttons is a trap, not a safeguard. */}
-                  {/* Ordered and weighted by what actually ends each reason. A
-                      mismatched workspace is the one state whose obvious button
-                      provably fails the same way, so Reconnect carries the
-                      accent and Retry setup stays last — kept, because it is
-                      still the escape hatch if the reason was misread. */}
-                  {state.reason === 'account_mismatch' && <button type="button" disabled={held('reconnect')} className={primaryActionClass} onClick={() => void reconnectWorkspace()}><ActionIcon busy={pending === 'reconnect'}><FolderSync size={13} /></ActionIcon> Reconnect workspace</button>}
-                  {(state.reason === 'account_mismatch' || state.reason === 'token_expired') && <button type="button" disabled={held('reauth')} className={actionClass} onClick={() => void reauthenticate()}><ActionIcon busy={pending === 'reauth'}><KeyRound size={13} /></ActionIcon> Re-authenticate</button>}
-                  <button type="button" disabled={held('repair')} className={actionClass} onClick={() => void repairWorkspace()}><ActionIcon busy={pending === 'repair'}><RefreshCw size={13} /></ActionIcon> Retry setup</button>
+                  {/* Reconnect is the only way out of a mismatched workspace:
+                      Retry setup mints for the same account and is refused the
+                      same way, and Re-authenticate can only refresh this
+                      profile's own session, never change who owns the folder.
+                      Offering either would be a button that provably fails. */}
+                  {state.reason === 'account_mismatch'
+                    ? <button type="button" disabled={held('reconnect')} className={primaryActionClass} onClick={() => void reconnectWorkspace()}><ActionIcon busy={pending === 'reconnect'}><FolderSync size={13} /></ActionIcon> Reconnect workspace</button>
+                    : <>
+                      {state.reason === 'token_expired' && <button type="button" disabled={held('reauth')} className={actionClass} onClick={() => void reauthenticate()}><ActionIcon busy={pending === 'reauth'}><KeyRound size={13} /></ActionIcon> Re-authenticate</button>}
+                      <button type="button" disabled={held('repair')} className={actionClass} onClick={() => void repairWorkspace()}><ActionIcon busy={pending === 'repair'}><RefreshCw size={13} /></ActionIcon> Retry setup</button>
+                    </>}
                 </>}
                 {state.phase === 'ready' && <>
                   {data?.installTool && <RuntimeInstallAction tool={data.installTool} onDone={() => void context.refetch()} />}

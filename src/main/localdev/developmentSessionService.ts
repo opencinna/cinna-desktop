@@ -104,6 +104,12 @@ export async function getDevelopmentSessionContext(
 /** A saved conversation remains bound to its account, workspace, and runtime. */
 export function contextForDevelopmentAgent(row: AgentRow): DevelopmentContext {
   const context = developmentContext()
+  // Same account, another folder: a chat saved in the shared workspace before
+  // each account got its own. Said plainly, because "workspace changed" reads
+  // like something the user did.
+  if (row.driverConfig?.developmentProfileId === context.profileId && row.driverConfig.cwd !== context.workspacePath) {
+    throw new Error('This build session ran in a workspace folder this account no longer uses. Start a new build session from Local Development.')
+  }
   if (row.driverConfig?.developmentProfileId !== context.profileId || row.driverConfig.cwd !== context.workspacePath ||
       row.driverConfig.developmentEngine !== context.runtime.launcher) {
     throw new Error('The Cinna account, workspace, or build runtime changed. Start a new build session from Local Development.')

@@ -96,25 +96,32 @@ describe('ProfileLocalDevSettingsSection', () => {
   })
 
   /**
-   * Exit `11`. Repair re-mints a token for the account signed in here and
-   * cinna-cli refuses it for the same reason, so this is the one attention
-   * state whose primary button is not Repair.
+   * Repair re-mints a token for the account signed in here and cinna-cli
+   * refuses it for the same reason, so Reconnect is the only action offered.
    */
   describe('a workspace that belongs to another account', () => {
     const mismatch = {
       phase: 'attention', reason: 'account_mismatch',
-      detail: 'Token belongs to a different account than this workspace.'
+      detail: "This workspace belongs to builder@example.com; you're signed in as alice@example.com.",
+      ownerEmail: 'builder@example.com', currentEmail: 'alice@example.com'
     } as const
 
-    it('leads with Reconnect and keeps Repair as the secondary', async () => {
+    it('offers Reconnect alone and names both accounts', async () => {
       withState(mismatch)
       render(<ProfileLocalDevSettingsSection />)
-      expect(screen.getByText(/Repair cannot change/i)).toBeTruthy()
+      expect(screen.getByText(mismatch.detail)).toBeTruthy()
+      expect(screen.getByText(/Reconnect moves that workspace aside/i)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /repair/i })).toBeNull()
       const reconnect = screen.getByRole('button', { name: /reconnect workspace/i })
-      const repair = screen.getByRole('button', { name: /repair/i })
-      expect(reconnect.compareDocumentPosition(repair) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       fireEvent.click(reconnect)
       await waitFor(() => expect(reconnectWorkspace).toHaveBeenCalledOnce())
+    })
+
+    it('keeps Repair, and no Reconnect, for an expired token', () => {
+      withState({ phase: 'attention', reason: 'token_expired', detail: 'Your Cinna session expired. Sign in again, then Repair.' })
+      render(<ProfileLocalDevSettingsSection />)
+      expect(screen.getByRole('button', { name: /repair/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /reconnect workspace/i })).toBeNull()
     })
 
     it('says so when the channel refuses, instead of a spinner that stops and nothing else', async () => {

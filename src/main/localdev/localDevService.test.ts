@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { ToolchainError } from '../errors'
-import { fromCliOutcome, fromToolchainError, hostDirName, TASK_ORDER } from './localDevService'
+import {
+  accountMismatchDetail,
+  accountOwnerOf,
+  accountWorkspaceDirName,
+  buildRoleFrom,
+  fromCliOutcome,
+  fromToolchainError,
+  hostDirName,
+  TASK_ORDER
+} from './localDevService'
 import type { CliRunOutcome } from './cliRunner'
 
 /**
@@ -25,6 +34,70 @@ describe('hostDirName', () => {
 
   it('replaces the port separator, which is not legal in a path segment', () => {
     expect(hostDirName('localhost:8000')).toBe('localhost_8000')
+  })
+})
+
+describe('accountWorkspaceDirName', () => {
+  it('puts each account in its own sibling folder of the host', () => {
+    expect(accountWorkspaceDirName('localhost:8000', '3f1c9e2a-0b7d-4e55-9a1f-2c3d4e5f6a7b'))
+      .toBe('localhost_8000~3f1c9e2a-0b7d-4e55-9a1f-2c3d4e5f6a7b')
+  })
+
+  it('never lets an account id reach outside its own folder name', () => {
+    expect(accountWorkspaceDirName('cinna.acme.com', '../../etc')).toBe('cinna.acme.com~______etc')
+    expect(accountWorkspaceDirName('cinna.acme.com', 'a/b')).toBe('cinna.acme.com~a_b')
+  })
+})
+
+describe('buildRoleFrom', () => {
+  it.each(['agent-developer', 'admin'])('lets %s build', (role) => {
+    expect(buildRoleFrom({ role, is_superuser: false })).toBe('allowed')
+  })
+
+  it('refuses an agent-user', () => {
+    expect(buildRoleFrom({ role: 'agent-user', is_superuser: false })).toBe('denied')
+  })
+
+  it('lets a superuser build whatever the role says', () => {
+    expect(buildRoleFrom({ role: 'agent-user', is_superuser: true })).toBe('allowed')
+  })
+
+  it.each([
+    ['no body', null],
+    ['an array', []],
+    ['a string', 'agent-user'],
+    ['no role', { is_superuser: false }],
+    ['a non-string role', { role: 3 }]
+  ])('does not decide on %s, so the reconcile carries on as before', (_label, body) => {
+    expect(buildRoleFrom(body)).toBe('unknown')
+  })
+})
+
+describe('accountOwnerOf', () => {
+  it('reads the owner a newer cinna-cli reports', () => {
+    expect(accountOwnerOf({ result: 'ok', account: { id: 'u-1', email: 'b@example.com' } })).toEqual({ id: 'u-1', email: 'b@example.com' })
+    expect(accountOwnerOf({ result: 'ok', account: { id: 'u-1' } })).toEqual({ id: 'u-1' })
+  })
+
+  it.each([
+    ['an older cinna-cli', { result: 'ok', token: 'valid' }],
+    ['an empty id', { result: 'ok', account: { id: '' } }],
+    ['a null id', { result: 'ok', account: { id: null } }],
+    ['no result', null]
+  ])('knows nobody from %s', (_label, result) => {
+    expect(accountOwnerOf(result)).toBeNull()
+  })
+})
+
+describe('accountMismatchDetail', () => {
+  it('names both accounts when the owner is known', () => {
+    expect(accountMismatchDetail('me@example.com', 'them@example.com'))
+      .toBe("This workspace belongs to them@example.com; you're signed in as me@example.com.")
+  })
+
+  it('names the signed-in account alone when it is not', () => {
+    expect(accountMismatchDetail('me@example.com'))
+      .toBe("This workspace belongs to a different Cinna account; you're signed in as me@example.com.")
   })
 })
 

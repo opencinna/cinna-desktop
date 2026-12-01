@@ -27,11 +27,15 @@ import { runtimeHost } from '../host/runtimeHost'
  *    `userData` before the user has agreed, per host. Declining is remembered
  *    too, so the prompt does not come back every launch.
  * 3. **Toolchain.** uv, Mutagen and cinna-cli into `<userData>/localdev`.
- * 4. **Workspace.** `<AgentsHome>/Cloud/<host>/`, created by cinna-cli from a
- *    setup token this app mints with its own OAuth bearer. The single-use token
- *    is the thing that removes the second browser login.
+ * 4. **Workspace.** `<AgentsHome>/Cloud/<host>~<account id>/`, one per
+ *    account, created by cinna-cli from a setup token this app mints with its
+ *    own OAuth bearer. The single-use token is the thing that removes the
+ *    second browser login. A legacy shared `Cloud/<host>/` is handed to its
+ *    owner first. Before any of it, `/users/me` is asked whether this account
+ *    may build at all.
  * 5. **Token.** An existing workspace is checked, not recreated; an expired
- *    token is refreshed in place with a fresh mint.
+ *    token is refreshed in place with a fresh mint. A workspace cinna-cli says
+ *    belongs to another account is never `ready`.
  *
  * A workspace someone created from a terminal at the same path is simply
  * adopted at step 5 — it is the same thing cinna-cli would have made.
@@ -58,6 +62,7 @@ import { dirname, join, resolve } from 'node:path'
 import { userRepo } from '../db/users'
 import { appSettingsRepo } from '../db/appSettings'
 import { cinnaFetch } from '../services/cinna-http'
+import { getStoredCinnaSubject } from '../auth/cinna-tokens'
 import { clearEndpointCache, discoverCinnaEndpoints } from '../auth/cinna-oauth'
 import { cliWorkspaceRequirement } from '../../shared/cinnaCli'
 import { agentsHomeService } from '../services/localAgents/agentsHomeService'
@@ -107,6 +112,72 @@ interface AccountStatus {
   workspace?: string
   token?: 'valid' | 'expired' | 'unreachable'
   context_package?: { state?: string }
+  /**
+   * The account that owns the workspace: `id` is the token's `owner_id` claim, the user id. Newer
+   * cinna-cli only — absent means "unknown", never "nobody", and the desktop
+   * then relies on the per-account folder alone. Field presence is the
+   * capability check; there is no version compare.
+   */
+  account?: { id?: string; email?: string }
+}
+
+/** The core route that names the signed-in user and their role. */
+const USERS_ME_PATH = '/api/v1/users/me'
+
+/** Roles core lets mint an account setup token — the ones that can build. */
+const BUILD_ROLES = new Set(['agent-developer', 'admin'])
+
+/**
+ * Whether `/users/me` says this account may build agents.
+ *
+ * `denied` only on a positive answer: a `role` string outside the build roles
+ * and no superuser flag. Anything else — a missing or non-string role, a body
+ * that is not an object — is `unknown`, and the reconciler carries on exactly
+ * as before, so an older core or an odd response never locks anyone out.
+ */
+export function buildRoleFrom(body: unknown): 'allowed' | 'denied' | 'unknown' {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return 'unknown'
+  const { role, is_superuser: superuser } = body as { role?: unknown; is_superuser?: unknown }
+  if (superuser === true) return 'allowed'
+  if (typeof role !== 'string') return 'unknown'
+  return BUILD_ROLES.has(role) ? 'allowed' : 'denied'
+}
+
+/** The owning account cinna-cli reported, when it is new enough to report one. */
+export function accountOwnerOf(result: unknown): { id: string; email?: string } | null {
+  const account = (result as AccountStatus | null | undefined)?.account
+  if (!account || typeof account !== 'object' || typeof account.id !== 'string' || !account.id) return null
+  return {
+    id: account.id,
+    ...(typeof account.email === 'string' && account.email ? { email: account.email } : {})
+  }
+}
+
+/**
+ * The `detail` of an `account_mismatch`, built here so every surface shows the
+ * same sentence. `owner` is the owning account's email (never a bare id) when cinna-cli
+ * named it.
+ */
+export function accountMismatchDetail(current: string, owner?: string): string {
+  return owner
+    ? `This workspace belongs to ${owner}; you're signed in as ${current}.`
+    : `This workspace belongs to a different Cinna account; you're signed in as ${current}.`
+}
+
+/**
+ * Name both accounts on an `account_mismatch`, whatever produced it. Any other
+ * state passes through untouched — `fromCliOutcome` has no identity to add,
+ * so the reconcile adds it at the call site.
+ */
+function withAccounts(next: LocalDevState, current: string, owner?: string): LocalDevState {
+  if (next.phase !== 'attention' || next.reason !== 'account_mismatch') return next
+  return {
+    phase: 'attention',
+    reason: 'account_mismatch',
+    detail: accountMismatchDetail(current, owner),
+    currentEmail: current,
+    ...(owner ? { ownerEmail: owner } : {})
+  }
 }
 
 /**
@@ -557,18 +628,68 @@ export function hostDirName(host: string): string {
 }
 
 /**
- * `<AgentsHome>/<Cloud>/<host>` — where cinna-cli's account workspace goes.
+ * An account id as one path segment. Core's ids are UUIDs and pass through
+ * unchanged; anything else — a separator, a dot-dot — is flattened, because the
+ * id comes from a token or from cinna-cli and either may surprise us.
+ */
+function accountDirSegment(accountId: string): string {
+  const safe = accountId.replace(/[^A-Za-z0-9_-]/g, '_')
+  return safe || '_'
+}
+
+/** `<host>~<account id>` — one account's workspace folder name under `Cloud/`. */
+export function accountWorkspaceDirName(host: string, accountId: string): string {
+  return `${hostDirName(host)}~${accountDirSegment(accountId)}`
+}
+
+/** `<AgentsHome>/<Cloud>` — the parent every account workspace sits in. */
+function cloudPathFor(userId: string): string {
+  const home = agentsHomeService.ensureHome(userId)
+  const cloudDir = getLayout(home.path).workshop.cloud_dir
+  return join(home.path, cloudDir)
+}
+
+/**
+ * `<AgentsHome>/<Cloud>/<host>~<sub>` — where this account's cinna-cli
+ * workspace goes. `subject` is the profile's backend user id (its access
+ * token's `sub`, {@link getStoredCinnaSubject}).
+ *
+ * One folder per *account*, not per server: two profiles on one server used to
+ * share `<host>/`, and whichever set it up first was the account every other
+ * profile built as. The folders are siblings on purpose — cinna-cli finds a
+ * workspace by walking up parent folders, and the kit's `kit.py list` and its
+ * guides (`../../.cinna-kit`) assume a workspace is a direct child of `Cloud/`.
  *
  * The `Cloud` segment comes from the kit contract's layout rather than a
  * literal, because the workshop layout is the contract's to define: `Local/` and
  * `Cloud/` are declared there, and a second spelling of one of them in this file
  * is a second thing to keep in step.
  */
-function workspacePathFor(userId: string, host: string): string {
-  const home = agentsHomeService.ensureHome(userId)
-  const cloudDir = getLayout(home.path).workshop.cloud_dir
-  return join(home.path, cloudDir, hostDirName(host))
+function workspacePathFor(userId: string, host: string, subject: string): string {
+  return join(cloudPathFor(userId), accountWorkspaceDirName(host, subject))
 }
+
+/**
+ * The profile's backend user id, read from its stored access token — a local
+ * decrypt, no network. `null` when there is no token to read, which the callers
+ * treat as the expired-session state it is.
+ */
+async function storedSubject(userId: string): Promise<string | null> {
+  try {
+    return await getStoredCinnaSubject(userId)
+  } catch (err) {
+    logger.warn('could not read the Cinna account id for local development', {
+      error: err instanceof Error ? err.message : String(err)
+    })
+    return null
+  }
+}
+
+const SESSION_EXPIRED = {
+  phase: 'attention',
+  reason: 'token_expired',
+  detail: 'Your Cinna session expired. Sign in again, then Repair.'
+} as const satisfies LocalDevState
 
 async function isFile(path: string): Promise<boolean> {
   try {
@@ -699,14 +820,7 @@ async function mintSetupCommand(
         return { ok: false, state: { phase: 'unsupported', reason: 'role' } }
       }
       if (err.code === 'reauth_required') {
-        return {
-          ok: false,
-          state: {
-            phase: 'attention',
-            reason: 'token_expired',
-            detail: 'Your Cinna session expired. Sign in again, then Repair.'
-          }
-        }
+        return { ok: false, state: SESSION_EXPIRED }
       }
     }
     return {
@@ -844,6 +958,103 @@ async function readAccountStatus(
   })
 }
 
+/**
+ * The owner cinna-cli named on the last `account_mismatch`, so Reconnect can
+ * hand the folder to that account instead of archiving it. Only ever set from
+ * a status that carried `account.id`; cleared at the start of every reconcile.
+ */
+let mismatchOwner: { userId: string; workspacePath: string; ownerId: string } | null = null
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Give a legacy shared `Cloud/<host>/` workspace to the account that owns it.
+ *
+ * Called only while this account's own folder has no workspace and the legacy
+ * one does. The owner is decided by cinna-cli, never by reading `account.json`
+ * here:
+ *
+ * 1. `cinna account status` names it (`account.id`, newer cinna-cli). Ours →
+ *    rename it to our folder. Someone else's → rename it to theirs, if that is
+ *    free, and set up fresh for us.
+ * 2. Otherwise (no `account.id`) → leave it untouched and set up fresh. No
+ *    token is minted or tried against it: core puts a fresh token-row id in a
+ *    CLI token's `sub`, so `set-token`'s exit 0 / 11 says nothing about
+ *    ownership.
+ *
+ * Nothing is deleted, `.old-<stamp>` archives are never looked at, and every
+ * outcome is logged. Returns a state only when the reconcile must stop there
+ * (a rename the filesystem refused); `null` continues.
+ */
+async function migrateLegacyWorkspace(
+  subject: string,
+  host: string,
+  workspacePath: string,
+  env: NodeJS.ProcessEnv,
+  cinnaBin: string,
+  caps: CliCapabilities,
+  generation: number
+): Promise<LocalDevState | null> {
+  const cloud = dirname(workspacePath)
+  const legacy = join(cloud, hostDirName(host))
+  if (!(await isFile(accountConfigPath(legacy)))) return null
+  assertCurrentRun(generation)
+
+  const moveTo = async (target: string, why: string): Promise<LocalDevState | null> => {
+    try {
+      await rename(legacy, target)
+    } catch (err) {
+      assertCurrentRun(generation)
+      logger.warn('could not move the shared workspace folder', { legacy, target, error: err instanceof Error ? err.message : String(err) })
+      return {
+        phase: 'attention',
+        reason: 'workspace',
+        detail: `Could not move the shared workspace folder ${legacy} to ${target}: ${err instanceof Error ? err.message : String(err)}`
+      }
+    }
+    assertCurrentRun(generation)
+    logger.info('moved the shared workspace folder to its account', { legacy, target, why })
+    return null
+  }
+
+  markActive('workspace', 'Checking the existing workspace…')
+  const status = await readAccountStatus(legacy, env, cinnaBin, caps)
+  assertCurrentRun(generation)
+  const owner = status.exitCode === EXIT_OK ? accountOwnerOf(status.result) : null
+  if (owner) {
+    if (owner.id === subject) {
+      if (await pathExists(workspacePath)) {
+        assertCurrentRun(generation)
+        logger.info('left the shared workspace folder in place: this account\'s folder already exists', { legacy, workspacePath })
+        return null
+      }
+      assertCurrentRun(generation)
+      return moveTo(workspacePath, 'status names this account')
+    }
+    const theirs = join(cloud, accountWorkspaceDirName(host, owner.id))
+    if (await pathExists(theirs)) {
+      assertCurrentRun(generation)
+      logger.info('left the shared workspace folder in place: its owner already has a folder', { legacy })
+      return null
+    }
+    assertCurrentRun(generation)
+    return moveTo(theirs, 'status names another account')
+  }
+
+  // `account status` did not name the owner (an older cinna-cli, or a failure
+  // reading it). A set-token probe would tell nothing against core, so the
+  // folder is left alone and this account sets up fresh.
+  logger.info('left the shared workspace folder in place: cinna-cli did not name its owner', { legacy })
+  return null
+}
+
 async function runReconcile(userId: string, force: boolean): Promise<LocalDevState> {
   const generation = ++runGeneration
   activeRun = generation
@@ -881,6 +1092,7 @@ async function reconcileOnce(
   // tools. Everything else Repair does — look the server up again, re-check the
   // token, re-read the workspace — happens either way.
   const reinstallToolchain = force && state.phase === 'attention' && state.reason === 'toolchain'
+  mismatchOwner = null
 
   const user = userRepo.get(userId)
   if (!user || user.type !== 'cinna_user' || !user.cinnaServerUrl) {
@@ -1011,6 +1223,28 @@ async function reconcileOnce(
     return state
   }
 
+  // The role, asked up front. Core only lets `agent-developer` / `admin` mint a
+  // setup token, but a workspace already on disk means no mint ever runs — so
+  // without this an `agent-user` profile would reach `ready` in a builder's
+  // workspace. Fail open: an older core without the route, a network blip or a
+  // body we cannot read changes nothing, and the mint's own 403 still applies.
+  let role: 'allowed' | 'denied' | 'unknown' = 'unknown'
+  try {
+    role = buildRoleFrom(
+      await cinnaFetch<unknown>(userId, USERS_ME_PATH, { signal: AbortSignal.timeout(10_000) })
+    )
+  } catch (err) {
+    logger.warn('could not read the account role; continuing', {
+      error: err instanceof Error ? err.message : String(err)
+    })
+  }
+  assertCurrentRun(generation)
+  if (role === 'denied') {
+    markFailed('Failed.', 'workspace')
+    setState({ phase: 'unsupported', reason: 'role' })
+    return state
+  }
+
   // The agents home has to exist before its `Cloud/` can, and on macOS creating
   // it for the first time raises the Documents-folder prompt. `prepare` takes
   // that prompt asynchronously and records that the folder has been explained —
@@ -1031,7 +1265,17 @@ async function reconcileOnce(
     return state
   }
 
-  const workspacePath = workspacePathFor(userId, host)
+  // The account id names the folder. No token to read it from is the same
+  // dead session the mint would report a moment later.
+  const subject = await storedSubject(userId)
+  assertCurrentRun(generation)
+  if (!subject) {
+    markFailed(SESSION_EXPIRED.detail, 'workspace')
+    setState(SESSION_EXPIRED)
+    return state
+  }
+  const currentEmail = user.username
+  const workspacePath = workspacePathFor(userId, host, subject)
 
   // Only the `Cloud/` parent. cinna-cli creates the workspace directory itself
   // and refuses one that already holds a `.cinna/account.json`, so the split is
@@ -1053,13 +1297,31 @@ async function reconcileOnce(
     return state
   }
 
+  // A shared `Cloud/<host>/` from before workspaces were per account goes to
+  // its owner first, so the owner keeps their workspace rather than setting up
+  // a second one. Only while this account has no workspace of its own.
+  if (!(await isFile(accountConfigPath(workspacePath)))) {
+    assertCurrentRun(generation)
+    const stopped = await migrateLegacyWorkspace(
+      subject, host, workspacePath, env, cinnaBin, caps, generation
+    )
+    assertCurrentRun(generation)
+    if (stopped) {
+      markFailed(stopped.phase === 'attention' ? stopped.detail : 'Failed.', 'workspace')
+      setState(stopped)
+      return state
+    }
+  }
+  assertCurrentRun(generation)
+
   const hasAccount = await isFile(accountConfigPath(workspacePath))
   assertCurrentRun(generation)
   if (!hasAccount) {
     markActive('workspace', 'Creating…', 0)
-    const failure = await createWorkspace(userId, localDev, workspacePath, env, cinnaBin, caps, generation)
+    const created = await createWorkspace(userId, localDev, workspacePath, env, cinnaBin, caps, generation)
     assertCurrentRun(generation)
-    if (failure) {
+    if (created) {
+      const failure = withAccounts(created, currentEmail)
       markFailed(failure.phase === 'attention' ? failure.detail : 'Failed.')
       setState(failure)
       return state
@@ -1076,7 +1338,7 @@ async function reconcileOnce(
   let status = await readAccountStatus(workspacePath, env, cinnaBin, caps)
   assertCurrentRun(generation)
   if (status.exitCode !== EXIT_OK) {
-    const failure = fromCliOutcome(status, 'Reading the workspace')
+    const failure = withAccounts(fromCliOutcome(status, 'Reading the workspace'), currentEmail)
     markFailed(failure.phase === 'attention' ? failure.detail : 'Failed.')
     setState(failure)
     return state
@@ -1084,7 +1346,7 @@ async function reconcileOnce(
 
   const parsed = status.result as unknown as AccountStatus | null
   if (parsed?.token === 'expired') {
-    const failure = await refreshAccountToken(
+    const refreshFailure = await refreshAccountToken(
       userId,
       localDev,
       workspacePath,
@@ -1094,7 +1356,26 @@ async function reconcileOnce(
       generation
     )
     assertCurrentRun(generation)
-    if (failure) {
+    if (refreshFailure) {
+      // Exit 11 here: the status before the refresh may already have named the owner.
+      const named = accountOwnerOf(parsed)
+      const foreign = named && named.id !== subject ? named : null
+      if (foreign && refreshFailure.phase === 'attention' && refreshFailure.reason === 'account_mismatch') {
+        mismatchOwner = { userId, workspacePath, ownerId: foreign.id }
+      }
+      // Exit 11 with no foreign owner named: cinna-cli ≤0.7.0 compares `sub` (a
+      // token-row id in core), so it refuses even the rightful owner. This folder
+      // is our own per-account one, so do not claim another account holds it.
+      const refused = refreshFailure.phase === 'attention' && refreshFailure.reason === 'account_mismatch'
+      const failure =
+        refused && !foreign
+          ? ({
+              phase: 'attention',
+              reason: 'account_mismatch',
+              detail: `The account token in this workspace could not be refreshed. Reconnect sets the workspace up again for ${currentEmail}.`,
+              currentEmail
+            } as LocalDevState)
+          : withAccounts(refreshFailure, currentEmail, foreign?.email)
       markFailed(failure.phase === 'attention' ? failure.detail : 'Failed.')
       setState(failure)
       return state
@@ -1102,7 +1383,7 @@ async function reconcileOnce(
     status = await readAccountStatus(workspacePath, env, cinnaBin, caps)
     assertCurrentRun(generation)
     if (status.exitCode !== EXIT_OK) {
-      const readFailure = fromCliOutcome(status, 'Reading the workspace')
+      const readFailure = withAccounts(fromCliOutcome(status, 'Reading the workspace'), currentEmail)
       markFailed(readFailure.phase === 'attention' ? readFailure.detail : 'Failed.')
       setState(readFailure)
       return state
@@ -1117,6 +1398,24 @@ async function reconcileOnce(
       reason: 'network',
       detail: 'Could not reach your Cinna server to check the account token.'
     })
+    return state
+  }
+
+  // Whose workspace this is, when cinna-cli is new enough to say. One that
+  // belongs to another account is never `ready` — every `cinna` call in it would
+  // run as that account while the build page names this one. Absent field:
+  // identity unknown, and the per-account folder is the whole guarantee.
+  const owner = accountOwnerOf(status.result)
+  if (owner && owner.id !== subject) {
+    mismatchOwner = { userId, workspacePath, ownerId: owner.id }
+    const failure = withAccounts(
+      { phase: 'attention', reason: 'account_mismatch', detail: '' },
+      currentEmail,
+      owner.email
+    )
+    logger.info('the account workspace belongs to another account', { workspacePath })
+    markFailed(failure.phase === 'attention' ? failure.detail : 'Failed.', 'token')
+    setState(failure)
     return state
   }
 
@@ -1235,8 +1534,9 @@ export const localDevService = {
   async executionContext(userId: string) {
     const current = state
     const user = userRepo.get(userId)
-    if (current.phase !== 'ready' || current.protocol !== 'json' || !user?.cinnaServerUrl ||
-        current.workspacePath !== workspacePathFor(userId, new URL(user.cinnaServerUrl).host)) {
+    const subject = await storedSubject(userId)
+    if (current.phase !== 'ready' || current.protocol !== 'json' || !user?.cinnaServerUrl || !subject ||
+        current.workspacePath !== workspacePathFor(userId, new URL(user.cinnaServerUrl).host, subject)) {
       throw new Error(`Set up local development in Settings before developing this agent. ${cliWorkspaceRequirement(current.phase === 'ready' ? current.cliVersion : undefined)}`)
     }
     const localDev = (await discoverCinnaEndpoints(user.cinnaServerUrl)).local_dev
@@ -1320,7 +1620,9 @@ export const localDevService = {
    * **Renamed, never deleted.** The old workspace holds a context package and
    * whatever else its owner put there, and an app that removes a folder from
    * the user's agents home to fix its own setup has chosen the wrong trade.
-   * `<host>.old-<stamp>` lands beside the new one inside `Cloud/`, which the
+   * When cinna-cli named the owner and `<host>~<owner id>` is free, the folder
+   * goes there, to its owner. Otherwise
+   * `<host>~<sub>.old-<stamp>` lands beside the new one inside `Cloud/`, which the
    * agent scanner never walks — it only ever reads `Local/` — so nothing
    * adopts it and the user deletes it when they feel like it.
    *
@@ -1347,17 +1649,36 @@ export const localDevService = {
       // `account_mismatch` implies a Cinna profile, so this means the row
       // changed underneath: nothing to reconnect and nothing to say about it.
       if (!user || user.type !== 'cinna_user' || !user.cinnaServerUrl) return 'skip'
+      const subject = await storedSubject(userId)
+      if (!subject) {
+        setState(SESSION_EXPIRED)
+        return state
+      }
       try {
-        const workspacePath = workspacePathFor(userId, new URL(user.cinnaServerUrl).host)
+        const host = new URL(user.cinnaServerUrl).host
+        const workspacePath = workspacePathFor(userId, host, subject)
         if (await isDirectory(workspacePath)) {
-          // Two reconnects inside the same second would otherwise rename onto
-          // an existing directory, which POSIX refuses once it is non-empty —
-          // an `ENOTEMPTY` where the honest answer is "pick another name".
-          const base = `${workspacePath}.old-${archiveStamp()}`
-          let archived = base
-          for (let n = 2; await isDirectory(archived); n += 1) archived = `${base}-${n}`
-          await rename(workspacePath, archived)
-          logger.info('moved a mismatched account workspace aside', { archived })
+          // When cinna-cli named the owner, the folder goes to that account's
+          // own folder — it is their workspace, and that is where their profile
+          // will look for it — unless they already have one there.
+          const owner = mismatchOwner?.userId === userId && mismatchOwner.workspacePath === workspacePath
+            ? mismatchOwner.ownerId
+            : null
+          const theirs = owner ? join(dirname(workspacePath), accountWorkspaceDirName(host, owner)) : null
+          if (theirs && theirs !== workspacePath && !(await pathExists(theirs))) {
+            await rename(workspacePath, theirs)
+            logger.info('moved a mismatched account workspace to its owner', { target: theirs })
+          } else {
+            // Two reconnects inside the same second would otherwise rename onto
+            // an existing directory, which POSIX refuses once it is non-empty —
+            // an `ENOTEMPTY` where the honest answer is "pick another name".
+            const base = `${workspacePath}.old-${archiveStamp()}`
+            let archived = base
+            for (let n = 2; await isDirectory(archived); n += 1) archived = `${base}-${n}`
+            await rename(workspacePath, archived)
+            logger.info('moved a mismatched account workspace aside', { archived })
+          }
+          mismatchOwner = null
         }
         return 'reconcile'
       } catch (err) {

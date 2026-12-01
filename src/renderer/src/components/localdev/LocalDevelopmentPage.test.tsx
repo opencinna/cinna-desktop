@@ -297,14 +297,16 @@ describe('Local Development entry', () => {
 })
 
 /**
- * Exit `11` from cinna-cli, which no Repair clears: the folder on disk belongs
- * to the account that was signed in before, and every retry mints a token for
- * the one signed in now. The detail is cinna-cli's own, verbatim — it is what
- * a developer who re-authenticated against another account actually reads.
+ * A workspace that belongs to another Cinna account, which no Repair clears:
+ * every retry mints a token for the account signed in now. Main builds the
+ * detail and names both accounts.
  */
 const MISMATCH_DETAIL =
-  "Token belongs to a different account than this workspace. Run 'cinna account setup' in a new directory to connect it."
-const mismatch = { phase: 'attention', reason: 'account_mismatch', detail: MISMATCH_DETAIL } as const
+  "This workspace belongs to builder@example.com; you're signed in as alice@example.com."
+const mismatch = {
+  phase: 'attention', reason: 'account_mismatch', detail: MISMATCH_DETAIL,
+  ownerEmail: 'builder@example.com', currentEmail: 'alice@example.com'
+} as const
 const expired = { phase: 'attention', reason: 'token_expired', detail: 'Your Cinna session expired. Sign in again, then Repair.' } as const
 
 describe('an account workspace that needs attention', () => {
@@ -321,59 +323,62 @@ describe('an account workspace that needs attention', () => {
     } as unknown as typeof window.api
   })
 
-  it('offers Reconnect before the Repair that cannot fix a mismatch, and takes the state main sends back', async () => {
+  it('offers Reconnect as the only way out of a mismatch, and takes the state main sends back', async () => {
     useLocalDevStore.setState({ state: mismatch })
     renderPage()
     expect(screen.getByText(MISMATCH_DETAIL)).toBeTruthy()
     const reconnect = screen.getByRole('button', { name: 'Reconnect workspace' })
-    const retry = screen.getByRole('button', { name: 'Retry setup' })
-    // Ahead of Repair, not instead of it: Repair is still the right button for
-    // every other reason, and removing a user's escape hatch is not the fix.
-    expect(reconnect.compareDocumentPosition(retry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    // Says the terminal cinna-cli pointed at is not needed, and that the
-    // button that looks like the fix is not one.
+    // Neither can help: Retry setup mints for the same account and is refused
+    // again, and Re-authenticate only refreshes this profile's own session.
+    expect(screen.queryByRole('button', { name: 'Retry setup' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Re-authenticate' })).toBeNull()
     expect(screen.getByText(/No terminal needed/)).toBeTruthy()
-    expect(screen.getByText(/Retry setup cannot fix this one/)).toBeTruthy()
-    // Develop no longer creates per-agent connections, so there is no stale folder to warn about.
-    expect(screen.queryByText(/keep pointing at the old folder/)).toBeNull()
     fireEvent.click(reconnect)
     await waitFor(() => expect(reconnectWorkspace).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(useLocalDevStore.getState().state).toEqual(ready))
     expect(repair).not.toHaveBeenCalled()
+    expect(cinnaReauth).not.toHaveBeenCalled()
+  })
+
+  it('keeps Re-authenticate and Retry setup for an expired token, with no Reconnect', () => {
+    useLocalDevStore.setState({ state: expired })
+    renderPage()
+    expect(screen.getByRole('button', { name: 'Re-authenticate' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry setup' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Reconnect workspace' })).toBeNull()
   })
 
   it('marks only the action that is running, without resizing a single button', async () => {
     let finish!: () => void
-    reconnectWorkspace.mockImplementation(() => new Promise<typeof ready>((done) => { finish = () => done(ready) }))
-    useLocalDevStore.setState({ state: mismatch })
+    repair.mockImplementation(() => new Promise<typeof ready>((done) => { finish = () => done(ready) }))
+    useLocalDevStore.setState({ state: expired })
     renderPage()
     const labels = screen.getAllByRole('button').map((button) => button.textContent)
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect workspace' }))
-    // The row is `flex-wrap`, so a button that widened into "Reconnecting…"
+    fireEvent.click(screen.getByRole('button', { name: 'Retry setup' }))
+    // The row is `flex-wrap`, so a button that widened into "Retrying…"
     // would re-wrap it and move the composer under the pointer (§1). The
     // spinner names the running action instead, and every label holds still.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reconnect workspace' }).querySelector('.animate-spin')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry setup' }).querySelector('.animate-spin')).toBeTruthy())
     expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(labels)
-    // One `busy` flag for three buttons would have all three claim the click.
-    expect(screen.getByRole('button', { name: 'Retry setup' })).toHaveProperty('disabled', true)
-    expect(screen.getByRole('button', { name: 'Retry setup' }).querySelector('.animate-spin')).toBeNull()
+    // One `busy` flag for both buttons would have both claim the click.
+    expect(screen.getByRole('button', { name: 'Re-authenticate' })).toHaveProperty('disabled', true)
     expect(screen.getByRole('button', { name: 'Re-authenticate' }).querySelector('.animate-spin')).toBeNull()
     await act(async () => finish())
   })
 
-  it('leaves the other ways out reachable while the browser has the user', async () => {
-    // `startOAuthCallback` waits ten minutes. Disabling Reconnect and Retry
-    // setup behind a tab the user may simply have closed is a trap whose only
-    // escape — navigate away and back — nobody would guess.
+  it('leaves the other way out reachable while the browser has the user', async () => {
+    // `startOAuthCallback` waits ten minutes. Disabling Retry setup behind a
+    // tab the user may simply have closed is a trap whose only escape —
+    // navigate away and back — nobody would guess.
     cinnaReauth.mockReturnValue(new Promise(() => {}))
-    useLocalDevStore.setState({ state: mismatch })
+    repair.mockReturnValue(new Promise(() => {}))
+    useLocalDevStore.setState({ state: expired })
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Re-authenticate' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Re-authenticate' })).toHaveProperty('disabled', true))
-    expect(screen.getByRole('button', { name: 'Reconnect workspace' })).toHaveProperty('disabled', false)
     expect(screen.getByRole('button', { name: 'Retry setup' })).toHaveProperty('disabled', false)
     // A short local action still locks the row, as before.
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect workspace' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Retry setup' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Retry setup' })).toHaveProperty('disabled', true))
   })
 

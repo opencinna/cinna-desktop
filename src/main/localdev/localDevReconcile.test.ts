@@ -3,11 +3,11 @@ vi.mock('../host/runtimeHost', async () => {
   const { createDesktopHost } = await import('../host/desktop/runtimeHost')
   return { runtimeHost: createDesktopHost() }
 })
-import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { mkdtempSync } from 'node:fs'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chmod, mkdir, readdir, readlink, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readlink, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import type { LocalDevState } from '../../shared/localDevState'
 import type { ToolchainProgress, ToolchainResult, ToolchainPins } from './toolchain'
 
@@ -58,8 +58,11 @@ vi.mock('../db/users', () => ({
     get: (id: string) => ({
       id,
       type: 'cinna_user',
-      username: 'someone@example.com',
-      cinnaServerUrl: id === 'u1' ? 'https://cinna.example.com' : `https://${id}.example.com`
+      username: id === 'u1' ? 'someone@example.com' : `${id}@example.com`,
+      // `personal` and `builder` are two profiles on the same server as `u1`.
+      cinnaServerUrl: id === 'u1' || id === 'personal' || id === 'builder'
+        ? 'https://cinna.example.com'
+        : `https://${id}.example.com`
     })
   }
 }))
@@ -71,9 +74,40 @@ vi.mock('../db/appSettings', () => ({
   }
 }))
 
+/**
+ * Core, as far as the reconcile asks it: `/users/me` for the role (answered
+ * from `usersMe`, which a test may replace or make throw) and the setup-token
+ * mint for everything else.
+ */
+const USERS_ME = '/api/v1/users/me'
+let usersMe: unknown = { role: 'agent-developer', is_superuser: false }
+/** A test that must hold or shape the mint sets this; reset before every test. */
+let mintResponse: ((userId: string) => Promise<unknown>) | null = null
 vi.mock('../services/cinna-http', () => ({
-  cinnaFetch: vi.fn(async () => ({ setup_command: 'cinna account setup <token>' }))
+  cinnaFetch: vi.fn(async (_userId: string, path: string) => {
+    if (path === USERS_ME) {
+      if (usersMe instanceof Error) throw usersMe
+      return usersMe
+    }
+    if (mintResponse) return mintResponse(_userId)
+    return { setup_command: 'cinna account setup <token>' }
+  })
 }))
+
+/** Each profile's backend user id, read from its stored access token. */
+const subjects = vi.hoisted(() => new Map<string, string>())
+vi.mock('../auth/cinna-tokens', () => ({
+  getStoredCinnaSubject: vi.fn(async (userId: string) => {
+    const sub = subjects.get(userId) ?? `sub-${userId}`
+    if (sub === 'none') throw new Error('No Cinna access token stored')
+    return sub
+  })
+}))
+
+/** The setup-token mints, without the `/users/me` role reads beside them. */
+function mintCalls(): unknown[][] {
+  return vi.mocked(cinnaFetch).mock.calls.filter((call) => call[1] !== USERS_ME)
+}
 
 vi.mock('../auth/cinna-oauth', () => ({
   clearEndpointCache: () => {},
@@ -184,7 +218,7 @@ vi.mock('./toolchain', () => ({
 }))
 
 const { localDevService } = await import('./localDevService')
-const { ToolchainError } = await import('../errors')
+const { ToolchainError, CinnaApiError } = await import('../errors')
 const { cinnaFetch } = await import('../services/cinna-http')
 const { runCinnaCli } = await import('./cliRunner')
 const { agentsHomeService } = await import('../services/localAgents/agentsHomeService')
@@ -217,6 +251,9 @@ beforeEach(() => {
   consentStore.set('localDevConsent', JSON.stringify({ 'cinna.example.com': true }))
   install = undefined as never
   nextStatusToken = 'valid'
+  usersMe = { role: 'agent-developer', is_superuser: false }
+  mintResponse = null
+  subjects.clear()
   ensure.mockClear()
   repair.mockClear()
   prefetchEngineBinary.mockClear()
@@ -511,7 +548,7 @@ describe('managed CLI updates without workspace setup', () => {
     expect(localDevService.getState().phase).toBe('installing')
     install.finish(installed)
     await update
-    expect(localDevService.getState()).toMatchObject({ phase: 'ready', cliVersion: '0.4.0', protocol: 'json', workspacePath: join(agentsHome, 'Cloud', 'cinna.example.com') })
+    expect(localDevService.getState()).toMatchObject({ phase: 'ready', cliVersion: '0.4.0', protocol: 'json', workspacePath: join(agentsHome, 'Cloud', 'cinna.example.com~sub-u1') })
     expect(capabilityProbe).toHaveBeenLastCalledWith('/managed/bin/cinna', '0.4.0', {}, { fresh: true })
     expect(runCinnaCli).toHaveBeenCalledTimes(accountCalls)
     expect(agentsHomeService.prepare).toHaveBeenCalledOnce()
@@ -531,7 +568,7 @@ describe('managed CLI updates without workspace setup', () => {
     await vi.waitFor(() => expect(ensure).toHaveBeenCalledTimes(2))
     expect(capabilityProbe).not.toHaveBeenCalled()
     install.finish(installed)
-    expect(await next).toMatchObject({ phase: 'ready', workspacePath: join(agentsHome, 'Cloud', 'u2.example.com') })
+    expect(await next).toMatchObject({ phase: 'ready', workspacePath: join(agentsHome, 'Cloud', 'u2.example.com~sub-u2') })
   })
 
   it('skips an update queued for a profile that has been cleared', async () => {
@@ -594,11 +631,12 @@ describe('profile ownership of reconciliation', () => {
     expect(sent).toHaveLength(after)
     expect(agentsHomeService.prepare).not.toHaveBeenCalled()
     install.finish(installed)
-    expect(await b).toMatchObject({ phase: 'ready', workspacePath: join(agentsHome, 'Cloud', 'u2.example.com') })
+    expect(await b).toMatchObject({ phase: 'ready', workspacePath: join(agentsHome, 'Cloud', 'u2.example.com~sub-u2') })
     expect(agentsHomeService.prepare).toHaveBeenCalledExactlyOnceWith('u2')
-    expect(cinnaFetch).toHaveBeenCalledExactlyOnceWith('u2', expect.any(String), expect.any(Object))
+    expect(mintCalls()).toEqual([['u2', expect.any(String), expect.any(Object)]])
+    expect(vi.mocked(cinnaFetch).mock.calls.every(([userId]) => userId === 'u2')).toBe(true)
     await localDevService.openWorkspace()
-    expect(shell.openPath).toHaveBeenCalledExactlyOnceWith(join(agentsHome, 'Cloud', 'u2.example.com'))
+    expect(shell.openPath).toHaveBeenCalledExactlyOnceWith(join(agentsHome, 'Cloud', 'u2.example.com~sub-u2'))
   })
 
   it.each(['signout', 'switch'] as const)('does not revive a queued B after %s', async (next) => {
@@ -637,11 +675,11 @@ describe('profile ownership of reconciliation', () => {
 
   it('does not start account setup when a mint completes after clear', async () => {
     const mint = deferred<{ setup_command: string }>()
-    vi.mocked(cinnaFetch).mockImplementationOnce(() => mint.promise)
+    mintResponse = () => mint.promise
     const run = localDevService.reconcile('u1')
     await untilInstalling()
     install.finish(installed)
-    await vi.waitFor(() => expect(cinnaFetch).toHaveBeenCalled())
+    await vi.waitFor(() => expect(mintCalls()).toHaveLength(1))
     localDevService.clear()
     const after = sent.length
     mint.resolve({ setup_command: 'old-profile-token' })
@@ -725,10 +763,10 @@ describe('managed PATH link ownership', () => {
  */
 describe('reconnecting a workspace that belongs to another account', () => {
   const cloud = join(agentsHome, 'Cloud')
-  const workspace = join(cloud, 'cinna.example.com')
+  const workspace = join(cloud, 'cinna.example.com~sub-u1')
 
   async function archives(): Promise<string[]> {
-    return (await readdir(cloud).catch(() => [] as string[])).filter((name) => name.startsWith('cinna.example.com.old-'))
+    return (await readdir(cloud).catch(() => [] as string[])).filter((name) => name.startsWith('cinna.example.com~sub-u1.old-'))
   }
 
   /** A reconcile that finds a workspace already set up, and is told it is not this account's. */
@@ -810,4 +848,278 @@ describe('reconnecting a workspace that belongs to another account', () => {
       await chmod(cloud, 0o755)
     }
   })
+})
+
+
+/**
+ * One workspace per account. Two Cinna profiles on the same server used to
+ * share `Cloud/<host>/`, and the reconcile reported `ready` without asking
+ * whose workspace it was — so every profile built as whichever account set the
+ * folder up, until a token refresh hit cinna-cli's exit 11.
+ *
+ * cinna-cli is faked here over a real folder: the owner of a workspace lives in
+ * the fake's own `.cinna/account.json` (read by the *fake*, never by the
+ * service), the mint names the profile it was minted for, and `set-token`
+ * refuses another account's token with exit 11 — the owner_id comparison of a
+ * fixed cinna-cli; ≤0.7.0 refuses every core token, faked per test where needed.
+ */
+describe('one workspace per account', () => {
+  const cloud = join(agentsHome, 'Cloud')
+  const legacy = join(cloud, 'cinna.example.com')
+  const folderOf = (userId: string): string => join(cloud, `cinna.example.com~sub-${userId}`)
+  /** Whether the fake `account status` names the owner (newer cinna-cli). */
+  let namesOwner = false
+  /** Whether the named owner carries no email. */
+  let emailless = false
+  /** Workspaces whose next `account status` reports an expired token. */
+  const expired = new Set<string>()
+  /** cinna-cli ≤0.7.0: `set-token` refuses every core token, the owner's own included. */
+  let refusesEveryToken = false
+
+  function ownerOf(dir: string): { sub: string; email: string } {
+    return JSON.parse(readFileSync(join(dir, '.cinna', 'account.json'), 'utf8')) as { sub: string; email: string }
+  }
+  async function seedWorkspace(dir: string, owner: string): Promise<void> {
+    await mkdir(join(dir, '.cinna'), { recursive: true })
+    await writeFile(join(dir, '.cinna', 'account.json'), JSON.stringify({ sub: `sub-${owner}`, email: `${owner}@example.com` }))
+  }
+  async function exists(path: string): Promise<boolean> {
+    return stat(path).then(() => true, () => false)
+  }
+  const ok = (result: Record<string, unknown>) => ({ exitCode: 0, result: { result: 'ok', ...result }, stderr: '', stdout: '', timedOut: false })
+
+  async function fakeCli({ args, cwd }: { args: readonly string[]; cwd?: string }) {
+    if (args[1] === 'setup') {
+      const dir = args[args.indexOf('--dir') + 1]
+      await seedWorkspace(dir, args[2].replace('setup-for-sub-', ''))
+      return ok({})
+    }
+    if (args[1] === 'status') {
+      const owner = ownerOf(cwd!)
+      const token = expired.delete(cwd!) ? 'expired' : 'valid'
+      return ok({ token, ...(namesOwner ? { account: emailless ? { id: owner.sub } : { id: owner.sub, email: owner.email } } : {}) })
+    }
+    if (args[1] === 'set-token') {
+      if (refusesEveryToken || ownerOf(cwd!).sub !== args[2].replace('setup-for-', '')) {
+        return { exitCode: 11, result: { result: 'error', detail: 'Token belongs to a different account than this workspace.' }, stderr: '', stdout: '', timedOut: false }
+      }
+      return ok({})
+    }
+    return ok({})
+  }
+
+  /** One reconcile, through its toolchain wait, to whatever it settles on. */
+  async function reconcileTo(userId: string, force = false): Promise<LocalDevState> {
+    install = undefined as never
+    const run = localDevService.reconcile(userId, force)
+    const deadline = Date.now() + 30_000
+    while (install === undefined && Date.now() < deadline) await new Promise((next) => setTimeout(next, 1))
+    if (install === undefined) return run
+    install.finish(installed)
+    return run
+  }
+  const calls = (verb: string): Array<{ args: readonly string[]; cwd?: string }> =>
+    vi.mocked(runCinnaCli).mock.calls.map(([call]) => call).filter((call) => call.args[1] === verb)
+
+  beforeEach(async () => {
+    await rm(cloud, { recursive: true, force: true })
+    namesOwner = false
+    emailless = false
+    refusesEveryToken = false
+    expired.clear()
+    mintResponse = async (userId) => ({ setup_command: `setup-for-sub-${userId}` })
+    vi.mocked(runCinnaCli).mockImplementation(fakeCli as never)
+  })
+  afterEach(() => {
+    vi.mocked(runCinnaCli).mockReset()
+  })
+
+  it('gives two profiles on one server a folder each, and switching between them never mismatches', async () => {
+    expect(await reconcileTo('personal')).toMatchObject({ phase: 'ready', workspacePath: folderOf('personal') })
+    expect(await reconcileTo('builder')).toMatchObject({ phase: 'ready', workspacePath: folderOf('builder') })
+    // Back and forth, with each one's token expiring on the way: the refresh
+    // mints for the profile signed in and lands in that profile's own folder.
+    expired.add(folderOf('personal'))
+    expect(await reconcileTo('personal')).toMatchObject({ phase: 'ready', workspacePath: folderOf('personal') })
+    expired.add(folderOf('builder'))
+    expect(await reconcileTo('builder')).toMatchObject({ phase: 'ready', workspacePath: folderOf('builder') })
+    expect(sent.some((pushed) => pushed.phase === 'attention')).toBe(false)
+    expect(ownerOf(folderOf('personal')).sub).toBe('sub-personal')
+    expect(ownerOf(folderOf('builder')).sub).toBe('sub-builder')
+    expect(calls('set-token').map((call) => call.cwd)).toEqual([folderOf('personal'), folderOf('builder')])
+    // The execution context agrees with the new path.
+    await expect(localDevService.executionContext('builder')).resolves.toMatchObject({ state: { workspacePath: folderOf('builder') } })
+  })
+
+  it('moves a legacy shared folder to the account cinna-cli names as its owner', async () => {
+    namesOwner = true
+    await seedWorkspace(legacy, 'builder')
+    expect(await reconcileTo('builder')).toMatchObject({ phase: 'ready', workspacePath: folderOf('builder') })
+    expect(await exists(legacy)).toBe(false)
+    expect(ownerOf(folderOf('builder')).sub).toBe('sub-builder')
+    // Named by status alone: nothing minted, nothing set up again.
+    expect(mintCalls()).toEqual([])
+    expect(calls('setup')).toEqual([])
+    expect(calls('status')[0].cwd).toBe(legacy)
+  })
+
+  it('hands a legacy folder named for another account to that account, and sets this one up fresh', async () => {
+    namesOwner = true
+    await seedWorkspace(legacy, 'builder')
+    expect(await reconcileTo('personal')).toMatchObject({ phase: 'ready', workspacePath: folderOf('personal') })
+    expect(await exists(legacy)).toBe(false)
+    expect(ownerOf(folderOf('builder')).sub).toBe('sub-builder')
+    expect(ownerOf(folderOf('personal')).sub).toBe('sub-personal')
+    expect(calls('set-token')).toEqual([])
+  })
+
+  it('leaves a legacy folder named for another account when that account already has one', async () => {
+    namesOwner = true
+    await seedWorkspace(legacy, 'builder')
+    await seedWorkspace(folderOf('builder'), 'builder')
+    expect(await reconcileTo('personal')).toMatchObject({ phase: 'ready', workspacePath: folderOf('personal') })
+    expect(await exists(join(legacy, '.cinna', 'account.json'))).toBe(true)
+  })
+
+  it('leaves a legacy folder whose owner cinna-cli does not name, and sets this account up fresh, minting nothing for it', async () => {
+    await seedWorkspace(legacy, 'builder')
+    expect(await reconcileTo('personal')).toMatchObject({ phase: 'ready', workspacePath: folderOf('personal') })
+    expect(ownerOf(legacy).sub).toBe('sub-builder')
+    expect(calls('setup')).toHaveLength(1)
+    expect(calls('set-token')).toEqual([])
+    expect(mintCalls()).toHaveLength(1)
+    expect(sent.some((pushed) => pushed.phase === 'attention')).toBe(false)
+    // Next time this profile has its own folder, so it never mints for the legacy one again.
+    vi.mocked(runCinnaCli).mockClear()
+    expect(await reconcileTo('personal')).toMatchObject({ phase: 'ready', workspacePath: folderOf('personal') })
+    expect(calls('set-token')).toEqual([])
+  })
+
+  it('leaves a legacy folder alone when this cinna-cli does not name the owner and cannot refresh in place', async () => {
+    capabilityProbe.mockResolvedValue({ json: true, accountSetToken: false })
+    await seedWorkspace(legacy, 'builder')
+    expect(await reconcileTo('builder')).toMatchObject({ phase: 'ready', workspacePath: folderOf('builder') })
+    expect(ownerOf(legacy).sub).toBe('sub-builder')
+    expect(calls('set-token')).toEqual([])
+  })
+
+  it('skips the move and sets up normally when the status-named target already exists', async () => {
+    namesOwner = true
+    await seedWorkspace(legacy, 'builder')
+    // An interrupted setup: a non-empty folder with no account.json.
+    await mkdir(join(folderOf('builder'), 'partial'), { recursive: true })
+    await writeFile(join(folderOf('builder'), 'partial', 'x'), 'x')
+    expect(await reconcileTo('builder')).toMatchObject({ phase: 'ready', workspacePath: folderOf('builder') })
+    expect(await exists(join(legacy, '.cinna', 'account.json'))).toBe(true)
+  })
+
+  it('is never ready in a workspace cinna-cli says is another account’s, and names both', async () => {
+    namesOwner = true
+    await seedWorkspace(folderOf('personal'), 'builder')
+    const state = await reconcileTo('personal')
+    expect(state).toMatchObject({
+      phase: 'attention',
+      reason: 'account_mismatch',
+      ownerEmail: 'builder@example.com',
+      currentEmail: 'personal@example.com',
+      detail: "This workspace belongs to builder@example.com; you're signed in as personal@example.com."
+    })
+    expect(sent.some((pushed) => pushed.phase === 'ready')).toBe(false)
+    // Reconnect hands the folder to its owner rather than archiving it.
+    expect(await reconcileToAfter(localDevService.reconnectWorkspace('personal'))).toMatchObject({ phase: 'ready', workspacePath: folderOf('personal') })
+    expect(ownerOf(folderOf('builder')).sub).toBe('sub-builder')
+    expect(ownerOf(folderOf('personal')).sub).toBe('sub-personal')
+  })
+
+  it('names the signed-in account on a mismatch cinna-cli reports by exit code alone', async () => {
+    await seedWorkspace(folderOf('personal'), 'builder')
+    expired.add(folderOf('personal'))
+    const state = await reconcileTo('personal')
+    expect(state).toMatchObject({
+      phase: 'attention',
+      reason: 'account_mismatch',
+      currentEmail: 'personal@example.com',
+      detail: 'The account token in this workspace could not be refreshed. Reconnect sets the workspace up again for personal@example.com.'
+    })
+    expect(state).not.toHaveProperty('ownerEmail')
+    // Unknown owner: Reconnect archives it as before.
+    expect(await reconcileToAfter(localDevService.reconnectWorkspace('personal'))).toMatchObject({ phase: 'ready' })
+    expect((await readdir(cloud)).filter((name) => name.startsWith('cinna.example.com~sub-personal.old-'))).toHaveLength(1)
+  })
+
+  it('keeps the belongs-to copy when status named another owner before a refused refresh', async () => {
+    namesOwner = true
+    await seedWorkspace(folderOf('personal'), 'builder')
+    expired.add(folderOf('personal'))
+    expect(await reconcileTo('personal')).toMatchObject({
+      phase: 'attention',
+      reason: 'account_mismatch',
+      ownerEmail: 'builder@example.com',
+      detail: "This workspace belongs to builder@example.com; you're signed in as personal@example.com."
+    })
+  })
+
+  it('does not blame another account when status names this one and the refresh is still refused', async () => {
+    namesOwner = true
+    refusesEveryToken = true
+    await seedWorkspace(folderOf('personal'), 'personal')
+    expired.add(folderOf('personal'))
+    const state = await reconcileTo('personal')
+    expect(state).toMatchObject({
+      phase: 'attention',
+      reason: 'account_mismatch',
+      detail: 'The account token in this workspace could not be refreshed. Reconnect sets the workspace up again for personal@example.com.'
+    })
+    expect(state).not.toHaveProperty('ownerEmail')
+  })
+
+  it('never puts a bare owner id on screen when status names no email', async () => {
+    namesOwner = true
+    emailless = true
+    await seedWorkspace(folderOf('personal'), 'builder')
+    const state = await reconcileTo('personal')
+    expect(state).toMatchObject({
+      phase: 'attention',
+      reason: 'account_mismatch',
+      detail: "This workspace belongs to a different Cinna account; you're signed in as personal@example.com."
+    })
+    expect(state).not.toHaveProperty('ownerEmail')
+    expect(JSON.stringify(state)).not.toContain('sub-builder')
+  })
+
+  it('stays unsupported for an account whose role cannot build, even with a builder workspace on disk', async () => {
+    usersMe = { role: 'agent-user', is_superuser: false }
+    await seedWorkspace(legacy, 'builder')
+    await seedWorkspace(folderOf('personal'), 'builder')
+    expect(await reconcileTo('personal')).toMatchObject({ phase: 'unsupported', reason: 'role' })
+    expect(runCinnaCli).not.toHaveBeenCalled()
+    expect(mintCalls()).toEqual([])
+    expect(await exists(join(legacy, '.cinna', 'account.json'))).toBe(true)
+  })
+
+  it.each([
+    ['a network failure', new Error('fetch failed')],
+    ['a route an older core does not have', new CinnaApiError('request_failed', 'Cinna API 404: Not Found', 'Not Found', 404)],
+    ['an expired session', new CinnaApiError('reauth_required', 'Cinna 401', '401', 401)]
+  ])('carries on as before after %s on /users/me', async (_label, failure) => {
+    usersMe = failure
+    expect(await reconcileTo('builder')).toMatchObject({ phase: 'ready', workspacePath: folderOf('builder') })
+  })
+
+  it('reports an expired session when the profile has no token to name its folder by', async () => {
+    subjects.set('personal', 'none')
+    expect(await reconcileTo('personal')).toMatchObject({
+      phase: 'attention', reason: 'token_expired', detail: 'Your Cinna session expired. Sign in again, then Repair.'
+    })
+    expect(await exists(cloud)).toBe(false)
+  })
+
+  async function reconcileToAfter(pending: Promise<LocalDevState>): Promise<LocalDevState> {
+    install = undefined as never
+    const deadline = Date.now() + 30_000
+    while (install === undefined && Date.now() < deadline) await new Promise((next) => setTimeout(next, 1))
+    if (install === undefined) return pending
+    install.finish(installed)
+    return pending
+  }
 })

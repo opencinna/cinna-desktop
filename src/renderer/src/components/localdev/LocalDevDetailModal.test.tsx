@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { LocalDevState } from '../../../../shared/localDevState'
 
@@ -10,6 +10,7 @@ import type { LocalDevState } from '../../../../shared/localDevState'
  */
 const repair = vi.fn()
 const openWorkspace = vi.fn()
+const reconnectWorkspace = vi.fn()
 
 ;(window as unknown as { api: Record<string, unknown> }).api = {
   localDev: {
@@ -22,7 +23,7 @@ const { LocalDevDetailModal } = await import('./LocalDevDetailModal')
 const { useLocalDevStore } = await import('../../stores/localDev.store')
 
 function withState(state: LocalDevState): void {
-  useLocalDevStore.setState({ state, subscribed: true, repair, openWorkspace } as never)
+  useLocalDevStore.setState({ state, subscribed: true, repair, openWorkspace, reconnectWorkspace } as never)
 }
 
 beforeEach(() => {
@@ -31,6 +32,37 @@ beforeEach(() => {
 })
 
 describe('LocalDevDetailModal', () => {
+  it('offers Reconnect alone for a workspace that belongs to another account', () => {
+    withState({
+      phase: 'attention', reason: 'account_mismatch',
+      detail: "This workspace belongs to builder@example.com; you're signed in as alice@example.com."
+    })
+    render(<LocalDevDetailModal onClose={() => undefined} />)
+    expect(screen.getByText("This workspace belongs to builder@example.com; you're signed in as alice@example.com.")).toBeTruthy()
+    expect(screen.getByRole('button', { name: /reconnect workspace/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /repair/i })).toBeNull()
+  })
+
+  it('disables Reconnect while it is pending, so a second click does not start a second one', async () => {
+    let finish: () => void = () => undefined
+    reconnectWorkspace.mockReset().mockImplementation(() => new Promise<void>((resolve) => { finish = resolve }))
+    withState({ phase: 'attention', reason: 'account_mismatch', detail: 'x' })
+    render(<LocalDevDetailModal onClose={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: /reconnect workspace/i }))
+    fireEvent.click(screen.getByRole('button', { name: /reconnecting/i }))
+    expect(reconnectWorkspace).toHaveBeenCalledTimes(1)
+    expect((screen.getByRole('button', { name: /reconnecting/i }) as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => { finish() })
+    expect((screen.getByRole('button', { name: /reconnect workspace/i }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('keeps Repair, and no Reconnect, for an expired token', () => {
+    withState({ phase: 'attention', reason: 'token_expired', detail: 'Your Cinna session expired. Sign in again, then Repair.' })
+    render(<LocalDevDetailModal onClose={() => undefined} />)
+    expect(screen.getByRole('button', { name: /repair/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /reconnect workspace/i })).toBeNull()
+  })
+
   it('lists every task with its state, and shows the percentage while installing', () => {
     withState({
       phase: 'installing',

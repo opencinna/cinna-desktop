@@ -218,6 +218,21 @@ describe('development sessions', () => {
     state.engine = 'claude'; state.profile = 'bob'
     expect(() => contextForDevelopmentAgent(row)).toThrow('Cinna account')
   })
+  it('sends a saved build chat from the old shared workspace to a new build session', async () => {
+    // Saved while every profile on the server shared `Cloud/<host>/`; the
+    // account now has `Cloud/<host>~<id>/`, and the chat must not run there.
+    await prepareDevelopmentSession(developmentContext())
+    const saved = state.rows[0]
+    state.workspace = join(root, 'account~sub-alice')
+    mkdirSync(state.workspace, { recursive: true })
+    const message = 'This build session ran in a workspace folder this account no longer uses. Start a new build session from Local Development.'
+    expect(() => contextForDevelopmentAgent(saved)).toThrow(message)
+    await expect(restoreDevelopmentContext(saved)).rejects.toThrow(message)
+    // A new session gets a new builder in the new folder; the old row is not reused.
+    const { agentId } = await prepareDevelopmentSession(developmentContext())
+    expect(agentId).not.toBe(saved.id)
+    expect(state.rows.find((row) => row.id === agentId)?.driverConfig).toMatchObject({ cwd: state.workspace })
+  })
   it('explains missing default credentials before preparing a session', async () => {
     state.engine = 'opencode'; state.reason = 'Choose an AI credential in Runtime settings.'
     const context = developmentContext()

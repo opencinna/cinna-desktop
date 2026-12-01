@@ -12,7 +12,7 @@
  * progress: the main process owns the run, and a second opinion here would
  * eventually disagree with the thing actually doing the work.
  */
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertTriangle, FolderSync, RefreshCw, X } from 'lucide-react'
 import { useLocalDev } from '../../hooks/useLocalDev'
@@ -35,10 +35,24 @@ export function LocalDevDetailModal({ onClose }: LocalDevDetailModalProps): Reac
   const openWorkspace = useLocalDevStore((s) => s.openWorkspace)
   /**
    * The one attention reason Repair cannot clear. This modal is the sidebar's
-   * route into the same state the build page shows, and leaving it with only
-   * Repair meant a user who arrived this way could press the one button that
-   * provably fails, forever, with the fix two screens away and unmentioned.
+   * route into the same state the build page shows, so it offers the same
+   * single way out: Reconnect, and no Repair beside it — that button would
+   * mint for the same account and fail identically, forever.
    */
+  const [reconnecting, setReconnecting] = useState(false)
+  const reconnectingRef = useRef(false)
+  const reconnect = async (): Promise<void> => {
+    // A second click before the first reply would start a second reconnect.
+    if (reconnectingRef.current) return
+    reconnectingRef.current = true
+    setReconnecting(true)
+    try {
+      await reconnectWorkspace()
+    } finally {
+      reconnectingRef.current = false
+      setReconnecting(false)
+    }
+  }
   const mismatched = state.phase === 'attention' && state.reason === 'account_mismatch'
 
   useEffect(() => {
@@ -161,13 +175,13 @@ export function LocalDevDetailModal({ onClose }: LocalDevDetailModalProps): Reac
             </button>
           )}
           {mismatched && (
-            <button type="button" onClick={() => void reconnectWorkspace()} className={btnPrimaryClass}>
+            <button type="button" disabled={reconnecting} onClick={() => void reconnect()} className={btnPrimaryClass}>
               <span className="inline-flex items-center gap-1.5">
-                <FolderSync size={12} /> Reconnect workspace
+                <FolderSync size={12} /> {reconnecting ? 'Reconnecting…' : 'Reconnect workspace'}
               </span>
             </button>
           )}
-          {state.phase !== 'installing' && (
+          {state.phase !== 'installing' && !mismatched && (
             <button type="button" onClick={() => void repair()} className={btnSecondaryClass}>
               <span className="inline-flex items-center gap-1.5">
                 <RefreshCw size={12} /> Repair

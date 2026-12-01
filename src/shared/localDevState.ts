@@ -35,9 +35,10 @@ export type LocalDevAttentionReason =
    * Its own reason rather than a `workspace` failure because Repair provably
    * cannot clear it: every retry mints a token for the same account and
    * cinna-cli refuses it again for the same reason. The surfaces offer
-   * Reconnect instead, which moves the old workspace aside and sets a fresh
-   * one up — the in-app spelling of cinna-cli's own advice to run
-   * `cinna account setup` in a new directory.
+   * Reconnect only, which moves the old workspace aside (to its owner's folder
+   * when the owner is known) and sets a fresh one up. Re-authenticate is not
+   * offered either: it can only refresh this profile's own session, never
+   * change who owns the folder.
    */
   | 'account_mismatch'
   /** The server could not be reached. Nothing is wrong; try again. */
@@ -150,7 +151,20 @@ export type LocalDevPhase =
       protocol: 'json' | 'legacy'
     }
   /** Broken in a way re-running the reconciler can fix. `detail` is shown. */
-  | { phase: 'attention'; reason: LocalDevAttentionReason; detail: string }
+  | {
+      phase: 'attention'
+      reason: LocalDevAttentionReason
+      detail: string
+      /**
+       * `account_mismatch` only: who the workspace belongs to — the email
+       * cinna-cli reported, never a bare account id. Absent when cinna-cli names
+       * no owner or no email for it. `detail` already carries both names;
+       * these are for a surface that wants them separately.
+       */
+      ownerEmail?: string
+      /** `account_mismatch` only: the account signed in to this profile. */
+      currentEmail?: string
+    }
 
 /**
  * The broadcast state: a phase, plus the checklist behind it.

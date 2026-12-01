@@ -208,18 +208,14 @@ export function ProfileLocalDevSettingsSection(): React.JSX.Element {
                   </div>
                 </div>
                 <Actions>
-                  {/* Reconnect leads for the one reason Repair cannot fix, and
-                      Repair stays beside it rather than disappearing — it is
-                      still the right button for everything else on this row. */}
-                  {state.reason === 'account_mismatch' && (
+                  {/* Reconnect replaces Repair for the one reason Repair cannot
+                      fix: it mints for the same account and is refused again.
+                      One primary button in either case, so the row keeps its
+                      shape. */}
+                  {state.reason === 'account_mismatch' ? (
                     <PrimaryButton onClick={() => run(reconnectWorkspace)} busy={busy}>
                       <FolderSync size={13} /> Reconnect workspace
                     </PrimaryButton>
-                  )}
-                  {state.reason === 'account_mismatch' ? (
-                    <SettingsButton onClick={() => run(repair)} disabled={busy}>
-                      <RefreshCw size={13} /> Repair
-                    </SettingsButton>
                   ) : (
                     <PrimaryButton onClick={() => run(repair)} busy={busy}>
                       <RefreshCw size={13} /> Repair
@@ -262,11 +258,11 @@ export function ProfileLocalDevSettingsSection(): React.JSX.Element {
 /**
  * What Repair will and will not do, per reason.
  *
- * Two of them earn real copy, and for the same reason: Repair cannot fix
- * either, and a user left pressing it would never find that out. `toolchain`'s
- * commonest cause is a desktop older than the versions the server pinned;
- * `account_mismatch` is a folder that belongs to someone else's account, which
- * is what Reconnect is for. Each stays one or two lines, like the rest: a hint
+ * `toolchain` earns real copy because Repair cannot fix its commonest cause —
+ * a desktop older than the versions the server pinned — and a user left
+ * pressing it would never find that out. `account_mismatch` offers no Repair
+ * at all; its detail already names both accounts, so the hint only says what
+ * Reconnect does. Each stays one or two lines, like the rest: a hint
  * that runs five lines for one reason and two for every other is the card
  * changing shape according to how it broke (§12).
  */
@@ -281,7 +277,7 @@ function attentionHint(reason: LocalDevAttentionReason): string {
     case 'workspace':
       return 'The account workspace could not be created or read. Repair tries again — but if the folder already belongs to a different Cinna account, move it aside first.'
     case 'account_mismatch':
-      return 'The workspace folder belongs to a different Cinna account, which Repair cannot change. Reconnect sets this account up fresh.'
+      return 'Reconnect moves that workspace aside and sets up a new one for this account.'
   }
 }
 
