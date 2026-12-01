@@ -15,7 +15,7 @@ Setup prepares the machine; an explicit build prompt performs later agent work. 
 - **Setup never runs `cinna dev`.** The reconciler drives `cinna account setup`, `cinna account set-token`, `cinna account status` and `cinna account refresh-context` for workspace setup and maintenance. Build-session tools have their own command flows.
 - **Nothing is reimplemented that cinna-cli owns.** The desktop is *installer and orchestrator*: it puts the right binaries somewhere it controls, mints a token, spawns cinna-cli in the right directory, and reads the exit code. Workspace layout, the token exchange, the context package and sync are cinna-cli's, and the desktop reads only the defined CLI result contracts and a fixed set of public guide documents for the build briefing.
 - **The opencode engine is pre-fetched, not owned.** It is not part of the cinna-cli toolchain and this feature does not install it: it asks the engine's own resolver to make sure a usable binary exists. What is decided here is *when*, not *how* or *where*.
-- **The managed setup toolchain and workspace stay in two places.** `<userData>/localdev` for the toolchain, `<AgentsHome>/Cloud/<host>/` for the workspace (the engine's own binary directory is the engine's, and unchanged by this). Not Homebrew, not the system Python, not `~/.local/bin` — with one exception the user has to press a button for (see *Your terminal*).
+- **The managed setup toolchain and workspace stay in two places.** `<userData>/localdev` for the toolchain, `<AgentsHome>/Cloud/<host>~<account id>/` for the workspace, one per Cinna account (the engine's own binary directory is the engine's, and unchanged by this). Not Homebrew, not the system Python, not `~/.local/bin` — with one exception the user has to press a button for (see *Your terminal*).
 
 ## Core Concepts
 
@@ -24,13 +24,13 @@ Setup prepares the machine; an explicit build prompt performs later agent work. 
 | **Reconciler** | `localDevService.reconcile(userId, force?)` — the **one setup** entry point. Idempotent and serialized; same-profile callers share a run, while another profile waits for the former run to drain |
 | **Managed toolchain** | uv, Mutagen and cinna-cli installed into `<userData>/localdev/`. uv and Mutagen use versioned directories; cinna-cli uses a stable launcher and uv-managed environment that an update replaces in place |
 | **Pins** | The versions in play. uv is pinned by *this app*; cinna-cli and Mutagen versions arrive from the server's `local_dev` discovery block. The desktop pins the **bytes** of uv and Mutagen against digest tables in source |
-| **Account workspace** | `<AgentsHome>/Cloud/<host>/` — a cinna-cli-owned directory holding the account token and the context package. The reconciler checks `.cinna/account.json` for setup presence; the build guide separately reads a fixed allowlist of public Markdown documents |
+| **Account workspace** | `<AgentsHome>/Cloud/<host>~<backend user id>/` — one per Cinna account, a cinna-cli-owned directory holding the account token and the context package. The reconciler checks `.cinna/account.json` for setup presence; the build guide separately reads a fixed allowlist of public Markdown documents |
 | **Setup command** | The single-use, fifteen-minute string the server returns from the setup-token mint. Passed to cinna-cli as one argv element and never logged |
 | **Consent** | A per-host yes/no, remembered — including the no. Stored as JSON in the `localDevConsent` app setting |
 | **Engine pre-fetch** | Making sure a usable `opencode` binary is on this machine before anyone needs one. Runs alongside the rest, resolves through the [engine](../local_agents/engine.md)'s own three sources, and is **best effort** — a failure is shown and `ready` is still reached |
 | **Build session** | A direct chat with an internal local builder bound to the active profile, account workspace and selected engine; see [Account Build Sessions](build_sessions.md) |
 | **Attention reason** | Which of five things is wrong (`token_expired`, `toolchain`, `workspace`, `account_mismatch`, `network`), derived from a cinna-cli exit code, a typed toolchain error or a failed capability check, never by parsing a message string |
-| **Reconnect** | `localDevService.reconnectWorkspace(userId)` — the only exit from `account_mismatch`: rename the workspace that belongs to another account aside, then reconcile. Not a second setup door; it ends in the same `reconcile(force)` |
+| **Reconnect** | `localDevService.reconnectWorkspace(userId)` — the only exit from `account_mismatch`: move the workspace that belongs to another account out of the way (to its owner's folder when the owner is known, else archived), then reconcile. Not a second setup door; it ends in the same `reconcile(force)` |
 
 ## The state union
 
@@ -105,11 +105,13 @@ The build page's own **Set up local development** button opens the same modal in
 
 ### Reconnecting a workspace that belongs to another account
 
-1. The user signs in as a different Cinna account on a machine whose `<AgentsHome>/Cloud/<host>/` was set up by the previous one. cinna-cli refuses the setup token with exit `11`, and the reconcile lands on `attention/account_mismatch`
-2. The build page shows cinna-cli's own detail, which typically ends by telling the user to run `cinna account setup` in a new directory (the desktop's fallback sentence, used when cinna-cli sent no detail, only names the cause). Under it are two sentences that close the loops that advice leaves open: no terminal is needed, **Retry setup cannot fix this one** because it asks the server for the same account again
-3. **Reconnect workspace** carries the accent, because it is the only action that ends this state. **Re-authenticate** sits beside it for the user who meant to be signed in as the other account, and **Retry setup** stays last — still the escape hatch if the reason was misread
-4. Reconnect renames `<host>/` to `<host>.old-<UTC stamp>` beside it and reconciles with `force`, so setup runs from scratch into a fresh `<host>/`. The old folder is never deleted
-5. Settings → Profile → Local Development shows the same pair for this reason: Reconnect is the primary button and Repair is demoted beside it rather than removed
+1. Each Cinna account has its own workspace, so signing in as another account on the same server normally just finds that account's folder (or sets one up) and never meets a mismatch. `account_mismatch` is what remains: the folder for this account holds a workspace that cinna-cli says belongs to another account, or cinna-cli refused to refresh its token (below)
+2. The build page shows a detail that **names both accounts** — *This workspace belongs to a@x; you're signed in as b@y.* — built by `accountMismatchDetail`, so every surface says the same sentence. The owner is named by email, never by a bare id; when cinna-cli does not say who owns it the sentence says "a different Cinna account". Under it, one line says what the one button does and that no terminal is needed
+3. **Reconnect workspace** is the only action offered. **Retry setup** mints for the same account and is refused again, and **Re-authenticate** can only refresh this profile's own session, never change who owns the folder; a button that provably fails is worse than none. The button disables while it runs and reads **Reconnecting…**
+4. Reconnect moves the folder, then reconciles with `force`, so setup runs from scratch into a fresh folder for this account. When cinna-cli named the owner and the owner's own `<host>~<owner id>/` is free, the folder goes there — it is their workspace, and their profile will look for it. Otherwise it is renamed to `<host>~<id>.old-<UTC stamp>` beside it. Nothing is deleted
+5. Settings → Profile → Local Development shows Reconnect as the one primary button in place of Repair, with a hint saying the same
+
+**A refused token refresh is not a foreign owner.** cinna-cli 0.7.0 and older compare the token's `sub` with the workspace's account, and core sets `sub` to a per-mint token id, so it exits `11` even for the rightful owner. When a refresh is refused and the status named no other account, the detail reads *The account token in this workspace could not be refreshed. Reconnect sets the workspace up again for <email>.* rather than claiming another account holds the folder. Until core pins a cinna-cli that compares the `owner_id` claim, every seven-day token refresh on today's pinned 0.7.0 lands here and needs Reconnect.
 
 **Only the action that was pressed says it is running**, and it says so with a spinner on its own icon rather than a changed label: the row wraps, and a button that widened into "Reconnecting…" would re-flow it and move the composer under the user's pointer. Everything else in the row disables while a short local action runs — but **never behind a re-authentication**, which waits on a browser tab the user may simply have closed, and ten minutes of dead buttons is a trap rather than a safeguard.
 
@@ -160,7 +162,7 @@ Reconcile is triggered by account lifecycle and explicit recovery; a saved build
 | A re-auth succeeds | `src/main/services/authService.ts:reauthCinna()` — non-blocking, only when the reauthenticated account is still current and activated; an OAuth flow may finish after a switch |
 | The machine wakes | `powerMonitor.on('resume')` in `src/main/index.ts` |
 | The user presses Repair / Set up | `localdev:repair`, and `localdev:consent` after recording an answer |
-| The user presses Reconnect workspace | `localdev:reconnect-workspace`, after the old workspace has been renamed aside |
+| The user presses Reconnect workspace | `localdev:reconnect-workspace`, after the old workspace has been moved aside |
 | A saved builder resumes during startup | `restoreDevelopmentContext` joins reconciliation before readiness/turn preparation; settled failures are not automatically retried |
 
 Every activation begins with `clear()` synchronously, and deactivation also clears. Login and logout can call activation directly, so clearing only during deactivation would leave a former Cinna workspace visible while a local/default profile loads. A cleared state has no checklist or openable workspace.
@@ -170,12 +172,13 @@ Every activation begins with `clear()` synchronously, and deactivation also clea
 1. **Discover.** No usable `local_dev` block in `/.well-known/cinna-desktop` → `unsupported/server`, and the end of it. The desktop must not go looking for endpoints an instance did not publish
 2. **Consent.** Nothing is downloaded and nothing is written outside `userData` before the user has agreed, per host
 3. **Toolchain.** uv, Mutagen and cinna-cli into `<userData>/localdev`, with the parts that do not need each other running at once
-4. **Workspace.** `cinna account setup` with a minted setup command, into `<AgentsHome>/Cloud/<host>/`, unless `.cinna/account.json` is already there
-5. **Token.** `cinna account status`; an `expired` token gets a fresh mint through `cinna account set-token`, and the status is re-read
-6. **Engine pre-fetch**, started at step 3 and awaited here: `ready` completes workspace setup; the build page separately checks the selected runtime before enabling its composer. It has usually finished long before
-7. **Context package**, best effort: a `behind` package is refreshed, and a failure is logged and ignored. A stale context package is a worse copy of the platform docs, not a broken workspace, and failing readiness over it would make an offline moment look like a setup failure
+4. **Role.** `GET /api/v1/users/me` before the workspace is touched: a role outside `agent-developer` / `admin` (and no superuser flag) is `unsupported/role`, even when a builder's workspace is already on disk — no mint runs then, so the setup-token 403 would never fire. It **fails open**: an older core without the route, a network error or an unreadable body changes nothing and the mint's own 403 still applies
+5. **Workspace.** `cinna account setup` with a minted setup command, into this account's `<AgentsHome>/Cloud/<host>~<backend user id>/`, unless `.cinna/account.json` is already there. A legacy shared `Cloud/<host>/` is handled first (see *One workspace per account*)
+6. **Token and identity.** `cinna account status`; an `expired` token gets a fresh mint through `cinna account set-token`, and the status is re-read. If the status names an owner (`account.id`) other than this account, the state is `account_mismatch`, never `ready`: every `cinna` call in that folder would run as the other account while the build page names this one
+7. **Engine pre-fetch**, started at step 3 and awaited here: `ready` completes workspace setup; the build page separately checks the selected runtime before enabling its composer. It has usually finished long before
+8. **Context package**, best effort: a `behind` package is refreshed, and a failure is logged and ignored. A stale context package is a worse copy of the platform docs, not a broken workspace, and failing readiness over it would make an offline moment look like a setup failure
 
-A workspace someone created from a terminal at the same path is simply **adopted** at step 5 — it is the same thing cinna-cli would have made.
+A workspace someone created from a terminal at the same path is simply **adopted** at step 6 — it is the same thing cinna-cli would have made.
 
 ### Consent
 
@@ -252,7 +255,7 @@ The desktop installs and orchestrates. cinna-cli owns setup, the token exchange,
 |---|---|---|
 | `0` | ok | continue |
 | `10` | the setup token was rejected (invalid, expired, already used) | `attention/token_expired` — almost always a token that expired between minting and use, and re-running mints a new one, so Repair is a real fix rather than a dead end |
-| `11` | the token belongs to a different account than the workspace | `attention/account_mismatch` — its own reason rather than a `workspace` failure, because no retry fixes it: every Repair mints another token for the same account and is refused identically. Having its own reason is what lets the surfaces offer Reconnect, which does fix it |
+| `11` | the token belongs to a different account than the workspace | `attention/account_mismatch` — its own reason rather than a `workspace` failure, because no retry fixes it: every Repair mints another token for the same account and is refused identically. Having its own reason is what lets the surfaces offer Reconnect, which does fix it. Since workspaces are per account, a mismatch that survives is either an owner cinna-cli names, or cinna-cli 0.7.0 refusing a refresh (see above) |
 | `12` | the platform could not be reached | `attention/network` |
 | `2` | the desktop called cinna-cli wrongly | `attention/workspace` (the default branch) |
 | `1` | everything else | `attention/workspace` |
@@ -267,7 +270,7 @@ A reason exists so a surface can offer the button that ends it. What each one is
 | `token_expired` | **Retry setup** / Repair, which mints a fresh token. **Re-authenticate** as well, since a dead desktop session is the usual reason the account token went stale with it |
 | `toolchain` | **Retry setup** / Repair, which reinstalls — except for its commonest cause, a desktop older than the versions the server pinned, which no button here fixes |
 | `workspace` | **Retry setup** / Repair |
-| `account_mismatch` | **Reconnect workspace**, and only that. Repair mints another token for the same account and is refused identically; Re-authenticate is offered beside it for the user who meant to be signed in as the other account |
+| `account_mismatch` | **Reconnect workspace**, and only that. Repair mints another token for the same account and is refused identically, and Re-authenticate cannot change who owns the folder |
 | `network` | **Retry setup** / Repair. Nothing is wrong; try again |
 
 ### The desktop asks the cinna-cli it was given what it can do
@@ -355,11 +358,20 @@ The button is now shown when everything is `ready` too, quietly and without a do
 
 When the heavy path *is* taken, it deliberately **destroys the proof of a good install before rebuilding it**: the point of Repair is that the files may be there and still wrong. It removes the install directories and `state.json` but keeps the uv cache and the downloaded Python, which is the difference between a repair that takes seconds and one that re-downloads a hundred megabytes.
 
+### One workspace per account
+
+The folder is `Cloud/<host>~<backend user id>/`, the id being the `sub` of the profile's stored access token (a local decrypt, no network; no token is the same dead session as `token_expired`). It used to be one `Cloud/<host>/` per server, so two profiles on one server shared a workspace and whichever set it up first was the account both built as; switching profiles then forced Reconnect and archived one account's work each time.
+
+- **Siblings, never nested.** cinna-cli finds its workspace by walking up parent folders, and the kit lists, and its guides assume, a workspace is a direct child of `Cloud/`. A workspace inside another would be found by the wrong account's walk.
+- **A legacy `Cloud/<host>/` moves to its owner, and only on cinna-cli's word.** While this account has no workspace and the legacy folder does, `cinna account status --json` is run in it. If it reports `account.id` (a cinna-cli newer than 0.7.0) the folder is renamed to that account's folder, ours or, when it is someone else's, theirs if that is free. If it does not report an owner the folder is **left untouched** and this account sets up fresh. Reading `account.json` here, or probing with a token, is deliberately not done: core puts a token-row id in a CLI token's `sub`, so `set-token`'s exit code says nothing about ownership. Nothing is deleted, `.old-<stamp>` archives are never read, and every outcome is logged. A rename the filesystem refuses stops the reconcile at `attention/workspace` naming both paths.
+- **Consent stays per host.** It is about downloading tools and talking to a server, not about a folder.
+- **Where an identity check cannot run** (cinna-cli reports no `account.id`) the per-account folder is the whole guarantee.
+
 ### Reconnect
 
 The one failure Repair provably cannot clear, and therefore the one verb beside it. It is not a second setup door: it renames one directory and then calls `reconcile(force)`, so everything about setup still happens in one place.
 
-- **Renamed, never deleted.** The old workspace holds a context package and whatever else its owner put there, and an app that removes a folder from the user's own agents home to fix its own setup has chosen the wrong trade. `<host>.old-<UTC stamp>` lands beside the new one inside `Cloud/`, which the agent scanner never walks — it only reads `Local/` — so nothing adopts it and the user deletes it whenever they like. The stamp is UTC and free of colons, because that folder lives in a directory that syncs to machines whose filesystems disagree about what a filename may contain, and a name that sorts is what makes a row of archives readable. Two reconnects inside the same second get `-2`, `-3`… rather than an `ENOTEMPTY` where the honest answer is "pick another name"
+- **Renamed, never deleted.** The old workspace holds a context package and whatever else its owner put there, and an app that removes a folder from the user's own agents home to fix its own setup has chosen the wrong trade. When cinna-cli named the owner and the owner's own folder is free, the workspace goes there instead — to its owner, not to an archive. Otherwise `<host>~<id>.old-<UTC stamp>` lands beside the new one inside `Cloud/`, which the agent scanner never walks — it only reads `Local/` — so nothing adopts it and the user deletes it whenever they like. The stamp is UTC and free of colons, because that folder lives in a directory that syncs to machines whose filesystems disagree about what a filename may contain, and a name that sorts is what makes a row of archives readable. Two reconnects inside the same second get `-2`, `-3`… rather than an `ENOTEMPTY` where the honest answer is "pick another name"
 - **It waits on the shared operation chain**, like recording consent does, rather than merely on whatever was in flight when the click arrived. A reconcile started in the gap — a power resume, an activation, the re-authentication the button beside it just finished — would be spawning `cinna account status` with its cwd inside the directory about to be renamed out from under it
 - **It re-reads the state after that wait.** The queue ahead of it can be a whole toolchain install, and the run that just drained may have reached `ready`; archiving a workspace that now works would throw away exactly what the user was trying to get back. If the state is no longer `attention/account_mismatch` it falls through to a plain forced reconcile
 - **A rename the filesystem refused comes back as a state, not a throw** — `attention/account_mismatch` again, with the refusal in its `detail`. The reason stays what it was on purpose: it is still true, and it is what keeps Reconnect on screen to press again once the folder is free. Every other verb on this service answers with a state, and the surfaces that call it have no catch
@@ -370,7 +382,8 @@ The one failure Repair provably cannot clear, and therefore the one verb beside 
 activation / reauth / resume / Repair
         │
         │   Reconnect ─► localDevService.reconnectWorkspace(userId)
-        │                  └─ rename <AgentsHome>/Cloud/<host>/ → <host>.old-<stamp>
+        │                  └─ move <AgentsHome>/Cloud/<host>~<id>/ → owner's folder,
+        │                       else <host>~<id>.old-<stamp>
         │                     (on the shared operation chain, then force)
         ▼
 localDevService.reconcile(userId, force)      ← serialized, same-profile dedupe
@@ -383,7 +396,7 @@ localDevService.reconcile(userId, force)      ← serialized, same-profile dedup
         ├─ prefetchEngineBinary ──────────► the engine's own three sources
         │     (alongside the above, awaited before `ready`; never throws)
         └─ runCinnaCli ───────────────────► cinna account setup / set-token / status
-                                             in <AgentsHome>/Cloud/<host>/
+                                             in <AgentsHome>/Cloud/<host>~<id>/
         │
         ▼
   LocalDevState ──localdev:state──► renderer store
@@ -422,5 +435,9 @@ Carried honestly rather than implied as passing. Build-session validation and li
 - **Windows is absent from both pin tables**, because the desktop does not build for it. A musl-only Linux distribution is the same known gap the engine has
 - **The context-package refresh is fire-and-forget.** A repeated failure is logged and never surfaced anywhere the user can see
 - **The OS `open-url` hook and the packaged scheme registration are untested.** Playwright cannot raise a Launch Services event, so the E2E specs enter the funnel through the test-only argv flag and everything below the hook is real — but that a *packaged* build actually claims `cinna://` has only been asserted by the `protocols:` block in `electron-builder.yml`, never by installing a DMG and clicking a link
-- **Two profiles on the same host share a workspace location and consent.** A workspace belonging to another account is still refused by CLI identity checks; Reconnect resolves that refusal by archiving one account's workspace and setting the other up in its place, which is a way out rather than coexistence. Separating per-account workspace folders remains outside this change, so switching back and forth between two accounts on one host archives a workspace each time.
-- **Archived workspaces are never reaped.** `<host>.old-<stamp>` folders accumulate in `Cloud/` until the user deletes them, and nothing in the app lists or counts them.
+- **Two profiles on the same host share consent but not a workspace.** Each account builds in its own `Cloud/<host>~<id>/`. The legacy shared folder moves to its owner only when `cinna account status` reports `account.id` (a cinna-cli newer than 0.7.0); with an older one it stays where it was and every account sets up fresh.
+- **An agent live-synced from the legacy folder must be restarted after the move.** The folder is renamed under a running sync; nothing re-points it.
+- **Core's kit guides still say `Cloud/<host>/`.** They are core-owned and not edited here, so a guide quoting that path is out of date by the `~<id>` suffix.
+- **With the pinned cinna-cli 0.7.0 every 7-day token refresh lands on the Reconnect notice.** 0.7.0 compares token `sub`, which core sets to a per-mint token id, and refuses the rightful owner. It stays so until core pins a cinna-cli with the `owner_id` fix.
+- **A saved build chat on the old path asks for a new build session.** A conversation is bound to its workspace path; one saved in the shared folder reads *This build session ran in a workspace folder this account no longer uses.*
+- **Archived workspaces are never reaped.** `<host>~<id>.old-<stamp>` folders accumulate in `Cloud/` until the user deletes them, and nothing in the app lists or counts them.
