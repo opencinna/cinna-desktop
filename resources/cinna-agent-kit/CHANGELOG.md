@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `b69f236df7d50001`.
+Your current kit is version `db2851ea57e64f02`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,39 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.31.0 — one cloud workspace per account
+
+Additive. Every 1.x folder stays valid; no manifest key, schema rule, agent template
+or helper changes (`HELPER_VERSION` stays 1.30.0). Existing workshops need no action.
+
+Two people signed in to the same platform instance are two accounts, and the per-host
+`Cloud/<host>/` folder made them share one workspace and one token. `Cloud/` now holds
+one account workspace per account.
+
+### Changed
+
+- **`guides/11-go-cloud.md`** step 5 — use the folder Cinna Desktop named for the
+  account (with several accounts, the one it gave you for this session; outside such a
+  session, match by `account.id` as below); otherwise sign in to a temporary `Cloud/<host>~new`, compare its `account.id` with
+  every existing workspace's, and either reuse the match (deleting the temporary folder)
+  or rename it to `Cloud/<host>~<user id>/` before any agent is synced. Never log a second account into an existing folder. A folder's
+  owner is `cinna account status --json` → `account.id`; do not depend on other keys
+  in `account`, which may be absent. Later steps call the folder `Cloud/<workspace>/`.
+- **`templates/root/AGENTS.md`**, **`CLAUDE.md`**, **`README.md`**, **`gitignore`** —
+  say the same. The ignore patterns are unchanged: `Cloud/*/.cinna/` already covers
+  `Cloud/<host>~<user id>/`. A refresh does not rewrite root files: in an existing
+  workshop, replace the root `AGENTS.md` `## Cloud` section and its `Cloud/` tree line
+  with the new template's, and the `Cloud/<host>/` mention in the root `CLAUDE.md`,
+  keeping anything the user added. `README.md` and `.gitignore` can stay as they are.
+- **`layout.json`** `Cloud` role and **`schema/publications.schema.json`** `workspace`
+  — descriptions only.
+
+### Still valid
+
+- A flat workspace directly in `Cloud/` and a per-host `Cloud/<host>/` keep working.
+  `kit.py list` lists any folder under `Cloud/` holding `.cinna/account.json` and never
+  parses its name. Leave them where they are; Cinna Desktop may move one to its owner.
 
 ## 1.30.1 — the file lookup order, as the reader really does it
 
