@@ -494,3 +494,31 @@ describe('ClaudeAuthProbe — a refused login', () => {
     expect(none.probe.lastKnown()).toBeNull()
   })
 })
+
+describe('ClaudeAuthProbe — refresh keeps the last answer', () => {
+  it('lastKnown still answers logged_out while a refresh is in flight, then the new answer replaces it', async () => {
+    const OUT: ClaudeAuthStatus = { state: 'logged_out', authMethod: 'none', subscriptionType: null, email: null }
+    const IN: ClaudeAuthStatus = { state: 'logged_in', authMethod: 'claude.ai', subscriptionType: 'max', email: 'someone@example.com' }
+    let release!: () => void
+    let held = false
+    let next: ClaudeAuthStatus = OUT
+    const probe = new ClaudeAuthProbe({
+      claudePath: async () => '/usr/local/bin/claude',
+      env: async () => ({}),
+      probe: async () => {
+        if (held) await new Promise<void>((resolve) => { release = resolve })
+        return next
+      }
+    })
+    await probe.status()
+    expect(probe.lastKnown()).toEqual(OUT)
+    held = true
+    next = IN
+    const refreshing = probe.refresh()
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(probe.lastKnown()).toEqual(OUT)
+    release()
+    expect(await refreshing).toEqual(IN)
+    expect(probe.lastKnown()).toEqual(IN)
+  })
+})

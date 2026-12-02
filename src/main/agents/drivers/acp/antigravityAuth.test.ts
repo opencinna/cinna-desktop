@@ -182,3 +182,28 @@ describe('the Antigravity child environment and arguments', () => {
     expect(antigravityServerArgs('linux')).toEqual(['--uid='])
   })
 })
+
+describe('AntigravityAuthProbe — refresh keeps the last answer', () => {
+  it('lastKnown still answers logged_out while a refresh is in flight, then the new answer replaces it', async () => {
+    let release!: () => void
+    let held = false
+    let next: { state: 'logged_out' | 'logged_in' } = { state: 'logged_out' }
+    const auth = new AntigravityAuthProbe({
+      env: async () => ({}),
+      probe: (async () => {
+        if (held) await new Promise<void>((resolve) => { release = resolve })
+        return next
+      }) as never
+    })
+    await auth.status()
+    expect(auth.lastKnown()).toEqual({ state: 'logged_out' })
+    held = true
+    next = { state: 'logged_in' }
+    const refreshing = auth.refresh()
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(auth.lastKnown()).toEqual({ state: 'logged_out' })
+    release()
+    expect(await refreshing).toEqual({ state: 'logged_in' })
+    expect(auth.lastKnown()).toEqual({ state: 'logged_in' })
+  })
+})

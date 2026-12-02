@@ -149,10 +149,10 @@ export class AntigravityAuthProbe {
     now?: () => number
   }) {}
 
-  status(): Promise<AntigravityAuthStatus> {
+  status(force = false): Promise<AntigravityAuthStatus> {
     if (this.inFlight) return this.inFlight
     const now = (this.deps.now ?? Date.now)()
-    if (this.cached && now - this.cached.at < 30_000) return Promise.resolve(this.cached.value)
+    if (!force && this.cached && now - this.cached.at < 30_000) return Promise.resolve(this.cached.value)
     const generation = this.generation
     const run: Promise<AntigravityAuthStatus> = this.ask().then(
       (value) => {
@@ -188,9 +188,9 @@ export class AntigravityAuthProbe {
     this.inFlight = null
   }
 
+  /** Ask again, skipping the cache window; the previous answer stays in {@link lastKnown} until the new one lands. */
   refresh(): Promise<AntigravityAuthStatus> {
-    this.cached = null
-    return this.status()
+    return this.status(true)
   }
 
   private async ask(): Promise<AntigravityAuthStatus> {

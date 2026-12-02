@@ -113,7 +113,7 @@ export class CodexAuthProbe {
     if (this.rejected.active) return REJECTED
     if (this.inFlight) return this.inFlight
     const now = (this.deps.now ?? Date.now)()
-    if (this.cached && now - this.cached.at < CODEX_AUTH_TTL_MS) return this.cached.value
+    if (!force && this.cached && now - this.cached.at < CODEX_AUTH_TTL_MS) return this.cached.value
     const generation = this.generation
     const run: Promise<CodexAuthStatus> = this.ask().catch(() => {
       logger.warn('Codex login probe inputs could not be prepared')
@@ -188,8 +188,13 @@ export class CodexAuthProbe {
     this.inFlight = null
   }
 
+  /**
+   * Ask again, skipping the cache window. The previous answer stays what
+   * {@link lastKnown} and {@link status}'s joiners see until the new one lands:
+   * clearing it first left a window in which a list read "ready" for a login
+   * that was known to be gone.
+   */
   refresh(): Promise<CodexAuthStatus> {
-    this.cached = null
     return this.answer(true)
   }
 

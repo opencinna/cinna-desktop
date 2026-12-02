@@ -131,3 +131,29 @@ describe('CodexAuthProbe — a refused login', () => {
     expect(none.probe.lastKnown()).toBeNull()
   })
 })
+
+describe('CodexAuthProbe — refresh keeps the last answer', () => {
+  it('lastKnown still answers logged_out while a refresh is in flight, then the new answer replaces it', async () => {
+    let release!: () => void
+    let next: CodexAuthStatus = { state: 'logged_out' }
+    let held = false
+    const probe = new CodexAuthProbe({
+      path: async () => '/runtimes/codex/codex',
+      env: async () => ({}),
+      probe: async () => {
+        if (held) await new Promise<void>((resolve) => { release = resolve })
+        return next
+      }
+    })
+    await probe.status()
+    expect(probe.lastKnown()).toEqual({ state: 'logged_out' })
+    held = true
+    next = { state: 'logged_in', method: 'chatgpt' }
+    const refreshing = probe.refresh()
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(probe.lastKnown()).toEqual({ state: 'logged_out' })
+    release()
+    expect(await refreshing).toEqual({ state: 'logged_in', method: 'chatgpt' })
+    expect(probe.lastKnown()).toEqual({ state: 'logged_in', method: 'chatgpt' })
+  })
+})

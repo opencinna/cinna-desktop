@@ -287,7 +287,7 @@ export class ClaudeAuthProbe {
     // A login made again outside the app changes the credential: that ends the mark.
     if (this.rejected.active) await this.rejected.recheck(force)
     if (this.rejected.active) return REJECTED
-    if (this.cached && this.clock - this.cached.at < this.ttl) return this.cached.value
+    if (!force && this.cached && this.clock - this.cached.at < this.ttl) return this.cached.value
     if (this.inFlight) return this.inFlight
     const run: Promise<ClaudeAuthStatus> = this.run().finally(() => {
       if (this.inFlight === run) this.inFlight = null
@@ -343,7 +343,9 @@ export class ClaudeAuthProbe {
   }
 
   /**
-   * Drop the cached answer and ask again — for a user who has just logged in.
+   * Ask again, skipping the cache window — for a user who has just logged in.
+   * The previous answer stays what {@link lastKnown} reports until the new one
+   * lands, so a list read meanwhile does not see "nothing known".
    *
    * A refresh landing while a probe is already in flight **joins that one**
    * rather than starting a second. That is deliberate and not a staleness bug:
@@ -352,7 +354,6 @@ export class ClaudeAuthProbe {
    * children for one question is the thing worth avoiding.
    */
   refresh(): Promise<ClaudeAuthStatus> {
-    this.cached = null
     return this.answer(true)
   }
 
