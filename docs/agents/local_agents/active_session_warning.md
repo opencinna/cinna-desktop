@@ -13,14 +13,14 @@ Several sessions may run on one local agent at the same time — chats, tasks, s
 ## User Stories / Flows
 
 1. **New chat.** The user picks an agent that is already running. A row joins the [composer notice panel](../../chat/conversation_ui/conversation_ui.md#the-composer-notice-panel), after any readiness rows, one per picked agent. Send stays enabled. An existing chat's composer shows nothing.
-2. **Start on a task.** A Ready task's page shows the warning last under **Start** (and under the Continue-with picker), for the agent that Start would run — the assignee, or the one chosen in the picker. It is a snapshot.
+2. **Start on a task.** A task's page composer shows the warning in its notice panel, for the agent that Start would run — the assignee, or the one chosen in the composer. It is the composer's own row, the same as in a new chat.
 3. **The agent's Tasks tab.** Under the **Task queue** status line, the warning reads *<Agent> is also running in “<chat>”. Run next starts beside it.* It is live, and it leaves out the queue's own running tasks, which the status line already names.
 4. **Open.** Goes to the chat in the chat view; the user decides.
 
 ## Business Rules
 
 - **It warns and never blocks.** Send, Start and Run next all stay available. The dispatcher no longer waits for the folder to be quiet either ([The Task Dispatcher](../../jobs/tasks/task_dispatcher.md#when-a-task-may-start)); this warning is where the cost of that choice is said. Refusing would have made the user stop a chat in order to start a task that does not touch it.
-- **A surface with content below it freezes the warning.** On the task page the sections under Start (Goal, Details, subtasks) would move whenever a run began or ended elsewhere, with no gesture of the user's ([UX Rules](../../development/ui_guidelines/ux_rules.md), rule 1). It is read when the page opens on the task and when the agent is changed in the picker. Until the first read of that mount lands, opening counts as the gesture, because the cache may be empty or old.
+- **A surface with content below it freezes the warning; one pinned at the bottom does not need to.** The Tasks tab's rows below the warning would move whenever a run began or ended elsewhere, with no gesture of the user's ([UX Rules](../../development/ui_guidelines/ux_rules.md), rule 1). The task page's composer is pinned under the page's scroller and its panel grows upward, so a row arriving there moves nothing the user is reading or typing in.
 - **It is placed last.** It exists only sometimes, so it sits below the controls, and on the live surfaces it moves nothing above it.
 - **Each warning is described by its sentence.** With several agents listed, each **Open** names the sentence it acts on.
 - **Only this profile's chats, only agent turns.** A chat the profile does not see, a deleted chat and a turn with no agent are not listed.
