@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { CodexAuthProbe } from './codexAuth'
 import type { CodexAuthStatus } from '../../../../shared/engine'
+import type { LoginMark, LoginMarkSlot } from './loginMarkStore'
 
 vi.mock('../../../logger/logger', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn(), info: vi.fn() }) }))
 afterEach(() => vi.clearAllMocks())
@@ -13,7 +14,22 @@ afterEach(() => vi.clearAllMocks())
 describe('CodexAuthProbe — a refused login', () => {
   const IN: CodexAuthStatus = { state: 'logged_in', method: 'chatgpt' }
 
-  function harness(over: Partial<{ path: string | null; fallbackPath: string | null }> = {}) {
+  function memoryStore(initial: LoginMark | null = null): LoginMarkSlot & { mark: LoginMark | null } {
+    const store = {
+      mark: initial,
+      load: () => store.mark,
+      save: (next: LoginMark | null) => { store.mark = next }
+    }
+    return store
+  }
+
+  function harness(over: Partial<{
+    path: string | null
+    fallbackPath: string | null
+    answer: () => CodexAuthStatus
+    fingerprint: () => Promise<string | null>
+    store: LoginMarkSlot
+  }> = {}) {
     let now = 1_000_000
     const asked: string[] = []
     const probe = new CodexAuthProbe({
@@ -21,9 +37,11 @@ describe('CodexAuthProbe — a refused login', () => {
       ...('fallbackPath' in over ? { fallbackPath: async () => over.fallbackPath ?? null } : {}),
       env: async () => ({}),
       now: () => now,
+      ...(over.fingerprint ? { fingerprint: over.fingerprint } : {}),
+      ...(over.store ? { store: over.store } : {}),
       probe: async ({ path }) => {
         asked.push(path)
-        return IN
+        return over.answer?.() ?? IN
       }
     })
     return { probe, asked, tick: (ms: number) => void (now += ms) }
@@ -40,16 +58,59 @@ describe('CodexAuthProbe — a refused login', () => {
     expect(probe.lastKnown()).toEqual({ state: 'logged_out' })
   })
 
-  it('clearRejected and invalidate end the mark; invalidate with keepRejected does not', async () => {
+  it('only clearRejected ends the mark: invalidate (a new Codex Path) keeps it', async () => {
+    // Mutation: let `invalidate` clear the mark, and saving the Codex Path
+    // turns a refused login green again.
     const { probe } = harness()
     probe.markRejected()
+    probe.invalidate()
+    expect(await probe.refresh()).toEqual({ state: 'logged_out' })
     probe.clearRejected()
     expect(await probe.status()).toEqual(IN)
+  })
+
+  it('keeps the mark across a restart until auth.json changes; an unknown fingerprint keeps it', async () => {
+    const store = memoryStore()
+    const first = harness({ store, fingerprint: async () => 'fp-1' })
+    first.probe.markRejected()
+    await vi.waitFor(() => expect(store.mark?.fingerprint).toBe('fp-1'))
+    const same = harness({ store, fingerprint: async () => 'fp-1' })
+    expect(await same.probe.refresh()).toEqual({ state: 'logged_out' })
+    expect(same.asked).toEqual([])
+    const unknown = harness({ store, fingerprint: async () => null })
+    expect(await unknown.probe.refresh()).toEqual({ state: 'logged_out' })
+    const relogged = harness({ store, fingerprint: async () => 'fp-2' })
+    expect(await relogged.probe.status()).toEqual(IN)
+    expect(store.mark).toBeNull()
+  })
+
+  it('a clear landing before the mark’s fingerprint is stored wins', async () => {
+    const store = memoryStore()
+    let release!: (value: string) => void
+    const { probe } = harness({ store, fingerprint: () => new Promise<string>((resolve) => { release = resolve }) })
     probe.markRejected()
-    probe.invalidate({ keepRejected: true })
-    expect(await probe.refresh()).toEqual({ state: 'logged_out' })
+    probe.clearRejected()
+    release('fp-1')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(store.mark).toBeNull()
+  })
+
+  it('remembers the login method of the last answer that named one, across invalidate and the mark', async () => {
+    let answer: CodexAuthStatus = { state: 'logged_in', method: 'api_key' }
+    const { probe } = harness({ answer: () => answer })
+    expect(probe.loginMethod()).toBeNull()
+    await probe.status()
+    expect(probe.loginMethod()).toBe('api_key')
     probe.invalidate()
-    expect(await probe.refresh()).toEqual(IN)
+    probe.markRejected()
+    expect(probe.loginMethod()).toBe('api_key')
+    probe.clearRejected()
+    answer = { state: 'logged_in' }
+    await probe.refresh()
+    expect(probe.loginMethod()).toBe('api_key')
+    answer = { state: 'logged_in', method: 'chatgpt' }
+    await probe.refresh()
+    expect(probe.loginMethod()).toBe('chatgpt')
   })
 
   it('asks the newest superseded managed copy when the running binary is not ready', async () => {

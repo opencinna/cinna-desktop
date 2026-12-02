@@ -25,6 +25,12 @@ export const CODEX_NOT_INSTALLED = 'Codex could not be installed. Try again in S
  * instruction.
  */
 export const CODEX_NOT_LOGGED_IN = "Codex is not logged in. Choose Log in above the message box or on the agent's Settings tab."
+/**
+ * A request refused while Codex runs on an **API-key login**: the key is the
+ * problem, and a ChatGPT Log in is not the fix — so the login is not marked
+ * rejected. `CLAUDE_API_TOKEN_REFUSED`'s twin.
+ */
+export const CODEX_API_KEY_REFUSED = 'Codex refused the API key. Check the key Codex is signed in with.'
 
 /**
  * What is known about the Codex binary **without downloading anything**.
@@ -86,6 +92,12 @@ export interface CodexLauncherDeps {
    * (`CodexAuthProbe.markRejected`) so readiness asks for a Log in. Must not throw.
    */
   authLost?(): void
+  /**
+   * Whether the saved login is an API key (`CodexAuthProbe.loginMethod`),
+   * synchronously, for {@link AcpLauncher.authError}: a refused key is
+   * neither marked nor described as a login. Absent: a ChatGPT login. Must not throw.
+   */
+  apiKeyLogin?(): boolean
   adapterEntry(): string
   nodeRuntime(): { command: string; args: string[]; env: Record<string, string> }
   env(): Promise<Record<string, string>>
@@ -160,6 +172,9 @@ export function createCodexLauncher(deps: CodexLauncherDeps): AcpLauncher {
     id: 'codex', readiness,
     authError(error) {
       if (!isAcpAuthRefusal(error)) return null
+      let apiKey = false
+      try { apiKey = deps.apiKeyLogin?.() ?? false } catch { /* a ChatGPT login */ }
+      if (apiKey) return CODEX_API_KEY_REFUSED
       try { deps.authLost?.() } catch { /* the sentence still stands */ }
       return CODEX_NOT_LOGGED_IN
     },

@@ -114,6 +114,20 @@ describe('runLoginVerify', () => {
     expect(codex.calls.set).toEqual([])
   })
 
+  it('leaves no abort listener on the signal once each step settles', async () => {
+    // Mutation: keep `bounded`'s listener after its race, and the four steps
+    // (session/new, two config sets, the prompt) leave four behind.
+    const abort = new AbortController()
+    const add = vi.spyOn(abort.signal, 'addEventListener')
+    const remove = vi.spyOn(abort.signal, 'removeEventListener')
+    const { connection } = fakeConnection()
+    expect((await runLoginVerify(input('claude', connection, { signal: abort.signal }))).verdict).toBe('verified')
+    const added = add.mock.calls.filter(([type]) => type === 'abort').map(([, listener]) => listener)
+    const removed = remove.mock.calls.filter(([type]) => type === 'abort').map(([, listener]) => listener)
+    expect(added).toHaveLength(4)
+    expect(removed).toEqual(added)
+  })
+
   it('gives up at once when the app is closing', async () => {
     const abort = new AbortController()
     const { connection } = fakeConnection({ prompt: () => new Promise(() => undefined) })

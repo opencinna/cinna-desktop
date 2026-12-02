@@ -53,6 +53,8 @@ import { buildCodexEnv } from './acp/codexEnv'
 import { CODEX_NOT_INSTALLED, CODEX_NOT_LOGGED_IN, codexBinaryKnownFrom, createCodexLauncher } from './acp/codexLauncher'
 import { codexEffortForComplexity, codexEffortForRuntime, declaredEffort, ENGINE_LOGIN_NAMES, isAgentEngine, isEngineLoginId, type AgentEngine, type EngineLoginId } from '../../../shared/engine'
 import { ClaudeAuthProbe } from './acp/claudeAuth'
+import { claudeCredentialFingerprint, codexCredentialFingerprint } from './acp/loginFingerprint'
+import { LOGIN_MARKS_FILE, loginMarkSlot } from './acp/loginMarkStore'
 import { EngineLogin } from './acp/engineLogin'
 import { installClaudeAuthFollowWith } from './acp/claudeAuthFollow'
 import { pendingRequests } from './pendingRequests'
@@ -113,7 +115,7 @@ import {
 import { startAcpConnection } from './acp/acpConnection'
 import type { AcpConnection } from './acp/types'
 import { resolveAccessToken, resolveEndpointIfNeeded } from './a2aConnection'
-import { driverOfRow } from './driverOf'
+import { agentsSharingLogin, driverOfRow } from './driverOf'
 import { unsupportedDriver } from './unsupportedDriver'
 import { createManagedDriver } from './managed/managedDriver'
 import { createManagedTurnRecoverer } from './managed/managedTurnRecoverer'
@@ -258,6 +260,12 @@ function supersededManagedBinary(spec: RuntimeBinarySpec): () => Promise<string 
   return () => newestManagedBinary(runtimesRootDir(), spec)
 }
 
+/**
+ * Where a refused login's mark is kept across restarts (`acp/loginMarkStore.ts`).
+ * Resolved on use: the probes below are built before userData is set in a test run.
+ */
+const loginMarksPath = (): string => join(runtimeHost.getPath('userData'), LOGIN_MARKS_FILE)
+
 export const claudeAuthProbe = new ClaudeAuthProbe({
   // **The binary the sessions run on** — the Settings path, else the pinned
   // Claude Code — not the PATH copy `toolDetectionService` reports for "Open
@@ -268,6 +276,10 @@ export const claudeAuthProbe = new ClaudeAuthProbe({
   // The subscription's environment: the probe asks the login, and in API mode
   // it is not asked at all (`fixed`).
   env: () => claudeChildEnv(null),
+  // A refused login stays refused across restarts, until the credential the
+  // CLI reads (under the same child HOME) changes or the in-app Log in runs.
+  fingerprint: async () => claudeCredentialFingerprint(await claudeChildEnv(null)),
+  store: loginMarkSlot(loginMarksPath, 'claude'),
   // API mode: the key is the login. Reported as such, so no surface offers a
   // `claude` login the turns would not use.
   fixed: () => claudeAuthService.mode() === 'api_key'
@@ -438,7 +450,9 @@ function folderSystemPrompt(
 export const codexAuthProbe = new CodexAuthProbe({
   path: runningBinary(codexBinaryService),
   fallbackPath: supersededManagedBinary(CODEX_SPEC),
-  env: async () => withDeveloperToolShims(buildCodexEnv({ shellEnv: await getShellEnv() }))
+  env: async () => withDeveloperToolShims(buildCodexEnv({ shellEnv: await getShellEnv() })),
+  fingerprint: async () => codexCredentialFingerprint(await withDeveloperToolShims(buildCodexEnv({ shellEnv: await getShellEnv() }))),
+  store: loginMarkSlot(loginMarksPath, 'codex')
 })
 
 /**
@@ -459,6 +473,11 @@ export const antigravityAuthProbe = new AntigravityAuthProbe({
  * probe and every turn will see. On exit the probe is invalidated before it is
  * asked, so a probe already in flight from before the login cannot answer for it.
  */
+/** Only a login that exited cleanly is a new login; cancel, timeout, failure keep the mark. */
+export function loginEndClearsMark(end?: { reason: string; exitCode: number | null }): boolean {
+  return end?.reason === 'exited' && end.exitCode === 0
+}
+
 export const engineLogins: Record<EngineLoginId, EngineLogin> = {
   claude: new EngineLogin({
     engine: 'claude',
@@ -472,9 +491,10 @@ export const engineLogins: Record<EngineLoginId, EngineLogin> = {
     // Always the subscription's environment: `claude auth login` signs in the
     // install's own account, which an API key beside it would only shadow.
     env: () => claudeChildEnv(null),
-    refresh: () => {
-      // A new login: a refused turn's mark no longer describes it.
-      claudeAuthProbe.clearRejected()
+    refresh: (end) => {
+      // A new login: a refused turn's mark no longer describes it. A login
+      // that did not complete leaves the mark.
+      if (loginEndClearsMark(end)) claudeAuthProbe.clearRejected()
       claudeAuthProbe.invalidate()
       return claudeAuthProbe.refresh()
     }
@@ -489,8 +509,8 @@ export const engineLogins: Record<EngineLoginId, EngineLogin> = {
       }
     },
     env: async () => withDeveloperToolShims(buildCodexEnv({ shellEnv: await getShellEnv() })),
-    refresh: () => {
-      codexAuthProbe.clearRejected()
+    refresh: (end) => {
+      if (loginEndClearsMark(end)) codexAuthProbe.clearRejected()
       codexAuthProbe.invalidate()
       return codexAuthProbe.refresh()
     }
@@ -665,8 +685,9 @@ installRuntimeModelCatalogProbe(probeModelCatalog)
  * utility profile in the engine's stable probe folder (so Claude Code makes no
  * new `~/.claude/projects` entry), `startAcpConnection` spawns it, and shutdown
  * stops it. A `rejected` verdict marks the Claude or Codex probe, so every
- * surface asks for a Log in. API-token Claude is not verified: the key is the
- * login, and a `claude` sign-in would not fix a refused key.
+ * surface asks for a Log in; a `verified` one clears that mark. API-token
+ * Claude is not verified: the key is the login, and a `claude` sign-in would
+ * not fix a refused key.
  */
 /** The whole login verify, start to prompt; past it the verdict is `inconclusive`. */
 const LOGIN_VERIFY_BUDGET_MS = 45_000
@@ -681,6 +702,11 @@ export async function verifyEngineLogin(userId: string, engine: EngineLoginId): 
     if (verdict === 'rejected') {
       if (engine === 'claude') claudeAuthProbe.markRejected()
       else if (engine === 'codex') codexAuthProbe.markRejected()
+    } else if (verdict === 'verified') {
+      // A real request just went through on this login: whatever refused it
+      // before (a persisted mark from an earlier run) no longer describes it.
+      if (engine === 'claude') claudeAuthProbe.clearRejected()
+      else if (engine === 'codex') codexAuthProbe.clearRejected()
     }
     return verdict
   }
@@ -908,6 +934,8 @@ const acpLaunchers: Partial<Record<AcpLauncherId, AcpLauncher>> = {
     auth: (options) => options?.fresh ? codexAuthProbe.refresh() : codexAuthProbe.status(),
     // A turn refused for authentication: `codex login status` would still say "Logged in".
     authLost: () => codexAuthProbe.markRejected(),
+    // A refused API key is the key's problem: neither marked nor called a login.
+    apiKeyLogin: () => codexAuthProbe.loginMethod() === 'api_key',
     adapterEntry: () => {
       const entry = '@agentclientprotocol/codex-acp/dist/index.js'
       const path = runtimeHost.resolvePackageFile(entry)
@@ -1472,11 +1500,21 @@ export const acpDriver = createAcpDriver({
   recordModelCatalog: (userId, launcher, metadata) => {
     if (isAgentEngine(launcher)) recordRuntimeModelCatalog(userId, launcher, metadata)
   },
-  // The launcher has re-read (or marked) its login; re-check this agent now, so
-  // the readiness push brings its Log in up without waiting for a list read.
-  loginLost: (agent) => {
+  // The launcher has re-read (or marked) its login. The login is the engine's,
+  // so every enabled agent on that engine is re-checked now, and the readiness
+  // push brings each one's Log in up without waiting for a list read.
+  loginLost: (agent, launcherId) => {
     void import('../../services/agentReadinessService')
-      .then(({ agentReadinessService }) => agentReadinessService.refresh(agent.userId, agent))
+      .then(({ agentReadinessService }) => {
+        let rows: AgentRow[]
+        try {
+          rows = agentsSharingLogin(agent, launcherId, agentRepo.list(agent.userId), isVaultAgent)
+        } catch {
+          rows = [agent]
+        }
+        // `refresh` coalesces with a check already running for the same agent.
+        for (const row of rows) void agentReadinessService.refresh(row.userId, row).catch(() => undefined)
+      })
       .catch(() => undefined)
   },
   pool: acpProcessPool,

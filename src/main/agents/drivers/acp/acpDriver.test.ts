@@ -4903,6 +4903,38 @@ describe('an Antigravity session', () => {
     expect(authError).toHaveBeenCalled()
   })
 
+  it('a vault turn refused for auth is worded by the vault launcher and never touches the host login', async () => {
+    // Mutation: ask deps.launcher (host) again in turnAuthError / drop the vault guard in reportLoginLost.
+    const loginLost = vi.fn()
+    const hostAuth = vi.fn((e: unknown) => authError(e))
+    const vaultAuth = vi.fn(authError)
+    let self: World | undefined
+    const w = world({
+      launcher: 'antigravity',
+      launcherExtra: { authError: hostAuth },
+      folder: { ...FOLDER, runtime: { engine: 'antigravity' }, vault: { vaultId: 'v1', engine: 'antigravity' } },
+      spec: { vault: { agentId: 'folder:a', vaultId: 'v1', engine: 'antigravity', extraEnv: {} } },
+      script: { prompt: { error: { code: -32000, message: 'Logged out. Sign in again.', data: { reason: 'logged_out' } } } },
+      deps: {
+        loginLost,
+        pool: createAcpProcessPool({
+          start: async (spec, init, options) => startAcpConnection({ ...spec, vault: undefined }, init, options)
+        }),
+        vault: {
+          launcher: () => ({ ...self!.deps.launcher('antigravity')!, authError: vaultAuth }),
+          readiness: async () => ({ state: 'ready' }) as never,
+          hold: async () => async () => {}
+        }
+      }
+    })
+    self = w
+    const result = await w.run()
+    expect(result.error?.message).toBe(SIGNED_OUT)
+    expect(vaultAuth).toHaveBeenCalled()
+    expect(hostAuth).not.toHaveBeenCalled()
+    expect(loginLost).not.toHaveBeenCalled()
+  })
+
   it('says the login is gone when a prompt is refused as logged out, and reports the agent so its readiness is re-checked', async () => {
     const loginLost = vi.fn()
     const w = world({ launcher: 'antigravity', launcherExtra: { authError }, deps: { loginLost }, script: {
@@ -4912,6 +4944,25 @@ describe('an Antigravity session', () => {
     expect(result.error?.message).toBe(SIGNED_OUT)
     expect(loginLost).toHaveBeenCalledTimes(1)
     expect(loginLost.mock.calls[0][0]).toMatchObject({ id: expect.any(String) })
+  })
+
+  it('fails a load refused for the login with the sentence, and keeps the remembered session for after the Log in', async () => {
+    // Mutation: treat the refused load as a gone session, and the turn opens a
+    // fresh session (or fails at session/new) with the chat's history dropped.
+    const loginLost = vi.fn()
+    const w = world({ launcher: 'antigravity', remembered: 'ses_old', launcherExtra: { authError }, deps: { loginLost }, script: {
+      ...SAYS_HELLO,
+      loadSession: { error: { code: -32000, message: 'Authentication required' } }
+    } })
+    const result = await w.run()
+    expect(result.error?.message).toBe(SIGNED_OUT)
+    expect(result.error?.raw).toContain('Authentication required')
+    expect(w.fake.received('session/new')).toHaveLength(0)
+    expect(w.saved).toEqual([])
+    expect(w.sessions.get(CHAT_ID)).toBe('ses_old')
+    expect(result.contextId).toBeUndefined()
+    expect(loginLost).toHaveBeenCalledTimes(1)
+    expect(loginLost.mock.calls[0][1]).toBe('antigravity')
   })
 
   it('reports a refused session/new too, and nothing for a failure that is not the login', async () => {

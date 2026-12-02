@@ -242,11 +242,11 @@ export const engineConnectService: EngineConnect = createEngineConnect({
   },
   refreshAuth: (engine) => {
     const probe = AUTH_PROBE[engine]
-    // A login a turn saw refused stays refused: the connect then goes straight
-    // to signing in. Cleared here, an offline verify (inconclusive) would adopt
-    // the dead login and turn it green again. The sign-in clears the mark.
-    if ('markRejected' in probe) probe.invalidate({ keepRejected: true })
-    else probe.invalidate()
+    // A login a turn saw refused stays refused (`invalidate` never ends the
+    // mark): the connect then goes straight to signing in. Cleared here, an
+    // offline verify (inconclusive) would adopt the dead login and turn it
+    // green again. The sign-in, or a verify that proves the login, clears it.
+    probe.invalidate()
     return probe.refresh()
   },
   verifyLogin: (engine) => verifyEngineLogin(getSettingsScopeUserId(), engine),

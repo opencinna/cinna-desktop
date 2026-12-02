@@ -217,10 +217,10 @@ export const runtimeSetupService: RuntimeSetup = createRuntimeSetup({
   },
   refreshAuth: (engine) => {
     const probe = AUTH_PROBE[engine]
-    // A login a turn saw refused stays refused here: the local status would
-    // still read `logged_in`, and the user's Log in would then sign nothing in.
-    if ('markRejected' in probe) probe.invalidate({ keepRejected: true })
-    else probe.invalidate()
+    // A login a turn saw refused stays refused here (`invalidate` never ends
+    // the mark): the local status would still read `logged_in`, and the
+    // user's Log in would then sign nothing in.
+    probe.invalidate()
     return probe.refresh()
   },
   login: (engine) => engineLogins[engine].start(),

@@ -126,18 +126,24 @@ export async function runLoginVerify(input: LoginVerifyInput): Promise<LoginVeri
   const result = (verdict: EngineLoginVerdict, reason: string): LoginVerifyResult => ({ verdict, reason })
   let connection: AcpConnection | undefined
   let unbind: (() => void) | undefined
-  const timers: ReturnType<typeof setTimeout>[] = []
-  // Rejects after `ms`, or when the app closes; never unhandled.
+  // Rejects after `ms`, or when the app closes; never unhandled. The timer and
+  // the abort listener go as soon as the race settles, so a verify of several
+  // steps leaves nothing registered on the app-wide signal.
   const bounded = <T>(work: Promise<T>, ms: number, label: string): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
     const limit = new Promise<never>((_resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms)
+      timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms)
       timer.unref?.()
-      timers.push(timer)
-      if (input.signal.aborted) reject(new Error('aborted'))
-      input.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      if (input.signal.aborted) { reject(new Error('aborted')); return }
+      onAbort = () => reject(new Error('aborted'))
+      input.signal.addEventListener('abort', onAbort, { once: true })
     })
     limit.catch(() => undefined)
-    return Promise.race([work, limit])
+    return Promise.race([work, limit]).finally(() => {
+      clearTimeout(timer)
+      if (onAbort) input.signal.removeEventListener('abort', onAbort)
+    })
   }
   const sessionMs = input.sessionTimeoutMs ?? VERIFY_SESSION_TIMEOUT_MS
   try {
@@ -202,7 +208,6 @@ export async function runLoginVerify(input: LoginVerifyInput): Promise<LoginVeri
   } catch {
     return result('inconclusive', 'unexpected')
   } finally {
-    for (const timer of timers) clearTimeout(timer)
     try { unbind?.() } catch { /* the connection is going anyway */ }
     await connection?.dispose().catch(() => undefined)
   }

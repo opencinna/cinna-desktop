@@ -212,12 +212,14 @@ export interface AcpDriverDeps {
   buildPrompt?(userId: string, input: RunInput, connection: AcpConnection, turn: AcpPromptTurn): Promise<ContentBlock[]>
   recordModelCatalog?(userId: string, launcher: AcpLauncherId, metadata: unknown): void
   /**
-   * A turn of `agent` was refused because the engine's login is gone (the
-   * launcher's `authError` answered, and has already re-read its login). Lets
-   * the wiring re-check the agent's readiness, so its Log in shows without
-   * waiting for a list read. Must not throw.
+   * A turn of `agent` on `launcherId` was refused because the engine's login
+   * is gone (the launcher's `authError` answered, and has already marked or
+   * re-read its login). The login is the engine's, not the agent's, so the
+   * wiring re-checks the readiness of every enabled agent that runs on the
+   * same engine, and each one's Log in shows without waiting for a list read.
+   * Must not throw.
    */
-  loginLost?(agent: AgentRow): void
+  loginLost?(agent: AgentRow, launcherId: AcpLauncherId): void
   pool: AcpProcessPool
   /** The launcher for an engine, or undefined when this build has none. */
   launcher(id: AcpLauncherId): AcpLauncher | undefined
@@ -1902,6 +1904,18 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
         // our bookkeeping. Nothing has streamed yet, because the replay gate
         // was closed for exactly this window.
         if (plan.spec.remote) { rememberedGone = true; unbind(); throw err }
+        // **A load refused for the login is not a session that is gone.** The
+        // turn fails with the launcher's sentence, as a refused `session/new`
+        // does, and the remembered session stays the chat's: after the Log in
+        // the next turn loads it again instead of starting over.
+        const signedOut = startupController.signal.aborted ? null : turnAuthError(deps, ctx, plan, err)
+        if (signedOut) {
+          logger.warn('the remembered ACP session could not be loaded: the login is gone', { agentId: agent.id, chatId })
+          reportLoginLost(deps, agent, ctx.launcherId, plan)
+          unbind()
+          unbind = undefined
+          return fail(signedOut, err instanceof Error ? err.message : String(err))
+        }
         logger.info('the remembered ACP session was gone; starting a fresh one', {
           agentId: agent.id,
           chatId,
@@ -1938,8 +1952,8 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
         logger.warn('an ACP session could not be created', { agentId: agent.id, error: message })
         if (input.signal.aborted) return finish(ctx, accumulator, sessionId, undefined)
         // A login that is gone is not a start failure: say what to do about it.
-        const signedOut = plan.spec.remote ? null : launcherAuthError(deps, ctx.launcherId, err)
-        if (signedOut) reportLoginLost(deps, agent)
+        const signedOut = plan.spec.remote ? null : turnAuthError(deps, ctx, plan, err)
+        if (signedOut) reportLoginLost(deps, agent, ctx.launcherId, plan)
         return fail(signedOut ?? (plan.spec.remote ? `Could not connect to the remote ACP agent: ${message}` : startFailureMessage(ctx.launcherId, message)), message)
       }
       // Bound on the response, which is why the connection buffers what
@@ -2256,9 +2270,9 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
         return finish(ctx, accumulator, sessionId, ceilingMessage(stalled ? stallMs : null, retried))
       }
       logger.warn('an ACP turn failed', { agentId: agent.id, chatId, error: message })
-      const signedOut = plan.spec.remote ? null : launcherAuthError(deps, ctx.launcherId, err)
+      const signedOut = plan.spec.remote ? null : turnAuthError(deps, ctx, plan, err)
       if (signedOut) {
-        reportLoginLost(deps, agent)
+        reportLoginLost(deps, agent, ctx.launcherId, plan)
         return finish(ctx, accumulator, sessionId, signedOut, message)
       }
       const result = finish(ctx, accumulator, sessionId, message)
@@ -3979,18 +3993,34 @@ const ENGINE_DISPLAY_NAMES: Partial<Record<AcpLauncherId, string>> = {
 }
 
 /** The launcher's sentence for a login that is gone, or null. Never throws. */
-function launcherAuthError(deps: AcpDriverDeps, launcherId: AcpLauncherId, error: unknown): string | null {
+function turnAuthError(
+  deps: AcpDriverDeps,
+  ctx: { launcherId: AcpLauncherId },
+  plan: { spec: { vault?: { engine: string } | null } },
+  error: unknown
+): string | null {
   try {
-    return deps.launcher(launcherId)?.authError?.(error) ?? null
+    // A vault turn ran on the vault's launcher: ask that one, never the host's
+    // (whose authError marks the host login rejected).
+    const vault = plan.spec.vault
+    const launcher = vault ? deps.vault?.launcher(vault.engine as never) : deps.launcher(ctx.launcherId)
+    return launcher?.authError?.(error) ?? null
   } catch {
     return null
   }
 }
 
 /** Tell the wiring a turn was refused for its login ({@link AcpDriverDeps.loginLost}). Never throws. */
-function reportLoginLost(deps: AcpDriverDeps, agent: AgentRow): void {
+function reportLoginLost(
+  deps: AcpDriverDeps,
+  agent: AgentRow,
+  launcherId: AcpLauncherId,
+  plan: { spec: { vault?: unknown } }
+): void {
+  // The host login was not involved in a vault turn.
+  if (plan.spec.vault) return
   try {
-    deps.loginLost?.(agent)
+    deps.loginLost?.(agent, launcherId)
   } catch {
     // The turn's sentence still stands; readiness catches up on the next list read.
   }

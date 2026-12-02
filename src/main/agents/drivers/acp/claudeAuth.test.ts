@@ -1,4 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
+import type { LoginMark, LoginMarkSlot } from './loginMarkStore'
 import {
   ClaudeAuthProbe,
   parseClaudeAuthStatus,
@@ -6,7 +7,7 @@ import {
   type ClaudeAuthStatus
 } from './claudeAuth'
 
-const log = vi.hoisted(() => ({ warn: vi.fn(), debug: vi.fn() }))
+const log = vi.hoisted(() => ({ warn: vi.fn(), debug: vi.fn(), info: vi.fn() }))
 vi.mock('../../../logger/logger', () => ({ createLogger: () => log }))
 afterEach(() => {
   vi.useRealTimers()
@@ -352,7 +353,23 @@ describe('ClaudeAuthProbe — a refused login', () => {
   const IN: ClaudeAuthStatus = { state: 'logged_in', authMethod: 'claude.ai', subscriptionType: 'max', email: 'someone@example.com' }
   const OUT: ClaudeAuthStatus = { state: 'logged_out', authMethod: null, subscriptionType: null, email: null }
 
-  function harness(over: Partial<{ fixed: () => ClaudeAuthStatus | null; claudePath: string | null; fallbackPath: string | null }> = {}) {
+  /** The file's slot, in memory: what one probe saves, the next one loads. */
+  function memoryStore(initial: LoginMark | null = null): LoginMarkSlot & { mark: LoginMark | null } {
+    const store = {
+      mark: initial,
+      load: () => store.mark,
+      save: (next: LoginMark | null) => { store.mark = next }
+    }
+    return store
+  }
+
+  function harness(over: Partial<{
+    fixed: () => ClaudeAuthStatus | null
+    claudePath: string | null
+    fallbackPath: string | null
+    fingerprint: () => Promise<string | null>
+    store: LoginMarkSlot
+  }> = {}) {
     let now = 1_000_000
     const asked: string[] = []
     const probe = new ClaudeAuthProbe({
@@ -362,6 +379,8 @@ describe('ClaudeAuthProbe — a refused login', () => {
       ttlMs: 30_000,
       now: () => now,
       fixed: over.fixed,
+      ...(over.fingerprint ? { fingerprint: over.fingerprint } : {}),
+      ...(over.store ? { store: over.store } : {}),
       probe: async ({ claudePath }) => {
         asked.push(claudePath)
         return IN
@@ -381,21 +400,80 @@ describe('ClaudeAuthProbe — a refused login', () => {
     expect(probe.lastKnown()).toEqual(OUT)
   })
 
-  it('clearRejected and invalidate end the mark; invalidate with keepRejected does not', async () => {
+  it('only clearRejected ends the mark: invalidate (a new path, a new auth mode) keeps it', async () => {
+    // Mutation: let `invalidate` clear the mark, and saving the Claude Path or
+    // switching auth mode turns a refused login green again.
     const { probe } = harness()
     probe.markRejected()
+    probe.invalidate()
+    expect(await probe.refresh()).toEqual(OUT)
+    expect(probe.lastKnown()).toEqual(OUT)
     probe.clearRejected()
     expect(await probe.status()).toEqual(IN)
+  })
+
+  it('keeps the mark across a restart, with the credential fingerprint taken when it was set', async () => {
+    const store = memoryStore()
+    const first = harness({ store, fingerprint: async () => 'fp-1' })
+    first.probe.markRejected()
+    await vi.waitFor(() => expect(store.mark).toEqual({ fingerprint: 'fp-1', markedAt: 1_000_000 }))
+    // A new process: the mark is read from the store on first use, and nothing is asked.
+    const second = harness({ store, fingerprint: async () => 'fp-1' })
+    expect(second.probe.lastKnown()).toEqual(OUT)
+    expect(await second.probe.refresh()).toEqual(OUT)
+    expect(second.asked).toEqual([])
+    second.probe.clearRejected()
+    expect(store.mark).toBeNull()
+    expect(await harness({ store }).probe.status()).toEqual(IN)
+  })
+
+  it('drops the mark when the credential changed outside the app, and keeps it when either side is unknown', async () => {
+    const changed = memoryStore({ fingerprint: 'fp-1', markedAt: 1 })
+    const relogged = harness({ store: changed, fingerprint: async () => 'fp-2' })
+    expect(await relogged.probe.status()).toEqual(IN)
+    expect(changed.mark).toBeNull()
+    expect(log.info).toHaveBeenCalledTimes(1)
+
+    const unreadable = memoryStore({ fingerprint: 'fp-1', markedAt: 1 })
+    expect(await harness({ store: unreadable, fingerprint: async () => null }).probe.refresh()).toEqual(OUT)
+    expect(unreadable.mark).not.toBeNull()
+
+    const unknownAtMark = memoryStore({ fingerprint: null, markedAt: 1 })
+    const fingerprint = vi.fn(async () => 'fp-2')
+    expect(await harness({ store: unknownAtMark, fingerprint }).probe.refresh()).toEqual(OUT)
+    expect(unknownAtMark.mark).not.toBeNull()
+  })
+
+  it('reads the fingerprint at most once per window while marked, and always on refresh', async () => {
+    const store = memoryStore({ fingerprint: 'fp-1', markedAt: 1 })
+    const fingerprint = vi.fn(async () => 'fp-1')
+    const { probe, tick } = harness({ store, fingerprint })
+    await probe.status()
+    await probe.status()
+    expect(fingerprint).toHaveBeenCalledTimes(1)
+    tick(30_000)
+    await probe.status()
+    expect(fingerprint).toHaveBeenCalledTimes(2)
+    await probe.refresh()
+    expect(fingerprint).toHaveBeenCalledTimes(3)
+  })
+
+  it('a clear landing before the mark’s fingerprint is stored wins: no mark comes back', async () => {
+    const store = memoryStore()
+    let release!: (value: string) => void
+    const { probe } = harness({ store, fingerprint: () => new Promise<string>((resolve) => { release = resolve }) })
     probe.markRejected()
-    probe.invalidate({ keepRejected: true })
-    expect(await probe.refresh()).toEqual(OUT)
-    probe.invalidate()
-    expect(await probe.refresh()).toEqual(IN)
+    probe.clearRejected()
+    release('fp-1')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(store.mark).toBeNull()
+    expect(await probe.status()).toEqual(IN)
   })
 
   it('API mode still wins over the mark — the refusal was not a claude login', async () => {
     const api: ClaudeAuthStatus = { state: 'logged_in', authMethod: 'api_key', subscriptionType: null, email: null }
-    const { probe } = harness({ fixed: () => api })
+    const { probe } = harness({ fixed: () => api, store: memoryStore({ fingerprint: 'fp', markedAt: 1 }) })
+    expect(probe.lastKnown()).toEqual(api)
     probe.markRejected()
     expect(await probe.status()).toEqual(api)
     expect(probe.lastKnown()).toEqual(api)

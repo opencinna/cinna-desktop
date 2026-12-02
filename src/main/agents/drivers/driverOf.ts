@@ -10,7 +10,7 @@ import {
   type AcpLauncherId,
   type AgentDriverId
 } from '../../../shared/agentDrivers'
-import { DEFAULT_AGENT_ENGINE, effectiveEngine, type AgentEngine } from '../../../shared/engine'
+import { DEFAULT_AGENT_ENGINE, effectiveEngine, isAgentEngine, type AgentEngine } from '../../../shared/engine'
 
 /** Known driver identity only. Migration owns legacy backfill; reads never guess. */
 export function driverOfRow(agent: Pick<AgentRow, 'driver'>): AgentDriverId | null {
@@ -64,4 +64,25 @@ export function launcherOfFolder(
   // a command or endpoint only an external agent's row carries), runs on
   // OpenCode, and only a runtime naming *nothing* reaches the machine default.
   return effectiveEngine(runtime, defaultEngine)
+}
+
+/**
+ * The agents a refused login concerns: `failing` first, then every other
+ * enabled ACP agent in `rows` that runs on the same engine on this host. The
+ * login is the engine's (it follows HOME), not the agent's, so all of them now
+ * need the Log in. A vault agent signs in inside its vault, and a `custom`
+ * launcher or a remote (websocket) agent has no host login: those concern only
+ * themselves, and are never fanned out to.
+ */
+export function agentsSharingLogin<T extends Pick<AgentRow, 'id' | 'enabled' | 'driver' | 'driverConfig'>>(
+  failing: T,
+  launcherId: AcpLauncherId,
+  rows: readonly T[],
+  isVault: (agentId: string) => boolean
+): T[] {
+  if (!isAgentEngine(launcherId) || isVault(failing.id)) return [failing]
+  const others = rows.filter((row) =>
+    row.id !== failing.id && row.enabled && driverOfRow(row) === 'acp' &&
+    row.driverConfig?.transport !== 'websocket' && !isVault(row.id) && launcherOfRow(row) === launcherId)
+  return [failing, ...others]
 }

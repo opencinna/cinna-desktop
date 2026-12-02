@@ -851,3 +851,14 @@ describe('AI function runtime production prompt wiring', () => {
     expect(title.poolKey).toMatch(/^ai-function:/)
   })
 })
+
+describe('loginEndClearsMark', () => {
+  it('clears the rejected mark only for a login that exited cleanly', async () => {
+    const { loginEndClearsMark } = await import('./index')
+    expect(loginEndClearsMark({ reason: 'exited', exitCode: 0 })).toBe(true)
+    expect(loginEndClearsMark({ reason: 'exited', exitCode: 1 })).toBe(false)
+    expect(loginEndClearsMark({ reason: 'cancelled', exitCode: null })).toBe(false)
+    expect(loginEndClearsMark({ reason: 'timeout', exitCode: null })).toBe(false)
+    expect(loginEndClearsMark(undefined)).toBe(false)
+  })
+})

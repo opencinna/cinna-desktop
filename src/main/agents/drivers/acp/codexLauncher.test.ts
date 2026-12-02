@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { CODEX_NOT_INSTALLED, CODEX_NOT_LOGGED_IN, codexBinaryKnownFrom, createCodexLauncher, type CodexLauncherDeps } from './codexLauncher'
+import { CODEX_API_KEY_REFUSED, CODEX_NOT_INSTALLED, CODEX_NOT_LOGGED_IN, codexBinaryKnownFrom, createCodexLauncher, type CodexLauncherDeps } from './codexLauncher'
 import { isRefusal, type AcpLaunchContext } from './acpLaunchers'
 import type { AcpRuntimeMode } from './types'
 import { buildCodexEnv } from './codexEnv'
@@ -40,6 +40,20 @@ describe('Codex ACP launcher', () => {
     expect(launcher.authError!({ code: -32603, message: 'Authentication required' })).toBeNull()
     expect(launcher.authError!(new Error('network down'))).toBeNull()
     expect(authLost).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a refusal on an API-key login as the key’s, and marks no login', () => {
+    // Mutation: drop the `apiKeyLogin` branch, and a refused key is marked
+    // rejected and told to Log in with ChatGPT, which would not fix it.
+    const authLost = vi.fn()
+    const keyed = createCodexLauncher(deps({ authLost, apiKeyLogin: () => true }))
+    expect(keyed.authError!({ code: -32000, message: 'Authentication required' })).toBe(CODEX_API_KEY_REFUSED)
+    expect(authLost).not.toHaveBeenCalled()
+    const chatgpt = createCodexLauncher(deps({ authLost, apiKeyLogin: () => false }))
+    expect(chatgpt.authError!({ code: -32000, message: 'Authentication required' })).toBe(CODEX_NOT_LOGGED_IN)
+    expect(authLost).toHaveBeenCalledTimes(1)
+    const throwing = createCodexLauncher(deps({ authLost, apiKeyLogin: () => { throw new Error('x') } }))
+    expect(throwing.authError!({ code: -32000, message: 'Authentication required' })).toBe(CODEX_NOT_LOGGED_IN)
   })
 
   it('sets no stall watch: its tool calls always arrive in_progress with their input', () => {

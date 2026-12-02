@@ -84,8 +84,11 @@ export interface EngineLoginDeps {
   binary(): Promise<{ path: string } | { error: string }>
   /** The child environment the auth probe gets. Never `process.env`. */
   env(): Promise<Record<string, string>>
-  /** Drop the probe's cached answer and ask the binary again. */
-  refresh(): Promise<{ state: string }>
+  /**
+   * Drop the probe's cached answer and ask the binary again. `end` says how
+   * the child ended, so a cancelled or failed login need not clear a rejected mark.
+   */
+  refresh(end?: { reason: EndReason; exitCode: number | null }): Promise<{ state: string }>
   /** Present for a login spoken over the child's stdio (Antigravity's ACP `authenticate`). */
   protocol?: EngineLoginProtocol
   spawn?: SpawnLike
@@ -353,7 +356,7 @@ export class EngineLogin {
     // Every exit, whatever the reason: the cached verdict is about the world
     // before this child ran. Except at app shutdown — nothing is left to read
     // the answer, and asking would spawn the binary while the app quits.
-    const status = reason === 'shutdown' ? null : await this.deps.refresh().catch(() => null)
+    const status = reason === 'shutdown' ? null : await this.deps.refresh({ reason, exitCode }).catch(() => null)
     const outcome: EngineLoginResult['outcome'] =
       status?.state === 'logged_in'
         ? 'logged_in'

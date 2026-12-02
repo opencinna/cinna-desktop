@@ -60,6 +60,7 @@
 import { execFile } from 'node:child_process'
 import { createLogger } from '../../../logger/logger'
 import type { ClaudeAuthStatus } from '../../../../shared/engine'
+import { RejectedLoginMark, type LoginMarkSlot } from './loginMarkStore'
 
 export type { ClaudeAuthState, ClaudeAuthStatus } from '../../../../shared/engine'
 
@@ -227,6 +228,15 @@ export interface ClaudeAuthProbeDeps {
   ttlMs?: number
   now?: () => number
   probe?: typeof probeClaudeAuth
+  /**
+   * The saved login's credential fingerprint (`loginFingerprint.ts`), or null
+   * when it cannot be told. Read while the login is marked rejected, to notice
+   * a login made again outside the app. Absent: the mark ends only by
+   * {@link ClaudeAuthProbe.clearRejected}.
+   */
+  fingerprint?(): Promise<string | null>
+  /** Where the rejected mark is kept across restarts (`loginMarkStore.ts`). Absent: memory only. */
+  store?: LoginMarkSlot
 }
 
 /**
@@ -247,9 +257,17 @@ export class ClaudeAuthProbe {
   /** Bumped by {@link invalidate}: an answer asked of an earlier binary is neither shared nor kept. */
   private generation = 0
   /** Set by {@link markRejected}: a real request was refused, whatever the local status says. */
-  private rejected = false
+  private readonly rejected: RejectedLoginMark
 
-  constructor(private readonly deps: ClaudeAuthProbeDeps) {}
+  constructor(private readonly deps: ClaudeAuthProbeDeps) {
+    this.rejected = new RejectedLoginMark({
+      fingerprint: deps.fingerprint,
+      store: deps.store,
+      ttlMs: this.ttl,
+      now: () => this.clock,
+      log: logger
+    })
+  }
 
   private get ttl(): number {
     return this.deps.ttlMs ?? CLAUDE_AUTH_TTL_MS
@@ -259,10 +277,16 @@ export class ClaudeAuthProbe {
     return (this.deps.now ?? Date.now)()
   }
 
-  async status(): Promise<ClaudeAuthStatus> {
+  status(): Promise<ClaudeAuthStatus> {
+    return this.answer(false)
+  }
+
+  private async answer(force: boolean): Promise<ClaudeAuthStatus> {
     const fixed = this.fixedAnswer()
     if (fixed) return fixed
-    if (this.rejected) return REJECTED
+    // A login made again outside the app changes the credential: that ends the mark.
+    if (this.rejected.active) await this.rejected.recheck(force)
+    if (this.rejected.active) return REJECTED
     if (this.cached && this.clock - this.cached.at < this.ttl) return this.cached.value
     if (this.inFlight) return this.inFlight
     const run: Promise<ClaudeAuthStatus> = this.run().finally(() => {
@@ -278,7 +302,7 @@ export class ClaudeAuthProbe {
    * availability) without spawning a CLI to find out.
    */
   lastKnown(): ClaudeAuthStatus | null {
-    return this.fixedAnswer() ?? (this.rejected ? REJECTED : null) ?? this.cached?.value ?? null
+    return this.fixedAnswer() ?? (this.rejected.active ? REJECTED : null) ?? this.cached?.value ?? null
   }
 
   /**
@@ -286,19 +310,21 @@ export class ClaudeAuthProbe {
    * connect's verify. `claude auth status` reads only the local credential, so
    * it goes on answering `logged_in` for a login the server revoked; from now
    * on {@link status} and {@link lastKnown} answer `logged_out` instead, and
-   * readiness asks for a Log in. Survives {@link refresh}, the TTL and every
-   * poll; only {@link clearRejected} (the in-app login, the connect's check) and
-   * {@link invalidate} end it. API mode's {@link ClaudeAuthProbeDeps.fixed}
-   * answer still wins: that refusal is the key's, not a `claude` login's.
+   * readiness asks for a Log in. Survives {@link refresh}, the TTL, every
+   * poll, {@link invalidate} and a restart (kept in
+   * {@link ClaudeAuthProbeDeps.store}). Ended only by {@link clearRejected}
+   * (the in-app login, a `verified` login verify) or a changed credential
+   * fingerprint (a login made again outside the app). API mode's
+   * {@link ClaudeAuthProbeDeps.fixed} answer still wins: that refusal is the
+   * key's, not a `claude` login's.
    */
   markRejected(): void {
-    if (!this.rejected) logger.warn('a request was refused for authentication; the saved login is marked rejected')
-    this.rejected = true
+    this.rejected.mark()
   }
 
-  /** End {@link markRejected}: a new login is about to be read, or verified. */
+  /** End {@link markRejected}: a new login was made in the app, or a real request proved this one. */
   clearRejected(): void {
-    this.rejected = false
+    this.rejected.clear()
   }
 
   /**
@@ -306,14 +332,14 @@ export class ClaudeAuthProbe {
    * no longer the one in use (the Claude Path in Settings changed). Not
    * `refresh`: the new path may still be resolving. A probe already in flight
    * finishes for its own caller and is dropped. `CodexAuthProbe.invalidate`'s twin.
+   *
+   * **Never ends {@link markRejected}**: the login follows HOME, not the
+   * binary or the auth mode, so a refused login is still refused.
    */
-  invalidate(options: { keepRejected?: boolean } = {}): void {
+  invalidate(): void {
     this.generation++
     this.cached = null
     this.inFlight = null
-    // A new binary or auth mode is a new question — except to a caller that is
-    // only re-reading (runtime setup), whose Log in must still see the refusal.
-    if (!options.keepRejected) this.rejected = false
   }
 
   /**
@@ -327,7 +353,7 @@ export class ClaudeAuthProbe {
    */
   refresh(): Promise<ClaudeAuthStatus> {
     this.cached = null
-    return this.status()
+    return this.answer(true)
   }
 
   private fixedAnswer(): ClaudeAuthStatus | null {

@@ -125,6 +125,7 @@ describe('EngineLogin', () => {
       command: "'/opt/cinna/runtimes/claude-2.1.276/claude' auth login"
     })
     expect(loggedOut.refresh).toHaveBeenCalledTimes(1)
+    expect(loggedOut.refresh).toHaveBeenCalledWith({ reason: 'exited', exitCode: 0 })
   })
 
   it('joins a login already in flight instead of starting a second', async () => {
