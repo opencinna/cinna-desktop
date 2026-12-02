@@ -47,6 +47,7 @@ const state = vi.hoisted(() => ({
   plannedAgentIds: [] as string[],
   liveRows: [] as AgentRow[],
   verifyResult: null as null | { verdict: string; reason: string },
+  agyAuthLost: null as null | (() => void),
   configInput: null as null | ((userId: string) => Promise<{ agents: { agentId: string; prompt: string; permissions?: Record<string, unknown> | null }[] }>),
   development: false,
   restore: vi.fn(),
@@ -119,7 +120,7 @@ vi.mock('./acp/codexLauncher', () => ({ createCodexLauncher: (options: { setting
 } } }))
 vi.mock('./acp/antigravityLauncher', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./acp/antigravityLauncher')>()
-  return { ...actual, createAntigravityLauncher: (options: { systemPrompt: (userId: string, agentId: string, mode: 'isolated' | 'native') => string; home?: (userId: string, agentId: string, path: string) => string; settings: (userId: string, agentId: string) => unknown }) => (state.agySystemPrompt = options.systemPrompt, state.agySettings = options.settings, { id: 'antigravity',
+  return { ...actual, createAntigravityLauncher: (options: { systemPrompt: (userId: string, agentId: string, mode: 'isolated' | 'native') => string; home?: (userId: string, agentId: string, path: string) => string; settings: (userId: string, agentId: string) => unknown; authLost?: () => void }) => (state.agySystemPrompt = options.systemPrompt, state.agySettings = options.settings, state.agyAuthLost = options.authLost ?? null, { id: 'antigravity',
     plan: async (context: { userId: string; agentId: string; folder: { path: string; runtimeMode: 'isolated' | 'native' } }) => {
       state.agyPlanned.push(context.agentId)
       if (!state.utilityPlans) return { error: 'refused by the antigravity launcher' }
@@ -891,6 +892,26 @@ describe('engineLoginLost', () => {
       expect(await verifyEngineLogin('user-1', 'antigravity')).toBe('rejected')
     } finally { state.verifyResult = null }
     expect(seen).toEqual([['engine:login-changed', { engine: 'antigravity' }]])
+  })
+
+  it('waits for Antigravity\u2019s login re-read before it tells them, so no list reads an empty answer as ready', async () => {
+    const seen = await published()
+    const { engineLoginLost, antigravityAuthProbe, acpLauncherFor } = await import('./index')
+    acpLauncherFor('antigravity')
+    let land!: (value: { state: string }) => void
+    const refresh = vi.spyOn(antigravityAuthProbe, 'refresh').mockReturnValue(new Promise((resolve) => { land = resolve }) as never)
+    try {
+      state.agyAuthLost?.()
+      expect(refresh).toHaveBeenCalledTimes(1)
+      engineLoginLost('user-1', 'antigravity')
+      await Promise.resolve()
+      expect(seen).toEqual([])
+      land({ state: 'logged_out' })
+      await vi.waitFor(() => expect(seen).toEqual([['engine:login-changed', { engine: 'antigravity' }]]))
+      // Taken once: the next loss with nothing settling publishes at once.
+      engineLoginLost('user-1', 'antigravity')
+      expect(seen).toHaveLength(2)
+    } finally { refresh.mockRestore() }
   })
 
   it('says nothing for a verdict that is not a refusal', async () => {

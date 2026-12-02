@@ -694,15 +694,32 @@ installRuntimeModelCatalogProbe(probeModelCatalog)
 const LOGIN_VERIFY_BUDGET_MS = 45_000
 
 /**
- * An engine's login was found gone, and its probe already answers `logged_out`.
- * Re-checks every enabled agent on that engine (the failing row first, when
- * there is one), then tells every surface that shows the login or a runtime's
- * availability to re-read. Never throws; the publish follows the re-check kick,
- * not its result, because the probe's answer is already what the readers need.
+ * A login re-read still running after a refusal, for an engine whose probe has
+ * no rejected mark (Antigravity's `authLost` drops its answer and asks again).
+ * Until it lands the probe knows nothing, and a list read would call it ready.
+ */
+const loginSettling: Partial<Record<EngineLoginId, Promise<unknown>>> = {}
+
+/**
+ * An engine's login was found gone. Re-checks every enabled agent on that
+ * engine (the failing row first, when there is one), and tells every surface
+ * that shows the login or a runtime's availability to re-read. Claude and
+ * Codex already answer `logged_out` here (the mark, or Codex's fresh status
+ * read), so their publish is immediate; Antigravity's waits for the re-read its
+ * `authLost` started. Never throws; the publish does not wait for the re-checks.
  */
 export function engineLoginLost(userId: string, engine: AcpLauncherId, failing?: AgentRow): void {
   if (isEngineLoginId(engine)) {
-    try { publishEvent(ENGINE_LOGIN_CHANGED_CHANNEL, { engine } satisfies EngineLoginChangedPayload) } catch { /* nothing to tell */ }
+    const publish = (): void => {
+      try { publishEvent(ENGINE_LOGIN_CHANGED_CHANNEL, { engine } satisfies EngineLoginChangedPayload) } catch { /* nothing to tell */ }
+    }
+    const settling = loginSettling[engine]
+    if (settling) {
+      delete loginSettling[engine]
+      void settling.then(publish)
+    } else {
+      publish()
+    }
   }
   void import('../../services/agentReadinessService')
     .then(({ agentReadinessService }) => {
@@ -1010,9 +1027,10 @@ const acpLaunchers: Partial<Record<AcpLauncherId, AcpLauncher>> = {
     }, options),
     // Read where the server keeps the login, never by starting it.
     auth: (options) => options?.fresh ? antigravityAuthProbe.refresh() : antigravityAuthProbe.status(),
+    // No mark to set: the re-read is the answer, so `engineLoginLost` waits for it before it publishes.
     authLost: () => {
       antigravityAuthProbe.invalidate()
-      void antigravityAuthProbe.refresh().catch(() => undefined)
+      loginSettling.antigravity = antigravityAuthProbe.refresh().catch(() => undefined)
     },
     env: async () => withCinnaNode(await withDeveloperToolShims(buildAntigravityEnv({ shellEnv: await getShellEnv() }))),
     systemPrompt: folderSystemPrompt('antigravity'),
