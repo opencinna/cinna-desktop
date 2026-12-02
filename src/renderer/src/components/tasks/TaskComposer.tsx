@@ -12,6 +12,8 @@ import { useComposerDraftField } from '../../hooks/useComposerDraft'
 import { useOpenChatFromRun } from '../../hooks/useJobs'
 import { useOpenTask, useStartTask, useTaskSessions } from '../../hooks/useTasks'
 import { useDispatchControls, useOpenInboxGate, useTaskDispatchList } from '../../hooks/useTaskDispatch'
+import { useInboxList } from '../../hooks/useInbox'
+import { useLiveDictationStore } from '../chat/voice/liveDictation.store'
 import { useAuthStore } from '../../stores/auth.store'
 import { composerDraftKey, useComposerDraftStore } from '../../stores/composerDraft.store'
 import { useUIStore } from '../../stores/ui.store'
@@ -175,6 +177,12 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
   // Not for `none`: that is also what a page still loading its agents reads as.
   const leftQueue = mode.kind === 'start' || mode.kind === 'chat'
   useEffect(() => { if (leftQueue && gateId) setQueueGate(task.id, null) }, [leftQueue, gateId, setQueueGate, task.id])
+  // And when the gate is no longer open in the Inbox (skipped, approved and deferred,
+  // superseded): the row would point at a card that is gone. Only on a read that has
+  // dispatch items at all, so a failed or older snapshot never clears it.
+  const inboxDispatch = useInboxList().data?.dispatch
+  const gateOpen = !gateId || !inboxDispatch || inboxDispatch.some((item) => item.kind === 'dispatch_gate' && item.gateId === gateId)
+  useEffect(() => { if (!gateOpen) setQueueGate(task.id, null) }, [gateOpen, setQueueGate, task.id])
   const { start, isPending: startPending } = useStartTask()
   const { data: agents, isPending: agentsPending } = useAgents()
   const { data: chatModes } = useChatModes()
@@ -268,7 +276,8 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
     setError(null)
     // What is typed (or attached) goes with the start, through the composer's own send
     // so its refusals and holds apply; an empty draft starts with the goal alone.
-    if (draftHasContent(draftKey)) { chatInputRef.current?.send(); return }
+    // Live dictation counts as content: its words are not in the draft until it sends.
+    if (draftHasContent(draftKey) || useLiveDictationStore.getState().live[draftKey]) { chatInputRef.current?.send(); return }
     if (mode.kind === 'queue') { await runThroughQueue(); return }
     try {
       await start(task.id, target)

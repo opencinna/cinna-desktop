@@ -47,6 +47,8 @@ const startTask = vi.fn()
 const runNext = vi.fn<(agentId: string, taskId?: string, input?: unknown) => Promise<TaskDispatchRunResult>>()
 const dispatchList = vi.fn<() => Promise<AgentDispatchState[]>>()
 const taskSessions = vi.fn<(taskId: string) => Promise<TaskSessionsDto>>()
+// No inbox read by default (an unread Inbox never clears the approval row).
+const inboxList = vi.fn<() => Promise<unknown>>(() => new Promise(() => {}))
 
 const AGENTS = [
   { id: 'a1', name: 'Invoice Checker', enabled: true, capabilities: {} },
@@ -67,6 +69,7 @@ const AGENTS = [
     onRemoteSyncComplete: () => () => {},
     onReadinessChanged: () => () => {}
   },
+  inbox: { list: () => inboxList() },
   chatModes: { list: async () => [] },
   providers: { onAccountConfigSynced: () => () => {} },
   settings: { getAll: async () => ({}), onChanged: () => () => {} },
@@ -304,6 +307,22 @@ describe('queue: a Ready agent task whose queue Cinna works', () => {
     useUIStore.setState({ taskQueueGates: { t1: 'g-9' } } as never)
     renderComposer({ ...READY, status: 'in_progress', chatId: 'c1', chat: { id: 'c1', title: 'x', running: false } })
     await waitFor(() => expect(useUIStore.getState().taskQueueGates.t1).toBeUndefined())
+  })
+
+  it('the approval row goes once the Inbox no longer holds its gate, and stays while it does', async () => {
+    dispatchList.mockResolvedValue([QUEUE])
+    useUIStore.setState({ taskQueueGates: { t1: 'g-9' } } as never)
+    const gate = { kind: 'dispatch_gate', gateId: 'g-9', taskId: 't1', taskTitle: 'x', agentId: 'folder:m1', filePath: null, body: '', createdAt: new Date() }
+    inboxList.mockResolvedValue({ entries: [], unreadable: [], dispatch: [gate] })
+    renderComposer(READY)
+    await waitFor(() => expect(inboxList).toHaveBeenCalled())
+    await waitFor(() => expect(row('task-gate')).not.toBeNull())
+    expect(useUIStore.getState().taskQueueGates.t1).toBe('g-9')
+    cleanup()
+    inboxList.mockResolvedValue({ entries: [], unreadable: [], dispatch: [] })
+    renderComposer(READY)
+    await waitFor(() => expect(useUIStore.getState().taskQueueGates.t1).toBeUndefined())
+    inboxList.mockImplementation(() => new Promise(() => {}))
   })
 
   it('a refusal keeps the draft and shows the queue’s sentence; Start goes through the queue with no input', async () => {

@@ -552,6 +552,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   // backspaced and retyped (useTypedText); the draft already holds the
   // confirmed part. What is typed beyond the confirmed text is drawn lighter.
   const liveDictation = useLiveDictation(draftKey)
+  const liveDictationRef = useRef(liveDictation)
+  liveDictationRef.current = liveDictation
   const dictationConfirmed = liveDictation ? dictatedText(input, liveDictation.span) : ''
   const dictationTargetText = liveDictation ? dictationGoal(dictationConfirmed, liveDictation.partial) : ''
   const typedDictation = useTypedText(dictationTargetText, liveDictation !== null)
@@ -652,7 +654,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     },
     acceptsFileDrop: () => dropRef.current.canAcceptDrop,
     dropFiles: (dataTransfer: DataTransfer) => dropRef.current.dropFiles(dataTransfer),
-    send: () => { void handleSendRef.current() },
+    // As the Send button: live dictation sends through its own controls first.
+    send: () => { if (liveDictationRef.current) liveDictationRef.current.controls.send(); else void handleSendRef.current() },
     clearInput: () => {
       setInput('')
       const el = textareaRef.current
