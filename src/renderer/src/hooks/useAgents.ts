@@ -47,7 +47,11 @@ export function useAgents() {
     return window.api.agents.onReadinessChanged((payload) => {
       queryClient.invalidateQueries({ queryKey: ['agents'] }, { cancelRefetch: false })
       const login = payload?.readiness?.state === 'not_logged_in' ? payload.readiness.login : undefined
-      if (login) queryClient.invalidateQueries({ queryKey: ENGINE_AUTH_KEYS[login] }, { cancelRefetch: false })
+      if (login) {
+        queryClient.invalidateQueries({ queryKey: ENGINE_AUTH_KEYS[login] }, { cancelRefetch: false })
+        // Settings → Chat Modes reads the runtime's availability from the mode list, not the login query.
+        queryClient.invalidateQueries({ queryKey: ['chat-modes'] }, { cancelRefetch: false })
+      }
     })
   }, [queryClient])
 

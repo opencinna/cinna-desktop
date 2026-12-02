@@ -68,6 +68,7 @@ describe('useAgents — a readiness that asks for a login', () => {
 
     await act(async () => handlers[0]({ agentId: 'a', readiness: { state: 'not_logged_in', reason: 'x', login: 'claude' } }))
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['claude-auth'] }, { cancelRefetch: false })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['chat-modes'] }, { cancelRefetch: false })
 
     invalidate.mockClear()
     await act(async () => handlers[0]({ agentId: 'a', readiness: { state: 'ok', reason: null } }))
