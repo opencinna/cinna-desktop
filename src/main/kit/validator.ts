@@ -33,7 +33,9 @@ import { isCoordinatorHandover } from '../../shared/kit/handovers'
  * workspace's `requirements.txt` and can rewrite the latter with `--fix`. The
  * desktop has no Python at runtime, does not resolve dependency specs, and must
  * not rewrite a file an assistant owns; the kit tool stays the place that check
- * lives. This is a decision, not an omission.
+ * lives. This is a decision, not an omission. Likewise `_validate_setup_script`
+ * (contract 1.32.0: `agent_env_setup.sh` symlink, CRLF and missing `set -e`
+ * warnings): the script is cloud-only and the desktop never runs it.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync, type Dirent } from 'node:fs'
