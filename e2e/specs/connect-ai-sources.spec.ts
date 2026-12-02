@@ -492,6 +492,14 @@ test.describe('a login a refused turn marked rejected', () => {
     await refuseOneTurn(cinna)
     await expect.poll(() => Object.keys(marks(cinna))).toEqual(['claude'])
 
+    // Wait for the fingerprint behind the mark, then backdate it past the 60 s settle window (a
+    // later launch): a restart inside the window would adopt the next credential write as the same login.
+    await expect.poll(() => (marks(cinna).claude as { fingerprint?: string | null } | undefined)?.fingerprint ?? null).not.toBeNull()
+    const marksFile = join(cinna.sandbox.userData, 'engine-login-marks.json')
+    const stored = JSON.parse(readFileSync(marksFile, 'utf8'))
+    stored.claude.markedAt -= 3_600_000
+    writeFileSync(marksFile, JSON.stringify(stored))
+
     // Restart: the old, memory-only mark came back green here.
     await cinna.relaunch()
     await expect.poll(() => authState(cinna)).toBe('logged_out')
