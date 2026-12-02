@@ -6,7 +6,7 @@ import { useComposerDraftStore, type ComposerDraft } from '../stores/composerDra
 import type { ChatRouter } from '../../../shared/chatRouting'
 import type { ChatModeData } from '../constants/chatModeColors'
 import { APP_SETTINGS_KEY } from './useAppSettings'
-import { DEFAULT_RUNTIME_KEY } from './useEngine'
+import { DEFAULT_RUNTIME_KEY } from './engineQueryKeys'
 import { resolveDefaultModeId } from '../../../shared/chatModeDefaults'
 import { isAgentEngine, type AgentEngine } from '../../../shared/engine'
 

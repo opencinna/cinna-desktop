@@ -11,26 +11,21 @@ import type {
 } from '../../../shared/localTools'
 import type { EngineBinaryState, EngineLoginId, EngineLoginPhase, EngineLoginResult } from '../../../shared/engine'
 import type { AppSettingsSchema } from '../../../shared/appSettings'
-import { ANTIGRAVITY_BINARY_KEY, CLAUDE_BINARY_KEY, CODEX_BINARY_KEY, DEFAULT_RUNTIME_KEY } from './useEngine'
+import {
+  ANTIGRAVITY_AUTH_KEY,
+  ANTIGRAVITY_BINARY_KEY,
+  CLAUDE_AUTH_KEY,
+  CLAUDE_BINARY_KEY,
+  CODEX_AUTH_KEY,
+  CODEX_BINARY_KEY,
+  DEFAULT_RUNTIME_KEY,
+  ENGINE_AUTH_KEY
+} from './engineQueryKeys'
 import { APP_SETTINGS_KEY, useAppSettings, useSetAppSetting } from './useAppSettings'
 import { launchableTools, resolveDefaultTool } from '../utils/localAgents'
 import { unwrapIpcError } from '../utils/ipcError'
 
 export const LOCAL_TOOLS_KEY = ['local-tools'] as const
-/**
- * A sibling of {@link LOCAL_TOOLS_KEY}, not a child of it.
- *
- * `['local-tools', 'claude-auth']` would be matched by any
- * `invalidateQueries({ queryKey: ['local-tools'] })`. Nothing does that today,
- * but detection is `staleTime: Infinity` while this one spawns a process, so
- * the first person to add an invalidation for detection would silently start
- * re-spawning `claude` with it.
- */
-export const CODEX_AUTH_KEY = ['codex-auth'] as const
-
-/** The Antigravity login answer (`window.api.localTools.antigravityAuth`). */
-export const ANTIGRAVITY_AUTH_KEY = ['antigravity-auth'] as const
-
 export function useCodexAuth({ enabled = true, poll = true }: { enabled?: boolean; poll?: boolean } = {}) {
   return useQuery({
     queryKey: CODEX_AUTH_KEY,
@@ -58,8 +53,6 @@ export function useAntigravityAuth({ enabled = true, poll = true }: { enabled?: 
     refetchInterval: (query) => poll && query.state.data?.state === 'logged_out' ? 10_000 : false
   })
 }
-
-export const CLAUDE_AUTH_KEY = ['claude-auth'] as const
 
 /**
  * The developer tools detected on this machine. Detection is cached in the
@@ -160,13 +153,6 @@ export function useEngineLoginRunning(enabled = true) {
         ? ENGINE_LOGIN_RUNNING_POLL_MS
         : false
   })
-}
-
-/** Each login's own auth answer — a table, not a branch on the engine id. */
-export const ENGINE_AUTH_KEY: Record<EngineLoginId, readonly string[]> = {
-  claude: CLAUDE_AUTH_KEY,
-  codex: CODEX_AUTH_KEY,
-  antigravity: ANTIGRAVITY_AUTH_KEY
 }
 
 /**

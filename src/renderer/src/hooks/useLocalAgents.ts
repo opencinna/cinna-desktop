@@ -40,7 +40,7 @@ import {
 } from '../../../shared/localAgents'
 // A cycle (useAppSettings imports this module's keys), safe: used only inside a callback.
 import { APP_SETTINGS_KEY } from './useAppSettings'
-import { DEFAULT_RUNTIME_KEY } from './useEngine'
+import { DEFAULT_RUNTIME_KEY } from './engineQueryKeys'
 import { useAgentsHomeStore } from '../stores/agentsHome.store'
 import {
   editFileText,

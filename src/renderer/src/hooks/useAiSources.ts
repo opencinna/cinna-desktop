@@ -2,9 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { NO_AI_SOURCES, type AiSourceDetection, type EngineConnectResult } from '../../../shared/aiSources'
 import type { EngineLoginId } from '../../../shared/engine'
-import { ANTIGRAVITY_BINARY_KEY, CLAUDE_BINARY_KEY, CODEX_BINARY_KEY, DEFAULT_RUNTIME_KEY } from './useEngine'
+import {
+  ANTIGRAVITY_AUTH_KEY,
+  ANTIGRAVITY_BINARY_KEY,
+  CLAUDE_AUTH_KEY,
+  CLAUDE_BINARY_KEY,
+  CODEX_AUTH_KEY,
+  CODEX_BINARY_KEY,
+  DEFAULT_RUNTIME_KEY
+} from './engineQueryKeys'
 import { AGENT_CREDENTIAL_BINDINGS_KEY, LOCAL_AGENTS_KEY } from './useLocalAgents'
-import { ANTIGRAVITY_AUTH_KEY, CLAUDE_AUTH_KEY, CODEX_AUTH_KEY, ENGINE_LOGIN_RUNNING_KEY } from './useLocalTools'
+import { ENGINE_LOGIN_RUNNING_KEY } from './useLocalTools'
 
 export const ENGINE_CONNECT_RUNNING_KEY = ['engine-connect-running'] as const
 export const ENGINE_CONNECT_KEY = ['engine-connect'] as const

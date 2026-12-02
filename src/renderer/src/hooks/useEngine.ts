@@ -1,7 +1,14 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { DefaultEngineDto, EngineBinaryState } from '../../../shared/engine'
-import { ENGINE_AUTH_KEY } from './useLocalTools'
+import {
+  ANTIGRAVITY_BINARY_KEY,
+  CLAUDE_BINARY_KEY,
+  CODEX_BINARY_KEY,
+  DEFAULT_RUNTIME_KEY,
+  ENGINE_AUTH_KEY,
+  ENGINE_BINARY_KEY
+} from './engineQueryKeys'
 
 /**
  * The local engine's binary, as Settings and the Runs-with panel see it.
@@ -19,8 +26,6 @@ import { ENGINE_AUTH_KEY } from './useLocalTools'
  * that no longer exists — a launcher refuses one agent, at the top of its own
  * turn, in words.
  */
-
-export const ENGINE_BINARY_KEY = ['engine-binary'] as const
 
 export function useEngineBinary() {
   return useQuery<EngineBinaryState>({
@@ -70,8 +75,6 @@ export function useEngineWatch(): void {
   }, [queryClient])
 }
 
-export const CODEX_BINARY_KEY = ['codex-binary'] as const
-
 /**
  * The managed Codex CLI, as Settings sees it: the pinned copy Cinna installs,
  * or the explicit path the user set. Seeded once and then written from main's
@@ -87,8 +90,6 @@ export function useCodexBinary({ enabled = true }: { enabled?: boolean } = {}) {
   })
 }
 
-export const CLAUDE_BINARY_KEY = ['claude-binary'] as const
-
 /** The pinned Claude Code CLI, as Settings sees it. {@link useCodexBinary}'s twin. */
 export function useClaudeBinary({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery<EngineBinaryState>({
@@ -97,8 +98,6 @@ export function useClaudeBinary({ enabled = true }: { enabled?: boolean } = {}) 
     queryFn: () => window.api.engine.claudeBinary()
   })
 }
-
-export const ANTIGRAVITY_BINARY_KEY = ['antigravity-binary'] as const
 
 /**
  * The pinned Antigravity ACP server, as Settings sees it — {@link useCodexBinary}'s
@@ -132,8 +131,6 @@ export function useResolveEngineBinary() {
     onSuccess: (state) => queryClient.setQueryData(ENGINE_BINARY_KEY, state)
   })
 }
-
-export const DEFAULT_RUNTIME_KEY = ['default-runtime'] as const
 
 /**
  * This machine's **Default Runtime** — what a folder agent that names no engine

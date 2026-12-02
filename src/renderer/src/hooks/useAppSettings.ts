@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { AppSettingsSchema } from '../../../shared/appSettings'
 import { createLogger } from '../stores/logger.store'
 import { AGENT_CREDENTIAL_BINDINGS_KEY, LOCAL_AGENTS_KEY } from './useLocalAgents'
-import { DEFAULT_RUNTIME_KEY } from './useEngine'
+import { DEFAULT_RUNTIME_KEY } from './engineQueryKeys'
 import { SPEECH_STATUS_QUERY_KEY } from '../components/chat/voice/useSpeechStatus'
 
 const logger = createLogger('app-settings')

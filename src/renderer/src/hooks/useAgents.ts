@@ -6,7 +6,7 @@ import { useChatStore } from '../stores/chat.store'
 import { unwrapIpcError } from '../utils/ipcError'
 import { useAppSettings } from './useAppSettings'
 import { routerOf } from '../../../shared/chatRouting'
-import { ENGINE_AUTH_KEY } from './useLocalTools'
+import { ENGINE_AUTH_KEY } from './engineQueryKeys'
 
 const onDemandLog = createLogger('on-demand-agent')
 

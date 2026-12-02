@@ -13,10 +13,8 @@ import {
   type RuntimeSetupResult,
   type RuntimeSetupRunning
 } from '../../../shared/engine'
+import { ANTIGRAVITY_AUTH_KEY, CLAUDE_AUTH_KEY, CODEX_AUTH_KEY } from './engineQueryKeys'
 import {
-  ANTIGRAVITY_AUTH_KEY,
-  CLAUDE_AUTH_KEY,
-  CODEX_AUTH_KEY,
   ENGINE_LOGIN_RUNNING_KEY,
   useAntigravityAuth,
   useClaudeAuth,
