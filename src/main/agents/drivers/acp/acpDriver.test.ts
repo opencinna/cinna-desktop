@@ -158,7 +158,7 @@ interface WorldOptions {
   /** The launcher's own login report, for session telemetry (Codex). */
   telemetryAuth?: AcpLauncher['telemetryAuth']
   /** More launcher hooks (`authError`, `refusePrompt`). */
-  launcherExtra?: Partial<Pick<AcpLauncher, 'authError' | 'refusePrompt' | 'turnEndError'>>
+  launcherExtra?: Partial<Pick<AcpLauncher, 'authError' | 'loginGoneAfter' | 'refusePrompt' | 'turnEndError'>>
   /** The plan's `firstPromptPreamble`. */
   preamble?: string
   /** The plan's `sessionCwd`. */
@@ -4963,6 +4963,66 @@ describe('an Antigravity session', () => {
     expect(result.contextId).toBeUndefined()
     expect(loginLost).toHaveBeenCalledTimes(1)
     expect(loginLost.mock.calls[0][1]).toBe('antigravity')
+  })
+
+  it('asks the launcher whether the login went when a session start fails without saying so, and keeps the remembered session', async () => {
+    // Codex answers a dead ChatGPT login with a bare Internal error at
+    // session/load and session/new, having dropped the login (live, lane B4).
+    // Mutation: ask only authError, and the user reads "could not be started:
+    // Internal error" with nothing to do about it.
+    const loginLost = vi.fn()
+    const loginGoneAfter = vi.fn(async () => SIGNED_OUT)
+    const w = world({ launcher: 'antigravity', remembered: 'ses_old', launcherExtra: { authError, loginGoneAfter }, deps: { loginLost }, script: {
+      ...SAYS_HELLO,
+      loadSession: { error: { code: -32603, message: 'Internal error' } }
+    } })
+    const result = await w.run()
+    expect(result.error?.message).toBe(SIGNED_OUT)
+    expect(result.error?.raw).toContain('Internal error')
+    expect(loginGoneAfter).toHaveBeenCalledTimes(1)
+    expect(w.fake.received('session/new')).toHaveLength(0)
+    expect(w.sessions.get(CHAT_ID)).toBe('ses_old')
+    expect(loginLost).toHaveBeenCalledTimes(1)
+
+    const fresh = world({ launcher: 'antigravity', launcherExtra: { authError, loginGoneAfter }, deps: { loginLost }, script: {
+      ...SAYS_HELLO,
+      newSession: { error: { code: -32603, message: 'Internal error' } }
+    } })
+    const created = await fresh.run()
+    expect(created.error?.message).toBe(SIGNED_OUT)
+    expect(fresh.fake.received('session/prompt')).toHaveLength(0)
+    expect(loginLost).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves a start failure a start failure when the login is still there, and never asks after a prompt fails', async () => {
+    const loginLost = vi.fn()
+    const loginGoneAfter = vi.fn(async (): Promise<string | null> => null)
+    const gone = world({ launcher: 'antigravity', remembered: 'ses_old', launcherExtra: { authError, loginGoneAfter }, deps: { loginLost }, script: {
+      ...SAYS_HELLO,
+      loadSession: { error: { code: -32603, message: 'Internal error' } }
+    } })
+    const carried = await gone.run()
+    // The load failed for another reason: a fresh session, as before.
+    expect(carried.error).toBeUndefined()
+    expect(gone.fake.received('session/new')).toHaveLength(1)
+    expect(loginGoneAfter).toHaveBeenCalledTimes(1)
+
+    const failing = world({ launcher: 'antigravity', launcherExtra: { authError, loginGoneAfter }, deps: { loginLost }, script: {
+      newSession: { error: { code: -32603, message: 'Internal error' } }
+    } })
+    const failed = await failing.run()
+    expect(failed.error?.message).not.toBe(SIGNED_OUT)
+    expect(failed.error?.message).toContain('Internal error')
+
+    loginGoneAfter.mockClear()
+    const throwing = vi.fn(async () => SIGNED_OUT)
+    const prompted = world({ launcher: 'antigravity', launcherExtra: { authError, loginGoneAfter: throwing }, deps: { loginLost }, script: {
+      prompt: { error: { code: -32603, message: 'Internal error' } }
+    } })
+    const afterPrompt = await prompted.run()
+    expect(afterPrompt.error?.message).not.toBe(SIGNED_OUT)
+    expect(throwing).not.toHaveBeenCalled()
+    expect(loginLost).not.toHaveBeenCalled()
   })
 
   it('reports a refused session/new too, and nothing for a failure that is not the login', async () => {

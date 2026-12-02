@@ -178,6 +178,18 @@ export function createCodexLauncher(deps: CodexLauncherDeps): AcpLauncher {
       try { deps.authLost?.() } catch { /* the sentence still stands */ }
       return CODEX_NOT_LOGGED_IN
     },
+    // A dead ChatGPT login is not refused over ACP: `session/new` fails with
+    // `Internal error` after the CLI has dropped the login it could not
+    // refresh (seen live on codex-cli 0.167.0, lane B4). The status command,
+    // read fresh, is then the one thing that says so. No mark: the CLI's own
+    // answer is already "not logged in" on every surface.
+    async loginGoneAfter() {
+      try {
+        return (await loggedOut({ fresh: true })) ? CODEX_NOT_LOGGED_IN : null
+      } catch {
+        return null
+      }
+    },
     // Codex reports no login over ACP: the CLI's own status line says which.
     async telemetryAuth() {
       const auth = await deps.auth().catch(() => null)

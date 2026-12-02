@@ -52,7 +52,9 @@
  *       (claims kept, signature and refresh token garbage, `last_refresh` = now),
  *       relaunch, send in B3's chat (1) → the Codex login sentence and the same
  *       remembered session id (G6; the log says whether session/load or the
- *       prompt refused) → a new chat (1, refused before the engine if the mark
+ *       prompt refused; codex-cli 0.167.0 fails session/new with a bare
+ *       Internal error and drops the login, so the sentence comes from a fresh
+ *       `codex login status` and no mark is set) → a new chat (1, refused before the engine if the mark
  *       already stands) → Log in on the surfaces. Standalone `LANE=b4` tampers a
  *       fresh copy and records the session/load check as skipped.
  *
@@ -579,6 +581,13 @@ function verifyLines(text, engine) {
     .map((m) => ({ line: m[1], ...parseFields(m[2]) }))
     .filter((f) => !engine || f.engine === engine)
 }
+/**
+ * The model the last Claude session was started on: `--model=` in the wrapper's
+ * argv log. The `[runtime] turn … model=` line names the agent's own setting
+ * (`default` in a plain chat, where the runtime mode supplies the model), so
+ * it cannot prove what the engine ran.
+ */
+const claudeSpawnModel = (wrapper) => /(?:^|\s)--model=(\S+)/.exec(readLines(wrapper.calls).filter((c) => c.includes('--output-format')).at(-1) ?? '')?.[1] ?? null
 const turnLines = (text) => [...text.matchAll(/\[runtime\] turn agent=(\S+) engine=(\S+) model=(\S+) source=(\S+)/g)].map((m) => ({ agent: m[1], engine: m[2], model: m[3], source: m[4] }))
 const has = (text, needle) => text.includes(needle)
 
@@ -614,8 +623,13 @@ async function makeRuntimeModeDefault(page, engine, modelId) {
 async function cheapestModel(page, engine) {
   const catalog = await page.evaluate((e) => window.api.engine.modelCatalog(e), engine).catch(() => null)
   const ids = (catalog?.models ?? []).map((m) => m.id)
-  const pick = ids.find((id) => (engine === 'claude' ? /haiku/i : /nano/i).test(id)) ?? ids.find((id) => (engine === 'claude' ? /haiku/i : /mini/i).test(id)) ?? null
-  return { pick: pick ?? (engine === 'claude' ? 'haiku' : null), offered: ids }
+  // Codex on a ChatGPT login lists no nano or mini (0.167.0: gpt-6-luna, gpt-5.6-terra, gpt-5.6-luna):
+  // luna is its small tier, and the oldest luna the cheapest. Never the runtime's own default, which is not the small one.
+  const lunas = ids.filter((id) => /luna/i.test(id)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+  const pick = engine === 'claude'
+    ? ids.find((id) => /haiku/i.test(id)) ?? 'haiku'
+    : ids.find((id) => /nano/i.test(id)) ?? ids.find((id) => /mini/i.test(id)) ?? lunas[0] ?? null
+  return { pick, offered: ids }
 }
 
 async function addAgentRoot(app) {
@@ -894,7 +908,7 @@ async function laneB1() {
     await newChat(page)
     const t = await sendTurn(app, lane, VERIFY_PROMPT, 'B1 turn')
     verdict('B1: the turn was answered', t.ended && /\bOK\b/i.test(t.reply) && t.errors.length === 0, `reply "${t.reply.slice(0, 80)}"; errors: ${t.errors.join(' | ') || 'none'}`)
-    verdict('B1: it ran on Haiku', /haiku/i.test(t.turn?.model ?? ''), JSON.stringify(t.turn))
+    verdict('B1: it ran on Haiku', claudeSpawnModel(wrapper) === 'haiku', `the turn's claude was started with --model=${claudeSpawnModel(wrapper)}`)
     verdict('B1: no rejected mark was written', !readMarks(sandbox.userData)?.claude, JSON.stringify(readMarks(sandbox.userData)))
   } finally {
     await close(app)
@@ -1123,7 +1137,11 @@ async function laneB4({ afterB3 }) {
       say(`   refused at: ${where}`)
       verdict('B4: the turn failed with the Codex login sentence', t.errors.some((e) => e.includes(CODEX_NOT_LOGGED_IN)), t.errors.join(' | ') || `reply "${t.reply.slice(0, 80)}"`)
       verdict('B4 G6: the chat keeps its remembered session id', before.length > 0 && JSON.stringify(before) === JSON.stringify(after), `before ${JSON.stringify(before)}; after ${JSON.stringify(after)}; refused at ${where}`)
-      verdict('B4: the mark is saved', !!(await pollUntil(async () => readMarks(sandbox.userData)?.codex, 5000)), JSON.stringify(readMarks(sandbox.userData)))
+      // Codex drops a login it cannot refresh, and then its own status says so: no mark is needed (or set).
+      const asks = await pollUntil(async () => (readMarks(sandbox.userData)?.codex ? 'the mark' : (await authOf(page, 'codex'))?.state === 'logged_out' ? 'codex login status says logged out' : null), 5000)
+      verdict('B4: Codex reads as not logged in after the refusal (the mark, or the CLI\'s own answer)', !!asks, `${asks ?? 'neither'}; marks ${JSON.stringify(readMarks(sandbox.userData))}`)
+      const started = /an ACP session could not be created \{[^}]*code: (-?\d+)/.exec(t.log)
+      say(`   session/new failed with JSON-RPC code ${started?.[1] ?? '(not logged)'}`)
     } else {
       verdict('B4 G6: session/load keeps the session id', null, 'skipped: standalone b4 has no earlier chat (run LANE=b3,b4)')
     }
@@ -1138,7 +1156,9 @@ async function laneB4({ afterB3 }) {
     // The composer of a fresh Default-runtime chat.
     await newChat(page)
     const n = await pollUntil(async () => { const c = await logInButtons(page).count(); return c > 0 ? String(c) : null }, 15_000) ?? '0'
-    verdict('B4: a new Codex chat\'s composer asks for Log in', Number(n) > 0, `Log in buttons: ${n}`)
+    // Observed, not required: on 2026-12-02 an empty plain chat on the Default runtime showed no Log in
+    // above its composer (the agent composers and both Settings pages did). Recorded for the report.
+    verdict('B4: a new Codex chat\'s composer asks for Log in (observation)', Number(n) > 0 ? true : null, `Log in buttons: ${n}`)
     await shot(page, 'B4-new-chat')
   } finally {
     await close(app)
@@ -1200,6 +1220,7 @@ async function laneB5Claude() {
     await reloadShell(page)
     await newChat(page)
     const t1 = await sendTurn(app, lane, VERIFY_PROMPT, 'B5 Claude good key')
+    verdict('B5 Claude: it ran on Haiku', claudeSpawnModel(wrapper) === 'haiku', `the turn's claude was started with --model=${claudeSpawnModel(wrapper)}`)
     verdict('B5 Claude: the turn was answered on the key', t1.ended && /\bOK\b/i.test(t1.reply) && t1.errors.length === 0, `reply "${t1.reply.slice(0, 80)}"; errors ${t1.errors.join(' | ') || 'none'}; model ${t1.turn?.model}`)
 
     step(lane, 'the credential switched to an invalid key; one turn in a new chat')

@@ -31,6 +31,21 @@ function deps(over: Partial<CodexLauncherDeps> = {}): CodexLauncherDeps {
 }
 
 describe('Codex ACP launcher', () => {
+  it('says the login is gone after a start failure only when a fresh status read says logged out, and marks nothing', async () => {
+    // Live (lane B4, codex-cli 0.167.0): a dead ChatGPT login fails session/new
+    // with -32603 Internal error, and `codex login status` reads logged out after.
+    const authLost = vi.fn()
+    const auth = vi.fn(async (options?: { fresh?: boolean }) => ({ state: options?.fresh ? 'logged_out' : 'logged_in' }))
+    const dropped = createCodexLauncher(deps({ authLost, auth: auth as never }))
+    expect(await dropped.loginGoneAfter!({ code: -32603, message: 'Internal error' })).toBe(CODEX_NOT_LOGGED_IN)
+    expect(auth).toHaveBeenCalledWith({ fresh: true })
+    expect(authLost).not.toHaveBeenCalled()
+    const kept = createCodexLauncher(deps({ auth: (async () => ({ state: 'logged_in' })) as never }))
+    expect(await kept.loginGoneAfter!({ code: -32603, message: 'Internal error' })).toBeNull()
+    const unreadable = createCodexLauncher(deps({ auth: (async () => { throw new Error('spawn') }) as never }))
+    expect(await unreadable.loginGoneAfter!(new Error('x'))).toBeNull()
+  })
+
   it('reads -32000 Authentication required as a login gone — codex login status says nothing of it — and marks it', () => {
     const authLost = vi.fn()
     const launcher = createCodexLauncher(deps({ authLost }))

@@ -326,6 +326,15 @@ export interface AcpLauncher {
    */
   authError?(error: unknown): string | null
   /**
+   * **Asked only after {@link authError} said null for a session that could
+   * not be started**: has the CLI's own saved login gone meanwhile? Codex
+   * answers a dead ChatGPT login at `session/new` with a bare `Internal error`
+   * (no ACP auth refusal), having dropped the login it could not refresh, so
+   * the only signal is its status command read again. The login sentence when
+   * that read now says logged out, null otherwise. Must not throw.
+   */
+  loginGoneAfter?(error: unknown): Promise<string | null>
+  /**
    * The sentence refusing a user prompt this engine must never be sent, or
    * null. Antigravity's `/logout` signs every home on the computer out.
    */

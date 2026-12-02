@@ -1908,7 +1908,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
         // turn fails with the launcher's sentence, as a refused `session/new`
         // does, and the remembered session stays the chat's: after the Log in
         // the next turn loads it again instead of starting over.
-        const signedOut = startupController.signal.aborted ? null : turnAuthError(deps, ctx, plan, err)
+        const signedOut = startupController.signal.aborted ? null : await turnLoginGone(deps, ctx, plan, err)
         if (signedOut) {
           logger.warn('the remembered ACP session could not be loaded: the login is gone', { agentId: agent.id, chatId })
           reportLoginLost(deps, agent, ctx.launcherId, plan)
@@ -1949,10 +1949,10 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
         ctx.telemetry?.model(selectedModelOf(offeredConfig))
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
-        logger.warn('an ACP session could not be created', { agentId: agent.id, error: message })
+        logger.warn('an ACP session could not be created', { agentId: agent.id, error: message, code: acpErrorCode(err) })
         if (input.signal.aborted) return finish(ctx, accumulator, sessionId, undefined)
         // A login that is gone is not a start failure: say what to do about it.
-        const signedOut = plan.spec.remote ? null : turnAuthError(deps, ctx, plan, err)
+        const signedOut = plan.spec.remote ? null : await turnLoginGone(deps, ctx, plan, err)
         if (signedOut) reportLoginLost(deps, agent, ctx.launcherId, plan)
         return fail(signedOut ?? (plan.spec.remote ? `Could not connect to the remote ACP agent: ${message}` : startFailureMessage(ctx.launcherId, message)), message)
       }
@@ -3993,6 +3993,34 @@ const ENGINE_DISPLAY_NAMES: Partial<Record<AcpLauncherId, string>> = {
 }
 
 /** The launcher's sentence for a login that is gone, or null. Never throws. */
+/** A JSON-RPC error's numeric code, for the log; never its `data`. */
+function acpErrorCode(error: unknown): number | null {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'number' ? code : null
+}
+
+/**
+ * {@link turnAuthError} for a session that could not be **started** (`session/load`,
+ * `session/new`): the launcher's sentence for an auth refusal, else — on the
+ * host only — its {@link AcpLauncher.loginGoneAfter}, for an engine that fails
+ * the start without saying the login is why. Never for a prompt's error: a
+ * turn that ran and failed is not explained by a status read.
+ */
+async function turnLoginGone(
+  deps: AcpDriverDeps,
+  ctx: { launcherId: AcpLauncherId },
+  plan: { spec: { vault?: { engine: string } | null } },
+  error: unknown
+): Promise<string | null> {
+  const refused = turnAuthError(deps, ctx, plan, error)
+  if (refused || plan.spec.vault) return refused
+  try {
+    return (await deps.launcher(ctx.launcherId)?.loginGoneAfter?.(error)) ?? null
+  } catch {
+    return null
+  }
+}
+
 function turnAuthError(
   deps: AcpDriverDeps,
   ctx: { launcherId: AcpLauncherId },
