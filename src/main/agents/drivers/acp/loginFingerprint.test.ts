@@ -6,6 +6,7 @@ import {
   CLAUDE_KEYCHAIN_SERVICE,
   claudeCredentialFingerprint,
   codexCredentialFingerprint,
+  hasLoginKeychain,
   parseKeychainAttributes,
   type FingerprintExec
 } from './loginFingerprint'
@@ -40,6 +41,12 @@ function execAnswering(answer: { code: number | null; stdout?: string; stderr?: 
     queueMicrotask(() => callback(error, answer.stdout ?? '', answer.stderr ?? ''))
   }
   return { exec, calls }
+}
+
+/** An empty stand-in for the login keychain file: only its presence is read, and `exec` is injected. */
+function addLoginKeychain(dir: string, name = 'login.keychain-db'): void {
+  mkdirSync(join(dir, 'Library', 'Keychains'), { recursive: true })
+  writeFileSync(join(dir, 'Library', 'Keychains', name), '')
 }
 
 let home: string
@@ -82,8 +89,39 @@ describe('claudeCredentialFingerprint', () => {
     expect(await claudeCredentialFingerprint({}, { platform: 'linux' })).toBeNull()
   })
 
+  it('never spawns security against a HOME that has no login keychain: the Keychain part is "none"', async () => {
+    // A sandbox HOME (an E2E run, a live lane). `security` there has no default
+    // keychain, and a write would raise "Keychain Not Found … Reset To Defaults".
+    const env = { HOME: home }
+    const spy = execAnswering({ code: 0, stdout: FOUND })
+    expect(await hasLoginKeychain(home)).toBe(false)
+    expect(await hasLoginKeychain(undefined)).toBe(false)
+    const bare = await claudeCredentialFingerprint(env, { platform: 'darwin', exec: spy.exec })
+    expect(spy.calls).toEqual([])
+    expect(bare).toMatch(/^[0-9a-f]{64}$/)
+    // A folder of that name is not a keychain.
+    mkdirSync(join(home, 'Library', 'Keychains', 'login.keychain-db'), { recursive: true })
+    expect(await claudeCredentialFingerprint(env, { platform: 'darwin', exec: spy.exec })).toBe(bare)
+    expect(spy.calls).toEqual([])
+    // The same answer as a keychain that holds no item, so a HOME that gains one later changes nothing by itself.
+    rmSync(join(home, 'Library'), { recursive: true })
+    addLoginKeychain(home)
+    expect(await claudeCredentialFingerprint(env, { platform: 'darwin', exec: execAnswering({ code: 44, stderr: NOT_FOUND }).exec })).toBe(bare)
+    // The older file name counts too.
+    rmSync(join(home, 'Library'), { recursive: true })
+    addLoginKeychain(home, 'login.keychain')
+    expect(await hasLoginKeychain(home)).toBe(true)
+    // The file part still follows the sandbox's own credential.
+    mkdirSync(join(home, '.claude'))
+    writeFileSync(join(home, '.claude', '.credentials.json'), '{}')
+    rmSync(join(home, 'Library'), { recursive: true })
+    expect(await claudeCredentialFingerprint(env, { platform: 'darwin', exec: spy.exec })).not.toBe(bare)
+    expect(spy.calls).toEqual([])
+  })
+
   it('adds the Keychain item’s modification date on macOS, asked with attributes only under the child env', async () => {
     const env = { HOME: home }
+    addLoginKeychain(home)
     const found = execAnswering({ code: 0, stdout: FOUND })
     const a = await claudeCredentialFingerprint(env, { platform: 'darwin', exec: found.exec })
     expect(found.calls).toEqual([{ file: '/usr/bin/security', args: ['find-generic-password', '-s', CLAUDE_KEYCHAIN_SERVICE], env }])
@@ -98,6 +136,7 @@ describe('claudeCredentialFingerprint', () => {
 
   it('cannot tell when the Keychain read fails, times out or says something else', async () => {
     const env = { HOME: home }
+    addLoginKeychain(home)
     for (const answer of [{ code: 51, stderr: 'User interaction is not allowed.' }, { code: null, killed: true }, { code: 0, stdout: 'nothing' }, { code: null }]) {
       expect(await claudeCredentialFingerprint(env, { platform: 'darwin', exec: execAnswering(answer).exec })).toBeNull()
     }

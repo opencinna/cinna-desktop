@@ -118,6 +118,7 @@ What they need, in order:
 - **`make demo-localdev` does not set it**, and must not: it exists so a developer can *watch* a several-minute install, and a window that will not come forward is the opposite of that
 - E2E never runs under vitest and is not part of `npm test`
 - The app is launched with `--use-mock-keychain`: with `HOME` in the sandbox, macOS resolves the login keychain under it and `safeStorage` encryption fails with "A keychain cannot be found to store …". The mock keeps the real safeStorage path and never touches the user's keychain; `smoke.spec.ts` round-trips a string through it
+- A sandbox `HOME` has no login keychain, so a Keychain **write** by any child process there raises macOS's "Keychain Not Found … Reset To Defaults" dialog. The fake CLIs never write one; a harness that runs the real `claude` in a sandbox `HOME` (`make live-login-verify`) shims `security` on its `PATH`, and the app never spawns `security` for a `HOME` without a login keychain (details in `e2e_llm.md`, "A sandbox `HOME` has no login keychain")
 - On the new-chat screen the composer accepts a send before the renderer's model list has loaded, and refuses it as "no chat mode configured"; `live.spec.ts` retries that one refusal rather than sleeping
 - `cinna.page` is read at each use, never held in a local across `relaunch()`: it is a different window afterwards
 - The agent index is rebuilt by a scan, not at startup: after a relaunch call `window.api.localAgents.rescan()` before asserting on anything derived from it (a job's `incompleteSetup`)

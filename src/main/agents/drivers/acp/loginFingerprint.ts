@@ -70,7 +70,26 @@ export function parseKeychainAttributes(input: { exitCode: number | null; stdout
   return mdat ? `kc:${mdat[1].toUpperCase()}` : null
 }
 
-function keychainFact(env: Record<string, string>, exec: FingerprintExec): Promise<string | null> {
+/**
+ * Does this HOME hold a login keychain? `security` resolves the user's
+ * keychains from `HOME`, and a HOME without one (a test sandbox, a fresh
+ * service account) has no default keychain: a write there raises the system's
+ * "Keychain Not Found … Reset To Defaults" dialog. This read is not a write,
+ * but nothing is to be learned from an absent keychain either, so `security`
+ * is never spawned against such a HOME.
+ */
+export async function hasLoginKeychain(home: string | undefined): Promise<boolean> {
+  if (!home) return false
+  const dir = join(home, 'Library', 'Keychains')
+  for (const name of ['login.keychain-db', 'login.keychain']) {
+    if (await stat(join(dir, name)).then((info) => info.isFile(), () => false)) return true
+  }
+  return false
+}
+
+async function keychainFact(env: Record<string, string>, exec: FingerprintExec): Promise<string | null> {
+  // No login keychain under this HOME: no item, and no `security` spawn.
+  if (!(await hasLoginKeychain(env.HOME))) return 'kc:none'
   return new Promise((resolve) => {
     let settled = false
     const finish = (value: string | null, state: string): void => {
@@ -105,7 +124,8 @@ function digest(parts: string[]): string {
 /**
  * Claude Code's saved login: `.credentials.json` under `CLAUDE_CONFIG_DIR`
  * (else `~/.claude`), and on macOS the Keychain item as well. Read with the
- * probe's child environment, so a sandboxed HOME is the one the CLI sees.
+ * probe's child environment, so a sandboxed HOME is the one the CLI sees —
+ * and a HOME with no login keychain is never asked (`hasLoginKeychain`).
  */
 export async function claudeCredentialFingerprint(env: Record<string, string>, options: FingerprintOptions = {}): Promise<string | null> {
   const dir = env.CLAUDE_CONFIG_DIR || (env.HOME ? join(env.HOME, '.claude') : null)

@@ -77,6 +77,19 @@
  * transcript.log, main-process.log, chat dumps, screenshots, wrapper call logs
  * (argv only). Nothing of HOME is ever copied there. Sandbox roots are removed
  * after a fully passing run unless KEEP=1.
+ *
+ * THE KEYCHAIN (macOS). A sandbox HOME has no login keychain, and `security`
+ * finds the user's keychains through HOME. The real `claude` CLI saves its
+ * login with `security -i` / `add-generic-password` (by name, on PATH) during
+ * a turn, and a write with no default keychain raises the system dialog
+ * "Keychain Not Found … [Reset To Defaults]" — which, accepted, would replace
+ * the user's default keychain. So in every sandbox-HOME lane a `security` shim
+ * stands first on the PATH of the app and of each wrapped CLI: it answers
+ * "not found" (44) to a read and fails a write, runs nothing, and logs only
+ * the subcommand. Codex is pinned to its file store. The run reads
+ * `security list-keychains` and `security default-keychain` before and after
+ * (read-only, under the real HOME) and fails if either changed. This script
+ * never creates, deletes, selects or lists-into a keychain.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -233,7 +246,7 @@ const realCodex = () => firstExisting([
  * execs the real binary. Every call's argv (never the environment) goes to
  * `calls.log`.
  */
-function writeClaudeWrapper(dir, binary, name = 'claude') {
+function writeClaudeWrapper(dir, binary, { name = 'claude', shimDir = null } = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const path = join(dir, name)
   writeFileSync(path, [
@@ -245,6 +258,7 @@ function writeClaudeWrapper(dir, binary, name = 'claude') {
     '    echo "login-verify harness: refusing \\"claude $1 $2\\" (no sign-in from this run)" >&2',
     '    exit 1;;',
     'esac',
+    ...shimPathLines(shimDir),
     `exec ${JSON.stringify(binary)} "$@"`,
     ''
   ].join('\n'))
@@ -252,8 +266,37 @@ function writeClaudeWrapper(dir, binary, name = 'claude') {
   return { path, calls: join(dir, 'calls.log'), refused: join(dir, 'refused.log') }
 }
 
+/** The lines that put the `security` shim first on a wrapped CLI's PATH (sandbox-HOME lanes). */
+const shimPathLines = (shimDir) => (shimDir ? [`PATH=${JSON.stringify(shimDir)}:"$PATH"`, 'export PATH'] : [])
+
+/**
+ * A `security` that touches no keychain: a read (`find-*`) or a delete answers
+ * "not found" (exit 44, as the real tool words it), anything else — `-i`,
+ * `add-generic-password`, and every keychain-list command — fails with 1.
+ * Only the subcommand is logged: a write's arguments and stdin hold the secret.
+ */
+function writeSecurityShim(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const calls = join(dir, 'security-calls.log')
+  const path = join(dir, 'security')
+  writeFileSync(path, [
+    '#!/bin/sh',
+    `printf '%s\\n' "$1" >> ${JSON.stringify(calls)}`,
+    'case "$1" in',
+    '  find-*|delete-*)',
+    '    echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2',
+    '    exit 44;;',
+    'esac',
+    'echo "login-verify harness: no keychain in a sandbox HOME" >&2',
+    'exit 1',
+    ''
+  ].join('\n'))
+  chmodSync(path, 0o755)
+  return { dir, path, calls }
+}
+
 /** The Codex twin: `login` (but `login status`) and `logout` refused. */
-function writeCodexWrapper(dir, binary) {
+function writeCodexWrapper(dir, binary, { shimDir = null } = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const path = join(dir, 'codex')
   writeFileSync(path, [
@@ -264,6 +307,7 @@ function writeCodexWrapper(dir, binary) {
     '  echo "login-verify harness: refusing \\"codex $*\\" (no sign-in from this run)" >&2',
     '  exit 1',
     'fi',
+    ...shimPathLines(shimDir),
     `exec ${JSON.stringify(binary)} "$@"`,
     ''
   ].join('\n'))
@@ -295,7 +339,11 @@ function makeSandbox(name) {
   mkdirSync(userData, { recursive: true })
   const exportPath = `export PATH=${JSON.stringify(process.env.PATH ?? '')}\n`
   for (const rc of ['.zprofile', '.zshrc', '.bash_profile', '.profile']) writeFileSync(join(home, rc), exportPath)
-  const sandbox = { root, home, userData, appHome: home, realHome: false }
+  const shim = writeSecurityShim(join(root, 'no-keychain'))
+  // Codex keeps its login in auth.json by default; pinned, so no keyring is ever tried here.
+  mkdirSync(join(home, '.codex'), { recursive: true, mode: 0o700 })
+  writeFileSync(join(home, '.codex', 'config.toml'), 'cli_auth_credentials_store = "file"\nmcp_oauth_credentials_store = "file"\n')
+  const sandbox = { root, home, userData, appHome: home, realHome: false, shim, shimDir: shim.dir }
   roots.push(sandbox)
   return sandbox
 }
@@ -422,8 +470,9 @@ function codexCopyRefreshed(file, original) {
 }
 
 /** `codex login --with-api-key`, key on stdin, under the sandbox HOME, never through the refusing wrapper. */
-function codexApiKeyLogin(binary, home, key) {
-  const env = cleanEnv({ HOME: home, CODEX_HOME: join(home, '.codex') })
+function codexApiKeyLogin(binary, sandbox, key) {
+  const home = sandbox.home
+  const env = cleanEnv({ HOME: home, CODEX_HOME: join(home, '.codex') }, sandbox.shimDir)
   mkdirSync(join(home, '.codex'), { recursive: true, mode: 0o700 })
   const run = spawnSync(binary, ['login', '--with-api-key'], { env, input: `${key}\n`, encoding: 'utf8', timeout: 60_000 })
   const status = spawnSync(binary, ['login', 'status'], { env, encoding: 'utf8', timeout: 30_000 })
@@ -437,7 +486,7 @@ function codexApiKeyLogin(binary, home, key) {
  * variables that would move a CLI's home away from the sandbox. A Codex or
  * Claude child must find only the login the lane arranged.
  */
-function cleanEnv(extra = {}) {
+function cleanEnv(extra = {}, shimDir = null) {
   const env = {}
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue
@@ -445,7 +494,9 @@ function cleanEnv(extra = {}) {
     if (/^(ANTHROPIC_|OPENAI_|CLAUDE_CODE_|CODEX_)/.test(k) || k === 'CLAUDE_CONFIG_DIR') continue
     env[k] = v
   }
-  return { ...env, ...extra }
+  const out = { ...env, ...extra }
+  if (shimDir) out.PATH = `${shimDir}:${out.PATH ?? ''}`
+  return out
 }
 
 const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, '')
@@ -466,7 +517,10 @@ async function launch(sandbox) {
     CINNA_GIT_DOWNLOAD: 'off',
     CINNA_GH_DOWNLOAD: 'off',
     CINNA_UV_PREWARM: 'off'
-  })
+  }, sandbox.shimDir ?? null)
+  if (process.platform === 'darwin' && !sandbox.realHome && !existsSync(join(sandbox.shimDir ?? '', 'security'))) {
+    throw new Error('a sandbox HOME without the security shim — refusing to launch (see THE KEYCHAIN above)')
+  }
   env.UV_CACHE_DIR ??= join(homedir(), '.cache', 'uv')
   env.XDG_CACHE_HOME ??= join(homedir(), '.cache')
   mainLog.push(`\n===== launch (${new Date().toISOString()}) =====\n`)
@@ -859,8 +913,8 @@ async function laneB2() {
   if (!verdict('B2: a real Claude Code binary to wrap', !!binary, binary ?? 'set CINNA_E2E_CLAUDE_PATH')) return
   const sandbox = makeSandbox('b2')
   const credentials = writeFabricatedClaudeLogin(sandbox.home)
-  const wrapper = writeClaudeWrapper(join(sandbox.root, 'claude-wrapper'), binary)
-  const wrapper2 = writeClaudeWrapper(join(sandbox.root, 'claude-wrapper-2'), binary)
+  const wrapper = writeClaudeWrapper(join(sandbox.root, 'claude-wrapper'), binary, { shimDir: sandbox.shimDir })
+  const wrapper2 = writeClaudeWrapper(join(sandbox.root, 'claude-wrapper-2'), binary, { shimDir: sandbox.shimDir })
   let app
   const agents = []
   try {
@@ -977,7 +1031,7 @@ async function codexSetup(name) {
   codexRun.sandbox = sandbox
   codexRun.original = original
   codexRun.authFile = copyCodexAuth(sandbox.home)
-  codexRun.wrapper = writeCodexWrapper(join(sandbox.root, 'codex-wrapper'), binary)
+  codexRun.wrapper = writeCodexWrapper(join(sandbox.root, 'codex-wrapper'), binary, { shimDir: sandbox.shimDir })
   return true
 }
 
@@ -1103,7 +1157,7 @@ async function laneB5Claude() {
   else if (!verdict('B5 Claude: ANTHROPIC_API_KEY is in the environment', ANTHROPIC_API_KEY !== '', 'set -a; . <orchestrator .env>; set +a')) return
   const apiKeyForRun = preflightNoKey ? `sk-ant-api03-preflight-${'0'.repeat(80)}` : ANTHROPIC_API_KEY
   const sandbox = makeSandbox('b5-claude')
-  const wrapper = writeClaudeWrapper(join(sandbox.root, 'claude-wrapper'), binary)
+  const wrapper = writeClaudeWrapper(join(sandbox.root, 'claude-wrapper'), binary, { shimDir: sandbox.shimDir })
   let app
   try {
     step(lane, 'launch on the sandbox HOME (no Claude login at all), skip Welcome')
@@ -1175,12 +1229,12 @@ async function laneB5Codex() {
   if (PREFLIGHT && OPENAI_API_KEY === '') verdict('B5 Codex: OPENAI_API_KEY is in the environment', null, 'not set (the preflight runs no codex login)')
   else if (!verdict('B5 Codex: OPENAI_API_KEY is in the environment', OPENAI_API_KEY !== '', 'set -a; . <orchestrator .env>; set +a')) return
   const sandbox = makeSandbox('b5-codex')
-  const wrapper = writeCodexWrapper(join(sandbox.root, 'codex-wrapper'), binary)
+  const wrapper = writeCodexWrapper(join(sandbox.root, 'codex-wrapper'), binary, { shimDir: sandbox.shimDir })
   const authFile = join(sandbox.home, '.codex', 'auth.json')
   realTokenFiles.add(authFile)
   let app
   try {
-    const version = spawnSync(binary, ['--version'], { env: cleanEnv({ HOME: sandbox.home }), encoding: 'utf8', timeout: 30_000 })
+    const version = spawnSync(binary, ['--version'], { env: cleanEnv({ HOME: sandbox.home }, sandbox.shimDir), encoding: 'utf8', timeout: 30_000 })
     verdict('B5 Codex: the binary answers --version', version.status === 0, `${(version.stdout ?? '').trim()} (pin ${RUNTIME_PINS.codex.versionOutput})`)
     if (PREFLIGHT) {
       app = await launch(sandbox)
@@ -1194,7 +1248,7 @@ async function laneB5Codex() {
     step(lane, 'codex login --with-api-key with an INVALID key (stdin)')
     const bad = `sk-proj-${randomBytes(80).toString('base64url').slice(0, 100)}`
     addSecret(bad)
-    const l1 = codexApiKeyLogin(binary, sandbox.home, bad)
+    const l1 = codexApiKeyLogin(binary, sandbox, bad)
     verdict('B5 Codex: the invalid key is saved as an API-key login', l1.exit === 0 && /API key/i.test(l1.status), `login: exit ${l1.exit} "${l1.out}"; status "${l1.status}"`)
     app = await launch(sandbox)
     let page = app.page
@@ -1223,7 +1277,7 @@ async function laneB5Codex() {
 
     step(lane, 'codex login --with-api-key with OPENAI_API_KEY; relaunch; one turn')
     await close(app); app = null
-    const l2 = codexApiKeyLogin(binary, sandbox.home, OPENAI_API_KEY)
+    const l2 = codexApiKeyLogin(binary, sandbox, OPENAI_API_KEY)
     verdict('B5 Codex: the real key is saved as an API-key login', l2.exit === 0 && /API key/i.test(l2.status), `login: exit ${l2.exit} "${l2.out}"; status "${l2.status}"`)
     app = await launch(sandbox)
     page = app.page
@@ -1247,12 +1301,44 @@ function copyWrapperLogs(wrapper, name) {
   say(`   ${name} wrapper: ${calls.length} calls, ${spawnedSessions.length} beyond --version / status${readLines(wrapper.refused).length ? `, REFUSED: ${readLines(wrapper.refused).join(' | ')}` : ''}`)
 }
 
+/* ------------------------------------------------------------- the user's keychains (read-only) */
+
+/**
+ * `security list-keychains` and `security default-keychain` under the REAL
+ * HOME — the two things a "Reset To Defaults" or a stray keychain command
+ * would change. Read-only; null off macOS or when this process's HOME is not
+ * the user's own (then the read would say nothing about them).
+ */
+function keychainState() {
+  if (process.platform !== 'darwin' || process.env.HOME !== homedir()) return null
+  const read = (args) => {
+    const run = spawnSync('/usr/bin/security', args, { encoding: 'utf8', timeout: 10_000 })
+    return run.status === 0 ? run.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : [`exit ${run.status}`]
+  }
+  return { searchList: read(['list-keychains']), defaultKeychain: read(['default-keychain']) }
+}
+
+/** What each sandbox's `security` shim was asked (subcommands only), and that no keychain folder grew in a sandbox HOME. */
+function reportSandboxKeychains() {
+  for (const sandbox of roots) {
+    if (!sandbox.shim) continue
+    const name = sandbox.root.split('/').pop()
+    const asked = readLines(sandbox.shim.calls)
+    if (asked.length) writeFileSync(join(RESULTS, `${name}-security-shim.log`), `${asked.join('\n')}\n`)
+    const counts = {}
+    for (const a of asked) counts[a] = (counts[a] ?? 0) + 1
+    const grown = existsSync(join(sandbox.home, 'Library', 'Keychains'))
+    verdict(`keychain: ${name} made no keychain in its sandbox HOME`, !grown, `security shim answered ${asked.length} call(s)${asked.length ? `: ${JSON.stringify(counts)}` : ''}`)
+  }
+}
+
 /* ------------------------------------------------------------- main */
 
 async function main() {
   mkdirSync(RESULTS, { recursive: true })
   if (!existsSync(join(REPO, 'out', 'main', 'index.js'))) throw new Error('no build — run `npx electron-vite build`')
   say(`lanes ${LANES.join(', ')}${PREFLIGHT ? ' (PREFLIGHT: no prompt)' : ''}; budgets ${LANES.map((l) => `${l}≤${BUDGET[l]}`).join(', ')}`)
+  const keychainsBefore = keychainState()
   try {
     for (const lane of LANES) {
       currentLane = lane
@@ -1274,6 +1360,15 @@ async function main() {
     else verdict('the harness ran to the end', false, String(error?.stack ?? error))
   } finally {
     removeRealTokenFiles()
+    currentLane = 'keychain'
+    reportSandboxKeychains()
+    const keychainsAfter = keychainState()
+    writeFileSync(join(RESULTS, 'keychain-before-after.json'), JSON.stringify({ before: keychainsBefore, after: keychainsAfter }, null, 2))
+    verdict(
+      'keychain: the search list and the default keychain are what they were before the run',
+      keychainsBefore === null ? null : JSON.stringify(keychainsBefore) === JSON.stringify(keychainsAfter),
+      keychainsBefore === null ? 'not macOS, or HOME is not the user\'s own' : `default ${keychainsAfter?.defaultKeychain.join(' ')}; ${keychainsAfter?.searchList.length} in the search list`
+    )
     writeFileSync(join(RESULTS, 'main-process.log'), redact(stripAnsi(mainLog.join(''))))
     writeFileSync(join(RESULTS, 'transcript.log'), redact(transcript.join('\n')))
     writeFileSync(join(RESULTS, 'verdicts.json'), redact(JSON.stringify({
