@@ -21,7 +21,7 @@ import { filterTasksByAgent } from '../fixtures/tasksView'
  *
  * - A file written from outside is listed with its own status word, the board
  *   filtered to the agent shows the folder's columns in `_board.yaml` order,
- *   and the task page shows the File row, the "Changed outside Cinna" glyph,
+ *   and the task page shows the File row,
  *   Blocked by (as a link to the blocking file task) and the custom fields.
  * - An outside rewrite of another file's status word and title is followed by
  *   the list and the board.
@@ -165,15 +165,12 @@ test('folder tasks: an outside file is indexed, an outside edit is followed, and
     await expect(folderColumn(cinna, 'Inbox').getByRole('button', { name: `${LOGIN_TITLE} — Inbox`, exact: true })).toBeVisible()
   })
 
-  await test.step('the task page shows the File row, the outside glyph, Blocked by and the fields', async () => {
+  await test.step('the task page shows the File row, Blocked by and the fields', async () => {
     await folderColumn(cinna, 'Inbox').getByRole('button', { name: `${DOCS_TITLE} — Inbox`, exact: true }).click()
     await expect(cinna.page.getByRole('heading', { level: 1, name: DOCS_TITLE, exact: true })).toBeVisible()
     const file = details(cinna).locator('[data-task-file]')
     await expect(file).toHaveText('write-docs.md')
     expect(realpathSync(await file.getAttribute('title') ?? '')).toBe(realpathSync(docsPath))
-    const outside = details(cinna).locator('[data-task-from-outside]')
-    await expect(outside).toBeVisible()
-    await expect(outside).toHaveAttribute('aria-label', 'Changed outside Cinna')
     // fix-login is the other file task of the same agent, so its id links to it by title.
     await expect(details(cinna).locator('[data-task-blocked-by]').getByRole('button', { name: LOGIN_TITLE, exact: true }))
       .toBeVisible()
@@ -225,11 +222,7 @@ test('folder tasks: an outside file is indexed, an outside edit is followed, and
       .replace(`\ntitle: ${DOCS_TITLE}\n`, `\ntitle: ${DOCS_RENAMED}\n`)
       .replace('\nstatus: Inbox\n', '\nstatus: Up Next\n')
     await expect.poll(() => readFileSync(docsPath, 'utf8'), { timeout: 15_000 }).toBe(expected)
-    // Cinna wrote these bytes, but over content that came from outside: a
-    // Cinna edit never vouches for what it did not write, so the mark stays
-    // until the user approves the content (the dispatcher's gate).
     await expect(details(cinna).locator('[data-task-file]')).toHaveText('write-docs.md')
-    await expect(details(cinna).locator('[data-task-from-outside]')).toHaveCount(1)
     expect(taskFiles(tasksDir)).toEqual(['fix-login.md', 'write-docs.md'])
     await cinna.page.getByRole('button', { name: 'Back to Tasks', exact: true }).click()
   })
@@ -256,7 +249,6 @@ test('folder tasks: an outside file is indexed, an outside edit is followed, and
     expect(text).toContain('\nstatus: Inbox\n')
     expect(text).toContain('\norigin: cinna\n')
     await expect(details(cinna).locator('[data-task-file]')).toHaveText(created[0])
-    await expect(details(cinna).locator('[data-task-from-outside]')).toHaveCount(0)
 
     await cinna.page.getByRole('button', { name: 'More actions', exact: true }).click()
     await cinna.page.getByRole('menu', { name: 'Task actions', exact: true })

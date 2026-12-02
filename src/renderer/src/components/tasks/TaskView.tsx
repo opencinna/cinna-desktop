@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
   Bot,
+  Check,
+  ChevronDown,
   ExternalLink,
   FileText,
   Laptop,
   Link as LinkIcon,
   Loader2,
   MessageSquare,
-  PenLine,
   Plus,
   RotateCcw,
   Server,
@@ -39,8 +40,14 @@ import {
   useStartTask,
   useOpenTask,
   useTask,
-  useTaskComments
+  useTaskComments,
+  useUpdateTask
 } from '../../hooks/useTasks'
+import { useFilePreviewStore } from '../../stores/filePreview.store'
+import { useAgentColor } from '../../utils/agentColors'
+import { AgentChip, AgentChipMenuHost } from '../chat/AgentChip'
+import { middleEllipsisParts } from '../chat/PinnedFilesCard'
+import { CONTEXT_MENU_ITEM, ContextMenu } from '../ui/ContextMenu'
 import { useUIStore } from '../../stores/ui.store'
 import { useDispatchControls, useTaskDispatchList } from '../../hooks/useTaskDispatch'
 import { useChatStore } from '../../stores/chat.store'
@@ -58,7 +65,8 @@ import { TaskActionsMenu } from './TaskActionsMenu'
 import { DETAIL_LINK, Detail, HEADER_BUTTON, Prose, Section } from './DetailParts'
 import { customFieldText, isUnassigned, taskFileName, taskStatusText } from './tasksViewModel'
 import { hasAgentPage, useOpenAgentPage } from '../../hooks/useOpenAgentPage'
-import type { TaskArtifact, TaskCommentDto, TaskDto } from '../../../../shared/tasks'
+import { TASK_PRIORITIES, type TaskArtifact, type TaskCommentDto, type TaskDto, type TaskFieldFile, type TaskPriority } from '../../../../shared/tasks'
+import type { AgentFileRef } from '../../../../shared/agentFiles'
 import type { TaskStatus } from '../../../../shared/taskStatus'
 import { summarizeUserText } from '../../../../shared/pastedText'
 
@@ -341,19 +349,29 @@ function TaskPage({
   })()
 
   /*
-    The agent's own page, when the assignee is an agent this app still lists —
-    a folder agent opens its local page, anything else its external page, the
-    same split the sidebar makes. A deleted agent, a remote one hidden from the
-    desktop, a script, a model or the user stay plain text: there is no page to
-    open. `setSidebarTab('agents')` so the sidebar shows the row that was opened.
+    The assignee's chip, when it is an agent this app still lists — its menu's
+    Go to Agent opens the local page for a folder agent and the external page
+    for anything else, the same split the sidebar makes. A deleted agent, a
+    remote one hidden from the desktop, a script, a model or the user stay
+    plain text: there is no page to open.
   */
   const assigneeAgent = task.assignee.kind === 'agent' && task.assignee.agentId && !agentsPending
     ? (agents ?? []).find((a) => a.id === task.assignee.agentId && hasAgentPage(a)) ?? null
     : null
-  const openAgentPage = useOpenAgentPage()
+  const colorOf = useAgentColor()
+  /*
+    A field's file entry counts only while the field still holds the value main
+    resolved (`fieldFiles` is the page read's, kept across writes). A field
+    that is the task's own file is left out: the File row already shows it.
+    Matched by value, never by the key's name.
+  */
   const customFieldEntries = Object.entries(task.customFields ?? {})
-    .map(([key, value]) => [key, customFieldText(value)] as const)
-    .filter(([, text]) => text !== '')
+    .map(([key, value]) => {
+      const entry = task.fieldFiles?.[key]
+      const file = entry && typeof value === 'string' && entry.value === value ? entry : null
+      return { key, text: customFieldText(value), file }
+    })
+    .filter(({ text, file }) => text !== '' && !file?.taskFile)
 
   const handleBackToJob = (): void => {
     if (!task.jobId) return
@@ -411,7 +429,7 @@ function TaskPage({
   */
   return (
     <div data-task-scroll className="@container flex-1 overflow-y-auto pt-[var(--topbar-h)] [scrollbar-gutter:stable]">
-      <div data-sidebar-band-limit className="max-w-4xl mx-auto px-6 py-6 space-y-3">
+      <div data-sidebar-band-limit className="max-w-5xl mx-auto px-6 py-6 space-y-3">
         {/*
           **One line, always.** The title is a sentence an agent or a job
           wrote and can run to a paragraph; the goal below says everything, so
@@ -501,7 +519,7 @@ function TaskPage({
         */}
         <Attention task={task} asks={asks} />
 
-        <div className="grid gap-6 @2xl:grid-cols-[minmax(0,1fr)_13rem]">
+        <div className="grid gap-6 @2xl:grid-cols-[minmax(0,1fr)_19rem]">
           <div className="min-w-0 space-y-6">
             <Section title="Goal">
               <Prose>{summarizeUserText(task.goal)}</Prose>
@@ -530,6 +548,10 @@ function TaskPage({
             )}
           </div>
 
+          {/* One menu for the panel's chips, held above them so a poll that
+              re-renders a row cannot take an open menu with it. No DOM of its
+              own (the menu is portaled), so the grid still sees the aside. */}
+          <AgentChipMenuHost>
           <aside
             aria-label="Details"
             // Takes its turn in the secondary buttons' border glow (useAmbientButtons).
@@ -556,17 +578,16 @@ function TaskPage({
                 )}
                 {pausedQueue && <DispatchPausedHere agentId={pausedQueue.agentId} />}
               </Detail>
-              <Detail label="Assignee">
-                {assigneeAgent ? (
-                  <button
-                    type="button"
-                    onClick={() => openAgentPage(assigneeAgent)}
-                    title={assigneeAgent.name}
-                    className="block max-w-full truncate text-right font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] transition-colors"
-                  >
-                    {assignee}
-                  </button>
-                ) : assignee}
+              <Detail label="Assignee" wide={!!assigneeAgent}>
+                {/* The agent's chip, as under the composer: a click opens its
+                    menu (Go to Agent, its folder). Plain text for anything
+                    with no page — a deleted agent, a script, the model, you. */}
+                <span data-task-agent-value className={AGENT_VALUE_CLASS}>
+                  {assigneeAgent ? (
+                    <AgentChip name={assigneeAgent.name} colors={colorOf(assigneeAgent.id)} label={assigneeAgent.name}
+                      menu={{ agent: assigneeAgent }} />
+                  ) : assignee}
+                </span>
               </Detail>
               {/*
                 The session working on it: its chat, one click away as the
@@ -594,29 +615,27 @@ function TaskPage({
                   </span>
                 </Detail>
               )}
-              <Detail label="Priority">{capitalize(task.priority)}</Detail>
+              <Detail label="Priority">
+                <PriorityValue task={task} agentName={assigneeAgent?.name ?? task.assignee.name} onError={setOpenError} />
+              </Detail>
               {task.executor === 'remote' && (
                 <Detail label="Running">In the connected service</Detail>
               )}
               {requester && (
-                <Detail label="Requested by">
+                <Detail label="Requested by" wide={!!originAgent}>
                   {/*
-                    A requester this app still lists is a page one click away,
-                    and it is styled as the Assignee row above it: an action
-                    that reads like the prose around it is not an action (§11).
+                    A requester this app still lists is its chip, as the
+                    Assignee row above it: an action that reads like the prose
+                    around it is not an action (§11).
                   */}
-                  {originAgent ? (
-                    <button
-                      type="button"
-                      onClick={() => openAgentPage(originAgent)}
-                      title={originAgent.name}
-                      className="block max-w-full truncate text-right font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] transition-colors"
-                    >
-                      {originName}
-                    </button>
-                  ) : (
-                    originName ?? <span className="text-[var(--color-text-muted)]">…</span>
-                  )}
+                  <span data-task-agent-value className={AGENT_VALUE_CLASS}>
+                    {originAgent ? (
+                      <AgentChip name={originAgent.name} colors={colorOf(originAgent.id)} label={originAgent.name}
+                        menu={{ agent: originAgent }} />
+                    ) : (
+                      originName ?? <span className="text-[var(--color-text-muted)]">…</span>
+                    )}
+                  </span>
                 </Detail>
               )}
               {delegatedFrom?.originTaskId && (
@@ -758,13 +777,14 @@ function TaskPage({
               <section aria-label="Fields" className="mt-3 border-t border-[var(--color-border)] pt-3">
                 <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">Fields</h3>
                 <dl className="m-0 grid grid-cols-1 gap-x-6 gap-y-2 @md:grid-cols-2 @2xl:grid-cols-1">
-                  {customFieldEntries.map(([key, text]) => (
-                    <Detail key={key} label={key} asWritten>{text}</Detail>
+                  {customFieldEntries.map(({ key, text, file }) => (
+                    <FieldRow key={key} fieldKey={key} text={text} file={file} />
                   ))}
                 </dl>
               </section>
             )}
           </aside>
+          </AgentChipMenuHost>
         </div>
 
         {/*
@@ -1901,77 +1921,213 @@ function ArtifactRow({
   )
 }
 
-/** How long a refused Reveal holds the File row before the name comes back. */
-const REVEAL_REFUSAL_MS = 6_000
+/**
+ * How a file a task page links to is named in the preview: from its
+ * `.cinna/…` folder down when it has one (a task file, a handover brief),
+ * else the path as it came.
+ */
+function previewDisplayPath(path: string): string {
+  const normalized = path.replace(/\\/g, '/')
+  const at = normalized.lastIndexOf('/.cinna/')
+  return at >= 0 ? normalized.slice(at + 1) : path
+}
 
 /**
- * The file a folder task lives in: its name, the whole path on hover, and
- * **Reveal**, which selects it in Finder through the agent-files channel (main
- * re-checks the path is inside the agent's folder). A refusal takes the name's
- * place for a few seconds, in the row the button is in (§6) and on the same
- * one line, so nothing under it moves (§1).
- *
- * When the file's content is not what Cinna last wrote — an editor, a script,
- * a `git pull` — a small glyph on the same line says so, with the sentence in
- * its tooltip and its accessible name: a fact about where the text came from,
- * not something to act on now, so not a banner (§2), and not a line that
- * would grow the row when a poll brings it (§1).
+ * The value box of an agent row (Assignee, Requested by). Its minimum height
+ * is the AgentChip's rendered one (two 4px paddings, two 1px borders and an
+ * 11px line at 1.333, 24.67px), so the row keeps its height while the agents
+ * query is pending, as text and as the chip (§1).
+ */
+const AGENT_VALUE_CLASS = 'flex min-h-[1.45rem] min-w-0 items-center justify-end'
+
+/** The preview reference for a field link: main's folder-relative path, so the credential rule sees `credentials/x`. */
+function fieldFileRef(entry: TaskFieldFile, text: string): AgentFileRef {
+  return { text, path: entry.path, displayPath: entry.displayPath, kind: 'file', inside: entry.agentId !== '' }
+}
+
+/** A preview reference for a file main already resolved inside `agentId`'s folder. */
+function agentFileRef(path: string, text: string): AgentFileRef {
+  return { text, path, displayPath: previewDisplayPath(path), kind: 'file', inside: true }
+}
+
+/**
+ * The file a folder task lives in: its name, a link that opens it in the file
+ * preview through the assignee (main re-checks the path is inside that
+ * agent's folder; a refusal is the preview's own failure state), with the
+ * whole path on hover. Plain text when the task names no agent.
  */
 function TaskFileValue({ task, file }: {
   task: TaskDto
   file: NonNullable<TaskDto['file']>
 }): React.JSX.Element {
   const agentId = task.assignee.agentId
-  const [refusal, setRefusal] = useState<string | null>(null)
-  useEffect(() => {
-    if (!refusal) return
-    const timer = setTimeout(() => setRefusal(null), REVEAL_REFUSAL_MS)
-    return () => clearTimeout(timer)
-  }, [refusal])
-  const reveal = async (): Promise<void> => {
-    if (!agentId) return
-    setRefusal(null)
+  const name = taskFileName(file.path)
+  return agentId ? (
+    <button
+      type="button"
+      data-task-file
+      onClick={() => void useFilePreviewStore.getState().openAgentFile(agentId, agentFileRef(file.path, file.path))}
+      title={file.path}
+      className={`${DETAIL_LINK} ml-auto font-mono text-[10px]`}
+    >
+      {name}
+    </button>
+  ) : (
+    <span data-task-file className="block truncate font-mono text-[10px]" title={file.path}>
+      {name}
+    </span>
+  )
+}
+
+/**
+ * The priority, and the way to change it.
+ *
+ * A folder task's priority is the file's own word, set by the agent that
+ * keeps the file: plain text with that in its tooltip (and in its accessible
+ * name), no chevron. Any other task's is a menu button — the word and a
+ * chevron in a box of one width, so a different choice moves nothing (§1).
+ * A refused write goes to the page's one-line error slot under the header.
+ * Main refuses a priority write for nothing but a task that is gone, so the
+ * button is never disabled for a reason.
+ */
+function PriorityValue({ task, agentName, onError }: {
+  task: TaskDto
+  agentName: string | null
+  onError: (message: string | null) => void
+}): React.JSX.Element {
+  const update = useUpdateTask()
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const close = useCallback(() => {
+    setMenu(null)
+    buttonRef.current?.focus({ preventScroll: true })
+  }, [])
+  const word = capitalize(task.priority)
+
+  if (task.file) {
+    const why = agentName
+      ? `Kept in the task file. Change it with Edit task… or ask ${agentName}.`
+      : 'Kept in the task file. Change it with Edit task….'
+    return (
+      <span data-task-priority title={why}>
+        {word}
+        <span className="sr-only">. {why}</span>
+      </span>
+    )
+  }
+
+  const pick = async (priority: TaskPriority): Promise<void> => {
+    setMenu(null)
+    if (priority === task.priority) return
+    onError(null)
     try {
-      const result = await window.api.agentFiles.reveal({ agentId, path: file.path })
-      if (!result.success) setRefusal(result.error)
+      await update.mutateAsync({ taskId: task.id, patch: { priority } })
     } catch (error) {
-      setRefusal(unwrapIpcError(error, 'Finder could not show it.'))
+      onError(unwrapIpcError(error, 'The priority could not be changed.'))
     }
   }
+
   return (
-    <span className="flex h-4 min-w-0 items-center justify-end gap-2 leading-4">
-      {task.fromOutside && !refusal && (
-        <span
-          data-task-from-outside
-          role="img"
-          aria-label="Changed outside Cinna"
-          title="Changed outside Cinna"
-          className="flex shrink-0 text-[var(--color-text-muted)]"
-        >
-          <PenLine size={11} aria-hidden="true" />
-        </span>
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        data-task-priority
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        aria-label={`Priority: ${word}`}
+        disabled={update.isPending}
+        onClick={() => {
+          const rect = buttonRef.current?.getBoundingClientRect()
+          setMenu(rect ? { x: rect.right, y: rect.bottom + 4 } : { x: 0, y: 0 })
+        }}
+        className="ml-auto inline-flex w-[4.75rem] items-center justify-end gap-1 rounded font-medium text-[var(--color-text)]
+          hover:text-[var(--color-text)] disabled:opacity-60 transition-colors"
+      >
+        {word}
+        <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+      </button>
+      {menu && (
+        <ContextMenu x={menu.x} y={menu.y} align="right" anchor={buttonRef.current} label="Priority" onClose={close}>
+          {TASK_PRIORITIES.map((priority) => (
+            <button key={priority} type="button" role="menuitemradio" aria-checked={priority === task.priority}
+              className={CONTEXT_MENU_ITEM} onClick={() => void pick(priority)}>
+              <span className="min-w-0 flex-1">{capitalize(priority)}</span>
+              {priority === task.priority && <Check size={12} className="shrink-0 text-[var(--color-accent)]" aria-hidden="true" />}
+            </button>
+          ))}
+        </ContextMenu>
       )}
-      {refusal ? (
-        <span role="alert" title={refusal} className="min-w-0 truncate text-[10px] text-[var(--color-danger)]">
-          {refusal}
-        </span>
-      ) : (
-        <span data-task-file className="min-w-0 truncate font-mono text-[10px]" title={file.path}>
-          {taskFileName(file.path)}
-        </span>
-      )}
-      {/* Hidden while a refusal shows, so the sentence gets the room rather than "Could not…". */}
-      {agentId && !refusal && (
-        <button
-          type="button"
-          onClick={() => void reveal()}
-          title="Show the file in its folder"
-          className="shrink-0 font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] transition-colors"
-        >
-          Reveal
-        </button>
-      )}
+    </>
+  )
+}
+
+/** A custom field longer than this many characters, key and value together, stacks. */
+const FIELD_ONE_LINE_MAX = 32
+/** A path value (one with a `/`) longer than this stacks whatever its key. */
+const FIELD_PATH_ONE_LINE_MAX = 24
+
+/**
+ * Whether a field row stacks: key on its own line, value under it. Decided
+ * from the strings alone, never by measuring, so a poll that re-renders the
+ * panel cannot flip a row between the two shapes (§1).
+ */
+function fieldRowStacks(key: string, text: string): boolean {
+  return key.length + text.length > FIELD_ONE_LINE_MAX || (text.includes('/') && text.length > FIELD_PATH_ONE_LINE_MAX)
+}
+
+/**
+ * One of the user's own fields, key as written. A short pair is one row with
+ * the key whole; a long one stacks, the key never truncated and the value
+ * right-aligned under it — a path cut in the middle to one line, the whole
+ * value on hover. A value main resolved to a file inside an agent's folder
+ * (`fieldFiles`) opens it in the preview through that agent.
+ */
+function FieldRow({ fieldKey, text, file }: {
+  fieldKey: string
+  text: string
+  file: TaskFieldFile | null
+}): React.JSX.Element {
+  const stacked = fieldRowStacks(fieldKey, text)
+  const elided = stacked && text.includes('/')
+  const { head, tail } = elided ? middleEllipsisParts(text) : { head: text, tail: '' }
+  const shown = elided ? (
+    <span className="flex min-w-0 max-w-full">
+      <span className="min-w-0 truncate">{head}</span>
+      {tail && <span className="shrink-0 whitespace-pre">{tail}</span>}
     </span>
+  ) : text
+  const agentId = file?.agentId
+  const value = file && agentId ? (
+    <button
+      type="button"
+      data-task-field-link
+      onClick={() => void useFilePreviewStore.getState().openAgentFile(agentId, fieldFileRef(file, file.value))}
+      title={text}
+      className={`ml-auto max-w-full text-right font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] transition-colors ${
+        elided ? 'flex min-w-0' : 'break-words'}`}
+    >
+      {shown}
+    </button>
+  ) : elided ? (
+    <span className="ml-auto flex min-w-0 max-w-full" title={text}>{shown}</span>
+  ) : text
+
+  if (stacked) {
+    return (
+      <div data-task-field={fieldKey} data-stacked="" className="min-w-0">
+        <dt className="break-words text-[11px] text-[var(--color-text-muted)]">{fieldKey}</dt>
+        <dd className="m-0 mt-0.5 flex min-w-0 justify-end break-words text-right text-xs text-[var(--color-text-secondary)]">
+          {value}
+        </dd>
+      </div>
+    )
+  }
+  return (
+    <div data-task-field={fieldKey} className="flex min-w-0 items-baseline justify-between gap-3">
+      <dt className="shrink-0 text-[11px] text-[var(--color-text-muted)]">{fieldKey}</dt>
+      <dd className="m-0 min-w-0 break-words text-right text-xs text-[var(--color-text-secondary)]">{value}</dd>
+    </div>
   )
 }
 

@@ -123,7 +123,7 @@ export function JobDetail(): React.JSX.Element {
 
   return (
     <div data-job-scroll className="@container flex-1 overflow-y-auto pt-[var(--topbar-h)] [scrollbar-gutter:stable]">
-      <div data-sidebar-band-limit className="max-w-4xl mx-auto px-6 py-6 space-y-3">
+      <div data-sidebar-band-limit className="max-w-5xl mx-auto px-6 py-6 space-y-3">
         {/*
           The title and the actions share a top edge, as on the local agent
           page and the task page, so moving between them moves nothing. One
@@ -232,7 +232,7 @@ export function JobDetail(): React.JSX.Element {
           history row is the `1fr` one, so a tall panel lengthens that row
           rather than opening a gap between the prompt and the history.
         */}
-        <div className="grid gap-6 @2xl:grid-cols-[minmax(0,1fr)_13rem] @2xl:grid-rows-[auto_1fr]">
+        <div className="grid gap-6 @2xl:grid-cols-[minmax(0,1fr)_19rem] @2xl:grid-rows-[auto_1fr]">
           <div className="min-w-0 space-y-6">
             {/*
               Above the per-dependency list, not inside it: that list is the amber

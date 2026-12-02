@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 import { PendingHandoffControl } from './PendingHandoffControl'
-import { TASK_QUERY_KEY, useTakeOverTask } from '../../hooks/useTasks'
+import { setTaskQueryData, useTakeOverTask } from '../../hooks/useTasks'
 import { useOpenExternal } from '../../hooks/useSystem'
 import { unwrapIpcError } from '../../utils/ipcError'
 import type { TaskDto } from '../../../../shared/tasks'
@@ -54,7 +54,7 @@ function HandOffDialog({ task, onClose }: { task: TaskDto; onClose: () => void }
       const result = await window.api.tasks.handOff(task.id, { adapterId: options.data.adapterId, ref: choice }, note)
       if (result.receipt) setReceipt(result.receipt)
       if (result.kind === 'accepted' && result.task) {
-        queryClient.setQueryData(TASK_QUERY_KEY(task.id), result.task)
+        setTaskQueryData(queryClient, result.task)
         void queryClient.invalidateQueries({ queryKey: ['tasks'] })
         if (task.chatId) void queryClient.invalidateQueries({ queryKey: ['chat', task.chatId] })
         onClose()

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InboxEntry, InboxSnapshot, InboxUnreadableSource } from '../../../../shared/inbox'
 import type { DelegationDto, TaskDelegationsDto } from '../../../../shared/delegations'
 import type { HandoverDto } from '../../../../shared/handovers'
+import { isCredentialFileRef, type AgentFileRef } from '../../../../shared/agentFiles'
 import type { TaskCommentDto, TaskDto } from '../../../../shared/tasks'
 import type { TaskStatus } from '../../../../shared/taskStatus'
 import type { TaskBoardColumn } from '../../../../shared/folderTasks'
@@ -115,6 +116,7 @@ async function sessionsChanged(sessions: AgentActiveSession[]): Promise<void> {
 const { TaskView } = await import('./TaskView')
 const { useUIStore } = await import('../../stores/ui.store')
 const { useChatStore } = await import('../../stores/chat.store')
+const { useFilePreviewStore } = await import('../../stores/filePreview.store')
 
 const BASE: TaskDto = {
   id: 't1',
@@ -1079,11 +1081,19 @@ it('keeps a long title on one line and puts the whole of it in the tooltip', asy
   expect(heading.getAttribute('title')).toBe(title)
 })
 
-it('opens the assigned agent’s page from Details', async () => {
-  await renderTask()
+/** Click an agent chip in Details and pick Go to Agent from the menu it opens. */
+async function goToAgentFromChip(name: string, found?: HTMLElement): Promise<void> {
   const details = screen.getByRole('complementary', { name: 'Details' })
-  const agent = await within(details).findByRole('button', { name: 'Invoice Checker' })
-  await act(async () => { agent.click() })
+  const chip = found ?? await within(details).findByRole('button', { name })
+  expect(chip.getAttribute('aria-haspopup')).toBe('menu')
+  await act(async () => { fireEvent.click(chip) })
+  const menu = await screen.findByRole('menu', { name: `Agent ${name}` })
+  await act(async () => { within(menu).getByRole('menuitem', { name: 'Go to Agent' }).click() })
+}
+
+it('shows the assigned agent as its chip in Details, whose menu opens the agent’s page', async () => {
+  await renderTask()
+  await goToAgentFromChip('Invoice Checker')
   expect(useUIStore.getState().activeView).toBe('external-agent')
   expect(useUIStore.getState().activeExternalAgentId).toBe('a1')
   expect(useUIStore.getState().sidebarTab).toBe('agents')
@@ -1098,9 +1108,7 @@ it('leaves an agent that is no longer listed as plain text', async () => {
 
 it('opens a folder agent’s page on its local route', async () => {
   await renderTask({ assignee: { kind: 'agent', agentId: 'folder:m1', name: 'Ledger Folder' } })
-  const details = screen.getByRole('complementary', { name: 'Details' })
-  const agent = await within(details).findByRole('button', { name: 'Ledger Folder' })
-  await act(async () => { agent.click() })
+  await goToAgentFromChip('Ledger Folder')
   expect(useUIStore.getState().activeView).toBe('local-agent')
   expect(useUIStore.getState().activeLocalAgentId).toBe('folder:m1')
 })
@@ -1184,11 +1192,11 @@ describe('a task that came from a handover', () => {
     )
   })
 
-  it('opens the requester’s page from the row that names it', async () => {
+  it('shows the requester as its chip, whose menu opens its page', async () => {
     /*
-      The Assignee row above it is a link to the same kind of page, and a
-      requester rendered as prose is a control the user never finds (§11).
-      Mutation: render `originName` as text and there is no button to press.
+      The Assignee row above it is the same chip, and a requester rendered as
+      prose is a control the user never finds (§11). Mutation: render
+      `originName` as text and there is no button to press.
     */
     forTask.mockResolvedValue(HANDOVER)
     await renderTask()
@@ -1198,8 +1206,9 @@ describe('a task that came from a handover', () => {
     )
     const button = dt?.parentElement?.querySelector('dd button')
     expect(button?.textContent).toBe('Invoice Checker')
-    // The Assignee row's colour, not the muted grey of the labels beside it.
-    expect(button?.className).toContain('--color-accent')
+    await goToAgentFromChip('Invoice Checker', button as HTMLElement)
+    expect(useUIStore.getState().activeView).toBe('external-agent')
+    expect(useUIStore.getState().activeExternalAgentId).toBe('a1')
   })
 
   it('says a brief nobody signed came from outside the app', async () => {
@@ -1270,12 +1279,42 @@ describe('a task that came from a handover', () => {
     }
   })
 
+  it('keeps the requester’s value box the same while the agents load and once the chip is there', async () => {
+    let release: (value: unknown) => void = () => {}
+    const held = new Promise((resolve) => {
+      release = resolve
+    })
+    const api = (window as unknown as { api: { agents: { list: () => Promise<unknown> } } }).api
+    const listed = api.agents.list
+    api.agents.list = async () => {
+      await held
+      return listed()
+    }
+    try {
+      forTask.mockResolvedValue(HANDOVER)
+      await renderTask()
+      await waitFor(() => expect(detail('Handover')).toBe('Running'))
+      const pendingClass = document.querySelector('[data-task-agent-value]')!.className
+      expect(pendingClass).toMatch(/min-h-/)
+      await act(async () => {
+        release(undefined)
+        await held
+      })
+      await waitFor(() => expect(detail('Requested by')).toBe('Invoice Checker'))
+      const boxes = Array.from(document.querySelectorAll('[data-task-agent-value]'))
+      expect(boxes.length).toBeGreaterThan(0)
+      for (const box of boxes) expect(box.className).toBe(pendingClass)
+    } finally {
+      api.agents.list = listed
+    }
+  })
+
   it('says a handover being run by somebody else is running outside the app', async () => {
     // §3.9: a terminal session claimed the brief by writing `in_progress`
     // before Cinna could start one. Nothing is wrong, and nothing is ours.
     forTask.mockResolvedValue({ ...HANDOVER, state: 'waiting_external' })
     await renderTask()
-    // Short enough for one line of a 13rem column, whatever the state (§1).
+    // Short enough for one line of a 19rem column, whatever the state (§1).
     await waitFor(() => expect(detail('Handover')).toBe('Outside the app'))
   })
 
@@ -1478,7 +1517,12 @@ describe('reached from the Tasks view, and edited in place', () => {
 
   it('writes the status first, and says what was kept when the other edits are refused', async () => {
     const editable = { chatId: null, jobId: null, jobRunId: null, status: 'new' as const, customFields: { area: 'billing', estimate: 3 } }
-    setStatus.mockResolvedValue({ ...BASE, ...editable, status: 'open' })
+    // The write's reply is also what the invalidated page read returns afterwards.
+    setStatus.mockImplementation(async () => {
+      const written = { ...BASE, ...editable, status: 'open' } as TaskDto
+      getTask.mockResolvedValue(written)
+      return written
+    })
     updateTask.mockRejectedValueOnce(new Error("Error invoking remote method 'task:update': Error: Title is required"))
     updateTask.mockResolvedValue({ ...BASE, ...editable, status: 'open' })
     await renderTask(editable)
@@ -1626,51 +1670,53 @@ describe('a task kept in its agent’s folder', () => {
     expect(detail('Status')).toBe('Ready')
   })
 
-  it('shows the file by its name, the whole path on hover, and reveals it; no Key row beside it', async () => {
-    await renderTask(FOLDER)
+  it('opens the file in the preview through its agent, the whole path on hover; no Key row, no Reveal, no pencil', async () => {
+    const openAgentFile = vi.fn(async () => undefined)
+    useFilePreviewStore.setState({ openAgentFile })
+    // `fromOutside` stays in the DTO for the outside-content approval; the page no longer marks it.
+    await renderTask({ ...FOLDER, fromOutside: true })
     const file = document.querySelector('[data-task-file]') as HTMLElement
+    expect(file.tagName).toBe('BUTTON')
     expect(file.textContent).toBe('fix-login.md')
     expect(file.getAttribute('title')).toBe(FILE_PATH)
     // The file id is the binding's key; the File row already names the task's home.
     expect(detail('Key')).toBeNull()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reveal' })) })
-    expect(revealFile).toHaveBeenCalledWith({ agentId: 'folder:m1', path: FILE_PATH })
-    expect(screen.queryByText('Changed outside Cinna')).toBeNull()
+    expect(detail('File')).toBe('fix-login.md')
+    expect(screen.queryByRole('button', { name: 'Reveal' })).toBeNull()
+    expect(document.querySelector('[data-task-from-outside]')).toBeNull()
+    await act(async () => { fireEvent.click(file) })
+    expect(openAgentFile).toHaveBeenCalledWith('folder:m1', expect.objectContaining({ path: FILE_PATH, kind: 'file' }))
+    expect(revealFile).not.toHaveBeenCalled()
     expect(detail('Blocked by')).toBeNull()
   })
 
-  it('says a refused reveal in the File row, in the name’s place, and gives the name back after a while', async () => {
-    revealFile.mockResolvedValue({ success: false, code: 'not_found', error: 'That file is no longer there.' })
-    await renderTask(FOLDER)
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reveal' })) })
-      // In the row the button is in, on its one line: no line added under it.
-      // Reveal steps aside while the sentence shows, so it is read whole, not cut.
-      expect(detail('File')).toBe('That file is no longer there.')
-      expect(screen.queryByRole('button', { name: 'Reveal' })).toBeNull()
-      expect(document.querySelector('[data-task-file]')).toBeNull()
-      const header = document.querySelector('header')!.nextElementSibling as HTMLElement
-      expect(header.textContent).toBe('')
-      await act(async () => { vi.advanceTimersByTime(6_000) })
-      expect(document.querySelector('[data-task-file]')?.textContent).toBe('fix-login.md')
-      expect(screen.getByRole('button', { name: 'Reveal' })).toBeTruthy()
-    } finally {
-      vi.useRealTimers()
-    }
+  it('names the file as text when the task has no agent to open it through', async () => {
+    await renderTask({ ...FOLDER, assignee: { kind: 'model', agentId: null, name: null } })
+    const file = document.querySelector('[data-task-file]') as HTMLElement
+    expect(file.tagName).toBe('SPAN')
+    expect(file.getAttribute('title')).toBe(FILE_PATH)
   })
 
-  it('marks a file changed outside Cinna with a glyph on the File line, not a line of its own', async () => {
-    await renderTask({ ...FOLDER, fromOutside: true })
-    const glyph = screen.getByRole('img', { name: 'Changed outside Cinna' })
-    expect(glyph.hasAttribute('data-task-from-outside')).toBe(true)
-    expect(glyph.getAttribute('title')).toBe('Changed outside Cinna')
-    // The same line as the name: one parent, and no text of its own to wrap.
-    expect(glyph.parentElement).toBe(document.querySelector('[data-task-file]')!.parentElement)
-    expect(glyph.textContent).toBe('')
-    expect(detail('File')).toBe('fix-login.mdReveal')
-    // A detail inside the panel, not a banner over the page.
-    expect(glyph.closest('aside')).not.toBeNull()
+  it('shows a folder task’s priority as the file’s word, with who sets it, and no menu', async () => {
+    await renderTask({ ...FOLDER, priority: 'high' })
+    const priority = document.querySelector('[data-task-priority]') as HTMLElement
+    expect(priority.tagName).toBe('SPAN')
+    expect(priority.getAttribute('title')).toBe('Kept in the task file. Change it with Edit task… or ask Ledger Folder.')
+    expect(priority.textContent).toContain('High')
+    expect(screen.queryByRole('button', { name: /^Priority/ })).toBeNull()
+  })
+
+  it('hides a field whose value is the task’s own file, matched by value and not by key', async () => {
+    await renderTask({
+      ...FOLDER,
+      customFields: { source: FILE_PATH, file: 'notes.md', owner: 'ops' },
+      fieldFiles: { source: { value: FILE_PATH, agentId: 'folder:m1', path: FILE_PATH, displayPath: FILE_PATH, taskFile: true } }
+    })
+    const fields = screen.getByRole('region', { name: 'Fields' })
+    expect(within(fields).queryByText('source')).toBeNull()
+    // A key called `file` is not special: its value is not the task file.
+    expect(within(fields).getByText('file')).toBeTruthy()
+    expect(within(fields).getByText('owner')).toBeTruthy()
   })
 
   it('lists one blocker per line with its task’s status icon, and says which id names nothing', async () => {
@@ -2288,5 +2334,103 @@ describe('the Chat row in Details', () => {
     await act(async () => { within(details()).getByRole('button', { name: 'August invoices' }).click() })
     expect({ chat: useChatStore.getState().activeChatId, view: useUIStore.getState().activeView }).toEqual(viaHeader)
     expect(viaHeader).toEqual({ chat: 'c1', view: 'chat' })
+  })
+})
+
+describe('Details: priority and fields', () => {
+  const updateTask = vi.fn<(taskId: string, patch: unknown) => Promise<TaskDto>>()
+  const openAgentFile = vi.fn(async () => undefined)
+  const BRIEF = '/Users/me/projects/app/.cinna/handovers/h-1/brief.md'
+  beforeEach(() => {
+    updateTask.mockReset()
+    openAgentFile.mockClear()
+    ;(window as unknown as { api: { tasks: Record<string, unknown> } }).api.tasks.update =
+      (taskId: string, patch: unknown) => updateTask(taskId, patch)
+    useFilePreviewStore.setState({ openAgentFile })
+  })
+
+  async function pickPriority(word: string): Promise<void> {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Priority: Normal' })) })
+    const menu = await screen.findByRole('menu', { name: 'Priority' })
+    expect(within(menu).getByRole('menuitemradio', { name: 'Normal' }).getAttribute('aria-checked')).toBe('true')
+    expect(within(menu).getAllByRole('menuitemradio').map((item) => item.textContent)).toEqual(['Low', 'Normal', 'High', 'Urgent'])
+    await act(async () => { within(menu).getByRole('menuitemradio', { name: word }).click() })
+  }
+
+  it('changes the priority from its menu, and keeps the field links the write result lacks', async () => {
+    updateTask.mockImplementation(async () => {
+      const written = { ...BASE, priority: 'high', customFields: { brief: BRIEF } } as TaskDto
+      // The invalidated page read sees the write, and still carries the field's file entry.
+      getTask.mockResolvedValue({ ...written, fieldFiles: { brief: { value: BRIEF, agentId: 'folder:owner', path: BRIEF, displayPath: '.cinna/handovers/h-1/brief.md', taskFile: false } } })
+      return written
+    })
+    await renderTask({
+      customFields: { brief: BRIEF },
+      fieldFiles: { brief: { value: BRIEF, agentId: 'folder:owner', path: BRIEF, displayPath: '.cinna/handovers/h-1/brief.md', taskFile: false } }
+    })
+    expect(document.querySelector('[data-task-field-link]')).not.toBeNull()
+    await pickPriority('High')
+    expect(updateTask).toHaveBeenCalledWith('t1', { priority: 'high' })
+    await screen.findByRole('button', { name: 'Priority: High' })
+    expect(screen.queryByRole('menu', { name: 'Priority' })).toBeNull()
+    // `task:update` returns no `fieldFiles`; the page keeps the read's map.
+    expect(document.querySelector('[data-task-field-link]')).not.toBeNull()
+  })
+
+  it('opens a credentials field through a ref the credential rule recognises', async () => {
+    const SECRET = '/Users/me/projects/app/credentials/token.json'
+    await renderTask({
+      customFields: { secret: SECRET },
+      fieldFiles: { secret: { value: SECRET, agentId: 'folder:owner', path: SECRET, displayPath: 'credentials/token.json', taskFile: false } }
+    })
+    await act(async () => { fireEvent.click(document.querySelector('[data-task-field-link]') as HTMLElement) })
+    const ref = (openAgentFile.mock.calls[0] as unknown as [string, AgentFileRef])[1]
+    expect(ref).toMatchObject({ displayPath: 'credentials/token.json', inside: true })
+    expect(isCredentialFileRef(ref)).toBe(true)
+  })
+
+  it('says a refused priority in the one-line slot under the header', async () => {
+    updateTask.mockRejectedValue(new Error('Task not found'))
+    await renderTask()
+    await pickPriority('Urgent')
+    const slot = document.querySelector('header')!.nextElementSibling as HTMLElement
+    await waitFor(() => expect(slot.textContent).toContain('Task not found'))
+    expect(screen.getByRole('button', { name: 'Priority: Normal' })).toBeTruthy()
+  })
+
+  it('stacks a long key with a path value, and keeps a short pair on one line with its key whole', async () => {
+    await renderTask({ customFields: { handover_file: BRIEF, env: 'prod' } })
+    const long = document.querySelector('[data-task-field="handover_file"]') as HTMLElement
+    expect(long.hasAttribute('data-stacked')).toBe(true)
+    expect(long.querySelector('dt')!.textContent).toBe('handover_file')
+    expect(long.querySelector('dt')!.className).not.toMatch(/truncate/)
+    // Cut in the middle on one line, the whole value on hover.
+    expect(long.querySelector(`[title="${BRIEF}"]`)).not.toBeNull()
+    expect(long.querySelector('dd')!.textContent).toBe(BRIEF)
+    const short = document.querySelector('[data-task-field="env"]') as HTMLElement
+    expect(short.hasAttribute('data-stacked')).toBe(false)
+    expect(short.querySelector('dt')!.className).toMatch(/shrink-0/)
+    expect(short.querySelector('dt')!.className).not.toMatch(/truncate/)
+    expect(short.querySelector('dd')!.textContent).toBe('prod')
+  })
+
+  it('opens a field’s file through the agent main named, and leaves a stale entry as text', async () => {
+    await renderTask({
+      customFields: { brief: BRIEF },
+      fieldFiles: { brief: { value: BRIEF, agentId: 'folder:owner', path: BRIEF, displayPath: '.cinna/handovers/h-1/brief.md', taskFile: false } }
+    })
+    const link = document.querySelector('[data-task-field-link]') as HTMLElement
+    expect(link.getAttribute('title')).toBe(BRIEF)
+    await act(async () => { fireEvent.click(link) })
+    expect(openAgentFile).toHaveBeenCalledWith('folder:owner', expect.objectContaining({ path: BRIEF, kind: 'file' }))
+
+    cleanup()
+    client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: false } } })
+    await renderTask({
+      customFields: { brief: '/Users/me/projects/app/notes.md' },
+      fieldFiles: { brief: { value: BRIEF, agentId: 'folder:owner', path: BRIEF, displayPath: '.cinna/handovers/h-1/brief.md', taskFile: false } }
+    })
+    expect(document.querySelector('[data-task-field-link]')).toBeNull()
+    expect(screen.getByText('brief')).toBeTruthy()
   })
 })

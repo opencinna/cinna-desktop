@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { useChatStore } from '../stores/chat.store'
 import { useUIStore } from '../stores/ui.store'
 import { useChatStream } from './useChatStream'
@@ -20,6 +20,23 @@ import type { TaskStatus } from '../../../shared/taskStatus'
 export const TASK_QUERY_KEY = (taskId: string): readonly unknown[] => ['task', taskId]
 
 const POLL_MS = 5_000
+
+/**
+ * A write result over the page's read. Only `task:get` carries `fieldFiles`
+ * (resolved on disk in main), so a write result that lacks it keeps the
+ * previous read's map: a settled task does not poll, and its field links
+ * would otherwise vanish on a priority change. Harmless when stale — the page
+ * uses an entry only while its `value` still matches the field.
+ */
+export function keepFieldFiles(previous: TaskDto | undefined, next: TaskDto): TaskDto {
+  if (next.fieldFiles !== undefined || !previous?.fieldFiles || previous.id !== next.id) return next
+  return { ...next, fieldFiles: previous.fieldFiles }
+}
+
+/** Seed the page's read with a write result, keeping the read's `fieldFiles` ({@link keepFieldFiles}). */
+export function setTaskQueryData(queryClient: QueryClient, task: TaskDto): void {
+  queryClient.setQueryData<TaskDto>(TASK_QUERY_KEY(task.id), (previous) => keepFieldFiles(previous, task))
+}
 
 /**
  * A task that is still moving is re-read; a settled one is not.
@@ -103,7 +120,7 @@ export function useStartTask() {
       const result = await window.api.tasks.start(taskId, target).catch((error) => {
         throw new Error(unwrapIpcError(error, 'This task could not be started.'))
       })
-      queryClient.setQueryData(TASK_QUERY_KEY(taskId), result.task)
+      setTaskQueryData(queryClient, result.task)
       void queryClient.invalidateQueries({ queryKey: ['chats'] })
       void queryClient.invalidateQueries({ queryKey: ['chat', result.chatId] })
       void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
@@ -230,7 +247,7 @@ export function useTakeOverTask(): {
         // Seed *and* invalidate. The seed replaces the banner the user just
         // pressed straight away rather than a poll later; the re-read is what
         // makes the page agree with main, which is the only copy that matters.
-        queryClient.setQueryData(TASK_QUERY_KEY(taskId), task)
+        setTaskQueryData(queryClient, task)
         void queryClient.invalidateQueries({ queryKey: TASK_QUERY_KEY(taskId) })
         // The task is this device's now, so nothing is running on it over
         // there. Leaving the probe's answer cached would keep a stale "busy"
@@ -406,7 +423,7 @@ export function useCreateTask(options: { onCreated?: (task: TaskDto) => void } =
   return useMutation({
     mutationFn: (input: TaskCreateInput) => window.api.tasks.create(input),
     onSuccess: (task) => {
-      queryClient.setQueryData(TASK_QUERY_KEY(task.id), task)
+      setTaskQueryData(queryClient, task)
       void queryClient.invalidateQueries({ queryKey: ['tasks'] })
       onCreated?.(task)
     }
@@ -415,7 +432,9 @@ export function useCreateTask(options: { onCreated?: (task: TaskDto) => void } =
 
 /** After a task write: the page's read and every task list. */
 function refreshTask(queryClient: ReturnType<typeof useQueryClient>, task: TaskDto): void {
-  queryClient.setQueryData(TASK_QUERY_KEY(task.id), task)
+  setTaskQueryData(queryClient, task)
+  // A field edited to a new path gets its link from the page read, not the write's reply.
+  void queryClient.invalidateQueries({ queryKey: TASK_QUERY_KEY(task.id) })
   void queryClient.invalidateQueries({ queryKey: ['tasks'] })
   void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
 }
