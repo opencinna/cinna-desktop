@@ -181,9 +181,9 @@ test('a bare agent’s task queue runs one at a time, pauses on a silent turn, g
       writeFileSync(join(tasksDir, 'sort-statements.md'), ['---', `title: ${OUTSIDE}`, 'status: open', '---', '', OUTSIDE_BODY, ''].join('\n'))
 
       await cinna.page.getByRole('button', { name: /^Inbox/ }).click()
-      const card = cinna.page.getByRole('article', { name: 'Run a task changed outside Cinna?', exact: true })
+      const card = cinna.page.getByRole('article', { name: 'Task execution requires approval', exact: true })
       await expect(card).toBeVisible({ timeout: 30_000 })
-      await expect(card.getByText(OUTSIDE, { exact: true })).toBeVisible()
+      await expect(card.getByLabel('What the agent will receive')).toContainText(OUTSIDE)
       await expect(card.locator('[data-gate-file]')).toHaveText('.cinna/tasks/sort-statements.md')
       await expect(card.getByLabel('What the agent will receive')).toContainText(OUTSIDE_BODY)
       const outside = (await cinna.page.evaluate(() => window.api.tasks.list()))
@@ -192,7 +192,7 @@ test('a bare agent’s task queue runs one at a time, pauses on a silent turn, g
       // One at a time and nothing else running, yet the unapproved content did not start.
       expect(fake.calls).toHaveLength(4)
 
-      await card.getByRole('button', { name: 'Approve and run', exact: true }).click()
+      await card.getByRole('button', { name: 'Approve and Run', exact: true }).click()
       await expect(card.getByRole('status')).toHaveText('Approved. The task is running.', { timeout: 30_000 })
       await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(5)
       expect(fake.calls[4].text).toContain(OUTSIDE_BODY)

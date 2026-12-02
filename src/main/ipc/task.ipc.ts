@@ -37,7 +37,7 @@ import {
 } from '../../shared/tasks'
 import type { TaskStatus } from '../../shared/taskStatus'
 import type { TaskBoardColumn } from '../../shared/folderTasks'
-import type { TaskCommentDto, TaskSessionsDto } from '../../shared/tasks'
+import type { TaskCommentDto, TaskSessionsDto, TaskStartOutcome } from '../../shared/tasks'
 
 /**
  * `task:*` and `inbox:*` — one module, because the inbox is a view over tasks
@@ -261,11 +261,27 @@ export function registerTaskHandlers(): void {
     // object would fail the call outright. Main-side callers that need the
     // turn's outcome call the service directly.
     const runScope = { profileUserId, settingsUserId: getSettingsScopeUserId() }
-    try {
+    const startOnce = async (): Promise<TaskStartOutcome> => {
       const { task, chatId, runId } = await taskExecutionService.start(runScope, taskId, target, { startedBy: 'user' }, startInput)
       syncService.markDirty(profileUserId)
       return { task, chatId, runId }
+    }
+    try {
+      try {
+        return await startOnce()
+      } catch (error) {
+        if (!(error instanceof TaskError) || error.code !== 'outside_content') throw error
+        // The task page is this channel's only caller, and it shows what the
+        // file says: a Start or a message there approves content written
+        // outside Cinna, rather than asking again in the Inbox. Trusted only
+        // after the start refused for that reason alone — the executor, status
+        // and handoff checks come first — so a start refused for anything
+        // else approves nothing.
+        if (!(await taskDispatchService.approveForUserStart(runScope, taskId))) throw error
+        return await startOnce()
+      }
     } catch (error) {
+      // The trust could not be saved, or the file changed again mid-start.
       if (!(error instanceof TaskError) || error.code !== 'outside_content') throw error
       // The file changed outside Cinna: the same Inbox approval the queue opens. The thrown
       // code would not cross IPC, so the gate goes back as data.

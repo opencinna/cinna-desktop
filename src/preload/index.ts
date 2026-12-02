@@ -1906,9 +1906,12 @@ const api = {
     setMode: (agentId: string, mode: TaskDispatchMode, maxRuns?: number): Promise<TaskDispatchUpdateResult> =>
       ipcRenderer.invoke('taskDispatch:set-mode', agentId, mode, maxRuns),
     resume: (agentId: string): Promise<TaskDispatchUpdateResult> => ipcRenderer.invoke('taskDispatch:resume', agentId),
-    /** `input` goes with the named task's start only; a result without `chatId` did not start it. */
-    runNext: (agentId: string, taskId?: string, input?: import('../shared/tasks').TaskStartInput): Promise<TaskDispatchRunResult> =>
-      ipcRenderer.invoke('taskDispatch:run-next', agentId, taskId, input),
+    /**
+     * `input` goes with the named task's start only; a result without `chatId` did not start it.
+     * `approveContent`: the start comes from that task's own page, which approves its file's content.
+     */
+    runNext: (agentId: string, taskId?: string, input?: import('../shared/tasks').TaskStartInput, options?: { approveContent?: boolean }): Promise<TaskDispatchRunResult> =>
+      ipcRenderer.invoke('taskDispatch:run-next', agentId, taskId, input, options),
     /** Told whenever a queue's state may have changed; invalidate on it. Returns an unsubscribe function. */
     onChanged: (handler: (payload: TaskDispatchChangedPayload) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, payload: TaskDispatchChangedPayload): void => handler(payload)

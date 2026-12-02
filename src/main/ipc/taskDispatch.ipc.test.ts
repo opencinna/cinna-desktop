@@ -83,4 +83,12 @@ describe('taskDispatch channels', () => {
     await expect(invoke('taskDispatch:run-next', 'agent-a', 't-1', { message: 7 })).resolves.toMatchObject({ ok: false, code: 'invalid_input' })
     expect(dispatcher.runNext).not.toHaveBeenCalled()
   })
+
+  it('passes the task page’s approval of its file on only when it is exactly true', async () => {
+    dispatcher.runNext.mockClear()
+    await invoke('taskDispatch:run-next', 'agent-a', 't-1', undefined, { approveContent: true })
+    expect(dispatcher.runNext).toHaveBeenLastCalledWith(SCOPE, 'agent-a', 't-1', { startedBy: 'user', approveContent: true })
+    await invoke('taskDispatch:run-next', 'agent-a', 't-1', undefined, { approveContent: 'yes' })
+    expect(dispatcher.runNext).toHaveBeenLastCalledWith(SCOPE, 'agent-a', 't-1', { startedBy: 'user' })
+  })
 })

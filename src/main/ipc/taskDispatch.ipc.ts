@@ -64,7 +64,7 @@ export function registerTaskDispatchHandlers(): void {
    * attachments) goes with the start of the named task only; a result without
    * a `chatId` means it did not start, and the composer keeps its draft.
    */
-  ipcHandle('taskDispatch:run-next', async (_event, agentId: unknown, taskId?: unknown, input?: unknown): Promise<TaskDispatchRunResult> => {
+  ipcHandle('taskDispatch:run-next', async (_event, agentId: unknown, taskId?: unknown, input?: unknown, options?: unknown): Promise<TaskDispatchRunResult> => {
     userActivation.requireActivated()
     // The task page composer's message, for the task named; a refusal is data.
     let startInput: TaskStartInput
@@ -73,8 +73,12 @@ export function registerTaskDispatchHandlers(): void {
     } catch (error) {
       return { ok: false, code: 'invalid_input', message: error instanceof Error ? error.message : 'The message is not valid.' }
     }
+    // The task page's own start (`approveContent`) is the approval of its file's content.
+    const approveContent = typeof options === 'object' && options !== null &&
+      (options as { approveContent?: unknown }).approveContent === true
     return taskDispatchService.runNext(scope(), agentId, taskId, {
-      startedBy: 'user', ...(Object.keys(startInput).length > 0 ? { input: startInput } : {})
+      startedBy: 'user', ...(Object.keys(startInput).length > 0 ? { input: startInput } : {}),
+      ...(approveContent ? { approveContent } : {})
     })
   })
 }

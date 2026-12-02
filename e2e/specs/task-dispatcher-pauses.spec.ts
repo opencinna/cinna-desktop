@@ -35,7 +35,7 @@ const LAST = 'Close the granite-4470 month'
 
 const pausedLine = (cinna: CinnaApp) => cinna.page.locator('[data-queue-paused]')
 const pausedCard = (cinna: CinnaApp) => cinna.page.getByRole('article', { name: `${HEADING}’s queue is paused`, exact: true })
-const gateCards = (cinna: CinnaApp) => cinna.page.getByRole('article', { name: 'Run a task changed outside Cinna?', exact: true })
+const gateCards = (cinna: CinnaApp) => cinna.page.getByRole('article', { name: 'Task execution requires approval', exact: true })
 
 async function arrange(cinna: CinnaApp, fake: Awaited<ReturnType<typeof scriptAcpEngine>>, slug: string): Promise<{ agentId: string; folder: string }> {
   await arrangeScripted(cinna, fake)
@@ -161,8 +161,8 @@ test('Skip on the outside-content card leaves the task untrusted, the queue pass
       await openInbox(cinna)
       await expect(gateCards(cinna)).toHaveCount(1, { timeout: 30_000 })
       await expect(gateCards(cinna).locator('[data-gate-file]')).toHaveText('.cinna/tasks/sort-statements.md')
-      await gateCards(cinna).getByRole('button', { name: 'Skip', exact: true }).click()
-      await expect(gateCards(cinna).getByRole('status')).toHaveText('Skipped. The queue passes over this task until its file changes.')
+      await gateCards(cinna).getByRole('button', { name: 'Cancel', exact: true }).click()
+      await expect(gateCards(cinna).getByRole('status')).toHaveText('Cancelled. The queue passes over this task until its file changes.')
       const outside = (await cinna.page.evaluate(() => window.api.tasks.list()))
         .find((task: { title: string }) => task.title === OUTSIDE) as { id: string; status: string; fromOutside: boolean }
       outsideId = outside.id
@@ -193,7 +193,7 @@ test('Skip on the outside-content card leaves the task untrusted, the queue pass
       await expect(gateCards(cinna).getByLabel('What the agent will receive')).toContainText(OUTSIDE_BODY)
       expect(fake.calls).toHaveLength(1)
 
-      await gateCards(cinna).getByRole('button', { name: 'Approve and run', exact: true }).click()
+      await gateCards(cinna).getByRole('button', { name: 'Approve and Run', exact: true }).click()
       await expect(gateCards(cinna).getByRole('status')).toHaveText('Approved. The task is running.', { timeout: 30_000 })
       const i = await promptFor(fake, OUTSIDE)
       expect(fake.calls[i].text).toContain(OUTSIDE_BODY)
@@ -231,7 +231,7 @@ test('a task waits until every blocked_by task is Done, and an id that names no 
       await openInbox(cinna)
       await expect(gateCards(cinna)).toHaveCount(1, { timeout: 30_000 })
       await expect(gateCards(cinna).locator('[data-gate-file]')).toHaveText('.cinna/tasks/count.md')
-      await gateCards(cinna).getByRole('button', { name: 'Approve and run', exact: true }).click()
+      await gateCards(cinna).getByRole('button', { name: 'Approve and Run', exact: true }).click()
       const i = await promptFor(fake, BLOCKER)
       expect(i).toBe(0)
 
@@ -251,7 +251,7 @@ test('a task waits until every blocked_by task is Done, and an id that names no 
       // The dependant's own content came from outside too, so eligibility shows as its card.
       const card = gateCards(cinna).filter({ has: cinna.page.locator('[data-gate-file]', { hasText: '.cinna/tasks/ship.md' }) })
       await expect(card).toBeVisible({ timeout: 30_000 })
-      await card.getByRole('button', { name: 'Approve and run', exact: true }).click()
+      await card.getByRole('button', { name: 'Approve and Run', exact: true }).click()
       const i = await promptFor(fake, DEPENDENT)
       expect(i).toBe(1)
       await report(cinna, fake, i, ids[DEPENDENT], DEPENDENT)

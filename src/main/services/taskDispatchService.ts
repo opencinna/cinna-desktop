@@ -1127,7 +1127,9 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
      * a turn, or no free runner slot is a refusal.
      */
     async runNext(
-      runScope: RunScope, agentId: unknown, taskId?: unknown, options: { startedBy?: 'user'; input?: TaskStartInput } = {}
+      runScope: RunScope, agentId: unknown, taskId?: unknown,
+      /** `approveContent`: the start comes from the named task's own page, which is its approval. */
+      options: { startedBy?: 'user'; input?: TaskStartInput; approveContent?: boolean } = {}
     ): Promise<TaskDispatchRunResult> {
       if (taskId !== undefined && taskId !== null && (typeof taskId !== 'string' || !taskId)) {
         return { ok: false, code: 'invalid_input', message: 'That task id is not valid.' }
@@ -1174,6 +1176,16 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
           list.find((candidate) => !candidate.gated) ?? list[0]
       }
       if (!choice) return { ok: false, code: 'nothing_eligible', message: 'This agent has no Ready task that can run now.' }
+      if (choice.gated && typeof taskId === 'string' && options.approveContent &&
+        await this.approveForUserStart(runScope, choice.task.id)) {
+        // The trust waited behind the task's pushes: read it again. A task
+        // deleted, rewritten again or started meanwhile is answered as it is now.
+        const row = taskRepo.getById(userId, choice.task.id)
+        if (!row || row.deletedAt) return { ok: false, code: 'not_eligible', message: 'This task is gone.' }
+        if (held(userId, row.id)) return { ok: false, code: 'not_eligible', message: 'This task is already starting.' }
+        const fresh = taskService.getById(userId, row.id)
+        choice = { task: fresh, gated: fresh.fromOutside }
+      }
       if (!choice.gated && chatBusy(choice.task)) {
         return { ok: false, code: 'live_turn', message: 'This task’s conversation is still running a turn. Try again when it finishes.' }
       }
@@ -1202,6 +1214,30 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
         }
         return { ok: false, code: 'start_failed', message: error instanceof Error ? error.message : 'The task could not be started.' }
       }
+    },
+
+    /**
+     * The user started this task from its own page, which shows what its file
+     * says: that start is the approval, so the content is trusted here rather
+     * than sent to the Inbox to be approved again. Trusts the file's current
+     * content and settles its open card, if any. False when the trust could not
+     * be saved — the caller then falls back to the Inbox approval.
+     */
+    async approveForUserStart(runScope: RunScope, taskId: string): Promise<boolean> {
+      const userId = runScope.profileUserId
+      const row = taskRepo.getById(userId, taskId)
+      const digest = row?.localFile?.digest
+      if (!row || row.deletedAt || !digest || row.trustedDigest === digest) return true
+      try {
+        await deps.trust(userId, taskId, digest)
+      } catch (error) {
+        logger.warn('content approved by a start could not be recorded as trusted', { taskId, error: String(error) })
+        return false
+      }
+      const gate = taskDispatchGateRepo.forDigest(userId, taskId, digest)
+      if (gate?.status === 'open' && taskDispatchGateRepo.settle(userId, gate.id, 'approved')) announce(userId, gate)
+      logger.info('content written outside Cinna was approved by a start from the task page', { taskId })
+      return true
     },
 
     /**

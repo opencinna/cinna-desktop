@@ -97,7 +97,8 @@ vi.mock('../services/taskToolService', () => ({ taskToolService: { comments } })
 
 const dispatchGate = vi.hoisted(() => vi.fn(async () => ({ ok: true, started: null })))
 const requestApproval = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => null as string | null))
-vi.mock('../services/taskDispatchService', () => ({ taskDispatchService: { answerGate: dispatchGate, requestApproval } }))
+const approveForUserStart = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => true))
+vi.mock('../services/taskDispatchService', () => ({ taskDispatchService: { answerGate: dispatchGate, requestApproval, approveForUserStart } }))
 
 const { registerTaskHandlers } = await import('./task.ipc')
 
@@ -166,18 +167,50 @@ describe('a task write a person made reaches the other devices without waiting a
     expect(markDirty).not.toHaveBeenCalled()
   })
 
-  it('answers an outside-content refusal with the Inbox gate as data, trying the target agent then the assignee', async () => {
+  it('approves content written outside Cinna when the start refuses it, then starts: the task page shows it', async () => {
+    // Mutation: drop the approve-and-retry → every outside task's send lands in the Inbox.
+    startTask.mockRejectedValueOnce(new TaskError('outside_content', 'changed'))
+    const result = await invoke('task:start', 't1', { kind: 'agent', agentId: 'a1' }, { message: 'Go.' })
+    expect(result).not.toHaveProperty('gate')
+    expect(approveForUserStart).toHaveBeenCalledWith({ profileUserId: 'profile-1', settingsUserId: 'settings-1' }, 't1')
+    expect(startTask).toHaveBeenCalledTimes(2)
+    expect(startTask.mock.invocationCallOrder[0]).toBeLessThan(approveForUserStart.mock.invocationCallOrder[0])
+    expect(approveForUserStart.mock.invocationCallOrder[0]).toBeLessThan(startTask.mock.invocationCallOrder[1])
+    expect(requestApproval).not.toHaveBeenCalled()
+    expect(markDirty).toHaveBeenCalledTimes(1)
+  })
+
+  it('approves nothing when the start is refused for any other reason', async () => {
+    // Mutation: trust before the start → a refused start settles the card and lets the queue run it.
+    startTask.mockRejectedValueOnce(new TaskError('invalid_transition', 'A completed task cannot be started.'))
+    await expect(invoke('task:start', 't1', { kind: 'model' })).rejects.toThrow('cannot be started')
+    expect(approveForUserStart).not.toHaveBeenCalled()
+  })
+
+  it('answers with the Inbox gate as data when the approval cannot be saved, trying the target agent then the assignee', async () => {
     service.getById.mockReturnValue({ id: 't1', assignee: { kind: 'agent', agentId: 'a2' } } as never)
     startTask.mockRejectedValueOnce(new TaskError('outside_content', 'changed'))
+    approveForUserStart.mockResolvedValueOnce(false)
     requestApproval.mockResolvedValueOnce('gate-1')
     await expect(invoke('task:start', 't1', { kind: 'model' })).resolves.toEqual({ gate: 'gate-1' })
+    expect(startTask).toHaveBeenCalledTimes(1)
     expect(requestApproval).toHaveBeenCalledWith({ profileUserId: 'profile-1', settingsUserId: 'settings-1' }, 't1', [null, 'a2'])
     expect(markDirty).not.toHaveBeenCalled()
+  })
+
+  it('answers with the Inbox gate when the file changed again during the approved start', async () => {
+    service.getById.mockReturnValue({ id: 't1', assignee: { kind: 'agent', agentId: 'a2' } } as never)
+    startTask.mockRejectedValueOnce(new TaskError('outside_content', 'changed'))
+    startTask.mockRejectedValueOnce(new TaskError('outside_content', 'changed again'))
+    requestApproval.mockResolvedValueOnce('gate-2')
+    await expect(invoke('task:start', 't1', { kind: 'model' })).resolves.toEqual({ gate: 'gate-2' })
+    expect(startTask).toHaveBeenCalledTimes(2)
   })
 
   it('says to start with an agent when no agent can hold the approval', async () => {
     service.getById.mockReturnValue({ id: 't1', assignee: { kind: 'model' } } as never)
     startTask.mockRejectedValueOnce(new TaskError('outside_content', 'changed'))
+    approveForUserStart.mockResolvedValueOnce(false)
     await expect(invoke('task:start', 't1', { kind: 'model' })).rejects.toThrow('Start it with one of your agents')
   })
 

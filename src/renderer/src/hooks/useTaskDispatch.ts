@@ -123,7 +123,7 @@ export function useDispatchControls(
   /** Each resolves true when main did it, false on a refusal or failure (shown in `error`). `maxRuns` is N for `up_to`. */
   setMode: (mode: TaskDispatchMode, maxRuns?: number) => Promise<boolean>
   resume: () => Promise<boolean>
-  runNext: (taskId?: string, input?: TaskStartInput) => Promise<boolean>
+  runNext: (taskId?: string, input?: TaskStartInput, options?: { approveContent?: boolean }) => Promise<boolean>
   pending: DispatchAction | null
   /** The mode being saved, so a select shows the choice rather than snapping back. */
   pendingMode: TaskDispatchMode | null
@@ -204,13 +204,16 @@ export function useDispatchControls(
 
   const runNext = useCallback(
     // `input` (the task page composer's message) goes with the named task's start only.
-    (taskId?: string, input?: TaskStartInput) =>
+    // `approveContent`: the start comes from the task's own page, which approves its file.
+    (taskId?: string, input?: TaskStartInput, options?: { approveContent?: boolean }) =>
       run('run', async () => {
         const result: TaskDispatchRunResult = taskId === undefined
           ? await window.api.taskDispatch.runNext(agentId as string)
-          : input === undefined
-            ? await window.api.taskDispatch.runNext(agentId as string, taskId)
-            : await window.api.taskDispatch.runNext(agentId as string, taskId, input)
+          : options?.approveContent
+            ? await window.api.taskDispatch.runNext(agentId as string, taskId, input, { approveContent: true })
+            : input === undefined
+              ? await window.api.taskDispatch.runNext(agentId as string, taskId)
+              : await window.api.taskDispatch.runNext(agentId as string, taskId, input)
         if (!result.ok) return result
         refreshAfterDispatch(queryClient)
         if ('gate' in result) {
@@ -370,7 +373,7 @@ export function dispatchGateSettledText(
   action: TaskDispatchGateAction,
   result: TaskDispatchGateResult & { ok: true }
 ): string {
-  if (action === 'skip') return 'Skipped. The queue passes over this task until its file changes.'
+  if (action === 'skip') return 'Cancelled. The queue passes over this task until its file changes.'
   if (result.started) return 'Approved. The task is running.'
   const when = result.mode === 'manual' ? 'Use Run next when' : 'It starts when'
   switch (result.reason) {

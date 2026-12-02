@@ -263,7 +263,8 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
     startedRef.current = false
     gatedWithMessageRef.current = input !== undefined && hasStartContent(input)
     setQueueGate(task.id, null)
-    const ok = await controls.runNext(task.id, input)
+    // This page shows the task's file, so starting it here approves that content.
+    const ok = await controls.runNext(task.id, input, { approveContent: true })
     // An approval is not a start: the draft stays and the gate row says why (set by `onGate`).
     return ok && startedRef.current
   }

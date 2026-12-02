@@ -287,7 +287,7 @@ describe('queue: a Ready agent task whose queue Cinna works', () => {
     let sent: unknown
     await act(async () => { sent = await props!.onNewChat!('Use the new ledger') })
     expect(sent).toBe(true)
-    expect(runNext).toHaveBeenCalledWith('folder:m1', 't1', { message: 'Use the new ledger' })
+    expect(runNext).toHaveBeenCalledWith('folder:m1', 't1', { message: 'Use the new ledger' }, { approveContent: true })
     expect(startTask).not.toHaveBeenCalled()
     expect(useChatStore.getState().activeChatId).toBe('c42')
     expect(useUIStore.getState().activeView).toBe('chat')
@@ -301,7 +301,7 @@ describe('queue: a Ready agent task whose queue Cinna works', () => {
     let sent: unknown
     await act(async () => { sent = await props!.onNewChat!('hi') })
     expect(sent).toBe(false)
-    expect(runNext).toHaveBeenCalledWith('folder:m1', 't1', { message: 'hi' })
+    expect(runNext).toHaveBeenCalledWith('folder:m1', 't1', { message: 'hi' }, { approveContent: true })
     expect(useUIStore.getState().activeView).toBe('task')
     expect(row('task-gate')!.textContent).toContain(QUEUE_GATE_TEXT)
     expect(QUEUE_GATE_TEXT).toBe('This task waits for your approval in the Inbox. Your message was not sent.')
@@ -362,7 +362,7 @@ describe('queue: a Ready agent task whose queue Cinna works', () => {
     renderComposer(READY)
     await waitFor(() => expect(document.querySelector('[data-task-composer="queue"]')).not.toBeNull())
     await act(async () => { fireEvent.click(within(row('task-strip')!).getByRole('button', { name: 'Start' })) })
-    expect(runNext).toHaveBeenCalledExactlyOnceWith('folder:m1', 't1')
+    expect(runNext).toHaveBeenCalledExactlyOnceWith('folder:m1', 't1', undefined, { approveContent: true })
     expect(row('task-error')!.textContent).toBe('Every task runner slot is busy. Try again when a run finishes.')
     expect(useUIStore.getState().activeView).toBe('task')
   })

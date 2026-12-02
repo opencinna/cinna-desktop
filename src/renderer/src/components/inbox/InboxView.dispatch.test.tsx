@@ -13,7 +13,7 @@ import type { TaskDispatchUpdateResult } from '../../../../shared/taskDispatch'
 
 /**
  * The task dispatcher's two Inbox cards: the approval of a task changed
- * outside Cinna (Approve and run / Skip), and a paused queue (Resume). Like an
+ * outside Cinna (Approve and Run / Cancel), and a paused queue (Resume). Like an
  * answered ask, a card the user acted on stays with what it settled as; a
  * failure keeps the card and its buttons and says why beside them.
  */
@@ -78,7 +78,7 @@ async function poll(): Promise<void> {
 }
 
 function gateCard(): HTMLElement {
-  return screen.getByRole('article', { name: 'Run a task changed outside Cinna?' })
+  return screen.getByRole('article', { name: 'Task execution requires approval' })
 }
 
 beforeEach(() => {
@@ -94,18 +94,22 @@ describe('the outside-content approval', () => {
   it('shows the task, its agent, its file and the body as it will be sent, and counts it', async () => {
     listMock.mockResolvedValue(snapshot([GATE]))
     render(createElement(InboxView), { wrapper })
-    const card = await screen.findByRole('article', { name: 'Run a task changed outside Cinna?' })
-    expect(within(card).getByText('Fix the login')).toBeTruthy()
-    await waitFor(() => expect(within(card).getByText(/^Writer · /)).toBeTruthy())
+    const card = await screen.findByRole('article', { name: 'Task execution requires approval' })
+    // One block: the heading, then the agent's chip in the footer bar.
+    expect(within(card).getByRole('heading', { name: 'Task execution requires approval' })).toBeTruthy()
+    await waitFor(() => expect(within(card).getByTitle('Writer')).toBeTruthy())
     // The file from the agent's folder on, the whole path in the tooltip.
     const file = card.querySelector('[data-gate-file]') as HTMLElement
     expect(file.textContent).toBe('.cinna/tasks/fix-login.md')
     expect(file.title).toBe(GATE.filePath)
     expect(within(card).getByLabelText('What the agent will receive').textContent).toBe(GATE.body)
     expect(screen.getByText('1 waiting')).toBeTruthy()
-    fireEvent.click(within(card).getByRole('button', { name: 'Reveal' }))
+    fireEvent.click(file)
     expect(reveal).toHaveBeenCalledWith({ agentId: 'folder:w', path: GATE.filePath })
-    fireEvent.click(within(card).getByRole('button', { name: 'Open the task' }))
+    // Footer order: Open the Task beside the chip, then Cancel and Approve and Run on the right.
+    expect(within(card).getAllByRole('button').map((b) => b.textContent)).toEqual(
+      ['.cinna/tasks/fix-login.md', 'Open the Task', 'Cancel', 'Approve and Run'])
+    fireEvent.click(within(card).getByRole('button', { name: 'Open the Task' }))
     expect(useUIStore.getState().activeTaskId).toBe('t9')
   })
 
@@ -113,13 +117,13 @@ describe('the outside-content approval', () => {
     listMock.mockResolvedValue(snapshot([GATE]))
     answerGate.mockResolvedValue({ ok: true, started: { taskId: 't9', chatId: 'c1' } })
     render(createElement(InboxView), { wrapper })
-    await screen.findByRole('article', { name: 'Run a task changed outside Cinna?' })
-    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Approve and run' })) })
+    await screen.findByRole('article', { name: 'Task execution requires approval' })
+    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Approve and Run' })) })
     expect(answerGate).toHaveBeenCalledWith('g1', 'approve')
     listMock.mockResolvedValue(snapshot([]))
     await poll()
     expect(within(gateCard()).getByRole('status').textContent).toBe('Approved. The task is running.')
-    expect(within(gateCard()).queryByRole('button', { name: 'Approve and run' })).toBeNull()
+    expect(within(gateCard()).queryByRole('button', { name: 'Approve and Run' })).toBeNull()
   })
 
   it.each([
@@ -134,8 +138,8 @@ describe('the outside-content approval', () => {
     listMock.mockResolvedValue(snapshot([GATE]))
     answerGate.mockResolvedValue({ ok: true, started: null, ...deferral })
     render(createElement(InboxView), { wrapper })
-    await screen.findByRole('article', { name: 'Run a task changed outside Cinna?' })
-    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Approve and run' })) })
+    await screen.findByRole('article', { name: 'Task execution requires approval' })
+    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Approve and Run' })) })
     expect(within(gateCard()).getByRole('status').textContent).toBe(text)
   })
 
@@ -143,44 +147,44 @@ describe('the outside-content approval', () => {
     listMock.mockResolvedValue(snapshot([GATE]))
     answerGate.mockResolvedValue({ ok: true, started: null })
     render(createElement(InboxView), { wrapper })
-    await screen.findByRole('article', { name: 'Run a task changed outside Cinna?' })
-    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Skip' })) })
+    await screen.findByRole('article', { name: 'Task execution requires approval' })
+    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Cancel' })) })
     expect(answerGate).toHaveBeenCalledWith('g1', 'skip')
-    expect(within(gateCard()).getByRole('status').textContent).toMatch(/^Skipped\./)
+    expect(within(gateCard()).getByRole('status').textContent).toMatch(/^Cancelled\./)
   })
 
   it('keeps the card and its buttons when saving fails, with the reason beside them', async () => {
     listMock.mockResolvedValue(snapshot([GATE]))
     answerGate.mockResolvedValueOnce({ ok: false, code: 'unavailable', reason: 'The approval could not be saved. Try again.' })
     render(createElement(InboxView), { wrapper })
-    await screen.findByRole('article', { name: 'Run a task changed outside Cinna?' })
-    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Approve and run' })) })
+    await screen.findByRole('article', { name: 'Task execution requires approval' })
+    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Approve and Run' })) })
     expect(within(gateCard()).getByRole('alert').textContent).toBe('The approval could not be saved. Try again.')
-    expect(within(gateCard()).getByRole('button', { name: 'Approve and run' })).toBeTruthy()
-    expect(within(gateCard()).getByRole('button', { name: 'Skip' })).toBeTruthy()
+    expect(within(gateCard()).getByRole('button', { name: 'Approve and Run' })).toBeTruthy()
+    expect(within(gateCard()).getByRole('button', { name: 'Cancel' })).toBeTruthy()
 
     // A rejected call is unwrapped, and the card stays too.
     answerGate.mockRejectedValueOnce(new Error("Error invoking remote method 'inbox:dispatch-gate': Error: Not activated"))
-    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Skip' })) })
+    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Cancel' })) })
     expect(within(gateCard()).getByRole('alert').textContent).toBe('Not activated')
-    expect(within(gateCard()).getByRole('button', { name: 'Skip' })).toBeTruthy()
+    expect(within(gateCard()).getByRole('button', { name: 'Cancel' })).toBeTruthy()
   })
 
   it('settles with main’s sentence when the approval is gone', async () => {
     listMock.mockResolvedValue(snapshot([GATE]))
     answerGate.mockResolvedValue({ ok: false, code: 'changed', reason: 'The task file changed since this was asked.' })
     render(createElement(InboxView), { wrapper })
-    await screen.findByRole('article', { name: 'Run a task changed outside Cinna?' })
-    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Approve and run' })) })
+    await screen.findByRole('article', { name: 'Task execution requires approval' })
+    await act(async () => { fireEvent.click(within(gateCard()).getByRole('button', { name: 'Approve and Run' })) })
     expect(within(gateCard()).getByRole('status').textContent).toBe('The task file changed since this was asked.')
-    expect(within(gateCard()).queryByRole('button', { name: 'Skip' })).toBeNull()
+    expect(within(gateCard()).queryByRole('button', { name: 'Cancel' })).toBeNull()
   })
 
   it('marks the card Run next opened it for, once', async () => {
     listMock.mockResolvedValue(snapshot([GATE]))
     useUIStore.setState({ revealInboxGateId: 'g1' } as never)
     render(createElement(InboxView), { wrapper })
-    const card = await screen.findByRole('article', { name: 'Run a task changed outside Cinna?' })
+    const card = await screen.findByRole('article', { name: 'Task execution requires approval' })
     await waitFor(() => expect(card.className).toContain('ring-2'))
     expect(document.activeElement).toBe(card)
     expect(useUIStore.getState().revealInboxGateId).toBeNull()
@@ -198,7 +202,7 @@ describe('Run next’s request to mark an approval', () => {
     // A card that arrives later is not marked by the stale request.
     listMock.mockResolvedValue(snapshot([{ ...GATE, gateId: 'gone' }, PAUSED]))
     await poll()
-    const card = await screen.findByRole('article', { name: 'Run a task changed outside Cinna?' })
+    const card = await screen.findByRole('article', { name: 'Task execution requires approval' })
     expect(card.className).not.toContain('ring-2')
   })
 

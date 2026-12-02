@@ -4,14 +4,17 @@ import { useOpenTask } from '../../hooks/useTasks'
 import { dispatchGateSettledText, dispatchPausedParts, useAnswerDispatchGate, useDispatchControls } from '../../hooks/useTaskDispatch'
 import { DISPATCH_NOTE_INTERRUPTED, DISPATCH_NOTE_UNREPORTED } from '../../../../shared/taskDispatch'
 import { useUIStore } from '../../stores/ui.store'
+import { useAgentColor } from '../../utils/agentColors'
+import { AgentChip } from '../chat/AgentChip'
 import { formatRelativeFromDate } from '../../utils/cinnaTime'
 import { unwrapIpcError } from '../../utils/ipcError'
 import type { TaskDispatchGateAction, TaskDispatchGateItem, TaskDispatchPausedItem } from '../../../../shared/inbox'
 
 /**
- * The task dispatcher's two Inbox cards, in the shell every Inbox row uses:
- * the task's title and who/when on the left, **Open the task** on the right,
- * and the thing to decide under it.
+ * The task dispatcher's two Inbox cards. The paused card uses the shell every
+ * Inbox row uses: the task's title and who/when on the left, **Open the task**
+ * on the right, and the thing to decide under it. The approval card is one
+ * block with a footer bar of its own (`DispatchGateCard`).
  *
  * Like an answered ask, a card the user acted on stays on screen with what it
  * settled as (`InboxView` retains it) rather than vanishing from under the
@@ -86,14 +89,21 @@ export function gateFileLabel(path: string): string {
   return normalized.slice(normalized.lastIndexOf('/') + 1) || path
 }
 
+/** The gate card's heading and accessible name. */
+export const GATE_HEADING = 'Task execution requires approval'
+
 /** How long a card opened from Run next keeps its ring. */
 const REVEAL_RING_MS = 2_500
 
 /**
- * "Run a task changed outside Cinna?" — the dispatcher's approval of a task
- * whose file was written outside the app, showing the body exactly as the
- * agent will receive it. Approve trusts that content and runs it; Skip leaves
- * it out of the queue until the file changes again.
+ * "Task execution requires approval" — the dispatcher's approval of a task
+ * whose file was written outside the app. One block: the header, the file it
+ * came from (click to show it in Finder), and the body exactly as the agent
+ * will receive it; a footer bar with the agent's chip and **Open the Task** on
+ * the left, **Cancel** and **Approve and Run** on the right. Approve trusts
+ * that content and runs it; Cancel (the `skip` answer) leaves it out of the
+ * queue until the file changes again. The settled sentence takes the buttons'
+ * place, so nothing above the footer moves.
  */
 export function DispatchGateCard({
   item,
@@ -107,6 +117,8 @@ export function DispatchGateCard({
   onActed: (item: TaskDispatchGateItem) => void
 }): React.JSX.Element {
   const answer = useAnswerDispatchGate()
+  const openTask = useOpenTask()
+  const colorOf = useAgentColor()
   const reveal = useUIStore((s) => s.revealInboxGateId)
   const setReveal = useUIStore((s) => s.setRevealInboxGateId)
   const card = useRef<HTMLElement>(null)
@@ -160,56 +172,73 @@ export function DispatchGateCard({
     }
   }
 
+  const agentName = agentLabel ?? 'Agent'
+  const alert = error ?? revealError
+
   return (
-    <DispatchCardShell
-      subject={item.taskTitle}
-      meta={[agentLabel, formatRelativeFromDate(item.createdAt, now)].filter(Boolean).join(' · ')}
-      taskId={item.taskId}
-      highlighted={highlighted}
-      cardRef={card}
-      label="Run a task changed outside Cinna?"
+    <article
+      ref={card}
+      aria-label={GATE_HEADING}
+      tabIndex={-1}
+      // A ring, not a border: drawn outside the box, so marking the card moves nothing.
+      className={`overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/40 outline-none transition-shadow ${
+        highlighted ? 'ring-2 ring-[var(--color-accent)]' : ''
+      }`}
     >
-      <div className="rounded-md border border-[var(--color-warning)]/40 bg-[var(--color-warning)]/5 px-3 py-2">
-        <div className="text-[13px] font-medium text-[var(--color-text)]">Run a task changed outside Cinna?</div>
+      <div className="px-3 pt-2.5 pb-3">
+        <div className="flex min-w-0 items-baseline justify-between gap-3">
+          <h3 className="min-w-0 truncate text-[13px] font-medium text-[var(--color-text)]">{GATE_HEADING}</h3>
+          <span className="shrink-0 text-[11px] text-[var(--color-text-muted)]">{formatRelativeFromDate(item.createdAt, now)}</span>
+        </div>
         {item.filePath && (
-          <div className="mt-1 flex min-w-0 items-center gap-2 text-[11px]">
-            {revealError ? (
-              <span role="alert" className="min-w-0 flex-1 truncate text-[var(--color-danger)]" title={revealError}>{revealError}</span>
-            ) : (
-              <span data-gate-file className="min-w-0 flex-1 truncate font-mono text-[var(--color-text-muted)]" title={item.filePath}>
-                {gateFileLabel(item.filePath)}
-              </span>
-            )}
-            <button type="button" onClick={() => void revealFile()} title="Show the file in its folder" className={TEXT_ACTION}>
-              Reveal
-            </button>
-          </div>
+          <button
+            type="button"
+            data-gate-file
+            onClick={() => void revealFile()}
+            title={item.filePath}
+            className="mt-0.5 block max-w-full truncate text-left font-mono text-[11px] text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
+          >
+            {gateFileLabel(item.filePath)}
+          </button>
         )}
         <pre
           aria-label="What the agent will receive"
-          className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1.5 font-mono text-[11px] text-[var(--color-text-secondary)]"
+          className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-2 font-mono text-[11px] text-[var(--color-text-secondary)]"
         >
           {item.body}
         </pre>
-        {settled ? (
-          <p role="status" className="mt-2 text-[11px] text-[var(--color-text-secondary)]">{settled}</p>
-        ) : (
-          <div className="mt-2 flex items-center gap-2">
-            <button type="button" className={PRIMARY} aria-disabled={!!pending} aria-busy={pending === 'approve'}
-              onClick={() => void act('approve')}>
-              {pending === 'approve' && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
-              Approve and run
-            </button>
-            <button type="button" className={SECONDARY} aria-disabled={!!pending} aria-busy={pending === 'skip'}
-              onClick={() => void act('skip')}>
-              {pending === 'skip' && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
-              Skip
-            </button>
-          </div>
-        )}
-        {error && <p role="alert" className="mt-1.5 text-[11px] text-[var(--color-danger)]">{error}</p>}
       </div>
-    </DispatchCardShell>
+      <div className="flex min-w-0 items-center gap-2 border-t border-[var(--color-border)] px-3 py-2">
+        <AgentChip name={agentName} colors={colorOf(item.agentId)} label={agentName} />
+        <button type="button" className={SECONDARY} onClick={() => openTask(item.taskId)}>
+          Open the Task
+        </button>
+        {/* Right-anchored: an error or the settled sentence grows leftwards on one
+            line, so the buttons never move under the pointer (ux_rules §1). */}
+        <div className="ml-auto flex min-w-0 items-center justify-end gap-2">
+          {alert && !settled && (
+            <p role="alert" className="min-w-0 truncate text-[11px] text-[var(--color-danger)]" title={alert}>{alert}</p>
+          )}
+          {settled ? (
+            <p role="status" className="min-w-0 truncate text-right text-[11px] text-[var(--color-text-secondary)]" title={settled}>{settled}</p>
+          ) : (
+            <>
+              <button type="button" className={SECONDARY} aria-disabled={!!pending} aria-busy={pending === 'skip'}
+                title="Leave this task out of the queue until its file changes"
+                onClick={() => void act('skip')}>
+                {pending === 'skip' && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
+                Cancel
+              </button>
+              <button type="button" className={PRIMARY} aria-disabled={!!pending} aria-busy={pending === 'approve'}
+                onClick={() => void act('approve')}>
+                {pending === 'approve' && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
+                Approve and Run
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </article>
   )
 }
 

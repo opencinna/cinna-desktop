@@ -69,6 +69,8 @@ interface Started {
 
 /** The world the dispatcher runs in, rebuilt per test. */
 interface World {
+  /** Runs inside `deps.trust`, after the digest is saved: what changed while it waited. */
+  afterTrust?: (taskId: string) => void
   agents: { id: string; name: string; path: string }[]
   starts: Started[]
   live: string[]
@@ -159,7 +161,10 @@ function deps() {
       }
     },
     slotFree: () => world.slotFree,
-    async trust(_userId: string, taskId: string, digest: string) { taskRepo.setTrustedDigest(USER, taskId, digest) },
+    async trust(_userId: string, taskId: string, digest: string) {
+      taskRepo.setTrustedDigest(USER, taskId, digest)
+      world.afterTrust?.(taskId)
+    },
     async refreshTask(_userId: string, taskId: string) {
       world.refreshed.push(taskId)
       await world.refresh?.(taskId)
@@ -947,6 +952,45 @@ describe('the outside-content gate', () => {
     expect(await taskDispatchInboxItems(USER)).toHaveLength(1)
     taskRepo.update(USER, outside.id, { status: 'in_progress' })
     expect(await taskDispatchInboxItems(USER)).toHaveLength(0)
+  })
+
+  it('takes a start from the task’s own page as the approval: trusted, its card settled, and run at once', async () => {
+    // Mutation: ignore `approveContent` in runNext → the task page's send opens a card instead of starting.
+    const outside = ready('agent-a', { file: { key: 't-out', trusted: false, digest: 'd1' } })
+    // A card already asked for this content (an earlier gated start) is settled by the start.
+    const gateId = await service.requestApproval(SCOPE, outside.id, ['agent-a'])
+    expect(gateId).toEqual(expect.any(String))
+    const result = await service.runNext(SCOPE, 'agent-a', outside.id, { startedBy: 'user', approveContent: true })
+    expect(result).toMatchObject({ ok: true, taskId: outside.id })
+    expect(taskRepo.getById(USER, outside.id)?.trustedDigest).toBe('d1')
+    expect(world.starts.map((s) => s.taskId)).toEqual([outside.id])
+    expect(taskDispatchGateRepo.getById(USER, gateId!)?.status).toBe('approved')
+    expect(await taskDispatchInboxItems(USER)).toHaveLength(0)
+  })
+
+  it('answers a page start as the task is after the trust: rewritten again → the card, deleted → gone', async () => {
+    // Mutation: force `gated: false` after the trust → a rewrite meanwhile answers not_eligible, and no gate reaches the page.
+    const outside = ready('agent-a', { file: { key: 't-out', trusted: false, digest: 'd1' } })
+    world.afterTrust = (taskId) => {
+      const row = taskRepo.getById(USER, taskId)!
+      taskRepo.update(USER, taskId, { localFile: { ...row.localFile!, digest: 'd2' } })
+    }
+    expect(await service.runNext(SCOPE, 'agent-a', outside.id, { startedBy: 'user', approveContent: true }))
+      .toEqual({ ok: true, gate: expect.any(String) })
+    expect(world.starts).toHaveLength(0)
+    const other = ready('agent-a', { file: { key: 't-gone', trusted: false, digest: 'd3' } })
+    world.afterTrust = (taskId) => { taskRepo.softDelete(USER, taskId) }
+    expect(await service.runNext(SCOPE, 'agent-a', other.id, { startedBy: 'user', approveContent: true }))
+      .toEqual({ ok: false, code: 'not_eligible', message: 'This task is gone.' })
+  })
+
+  it('still asks in the Inbox for a Run next that does not come from the task’s page', async () => {
+    const outside = ready('agent-a', { file: { key: 't-out', trusted: false, digest: 'd1' } })
+    expect(await service.runNext(SCOPE, 'agent-a', outside.id, { startedBy: 'user' })).toEqual({ ok: true, gate: expect.any(String) })
+    // `approveContent` approves only the task it names: a head-picking Run next never does.
+    expect(await service.runNext(SCOPE, 'agent-a', undefined, { startedBy: 'user', approveContent: true })).toMatchObject({ ok: true, gate: expect.any(String) })
+    expect(taskRepo.getById(USER, outside.id)?.trustedDigest).toBeNull()
+    expect(world.starts).toHaveLength(0)
   })
 
   it('approves and runs beside the agent’s own run and a live chat, and defers only on the task’s own chat', async () => {
