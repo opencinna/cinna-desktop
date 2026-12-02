@@ -229,3 +229,52 @@ if (process.argv.slice(2).join(' ') === 'debug models --bundled') {
   expect(resumed[0].params.config.mcp_servers.cinna).toEqual(endpoint)
   await cinna.page.screenshot({ path: '/tmp/cinna-plain-codex-chat.png', animations: 'disabled' })
 })
+
+test('a Codex login that dies on the first request shows as logged out in the open chat and in Chat Modes', async ({ cinna }) => {
+  test.setTimeout(90_000)
+  const bin = join(cinna.sandbox.home, 'bin')
+  mkdirSync(bin)
+  const executable = join(bin, 'codex')
+  const fixture = readFileSync(resolve('src/main/agents/drivers/acp/testSupport/fakeCodexAppServer.mjs'), 'utf8')
+    .replace('codex-cli 0.153.4', RUNTIME_PINS.codex.versionOutput)
+  const prelude = `
+if (process.argv.slice(2).join(' ') === 'debug models --bundled') {
+  console.log(JSON.stringify({ models: [{ slug: 'test-model', display_name: 'Test model', shell_type: 'unified_exec' }] }))
+  process.exit(0)
+}
+`
+  writeFileSync(executable, `#!${process.execPath}\n${prelude}\n${fixture}`, { mode: 0o755 })
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
+  for (const profile of ['.zprofile', '.zshrc', '.bash_profile', '.profile']) {
+    const file = join(cinna.sandbox.home, profile)
+    writeFileSync(file, readFileSync(file, 'utf8') + `\nexport PATH=${quote(bin)}:$PATH\nexport CODEX_HOME=${quote(cinna.sandbox.home)}\n`)
+  }
+  await cinna.relaunch()
+  await cinna.skipOnboarding()
+  await cinna.page.evaluate((path) => window.api.settings.set('localAgentsCodexPath', path), executable)
+  await cinna.page.evaluate(async () => {
+    await window.api.settings.set('autoChatTitles', false)
+    await window.api.chatModes.upsert({ name: 'Plain Codex', engine: 'codex', providerId: null,
+      modelId: 'test-model', systemPrompt: '', toolPolicy: 'none', isDefault: true })
+  })
+  await cinna.relaunch()
+  await cinna.skipOnboarding()
+  expect(await cinna.page.evaluate(() => window.api.localTools.codexAuth())).toMatchObject({ state: 'logged_in' })
+  // The login dies on the first real request, as a token refresh Codex cannot make does.
+  writeFileSync(join(cinna.sandbox.home, 'codex-dead-login'), '1')
+  await cinna.page.getByRole('button', { name: 'New Chat', exact: true }).click()
+  const input = cinna.page.getByRole('combobox', { name: 'Type a message...', exact: true })
+  await input.fill('Start the plain Codex conversation.')
+  await input.press('Enter')
+  await expect(cinna.page.getByText(/Codex is not logged in/).first()).toBeVisible()
+  // No new chat, no reload: the open chat, Settings and the auth query agree.
+  await expect.poll(() => cinna.page.evaluate(() => window.api.localTools.codexAuth())).toMatchObject({ state: 'logged_out' })
+  await expect(cinna.page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible({ timeout: 5000 })
+  const user = await cinna.page.evaluate(() => window.api.auth.getCurrent())
+  await cinna.page.getByRole('button', { name: user?.displayName ?? 'User', exact: true }).click()
+  await cinna.page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await cinna.page.getByRole('button', { name: 'Chat Modes', exact: true }).click()
+  const status = cinna.page.locator('[data-runtime-status="codex"]')
+  await expect(status).toContainText('Not logged in', { timeout: 5000 })
+  await expect(status.getByRole('button', { name: 'Log in', exact: true })).toBeVisible()
+})

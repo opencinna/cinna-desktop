@@ -1,9 +1,18 @@
 // Deterministic CLI/app-server peer behind the real, pinned Codex ACP adapter.
 import { createInterface } from 'node:readline'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 if (process.argv.includes('--version')) { console.log('codex-cli 0.153.4'); process.exit(0) }
-if (process.argv.slice(-2).join(' ') === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0) }
+// Opt-in dead login: a `codex-dead-login` file in CODEX_HOME (read on each start)
+// makes the first `thread/start` fail the way a token refresh does, and writes
+// `codex-login-lost`, after which `login status` answers logged out.
+const home = process.env.CODEX_HOME ?? process.env.HOME
+const deadLogin = () => existsSync(join(home, 'codex-dead-login'))
+const loginLost = () => existsSync(join(home, 'codex-login-lost'))
+if (process.argv.slice(-2).join(' ') === 'login status') {
+  if (loginLost()) { console.error('Not logged in'); process.exit(1) }
+  console.error('Logged in using ChatGPT'); process.exit(0)
+}
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
 const notify = (method, params) => send({ jsonrpc: '2.0', method, params })
 const log = process.env.FAKE_CODEX_LOG ?? join(process.env.CODEX_HOME ?? process.env.HOME, 'codex-requests.jsonl')
@@ -101,6 +110,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     case 'model/list': result = { data: [{ id: 'test-model', model: 'test-model', displayName: 'Test model', description: '', isDefault: true, defaultReasoningEffort: 'medium', supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: '' }, { reasoningEffort: 'high', description: '' }], inputModalities: ['text'] }], nextCursor: null }; break
     case 'thread/start':
     case 'thread/resume':
+      if (deadLogin() && !request.params.ephemeral) {
+        writeFileSync(join(home, 'codex-login-lost'), '1')
+        send({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: 'Internal error' } })
+        return
+      }
       config = request.params.config ?? config
       result = { thread: request.params.ephemeral ? { ...thread, id: 'title-session' } : thread, model: config.model ?? 'test-model', modelProvider: 'openai', reasoningEffort: config.model_reasoning_effort, serviceTier: null, cwd: process.cwd() }; break
     case 'thread/turns/list': result = { data: [], nextCursor: null }; break
