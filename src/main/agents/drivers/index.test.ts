@@ -144,6 +144,11 @@ vi.mock('../../engine/binaryResolver', () => ({
   configuredAntigravityPath: () => null,
   realAntigravityResolverDeps: () => ({}),
   binaryFingerprint: async () => null,
+  // The login probes' fallback: a superseded managed copy. None here.
+  CLAUDE_SPEC: { tool: 'claude', binaryName: 'claude' },
+  CODEX_SPEC: { tool: 'codex', binaryName: 'codex' },
+  newestManagedBinary: async () => null,
+  runtimesRootDir: () => '/nonexistent/runtimes',
   // What the binary services' own wiring reads: the download-free look, the
   // used-stamp and the pinned asset's size.
   knownRuntimeBinary: async () => { state.looks++; return state.known },

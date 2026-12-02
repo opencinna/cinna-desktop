@@ -27,6 +27,10 @@ const engineLogin = vi.hoisted(() => ({
   engines: [] as (string | null)[]
 }))
 vi.mock('../../hooks/useLocalTools', () => ({
+  // `useAgents` reads these to re-read a login a refused turn marked.
+  CLAUDE_AUTH_KEY: ['claude-auth'],
+  CODEX_AUTH_KEY: ['codex-auth'],
+  ANTIGRAVITY_AUTH_KEY: ['antigravity-auth'],
   useClaudeAuth: () => ({ data: { state: 'logged_in', authMethod: 'claude.ai', subscriptionType: 'max' } }),
   useLocalTools: () => ({ data: [] }),
   useInstallRuntimeTool: () => ({}),

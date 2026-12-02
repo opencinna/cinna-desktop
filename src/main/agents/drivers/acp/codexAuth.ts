@@ -3,6 +3,8 @@ import type { CodexAuthStatus } from '../../../../shared/engine'
 import { createLogger } from '../../../logger/logger'
 
 const UNKNOWN: CodexAuthStatus = { state: 'unknown' }
+/** A login a real request refused ({@link CodexAuthProbe.markRejected}). */
+const REJECTED: CodexAuthStatus = { state: 'logged_out' }
 const logger = createLogger('codex-auth')
 
 /** The CLI prints login status on stderr, including when it exits 1 logged out. */
@@ -64,15 +66,24 @@ export class CodexAuthProbe {
   private inFlight: Promise<CodexAuthStatus> | null = null
   /** Bumped by {@link invalidate}: an answer asked of an earlier binary is neither shared nor kept. */
   private generation = 0
+  /** Set by {@link markRejected}: a real request was refused, whatever the local status says. */
+  private rejected = false
 
   constructor(private readonly deps: {
     path(): Promise<string | null>
+    /**
+     * Asked only when {@link path} is null: the newest managed copy still on
+     * disk from an earlier pin (`runtimes/codex-<version>/`), or null — the
+     * login follows HOME, not the binary. Never downloads, never a PATH copy.
+     */
+    fallbackPath?(): Promise<string | null>
     env(): Promise<Record<string, string>>
     probe?: typeof probeCodexAuth
     now?: () => number
   }) {}
 
   status(): Promise<CodexAuthStatus> {
+    if (this.rejected) return Promise.resolve(REJECTED)
     if (this.inFlight) return this.inFlight
     const now = (this.deps.now ?? Date.now)()
     if (this.cached && now - this.cached.at < 30_000) return Promise.resolve(this.cached.value)
@@ -99,7 +110,26 @@ export class CodexAuthProbe {
    * availability) without spawning a CLI to find out.
    */
   lastKnown(): CodexAuthStatus | null {
-    return this.cached?.value ?? null
+    return this.rejected ? REJECTED : this.cached?.value ?? null
+  }
+
+  /**
+   * **A real request was refused for authentication** — a turn, or the
+   * connect's verify. `codex login status` reads only `auth.json`, so it goes
+   * on answering "Logged in" for a login whose tokens expired long ago; from
+   * now on {@link status} and {@link lastKnown} answer `logged_out` instead.
+   * Survives {@link refresh}, the cache window and every poll; only
+   * {@link clearRejected} (the in-app login, the connect's check) and
+   * {@link invalidate} end it. `ClaudeAuthProbe.markRejected`'s twin.
+   */
+  markRejected(): void {
+    if (!this.rejected) logger.warn('a request was refused for authentication; the saved login is marked rejected')
+    this.rejected = true
+  }
+
+  /** End {@link markRejected}: a new login is about to be read, or verified. */
+  clearRejected(): void {
+    this.rejected = false
   }
 
   /**
@@ -110,10 +140,13 @@ export class CodexAuthProbe {
    * path may still be resolving, and "nothing to ask" is answered on demand.
    * A probe already in flight finishes for its own caller and is dropped.
    */
-  invalidate(): void {
+  invalidate(options: { keepRejected?: boolean } = {}): void {
     this.generation++
     this.cached = null
     this.inFlight = null
+    // A new binary is a new question — except to a caller that is only
+    // re-reading (runtime setup), whose Log in must still see the refusal.
+    if (!options.keepRejected) this.rejected = false
   }
 
   refresh(): Promise<CodexAuthStatus> {
@@ -122,7 +155,7 @@ export class CodexAuthProbe {
   }
 
   private async ask(): Promise<{ value: CodexAuthStatus; asked: boolean }> {
-    const path = await this.deps.path()
+    const path = (await this.deps.path()) ?? (await this.deps.fallbackPath?.()) ?? null
     if (!path) return { value: UNKNOWN, asked: false }
     return { value: await (this.deps.probe ?? probeCodexAuth)({ path, env: await this.deps.env() }), asked: true }
   }

@@ -19,6 +19,7 @@ import {
   EngineBinaryError,
   knownRuntimeBinary,
   managedBinaryPath,
+  newestManagedBinary,
   OPENCODE_SPEC,
   pinnedAssetBytes,
   probeEngineVersion,
@@ -1147,5 +1148,45 @@ describe('the version probe', () => {
       else process.env.FORCE_COLOR = saved
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+/**
+ * **A login probe's fallback** when the pinned copy is not downloaded yet: the
+ * newest managed copy an earlier pin left (the login follows HOME).
+ */
+describe('newestManagedBinary', () => {
+  let root: string
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'cinna-newest-')) })
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  function install(dir: string, name: string, mode = 0o755): string {
+    mkdirSync(join(root, dir), { recursive: true })
+    const path = join(root, dir, name)
+    writeFileSync(path, '#!/bin/sh\n')
+    chmodSync(path, mode)
+    return path
+  }
+
+  it('picks the newest version by number, not by name', async () => {
+    install('claude-2.1.9', 'claude')
+    const newest = install('claude-2.1.318', 'claude')
+    install('claude-2.0.400', 'claude')
+    expect(await newestManagedBinary(root, CLAUDE_SPEC)).toBe(newest)
+  })
+
+  it('skips a directory without its executable, staging and other tools, and finds Codex in its own layout', async () => {
+    mkdirSync(join(root, 'codex-0.170.0'))
+    install('codex-0.169.0', 'codex', 0o644)
+    const usable = install('codex-0.162.1', 'codex')
+    install('codexfoo-9.0.0', 'codex')
+    install('.staging-codex-0.171.0', 'codex')
+    install('claude-9.9.9', 'claude')
+    expect(await newestManagedBinary(root, CODEX_SPEC)).toBe(usable)
+  })
+
+  it('is null with nothing on disk, or no root at all', async () => {
+    expect(await newestManagedBinary(root, CLAUDE_SPEC)).toBeNull()
+    expect(await newestManagedBinary(join(root, 'missing'), CLAUDE_SPEC)).toBeNull()
   })
 })

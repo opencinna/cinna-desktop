@@ -63,7 +63,7 @@ vi.mock('../chatModeService', () => ({
     }
   }
 }))
-vi.mock('../../agents/drivers', () => ({ claudeAuthProbe: {}, codexAuthProbe: {}, antigravityAuthProbe: {}, engineLogins: {} }))
+vi.mock('../../agents/drivers', () => ({ claudeAuthProbe: {}, codexAuthProbe: {}, antigravityAuthProbe: {}, engineLogins: {}, verifyEngineLogin: async () => 'inconclusive' }))
 vi.mock('../../engine/engineBinaryService', () => ({ claudeBinaryService: {}, codexBinaryService: {}, antigravityBinaryService: {} }))
 vi.mock('../../managed/managedAsset', () => ({ ManagedAssetError: class extends Error {} }))
 vi.mock('../../agents/drivers/acp/acpLaunchers', () => ({ CLAUDE_NOT_INSTALLED: 'no claude' }))
@@ -271,5 +271,75 @@ describe('adoptEngine', () => {
     state.prioritize = false
     adoptEngine('claude')
     expect(state.upserts).toHaveLength(1)
+  })
+})
+
+/**
+ * **A saved login is verified before it is adopted.** `claude auth status` and
+ * `codex login status` read local files only, so a dead saved login said
+ * "logged in", the connect skipped the sign-in, and the first turn failed.
+ */
+describe('connect — verifying a saved login', () => {
+  function withVerify(auth: string, verdict: 'verified' | 'rejected' | 'inconclusive' | Error) {
+    const made = deps({ auth })
+    const verified: string[] = []
+    const phases: string[] = []
+    const d = {
+      ...made.deps,
+      verifyLogin: async (engine: EngineLoginId) => {
+        verified.push(engine)
+        if (verdict instanceof Error) throw verdict
+        return verdict
+      }
+    }
+    return { ...made, d, verified, phases }
+  }
+
+  it('adopts without a sign-in when the saved login is verified', async () => {
+    const { calls, d, verified } = withVerify('logged_in', 'verified')
+    expect(await createEngineConnect(d).connect('claude')).toEqual({ outcome: 'enabled' })
+    expect(verified).toEqual(['claude'])
+    expect(calls.login).toEqual([])
+    expect(calls.adopt).toEqual(['claude'])
+  })
+
+  it('signs in when the saved login is refused, then adopts', async () => {
+    const { calls, d, verified } = withVerify('logged_in', 'rejected')
+    expect(await createEngineConnect(d).connect('codex')).toEqual({ outcome: 'enabled' })
+    expect(verified).toEqual(['codex'])
+    expect(calls.login).toEqual(['codex'])
+    expect(calls.adopt).toEqual(['codex'])
+  })
+
+  it('verifies inside the checking phase, and signs in from there on a refusal', async () => {
+    const made = deps({ auth: 'logged_in' })
+    let release!: (v: 'rejected') => void
+    const service = createEngineConnect({ ...made.deps, verifyLogin: () => new Promise((resolve) => { release = resolve }) })
+    const done = service.connect('claude')
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(service.running()?.phase).toBe('checking')
+    release('rejected')
+    expect(await done).toEqual({ outcome: 'enabled' })
+    expect(made.calls.login).toEqual(['claude'])
+  })
+
+  it('adopts when the verify is inconclusive — an offline machine or a timeout must not block a connect', async () => {
+    const { calls, d } = withVerify('logged_in', 'inconclusive')
+    expect(await createEngineConnect(d).connect('claude')).toEqual({ outcome: 'enabled' })
+    expect(calls.login).toEqual([])
+    expect(calls.adopt).toEqual(['claude'])
+  })
+
+  it('treats a verify that throws as inconclusive', async () => {
+    const { calls, d } = withVerify('logged_in', new Error('boom'))
+    expect(await createEngineConnect(d).connect('antigravity')).toEqual({ outcome: 'enabled' })
+    expect(calls.login).toEqual([])
+  })
+
+  it('does not verify a login it has just made, nor when the probe said logged out', async () => {
+    const { calls, d, verified } = withVerify('logged_out', 'rejected')
+    expect(await createEngineConnect(d).connect('claude')).toEqual({ outcome: 'enabled' })
+    expect(calls.login).toEqual(['claude'])
+    expect(verified).toEqual([])
   })
 })

@@ -4903,12 +4903,28 @@ describe('an Antigravity session', () => {
     expect(authError).toHaveBeenCalled()
   })
 
-  it('says the login is gone when a prompt is refused as logged out', async () => {
-    const w = world({ launcher: 'antigravity', launcherExtra: { authError }, script: {
+  it('says the login is gone when a prompt is refused as logged out, and reports the agent so its readiness is re-checked', async () => {
+    const loginLost = vi.fn()
+    const w = world({ launcher: 'antigravity', launcherExtra: { authError }, deps: { loginLost }, script: {
       prompt: { error: { code: -32000, message: 'Logged out. Sign in again.', data: { reason: 'logged_out' } } }
     } })
     const result = await w.run()
     expect(result.error?.message).toBe(SIGNED_OUT)
+    expect(loginLost).toHaveBeenCalledTimes(1)
+    expect(loginLost.mock.calls[0][0]).toMatchObject({ id: expect.any(String) })
+  })
+
+  it('reports a refused session/new too, and nothing for a failure that is not the login', async () => {
+    const refused = vi.fn()
+    await world({ launcher: 'antigravity', launcherExtra: { authError }, deps: { loginLost: refused }, script: {
+      newSession: { error: { code: -32000, message: 'Authentication required' } }
+    } }).run()
+    expect(refused).toHaveBeenCalledTimes(1)
+    const other = vi.fn()
+    await world({ launcher: 'antigravity', launcherExtra: { authError }, deps: { loginLost: other }, script: {
+      prompt: { error: { code: -32603, message: 'Internal error' } }
+    } }).run()
+    expect(other).not.toHaveBeenCalled()
   })
 
   describe('saves a session that carries the instructions only once its first prompt is taken', () => {

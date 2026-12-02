@@ -95,6 +95,7 @@ import { RAW_SDK_MESSAGE_FILTER } from './acpSdkTelemetry'
 import type { CodexBinaryKnown } from './codexLauncher'
 import { ACP_TOOL_STALL_MS } from './acpToolStall'
 import { startAcpConnection } from './acpConnection'
+import { isAcpAuthRefusal } from './acpAuthRefusal'
 import { auditClaudeEnv, type ClaudeApiKeyEnv, type ClaudeLaunchAuth } from './claudeEnv'
 
 const logger = createLogger('acp-launcher')
@@ -755,6 +756,19 @@ export interface ClaudeLauncherDeps {
   binaryKnown(options?: ReadinessOptions): Promise<CodexBinaryKnown>
   /** Whether that install is logged in. Only a definite `logged_out` refuses. */
   claudeAuth(options?: ReadinessOptions): Promise<{ state: string }>
+  /**
+   * A request was refused for authentication: the saved login is dead whatever
+   * `claude auth status` reads locally. Marks the login rejected
+   * (`ClaudeAuthProbe.markRejected`) so readiness asks for a Log in. Must not throw.
+   */
+  authLost?(): void
+  /**
+   * Whether turns run on an API token (Settings → Local Agents), synchronously,
+   * for {@link AcpLauncher.authError}: a refused key is not fixed by a
+   * `claude` Log in, so it is neither marked nor described as a login. Absent:
+   * subscription. Must not throw.
+   */
+  apiKeyMode?(): boolean
   /** Absolute path of the ACP adapter's entry point. Throws when it is not there. */
   adapterEntry(): string
   /** The executable that runs the adapter, and the environment that makes it behave as Node. */
@@ -851,6 +865,9 @@ export interface ClaudeLauncherDeps {
 const SUBSCRIPTION_LAUNCH: ClaudeLaunchAuth = { mode: 'subscription', fingerprint: 'subscription' }
 
 /** The launch's auth, defaulting to the subscription when nothing is wired or the resolver threw. */
+/** A turn on an API token that Claude refused for authentication. */
+export const CLAUDE_API_TOKEN_REFUSED = 'Claude refused the API token. Check the token chosen in Settings → Local Agents.'
+
 async function launchAuthOf(deps: ClaudeLauncherDeps): Promise<ClaudeLaunchAuth> {
   try {
     return (await deps.launchAuth?.()) ?? SUBSCRIPTION_LAUNCH
@@ -914,6 +931,16 @@ export function createClaudeLauncher(deps: ClaudeLauncherDeps): AcpLauncher {
     id: 'claude',
     endsTurnsWithCostedUsage: true,
     readiness,
+
+    authError(error) {
+      if (!isAcpAuthRefusal(error)) return null
+      let apiKey = false
+      try { apiKey = deps.apiKeyMode?.() ?? false } catch { /* subscription */ }
+      // The adapter raises `authRequired` for an invalid key too ("… run /login").
+      if (apiKey) return CLAUDE_API_TOKEN_REFUSED
+      try { deps.authLost?.() } catch { /* the sentence still stands */ }
+      return describeEngineSkip('claude_not_logged_in')
+    },
 
     async plan(ctx) {
       if (!ctx.folder) return { error: 'This launcher requires a local agent folder.' }

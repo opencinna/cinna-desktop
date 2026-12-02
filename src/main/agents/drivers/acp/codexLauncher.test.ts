@@ -31,6 +31,17 @@ function deps(over: Partial<CodexLauncherDeps> = {}): CodexLauncherDeps {
 }
 
 describe('Codex ACP launcher', () => {
+  it('reads -32000 Authentication required as a login gone — codex login status says nothing of it — and marks it', () => {
+    const authLost = vi.fn()
+    const launcher = createCodexLauncher(deps({ authLost }))
+    // Codex's answer to session/new on an expired saved login (drafts/auth_verify).
+    expect(launcher.authError!({ code: -32000, message: 'Authentication required' })).toBe(CODEX_NOT_LOGGED_IN)
+    expect(authLost).toHaveBeenCalledTimes(1)
+    expect(launcher.authError!({ code: -32603, message: 'Authentication required' })).toBeNull()
+    expect(launcher.authError!(new Error('network down'))).toBeNull()
+    expect(authLost).toHaveBeenCalledTimes(1)
+  })
+
   it('sets no stall watch: its tool calls always arrive in_progress with their input', () => {
     expect(createCodexLauncher(deps()).toolStallMs).toBeUndefined()
   })

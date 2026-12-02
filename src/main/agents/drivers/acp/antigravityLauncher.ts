@@ -9,6 +9,7 @@ import { ACP_PROTOCOL_VERSION, type AcpRuntimeMode } from './types'
 import type { CodexBinaryKnown } from './codexLauncher'
 import { ANTIGRAVITY_NOT_INSTALLED, antigravityHome, antigravityServerArgs } from './antigravityEnv'
 import { createLogger } from '../../../logger/logger'
+import { isAcpAuthRefusal } from './acpAuthRefusal'
 
 const logger = createLogger('antigravity-launcher')
 
@@ -284,13 +285,8 @@ function mtimeOf(path: string): number | null {
  * server signed the user out after an identity failure).
  */
 export function isAntigravityAuthError(error: unknown): boolean {
-  // Structural: the SDK's `RequestError`, or anything shaped like a JSON-RPC error.
-  if (!error || typeof error !== 'object') return false
-  const { code, message, data } = error as { code?: unknown; message?: unknown; data?: unknown }
-  if (code !== -32000) return false
-  if (typeof message === 'string' && /authentication required/i.test(message)) return true
-  const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
-  return reason === 'logged_out' || reason === 'onboarding_failed'
+  // The test every engine shares (`acpAuthRefusal.ts`); named here for the contract's owner.
+  return isAcpAuthRefusal(error)
 }
 
 /**

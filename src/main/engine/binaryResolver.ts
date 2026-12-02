@@ -49,7 +49,8 @@ import { runtimeHost } from '../host/runtimeHost'
  */
 
 import { spawn } from 'node:child_process'
-import { access, chmod, constants as fsConstants, realpath, rename, rm, stat } from 'node:fs/promises'
+import { access, chmod, constants as fsConstants, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import type { Dirent } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { appSettingsRepo } from '../db/appSettings'
 import { createLogger } from '../logger/logger'
@@ -72,6 +73,7 @@ import { which } from '../shell/env'
 import { opencodeMajorVersion, PINNED_ENGINE_VERSION, type EngineBinarySource } from '../../shared/engine'
 import { RUNTIME_PINS, type RuntimePinCompanion } from '../../shared/runtimePins'
 import { stripAnsi } from '../../shared/userCommands'
+import { compareVersionStrings } from '../../shared/kit/contractVersion'
 
 const logger = createLogger('engine-binary')
 
@@ -499,6 +501,31 @@ function installPinned(
 export function managedBinaryPath(deps: Pick<BinaryResolverDeps, 'engineRoot' | 'version' | 'spec'>): string {
   const spec = deps.spec ?? OPENCODE_SPEC
   return join(deps.engineRoot(), `${spec.tool}-${deps.version}`, spec.binaryName)
+}
+
+/**
+ * The newest managed copy of `spec.tool` on disk under `root`, any version —
+ * `<root>/<tool>-<version>/<binary>`, an executable file — or null.
+ *
+ * For a question the **login** answers, not the binary: after an app update
+ * moved the pin, the new version is not downloaded until a turn needs it, and
+ * `sweepSuperseded` keeps the previous one for a week. A login probe may ask
+ * that copy, since the login follows HOME. Never downloads; never a PATH copy;
+ * never a turn's binary. Directories as `sweepSuperseded` reads them
+ * (`<tool>-<digit>…`), newest version first.
+ */
+export async function newestManagedBinary(root: string, spec: Pick<RuntimeBinarySpec, 'tool' | 'binaryName'>): Promise<string | null> {
+  const entries: Dirent[] = await readdir(root, { withFileTypes: true }).catch((): Dirent[] => [])
+  const prefix = `${spec.tool}-`
+  const versions = entries
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix) && /^\d/.test(entry.name.slice(prefix.length)))
+    .map((entry) => entry.name.slice(prefix.length))
+    .sort((a, b) => compareVersionStrings(b, a))
+  for (const version of versions) {
+    const path = join(root, `${prefix}${version}`, spec.binaryName)
+    if ((await isFile(path)) && (await isExecutable(path))) return path
+  }
+  return null
 }
 
 /**

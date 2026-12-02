@@ -78,6 +78,14 @@ const UNKNOWN: ClaudeAuthStatus = {
   email: null
 }
 
+/** A login a real request refused ({@link ClaudeAuthProbe.markRejected}). */
+const REJECTED: ClaudeAuthStatus = {
+  state: 'logged_out',
+  authMethod: null,
+  subscriptionType: null,
+  email: null
+}
+
 /** How long the probe may take. Observed at ~0.27s; this is a hang guard. */
 export const CLAUDE_AUTH_TIMEOUT_MS = 5000
 
@@ -198,6 +206,14 @@ export interface ClaudeAuthProbeDeps {
    * Settings path, else the pinned Claude Code. Never downloads.
    */
   claudePath(): Promise<string | null>
+  /**
+   * Asked only when {@link claudePath} is null: the newest managed copy still
+   * on disk from an earlier pin (`runtimes/claude-<version>/`), or null. An
+   * app update that moved the pin leaves the new binary undownloaded until a
+   * turn needs it, and the login follows HOME, not the binary, so the old copy
+   * answers for it. Never downloads, never a PATH copy.
+   */
+  fallbackPath?(): Promise<string | null>
   /** The child environment the turn would use. */
   env(): Promise<Record<string, string>>
   /**
@@ -230,6 +246,8 @@ export class ClaudeAuthProbe {
   private inFlight: Promise<ClaudeAuthStatus> | null = null
   /** Bumped by {@link invalidate}: an answer asked of an earlier binary is neither shared nor kept. */
   private generation = 0
+  /** Set by {@link markRejected}: a real request was refused, whatever the local status says. */
+  private rejected = false
 
   constructor(private readonly deps: ClaudeAuthProbeDeps) {}
 
@@ -244,6 +262,7 @@ export class ClaudeAuthProbe {
   async status(): Promise<ClaudeAuthStatus> {
     const fixed = this.fixedAnswer()
     if (fixed) return fixed
+    if (this.rejected) return REJECTED
     if (this.cached && this.clock - this.cached.at < this.ttl) return this.cached.value
     if (this.inFlight) return this.inFlight
     const run: Promise<ClaudeAuthStatus> = this.run().finally(() => {
@@ -259,7 +278,27 @@ export class ClaudeAuthProbe {
    * availability) without spawning a CLI to find out.
    */
   lastKnown(): ClaudeAuthStatus | null {
-    return this.fixedAnswer() ?? this.cached?.value ?? null
+    return this.fixedAnswer() ?? (this.rejected ? REJECTED : null) ?? this.cached?.value ?? null
+  }
+
+  /**
+   * **A real request was refused for authentication** — a turn, or the
+   * connect's verify. `claude auth status` reads only the local credential, so
+   * it goes on answering `logged_in` for a login the server revoked; from now
+   * on {@link status} and {@link lastKnown} answer `logged_out` instead, and
+   * readiness asks for a Log in. Survives {@link refresh}, the TTL and every
+   * poll; only {@link clearRejected} (the in-app login, the connect's check) and
+   * {@link invalidate} end it. API mode's {@link ClaudeAuthProbeDeps.fixed}
+   * answer still wins: that refusal is the key's, not a `claude` login's.
+   */
+  markRejected(): void {
+    if (!this.rejected) logger.warn('a request was refused for authentication; the saved login is marked rejected')
+    this.rejected = true
+  }
+
+  /** End {@link markRejected}: a new login is about to be read, or verified. */
+  clearRejected(): void {
+    this.rejected = false
   }
 
   /**
@@ -268,10 +307,13 @@ export class ClaudeAuthProbe {
    * `refresh`: the new path may still be resolving. A probe already in flight
    * finishes for its own caller and is dropped. `CodexAuthProbe.invalidate`'s twin.
    */
-  invalidate(): void {
+  invalidate(options: { keepRejected?: boolean } = {}): void {
     this.generation++
     this.cached = null
     this.inFlight = null
+    // A new binary or auth mode is a new question — except to a caller that is
+    // only re-reading (runtime setup), whose Log in must still see the refusal.
+    if (!options.keepRejected) this.rejected = false
   }
 
   /**
@@ -312,7 +354,7 @@ export class ClaudeAuthProbe {
   }
 
   private async ask(generation: number): Promise<ClaudeAuthStatus> {
-    const claudePath = await this.deps.claudePath()
+    const claudePath = (await this.deps.claudePath()) ?? (await this.deps.fallbackPath?.()) ?? null
     // **"There was nothing to ask" is not an answer worth keeping.** The pinned
     // CLI is fetched by the first turn that needs it, so an `unknown` taken a
     // moment before that install and held for the whole window would let the

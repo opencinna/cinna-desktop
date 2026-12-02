@@ -211,6 +211,13 @@ export interface AcpDriverDeps {
   replayTranscript?(chatId: string, messageId: string | undefined, connection: AcpConnection, userId: string, agentId: string, turn: AcpPromptTurn): Promise<string | ContentBlock[]>
   buildPrompt?(userId: string, input: RunInput, connection: AcpConnection, turn: AcpPromptTurn): Promise<ContentBlock[]>
   recordModelCatalog?(userId: string, launcher: AcpLauncherId, metadata: unknown): void
+  /**
+   * A turn of `agent` was refused because the engine's login is gone (the
+   * launcher's `authError` answered, and has already re-read its login). Lets
+   * the wiring re-check the agent's readiness, so its Log in shows without
+   * waiting for a list read. Must not throw.
+   */
+  loginLost?(agent: AgentRow): void
   pool: AcpProcessPool
   /** The launcher for an engine, or undefined when this build has none. */
   launcher(id: AcpLauncherId): AcpLauncher | undefined
@@ -1932,6 +1939,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
         if (input.signal.aborted) return finish(ctx, accumulator, sessionId, undefined)
         // A login that is gone is not a start failure: say what to do about it.
         const signedOut = plan.spec.remote ? null : launcherAuthError(deps, ctx.launcherId, err)
+        if (signedOut) reportLoginLost(deps, agent)
         return fail(signedOut ?? (plan.spec.remote ? `Could not connect to the remote ACP agent: ${message}` : startFailureMessage(ctx.launcherId, message)), message)
       }
       // Bound on the response, which is why the connection buffers what
@@ -2249,7 +2257,10 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
       }
       logger.warn('an ACP turn failed', { agentId: agent.id, chatId, error: message })
       const signedOut = plan.spec.remote ? null : launcherAuthError(deps, ctx.launcherId, err)
-      if (signedOut) return finish(ctx, accumulator, sessionId, signedOut, message)
+      if (signedOut) {
+        reportLoginLost(deps, agent)
+        return finish(ctx, accumulator, sessionId, signedOut, message)
+      }
       const result = finish(ctx, accumulator, sessionId, message)
       // The adapter's structured category is authoritative. Text mentioning
       // a rate limit (for example, a tool error) must not pause the whole chat.
@@ -3973,6 +3984,15 @@ function launcherAuthError(deps: AcpDriverDeps, launcherId: AcpLauncherId, error
     return deps.launcher(launcherId)?.authError?.(error) ?? null
   } catch {
     return null
+  }
+}
+
+/** Tell the wiring a turn was refused for its login ({@link AcpDriverDeps.loginLost}). Never throws. */
+function reportLoginLost(deps: AcpDriverDeps, agent: AgentRow): void {
+  try {
+    deps.loginLost?.(agent)
+  } catch {
+    // The turn's sentence still stands; readiness catches up on the next list read.
   }
 }
 

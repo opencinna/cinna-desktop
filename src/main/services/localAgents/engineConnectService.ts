@@ -8,12 +8,16 @@
  *
  * 1. `installing` — ensure the engine's pinned CLI (downloads it when it is
  *    not here yet);
- * 2. `checking` — drop the login probe's cached answer and ask again. The
- *    ChatGPT app writes `~/.codex/auth.json`, which our `codex` reads, so a
- *    ChatGPT user is usually signed in already and sees no browser;
- * 3. `signing-in` — only when not logged in: the engine's own in-app login
- *    (the same one the agent panel runs; `local-tools:engine-login-cancel`
- *    stops it);
+ * 2. `checking` — drop the login probe's cached answer and ask again (a
+ *    login a turn saw refused stays refused, and goes to signing in). The
+ *    ChatGPT app writes `~/.codex/auth.json`, which our `codex` reads, so a ChatGPT user is
+ *    usually signed in already and sees no browser. A saved login is then
+ *    **verified** with one real request (`verifyEngineLogin`): `claude auth
+ *    status` and `codex login status` read local files only, and answer
+ *    "logged in" for a login the server revoked long ago;
+ * 3. `signing-in` — when not logged in, or when the verify was refused: the
+ *    engine's own in-app login (the same one the agent panel runs;
+ *    `local-tools:engine-login-cancel` stops it);
  * 4. adopt — {@link adoptEngine}.
  *
  * Every outcome is data, never a throw: a thrown error's code does not survive
@@ -28,12 +32,13 @@ import { runtimeModeDefaults, THEME_COLOR_PRESET_ID } from '../../../shared/chat
 import { getSettingsScopeUserId } from '../../auth/scope'
 import { createLogger } from '../../logger/logger'
 import { localAgentService } from './localAgentService'
-import { antigravityAuthProbe, claudeAuthProbe, codexAuthProbe, engineLogins } from '../../agents/drivers'
+import { antigravityAuthProbe, claudeAuthProbe, codexAuthProbe, engineLogins, verifyEngineLogin } from '../../agents/drivers'
 import { antigravityBinaryService, claudeBinaryService, codexBinaryService } from '../../engine/engineBinaryService'
 import { ManagedAssetError } from '../../managed/managedAsset'
 import { CLAUDE_NOT_INSTALLED } from '../../agents/drivers/acp/acpLaunchers'
 import { CODEX_NOT_INSTALLED } from '../../agents/drivers/acp/codexLauncher'
 import { ANTIGRAVITY_NOT_INSTALLED } from '../../agents/drivers/acp/antigravityEnv'
+import type { EngineLoginVerdict } from '../../agents/drivers/acp/loginVerify'
 import { isEngineLoginId, loginFailureLead, type EngineLoginId, type EngineLoginResult } from '../../../shared/engine'
 import type { EngineConnectPhase, EngineConnectResult, EngineConnectRunning } from '../../../shared/aiSources'
 
@@ -101,8 +106,16 @@ export function adoptEngine(engine: EngineLoginId): void {
 export interface EngineConnectDeps {
   /** Ensure the pinned CLI; throws with a user-facing message on failure. */
   ensureBinary(engine: EngineLoginId): Promise<void>
-  /** Drop the cached login answer and ask again. */
+  /** Drop the cached login answer and ask again; a refused turn's mark stays (it reads `logged_out`). */
   refreshAuth(engine: EngineLoginId): Promise<{ state: string }>
+  /**
+   * Prove a saved login with one real request. `rejected` only on the
+   * engine's own authentication refusal; a timeout, an offline machine or any
+   * other failure is `inconclusive`, which never blocks a connect. Absent in a
+   * test double: no verify. Asked only of a login found saved, never right
+   * after an in-app sign-in.
+   */
+  verifyLogin?(engine: EngineLoginId): Promise<EngineLoginVerdict>
   /** The engine's in-app login; never rejects. */
   login(engine: EngineLoginId): Promise<EngineLoginResult>
   adopt(engine: EngineLoginId): void | Promise<void>
@@ -140,6 +153,21 @@ export function createEngineConnect(deps: EngineConnectDeps): EngineConnect {
         engine,
         error: err instanceof Error ? err.message : String(err)
       })
+    }
+
+    // **A saved login is not a working one**: the local status commands read a
+    // file. Still inside `checking` — the hint there already says what this is.
+    if (state === 'logged_in' && deps.verifyLogin) {
+      let verdict: EngineLoginVerdict = 'inconclusive'
+      try {
+        verdict = await deps.verifyLogin(engine)
+      } catch (err) {
+        logger.warn('login verify failed during connect', { engine, error: err instanceof Error ? err.name : 'unknown' })
+      }
+      if (verdict === 'rejected') {
+        logger.info('a saved login was refused; signing in', { engine })
+        state = 'logged_out'
+      }
     }
 
     if (state !== 'logged_in') {
@@ -214,9 +242,14 @@ export const engineConnectService: EngineConnect = createEngineConnect({
   },
   refreshAuth: (engine) => {
     const probe = AUTH_PROBE[engine]
-    probe.invalidate()
+    // A login a turn saw refused stays refused: the connect then goes straight
+    // to signing in. Cleared here, an offline verify (inconclusive) would adopt
+    // the dead login and turn it green again. The sign-in clears the mark.
+    if ('markRejected' in probe) probe.invalidate({ keepRejected: true })
+    else probe.invalidate()
     return probe.refresh()
   },
+  verifyLogin: (engine) => verifyEngineLogin(getSettingsScopeUserId(), engine),
   login: (engine) => engineLogins[engine].start(),
   adopt: adoptEngine
 })

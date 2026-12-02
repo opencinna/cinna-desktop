@@ -7,6 +7,7 @@ import { ACP_PROTOCOL_VERSION, type AcpRuntimeMode } from './types'
 import { airClientMeta } from './acpActivity'
 import { codexTelemetryAuth } from './acpTelemetry'
 import { createLogger } from '../../../logger/logger'
+import { isAcpAuthRefusal } from './acpAuthRefusal'
 
 const logger = createLogger('codex-launcher')
 
@@ -79,6 +80,12 @@ export interface CodexLauncherDeps {
   /** Free, and never starts a download. `fresh` retries a failed install. */
   binaryKnown(options?: ReadinessOptions): Promise<CodexBinaryKnown>
   auth(options?: ReadinessOptions): Promise<CodexAuthStatus>
+  /**
+   * A request was refused for authentication: the saved login is dead whatever
+   * `codex login status` reads locally. Marks the login rejected
+   * (`CodexAuthProbe.markRejected`) so readiness asks for a Log in. Must not throw.
+   */
+  authLost?(): void
   adapterEntry(): string
   nodeRuntime(): { command: string; args: string[]; env: Record<string, string> }
   env(): Promise<Record<string, string>>
@@ -151,6 +158,11 @@ export function createCodexLauncher(deps: CodexLauncherDeps): AcpLauncher {
   }
   return {
     id: 'codex', readiness,
+    authError(error) {
+      if (!isAcpAuthRefusal(error)) return null
+      try { deps.authLost?.() } catch { /* the sentence still stands */ }
+      return CODEX_NOT_LOGGED_IN
+    },
     // Codex reports no login over ACP: the CLI's own status line says which.
     async telemetryAuth() {
       const auth = await deps.auth().catch(() => null)

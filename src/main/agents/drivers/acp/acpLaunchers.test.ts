@@ -18,6 +18,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EngineConfigInput } from '../../../engine/configGenerator'
 import type { AcpRuntimeMode } from './types'
 import {
+  CLAUDE_API_TOKEN_REFUSED,
   CLAUDE_NOT_INSTALLED,
   claudeDesignPackReadRule,
   createClaudeLauncher,
@@ -28,6 +29,7 @@ import {
   type AcpPlanResult
 } from './acpLaunchers'
 import { createCustomLauncher } from './customLauncher'
+import { describeEngineSkip } from '../../../../shared/runtimeMessages'
 
 const AGENT_ID = 'folder:pineapple'
 const FOLDER = {
@@ -517,6 +519,31 @@ describe('the Claude launcher', () => {
     for (const ctx of [CTX, BARE_CTX]) {
       expect(claudeOptions(plan(await createClaudeLauncher(deps).plan(ctx))).promptSuggestions, ctx.folder.runtimeMode).toBe(false)
     }
+  })
+
+  it('reads -32000 Authentication required as a login gone — the local status says nothing of it — and marks it', () => {
+    const authLost = vi.fn()
+    const launcher = createClaudeLauncher({ ...deps, authLost })
+    // Claude Code's answer to a prompt on a revoked or expired saved login (drafts/auth_verify).
+    expect(launcher.authError!({ code: -32000, message: 'Authentication required' })).toBe(describeEngineSkip('claude_not_logged_in'))
+    expect(authLost).toHaveBeenCalledTimes(1)
+    expect(launcher.authError!({ code: -32000, message: 'Rate limit reached' })).toBeNull()
+    expect(launcher.authError!(new Error('Authentication required'))).toBeNull()
+    expect(authLost).toHaveBeenCalledTimes(1)
+    // A marker that throws must not take the sentence with it.
+    expect(createClaudeLauncher({ ...deps, authLost: () => { throw new Error('x') } }).authError!({ code: -32000, message: 'Authentication required' }))
+      .toBe(describeEngineSkip('claude_not_logged_in'))
+  })
+
+  it('reads a refusal on an API token as the key refused, never as a login, and does not mark the login', () => {
+    const authLost = vi.fn()
+    const launcher = createClaudeLauncher({ ...deps, authLost, apiKeyMode: () => true })
+    // The adapter raises the same -32000 for an invalid key ("… run /login").
+    expect(launcher.authError!({ code: -32000, message: 'Authentication required' })).toBe(CLAUDE_API_TOKEN_REFUSED)
+    expect(authLost).not.toHaveBeenCalled()
+    // A mode reader that throws reads as the subscription.
+    expect(createClaudeLauncher({ ...deps, authLost, apiKeyMode: () => { throw new Error('x') } })
+      .authError!({ code: -32000, message: 'Authentication required' })).toBe(describeEngineSkip('claude_not_logged_in'))
   })
 
   it('ends every turn with a usage update that carries a cost, so its follow-ups need no quiet spell', () => {

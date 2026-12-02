@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
  * read the list once per mounted hook.
  */
 
-const handlers: Array<() => void> = []
+const handlers: Array<(payload?: unknown) => void> = []
 let finishList: (() => void) | null = null
 const list = vi.fn(
   () =>
@@ -25,7 +25,7 @@ const list = vi.fn(
   agents: {
     list,
     onRemoteSyncComplete: () => () => undefined,
-    onReadinessChanged: (handler: () => void) => {
+    onReadinessChanged: (handler: (payload?: unknown) => void) => {
       handlers.push(handler)
       return () => handlers.splice(handlers.indexOf(handler), 1)
     }
@@ -53,5 +53,24 @@ describe('useAgents — the readiness push', () => {
     await act(async () => finishList?.())
     await waitFor(() => expect(client.isFetching({ queryKey: ['agents'] })).toBe(0))
     expect(list).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('useAgents — a readiness that asks for a login', () => {
+  it('re-reads that engine’s login answer, so Settings follows a turn the engine refused', async () => {
+    handlers.length = 0
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    const wrapper = ({ children }: { children: ReactNode }): React.JSX.Element =>
+      createElement(QueryClientProvider, { client }, children)
+    renderHook(() => useAgents(), { wrapper })
+    await waitFor(() => expect(handlers).toHaveLength(1))
+
+    await act(async () => handlers[0]({ agentId: 'a', readiness: { state: 'not_logged_in', reason: 'x', login: 'claude' } }))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['claude-auth'] }, { cancelRefetch: false })
+
+    invalidate.mockClear()
+    await act(async () => handlers[0]({ agentId: 'a', readiness: { state: 'ok', reason: null } }))
+    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([['agents']])
   })
 })

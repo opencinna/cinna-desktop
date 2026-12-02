@@ -342,3 +342,77 @@ describe('ClaudeAuthProbe', () => {
     expect(n).toBe(2)
   })
 })
+
+/**
+ * **A saved login a real request refused is not a login.** `claude auth status`
+ * reads the local credential only (drafts/auth_verify: "logged in" offline and
+ * for a login expired a year ago), so a refused turn or verify marks it.
+ */
+describe('ClaudeAuthProbe — a refused login', () => {
+  const IN: ClaudeAuthStatus = { state: 'logged_in', authMethod: 'claude.ai', subscriptionType: 'max', email: 'someone@example.com' }
+  const OUT: ClaudeAuthStatus = { state: 'logged_out', authMethod: null, subscriptionType: null, email: null }
+
+  function harness(over: Partial<{ fixed: () => ClaudeAuthStatus | null; claudePath: string | null; fallbackPath: string | null }> = {}) {
+    let now = 1_000_000
+    const asked: string[] = []
+    const probe = new ClaudeAuthProbe({
+      claudePath: async () => (over.claudePath === undefined ? '/managed/claude-2.0.0/claude' : over.claudePath),
+      ...('fallbackPath' in over ? { fallbackPath: async () => over.fallbackPath ?? null } : {}),
+      env: async () => ({}),
+      ttlMs: 30_000,
+      now: () => now,
+      fixed: over.fixed,
+      probe: async ({ claudePath }) => {
+        asked.push(claudePath)
+        return IN
+      }
+    })
+    return { probe, asked, tick: (ms: number) => void (now += ms) }
+  }
+
+  it('answers logged out once marked, with no account, through refresh, the window and lastKnown', async () => {
+    const { probe, tick } = harness()
+    expect(await probe.status()).toEqual(IN)
+    probe.markRejected()
+    expect(await probe.status()).toEqual(OUT)
+    expect(await probe.refresh()).toEqual(OUT)
+    tick(60_000)
+    expect(await probe.status()).toEqual(OUT)
+    expect(probe.lastKnown()).toEqual(OUT)
+  })
+
+  it('clearRejected and invalidate end the mark; invalidate with keepRejected does not', async () => {
+    const { probe } = harness()
+    probe.markRejected()
+    probe.clearRejected()
+    expect(await probe.status()).toEqual(IN)
+    probe.markRejected()
+    probe.invalidate({ keepRejected: true })
+    expect(await probe.refresh()).toEqual(OUT)
+    probe.invalidate()
+    expect(await probe.refresh()).toEqual(IN)
+  })
+
+  it('API mode still wins over the mark — the refusal was not a claude login', async () => {
+    const api: ClaudeAuthStatus = { state: 'logged_in', authMethod: 'api_key', subscriptionType: null, email: null }
+    const { probe } = harness({ fixed: () => api })
+    probe.markRejected()
+    expect(await probe.status()).toEqual(api)
+    expect(probe.lastKnown()).toEqual(api)
+  })
+
+  it('asks the newest superseded managed copy when the running binary is not ready', async () => {
+    const { probe, asked } = harness({ claudePath: null, fallbackPath: '/runtimes/claude-1.9.0/claude' })
+    expect(await probe.status()).toEqual(IN)
+    expect(asked).toEqual(['/runtimes/claude-1.9.0/claude'])
+  })
+
+  it('prefers the running binary over the fallback, and is unknown (not kept) with neither', async () => {
+    const running = harness({ fallbackPath: '/runtimes/claude-1.9.0/claude' })
+    await running.probe.status()
+    expect(running.asked).toEqual(['/managed/claude-2.0.0/claude'])
+    const none = harness({ claudePath: null, fallbackPath: null })
+    expect((await none.probe.status()).state).toBe('unknown')
+    expect(none.probe.lastKnown()).toBeNull()
+  })
+})

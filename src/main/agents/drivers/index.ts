@@ -31,6 +31,9 @@ import { chatRuntimePermissions, engineAgentKey, type EngineCommandInput } from 
 import { join } from 'node:path'
 import { antigravityBinaryService, claudeBinaryService, codexBinaryService, engineBinaryService, type EngineBinaryService } from '../../engine/engineBinaryService'
 import { ManagedAssetError } from '../../managed/managedAsset'
+import { CLAUDE_SPEC, CODEX_SPEC, newestManagedBinary, runtimesRootDir, type RuntimeBinarySpec } from '../../engine/binaryResolver'
+import { mayVerifyLogin, runLoginVerify, type EngineLoginVerdict } from './acp/loginVerify'
+import { describeEngineSkip } from '../../../shared/runtimeMessages'
 import { collectEngineConfigInput, getCachedEngineModels, kitAgentPluginCommands } from '../../engine/engineConfigSource'
 import { agentRepo, agentSessionRepo, type AgentRow } from '../../db/agents'
 import { CinnaReauthRequired } from '../../auth/cinna-oauth'
@@ -44,10 +47,10 @@ import { createLogger } from '../../logger/logger'
 import { CodexAuthProbe } from './acp/codexAuth'
 import { AntigravityAuthProbe } from './acp/antigravityAuth'
 import { ANTIGRAVITY_NOT_INSTALLED, antigravityServerArgs, buildAntigravityEnv } from './acp/antigravityEnv'
-import { antigravityIsolatedHome, antigravityPreamble, antigravitySharedHome, createAntigravityLauncher } from './acp/antigravityLauncher'
+import { ANTIGRAVITY_NOT_LOGGED_IN, antigravityIsolatedHome, antigravityPreamble, antigravitySharedHome, createAntigravityLauncher } from './acp/antigravityLauncher'
 import { acpAuthenticateLogin } from './acp/acpLogin'
 import { buildCodexEnv } from './acp/codexEnv'
-import { CODEX_NOT_INSTALLED, codexBinaryKnownFrom, createCodexLauncher } from './acp/codexLauncher'
+import { CODEX_NOT_INSTALLED, CODEX_NOT_LOGGED_IN, codexBinaryKnownFrom, createCodexLauncher } from './acp/codexLauncher'
 import { codexEffortForComplexity, codexEffortForRuntime, declaredEffort, ENGINE_LOGIN_NAMES, isAgentEngine, isEngineLoginId, type AgentEngine, type EngineLoginId } from '../../../shared/engine'
 import { ClaudeAuthProbe } from './acp/claudeAuth'
 import { EngineLogin } from './acp/engineLogin'
@@ -243,12 +246,25 @@ function runningBinary(service: EngineBinaryService): () => Promise<string | nul
   }
 }
 
+/**
+ * **For a login probe only**, when {@link runningBinary} has nothing: the newest
+ * managed copy of the tool still under `runtimes/` (an app update moved the pin
+ * and the new one is not downloaded yet; `sweepSuperseded` keeps the old one a
+ * week). The login follows HOME, not the binary, so that copy answers for it —
+ * and the "no connection to AI yet" notice no longer appears for a Default
+ * runtime that is logged in. Never downloads, never a PATH copy.
+ */
+function supersededManagedBinary(spec: RuntimeBinarySpec): () => Promise<string | null> {
+  return () => newestManagedBinary(runtimesRootDir(), spec)
+}
+
 export const claudeAuthProbe = new ClaudeAuthProbe({
   // **The binary the sessions run on** — the Settings path, else the pinned
   // Claude Code — not the PATH copy `toolDetectionService` reports for "Open
   // in…". The login follows HOME, not the binary (verified 2026-09-18: a second
   // binary reported the same Max login with no Keychain prompt).
   claudePath: runningBinary(claudeBinaryService),
+  fallbackPath: supersededManagedBinary(CLAUDE_SPEC),
   // The subscription's environment: the probe asks the login, and in API mode
   // it is not asked at all (`fixed`).
   env: () => claudeChildEnv(null),
@@ -421,6 +437,7 @@ function folderSystemPrompt(
  */
 export const codexAuthProbe = new CodexAuthProbe({
   path: runningBinary(codexBinaryService),
+  fallbackPath: supersededManagedBinary(CODEX_SPEC),
   env: async () => withDeveloperToolShims(buildCodexEnv({ shellEnv: await getShellEnv() }))
 })
 
@@ -456,6 +473,8 @@ export const engineLogins: Record<EngineLoginId, EngineLogin> = {
     // install's own account, which an API key beside it would only shadow.
     env: () => claudeChildEnv(null),
     refresh: () => {
+      // A new login: a refused turn's mark no longer describes it.
+      claudeAuthProbe.clearRejected()
       claudeAuthProbe.invalidate()
       return claudeAuthProbe.refresh()
     }
@@ -471,6 +490,7 @@ export const engineLogins: Record<EngineLoginId, EngineLogin> = {
     },
     env: async () => withDeveloperToolShims(buildCodexEnv({ shellEnv: await getShellEnv() })),
     refresh: () => {
+      codexAuthProbe.clearRejected()
       codexAuthProbe.invalidate()
       return codexAuthProbe.refresh()
     }
@@ -495,14 +515,14 @@ export const engineLogins: Record<EngineLoginId, EngineLogin> = {
   })
 }
 
-/** App shutdown: kill any login still waiting on a browser, and any model-catalogue probe still running. */
+/** App shutdown: kill any login still waiting on a browser, and any model-catalogue probe or login verify still running. */
 export function shutdownEngineLogins(): Promise<void> {
   // Synchronous: the abort reaches each probe's start (or its session wait) before the first await.
   for (const abort of catalogProbes) abort.abort()
   return Promise.all(Object.values(engineLogins).map((login) => login.shutdown())).then(() => undefined)
 }
 
-/** Model-catalogue probes in flight, by the controller that stops them at shutdown. */
+/** Model-catalogue probes and login verifies in flight, by the controller that stops them at shutdown. */
 const catalogProbes = new Set<AbortController>()
 
 /** How long a probe waits for `session/new` once the runtime has started. */
@@ -636,6 +656,72 @@ function modelCatalogProbeDir(engine: EngineLoginId): string {
   return path
 }
 installRuntimeModelCatalogProbe(probeModelCatalog)
+
+/**
+ * **Prove a saved login with one real request** — for the connect
+ * (`engineConnectService`), when the local status says `logged_in`. The
+ * exchange and its verdict are `acp/loginVerify.ts`'s; here, as
+ * {@link probeModelCatalog} does: the engine's own launcher plans a promptless
+ * utility profile in the engine's stable probe folder (so Claude Code makes no
+ * new `~/.claude/projects` entry), `startAcpConnection` spawns it, and shutdown
+ * stops it. A `rejected` verdict marks the Claude or Codex probe, so every
+ * surface asks for a Log in. API-token Claude is not verified: the key is the
+ * login, and a `claude` sign-in would not fix a refused key.
+ */
+/** The whole login verify, start to prompt; past it the verdict is `inconclusive`. */
+const LOGIN_VERIFY_BUDGET_MS = 45_000
+
+export async function verifyEngineLogin(userId: string, engine: EngineLoginId): Promise<EngineLoginVerdict> {
+  const startedAt = Date.now()
+  const done = ({ verdict, reason }: { verdict: EngineLoginVerdict; reason: string }): EngineLoginVerdict => {
+    // A class and a duration only: never stderr, the agent's text or an error body.
+    const fields = { engine, verdict, reason, durationMs: Date.now() - startedAt }
+    if (verdict === 'inconclusive') logger.warn('a login verify was inconclusive', fields)
+    else logger.info('a login verify finished', fields)
+    if (verdict === 'rejected') {
+      if (engine === 'claude') claudeAuthProbe.markRejected()
+      else if (engine === 'codex') codexAuthProbe.markRejected()
+    }
+    return verdict
+  }
+  if (engine === 'claude' && claudeAuthService.mode() === 'api_key') return done({ verdict: 'inconclusive', reason: 'api-token-mode' })
+  // **Never a paid request** (`mayVerifyLogin`): a key-based login is not proven by a prompt.
+  const status = engine === 'claude' ? await claudeAuthProbe.status().catch(() => null)
+    : engine === 'codex' ? await codexAuthProbe.status().catch(() => null) : null
+  if (!mayVerifyLogin(engine, status)) return done({ verdict: 'inconclusive', reason: 'not-a-subscription-login' })
+  const launcher = acpLaunchers[engine]
+  if (!launcher) return done({ verdict: 'inconclusive', reason: 'no-launcher' })
+  let cwd: string
+  try {
+    cwd = modelCatalogProbeDir(engine)
+  } catch {
+    return done({ verdict: 'inconclusive', reason: 'probe-folder' })
+  }
+  const probeKey = `login-verify:${engine}:${randomUUID()}`
+  const abort = new AbortController()
+  catalogProbes.add(abort)
+  // One budget for the whole verify, on top of each step's own bound: the
+  // connect step it runs in has no Cancel until signing in.
+  const budget = setTimeout(() => abort.abort(), LOGIN_VERIFY_BUDGET_MS)
+  budget.unref?.()
+  aiFunctionProfiles.set(probeKey, { userId, modelId: null, credentialId: null, systemPrompt: '', probe: true })
+  try {
+    return done(await runLoginVerify({
+      engine,
+      cwd,
+      signal: abort.signal,
+      notLoggedIn: engine === 'claude' ? describeEngineSkip('claude_not_logged_in') : engine === 'codex' ? CODEX_NOT_LOGGED_IN : ANTIGRAVITY_NOT_LOGGED_IN,
+      plan: () => launcher.plan({ userId, agentId: probeKey, folder: {
+        name: 'Model catalog', slug: 'model-catalog', description: 'Model catalog', path: cwd, kind: 'bare', runtimeMode: 'isolated'
+      } }),
+      start: (plan) => startAcpConnection(plan.spec, plan.init, { signal: abort.signal })
+    }))
+  } finally {
+    clearTimeout(budget)
+    aiFunctionProfiles.delete(probeKey)
+    catalogProbes.delete(abort)
+  }
+}
 // Claude on an API token keeps its own catalogue: a key may list other models than a plan.
 installRuntimeModelCatalogVariant((engine) => engine === 'claude' && claudeAuthService.mode() === 'api_key' ? 'api_key' : null)
 
@@ -820,6 +906,8 @@ const acpLaunchers: Partial<Record<AcpLauncherId, AcpLauncher>> = {
       known: runningBinary(codexBinaryService)
     }, options),
     auth: (options) => options?.fresh ? codexAuthProbe.refresh() : codexAuthProbe.status(),
+    // A turn refused for authentication: `codex login status` would still say "Logged in".
+    authLost: () => codexAuthProbe.markRejected(),
     adapterEntry: () => {
       const entry = '@agentclientprotocol/codex-acp/dist/index.js'
       const path = runtimeHost.resolvePackageFile(entry)
@@ -977,6 +1065,9 @@ const acpLaunchers: Partial<Record<AcpLauncherId, AcpLauncher>> = {
     // The login probe holds its answer for a short window; a fresh check asks
     // the binary now, so a `claude login` the user just ran counts.
     claudeAuth: (options) => (options?.fresh ? claudeAuthProbe.refresh() : claudeAuthProbe.status()),
+    // A turn refused for authentication: `claude auth status` would still say logged in.
+    authLost: () => claudeAuthProbe.markRejected(),
+    apiKeyMode: () => claudeAuthService.mode() === 'api_key',
     adapterEntry: claudeAdapterEntry,
     nodeRuntime: hostNodeRuntime,
     claudeEnv: async (apiKey) => withCinnaNode(await claudeChildEnv(apiKey ?? null)),
@@ -1380,6 +1471,13 @@ export const acpDriver = createAcpDriver({
   },
   recordModelCatalog: (userId, launcher, metadata) => {
     if (isAgentEngine(launcher)) recordRuntimeModelCatalog(userId, launcher, metadata)
+  },
+  // The launcher has re-read (or marked) its login; re-check this agent now, so
+  // the readiness push brings its Log in up without waiting for a list read.
+  loginLost: (agent) => {
+    void import('../../services/agentReadinessService')
+      .then(({ agentReadinessService }) => agentReadinessService.refresh(agent.userId, agent))
+      .catch(() => undefined)
   },
   pool: acpProcessPool,
   prepareConductor: async (userId, agent, input, plan, stop, wake) => {
