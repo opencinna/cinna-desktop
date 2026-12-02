@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { CodexAuthProbe } from './codexAuth'
 import type { CodexAuthStatus } from '../../../../shared/engine'
-import type { LoginMark, LoginMarkSlot } from './loginMarkStore'
+import { LOGIN_MARK_SETTLE_MS, type LoginMark, type LoginMarkSlot } from './loginMarkStore'
 
 vi.mock('../../../logger/logger', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn(), info: vi.fn() }) }))
 afterEach(() => vi.clearAllMocks())
@@ -79,7 +79,10 @@ describe('CodexAuthProbe — a refused login', () => {
     expect(same.asked).toEqual([])
     const unknown = harness({ store, fingerprint: async () => null })
     expect(await unknown.probe.refresh()).toEqual({ state: 'logged_out' })
+    // The settle window has passed (the window-end timer stored the baseline).
+    store.mark = { ...store.mark!, settled: true }
     const relogged = harness({ store, fingerprint: async () => 'fp-2' })
+    relogged.tick(LOGIN_MARK_SETTLE_MS)
     expect(await relogged.probe.status()).toEqual(IN)
     expect(store.mark).toBeNull()
   })

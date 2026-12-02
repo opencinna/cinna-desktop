@@ -416,7 +416,7 @@ describe('ClaudeAuthProbe — a refused login', () => {
     const store = memoryStore()
     const first = harness({ store, fingerprint: async () => 'fp-1' })
     first.probe.markRejected()
-    await vi.waitFor(() => expect(store.mark).toEqual({ fingerprint: 'fp-1', markedAt: 1_000_000 }))
+    await vi.waitFor(() => expect(store.mark).toEqual({ fingerprint: 'fp-1', markedAt: 1_000_000, settled: false }))
     // A new process: the mark is read from the store on first use, and nothing is asked.
     const second = harness({ store, fingerprint: async () => 'fp-1' })
     expect(second.probe.lastKnown()).toEqual(OUT)
