@@ -6,7 +6,7 @@ import type { InboxEntry, InboxSnapshot, InboxUnreadableSource } from '../../../
 import type { DelegationDto, TaskDelegationsDto } from '../../../../shared/delegations'
 import type { HandoverDto } from '../../../../shared/handovers'
 import { isCredentialFileRef, type AgentFileRef } from '../../../../shared/agentFiles'
-import type { TaskCommentDto, TaskDto } from '../../../../shared/tasks'
+import type { TaskCommentDto, TaskDto, TaskSessionDto, TaskSessionsDto } from '../../../../shared/tasks'
 import type { TaskStatus } from '../../../../shared/taskStatus'
 import type { TaskBoardColumn } from '../../../../shared/folderTasks'
 import type { AgentDispatchState, TaskDispatchRunResult, TaskDispatchUpdateResult } from '../../../../shared/taskDispatch'
@@ -45,6 +45,7 @@ const openExternal = vi.fn<(url: string) => Promise<{ success: boolean; error?: 
 const delegationLinks = vi.fn<(taskId: string) => Promise<TaskDelegationsDto>>()
 const forTask = vi.fn<(taskId: string) => Promise<HandoverDto | null>>()
 const taskComments = vi.fn<(taskId: string) => Promise<TaskCommentDto[]>>()
+const taskSessions = vi.fn<(taskId: string) => Promise<TaskSessionsDto>>()
 const dispatchList = vi.fn<() => Promise<AgentDispatchState[]>>()
 /** Main's `taskDispatch:changed` subscribers. */
 const dispatchListeners = new Set<() => void>()
@@ -75,6 +76,7 @@ async function sessionsChanged(sessions: AgentActiveSession[]): Promise<void> {
     takeOver: (taskId: string, force?: boolean) => takeOver(taskId, force),
     remoteLive: (taskId: string) => remoteLive(taskId),
     comments: (taskId: string) => taskComments(taskId),
+    sessions: (taskId: string) => taskSessions(taskId),
     create: (input: unknown) => createTask(input)
   },
   inbox: { list: () => listInbox() },
@@ -204,6 +206,7 @@ beforeEach(() => {
   openExternal.mockResolvedValue({ success: true })
   forTask.mockResolvedValue(null)
   taskComments.mockResolvedValue([])
+  taskSessions.mockResolvedValue({ sessions: [], origin: null, otherProfiles: 0 })
   delegationLinks.mockResolvedValue({ from: null, to: [] })
   dispatchList.mockResolvedValue([])
   useUIStore.setState({ activeView: 'task', activeTaskId: 't1', activeJobId: null } as never)
@@ -2334,6 +2337,99 @@ describe('the Chat row in Details', () => {
     await act(async () => { within(details()).getByRole('button', { name: 'August invoices' }).click() })
     expect({ chat: useChatStore.getState().activeChatId, view: useUIStore.getState().activeView }).toEqual(viaHeader)
     expect(viaHeader).toEqual({ chat: 'c1', view: 'chat' })
+  })
+})
+
+describe('Details: Started in and Sessions', () => {
+  afterEach(cleanup)
+
+  function details(): HTMLElement {
+    return screen.getByRole('complementary', { name: 'Details' })
+  }
+
+  function session(over: Partial<TaskSessionDto>): TaskSessionDto {
+    return { chatId: null, title: null, running: false, state: 'open', role: 'started', firstAt: 1, lastAt: 1, ...over }
+  }
+
+  async function renderWith(data: TaskSessionsDto, task: Partial<TaskDto> = {}): Promise<void> {
+    taskSessions.mockResolvedValue(data)
+    await renderTask(task)
+    await waitFor(() => expect(taskSessions).toHaveBeenCalledWith('t1'))
+    await act(async () => {})
+  }
+
+  it('links the origin chat, and a click opens it as the Chat row does', async () => {
+    const origin = session({ chatId: 'c-origin', title: 'Plan the August run', role: 'created' })
+    await renderWith({ sessions: [origin], origin, otherProfiles: 0 })
+    expect(within(details()).getByText('Started in')).toBeTruthy()
+    await act(async () => { within(details()).getByRole('button', { name: 'Plan the August run' }).click() })
+    expect(useChatStore.getState().activeChatId).toBe('c-origin')
+    expect(useUIStore.getState().activeView).toBe('chat')
+  })
+
+  it('leaves Started in out when the origin is the chat the Chat row already shows', async () => {
+    const origin = session({ chatId: 'c1', title: 'August invoices', role: 'created' })
+    await renderWith({ sessions: [origin], origin, otherProfiles: 0 },
+      { chat: { id: 'c1', title: 'August invoices', running: false } })
+    expect(within(details()).queryByText('Started in')).toBeNull()
+    expect(within(details()).getByText('Sessions')).toBeTruthy()
+    cleanup()
+    await renderWith({ sessions: [origin], origin, otherProfiles: 0 },
+      { chat: { id: 'c2', title: 'Other', running: false } })
+    expect(within(details()).getByText('Started in')).toBeTruthy()
+  })
+
+  it('puts Started in and Sessions after every other row, so their arrival moves nothing', async () => {
+    const origin = session({ chatId: 'c-origin', title: 'Plan', role: 'created' })
+    await renderWith({ sessions: [origin], origin, otherProfiles: 0 })
+    const labels = Array.from(details().querySelectorAll('dl dt')).map((dt) => dt.textContent)
+    expect(labels.indexOf('Priority')).toBeGreaterThan(-1)
+    expect(labels.slice(-2)).toEqual(['Started in', 'Sessions'])
+  })
+
+  it.each([
+    [session({ state: 'trash', title: 'Old plan' }), 'Old plan (in the Trash)'],
+    [session({ state: 'trash', title: null }), 'New Chat (in the Trash)'],
+    [session({ state: 'gone' }), 'A deleted chat'],
+    [session({ state: 'other_profile' }), 'Another profile']
+  ])('says where it started as text when the chat cannot be opened here (%#)', async (origin, text) => {
+    await renderWith({ sessions: [origin], origin, otherProfiles: 0 })
+    const row = details().querySelector('[data-task-started-in]')
+    expect(row?.textContent).toBe(text)
+    expect(row?.querySelector('button')).toBeNull()
+  })
+
+  it('says Another profile when only another profile has sessions, and leaves the row out when none has', async () => {
+    await renderWith({ sessions: [], origin: null, otherProfiles: 2 })
+    expect(within(details()).getByText('Started in')).toBeTruthy()
+    expect(within(details()).getByText('Another profile')).toBeTruthy()
+    cleanup()
+    await renderWith({ sessions: [], origin: null, otherProfiles: 0 })
+    expect(within(details()).queryByText('Started in')).toBeNull()
+    expect(within(details()).queryByText('Sessions')).toBeNull()
+  })
+
+  it('lists the sessions under a collapsed disclosure, each with its role and state', async () => {
+    const created = session({ chatId: 'c-a', title: 'Planning', role: 'created', firstAt: 1, lastAt: 1 })
+    const sessions = [
+      session({ chatId: 'c-b', title: 'Doing it', role: 'started', running: true, lastAt: 3 }),
+      session({ state: 'gone', role: 'reported', lastAt: 2 }),
+      created
+    ]
+    await renderWith({ sessions, origin: created, otherProfiles: 0 })
+    const toggle = within(details()).getByRole('button', { name: '3 chats' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(within(details()).queryByRole('list', { name: 'Sessions' })).toBeNull()
+    await act(async () => { toggle.click() })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const items = within(within(details()).getByRole('list', { name: 'Sessions' })).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Doing itRunningPicked up', 'A deleted chatReported', 'PlanningIdleCreated'
+    ])
+    // Only an openable session is a link.
+    expect(items[1].querySelector('button')).toBeNull()
+    await act(async () => { within(items[0]).getByRole('button', { name: 'Doing it' }).click() })
+    expect(useChatStore.getState().activeChatId).toBe('c-b')
   })
 })
 

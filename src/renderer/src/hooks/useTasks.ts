@@ -5,7 +5,7 @@ import { useUIStore } from '../stores/ui.store'
 import { useChatStream } from './useChatStream'
 import { INBOX_QUERY_KEY } from './useInbox'
 import { unwrapIpcError } from '../utils/ipcError'
-import type { DesktopTaskTarget, TaskCommentDto, TaskCreateInput, TaskDeletePreview, TaskDeleteResult, TaskDto, TaskUpdateInput } from '../../../shared/tasks'
+import type { DesktopTaskTarget, TaskCommentDto, TaskCreateInput, TaskDeletePreview, TaskDeleteResult, TaskDto, TaskSessionsDto, TaskUpdateInput } from '../../../shared/tasks'
 import type { TaskStatus } from '../../../shared/taskStatus'
 
 /**
@@ -66,6 +66,29 @@ export function useTask(taskId: string | null): UseQueryResult<TaskDto> {
     },
     // One retry, not three: the page polls anyway, and three silent retries
     // only delay the sentence that tells the user the read failed.
+    retry: 1
+  })
+}
+
+/** Under {@link TASK_QUERY_KEY}, so everything that re-reads the page re-reads its sessions too. */
+export const TASK_SESSIONS_KEY = (taskId: string): readonly unknown[] => ['task', taskId, 'sessions']
+
+/**
+ * The chats that worked on a task (`task:sessions`): the page's Started in and
+ * Sessions rows. Re-read on the page's own signals — its key sits under the
+ * task's, so an invalidation of the page reaches it — and on the same poll as
+ * {@link useTask}: while the task is still moving or bound to a service.
+ */
+export function useTaskSessions(taskId: string): UseQueryResult<TaskSessionsDto> {
+  const queryClient = useQueryClient()
+  return useQuery({
+    queryKey: TASK_SESSIONS_KEY(taskId),
+    queryFn: () => window.api.tasks.sessions(taskId),
+    refetchInterval: () => {
+      const task = queryClient.getQueryData<TaskDto>(TASK_QUERY_KEY(taskId))
+      if (!task) return POLL_MS
+      return task.remote || !isSettled(task.status) ? POLL_MS : false
+    },
     retry: 1
   })
 }

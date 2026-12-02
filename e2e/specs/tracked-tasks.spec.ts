@@ -1,5 +1,6 @@
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Locator } from '@playwright/test'
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import { showTasksLayout } from '../fixtures/tasksView'
@@ -109,6 +110,11 @@ function statusPill(cinna: CinnaApp) {
   return cinna.page.getByRole('complementary', { name: 'Details' }).getByRole('definition').first()
 }
 
+/** The Chat row's link: Started in names the same chat, so the row is found by its Running/Idle slot. */
+function chatRowLink(details: Locator): Locator {
+  return details.locator('span:has(> [data-task-session-state])').getByRole('button', { name: CHAT, exact: true })
+}
+
 test.describe('tracked tasks', () => {
   test.setTimeout(240_000)
 
@@ -149,7 +155,11 @@ test.describe('tracked tasks', () => {
         const details = cinna.page.getByRole('complementary', { name: 'Details' })
         await expect(details.getByText('Chat', { exact: true })).toBeVisible()
         await expect(details.locator('[data-task-session-state]')).toHaveText('Idle')
-        await details.getByRole('button', { name: CHAT, exact: true }).click()
+        // The chat that created it is also where it started, and its one session.
+        // The origin is the bound chat the Chat row shows, so Started in is left out.
+        await expect(details.locator('[data-task-started-in]')).toHaveCount(0)
+        await expect(details.getByRole('button', { name: '1 chat', exact: true })).toHaveAttribute('aria-expanded', 'false')
+        await chatRowLink(details).click()
         await expect(cinna.page.getByText('Started the granite index.', { exact: true })).toBeVisible()
       })
 
@@ -280,7 +290,7 @@ test.describe('tracked tasks', () => {
       // The user types a plain message in that chat and the turn ends.
       await openTaskFromList(cinna, 'Waiting', TITLE)
       await expect(statusPill(cinna)).toHaveText('blocked')
-      await cinna.page.getByRole('complementary', { name: 'Details' }).getByRole('button', { name: CHAT, exact: true }).click()
+      await chatRowLink(cinna.page.getByRole('complementary', { name: 'Details' })).click()
       const composer = cinna.page.getByRole('combobox', { name: 'Type a message...', exact: true })
       await composer.fill('It is the blue notebook.')
       await cinna.page.getByRole('button', { name: 'Send', exact: true }).click()

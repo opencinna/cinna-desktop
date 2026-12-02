@@ -41,6 +41,7 @@ import {
   useOpenTask,
   useTask,
   useTaskComments,
+  useTaskSessions,
   useUpdateTask
 } from '../../hooks/useTasks'
 import { useFilePreviewStore } from '../../stores/filePreview.store'
@@ -63,6 +64,7 @@ import { NewTaskDialog, type NewTaskParent } from './TaskFormDialog'
 import { TaskRuntimeControl } from './TaskRuntimeControl'
 import { TaskActionsMenu } from './TaskActionsMenu'
 import { DETAIL_LINK, Detail, HEADER_BUTTON, Prose, Section } from './DetailParts'
+import { ChatSessionValue, SessionsRow, StartedInRow } from './TaskSessionRows'
 import { customFieldText, isUnassigned, taskFileName, taskStatusText } from './tasksViewModel'
 import { hasAgentPage, useOpenAgentPage } from '../../hooks/useOpenAgentPage'
 import { TASK_PRIORITIES, type TaskArtifact, type TaskCommentDto, type TaskDto, type TaskFieldFile, type TaskPriority } from '../../../../shared/tasks'
@@ -208,6 +210,8 @@ function TaskPage({
    */
   const handover = useHandoverForTask(task.id).data ?? null
   const commentsQuery = useTaskComments(task.id)
+  /** The chats that worked on it: the Started in and Sessions rows. */
+  const sessions = useTaskSessions(task.id).data
   const delegationQuery = useTaskDelegations(task.id)
   const delegatedFrom = delegationQuery.data?.from ?? null
   const delegatedTo = delegationQuery.data?.to ?? []
@@ -599,20 +603,7 @@ function TaskPage({
               */}
               {task.chat && (
                 <Detail label="Chat" wide>
-                  <span className="flex min-w-0 items-start justify-end gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => openChat(task.chat!.id)}
-                      title={task.chat.title.trim() || 'New Chat'}
-                      className="min-w-0 text-right font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] transition-colors"
-                    >
-                      {/* Clamped on an inner span: Chromium does not reliably clamp a button's own box. */}
-                      <span className="line-clamp-2 break-words">{task.chat.title.trim() || 'New Chat'}</span>
-                    </button>
-                    <span data-task-session-state className="w-[3.25rem] shrink-0 text-right text-[var(--color-text-muted)]">
-                      {task.chat.running ? 'Running' : 'Idle'}
-                    </span>
-                  </span>
+                  <ChatSessionValue title={task.chat.title} running={task.chat.running} onOpen={() => openChat(task.chat!.id)} chatRow />
                 </Detail>
               )}
               <Detail label="Priority">
@@ -766,6 +757,9 @@ function TaskPage({
               {handover && handoverNoteText(handover) && (
                 <Detail label="Note">{handoverNoteText(handover)}</Detail>
               )}
+              {/* Last, so their async arrival lengthens the panel and moves nothing above it (§1). */}
+              <StartedInRow data={sessions} originChatId={task.chat?.id} onOpen={openChat} />
+              <SessionsRow taskId={task.id} data={sessions} onOpen={openChat} />
             </dl>
             {/*
               The user's own fields, under their own heading and with their keys
