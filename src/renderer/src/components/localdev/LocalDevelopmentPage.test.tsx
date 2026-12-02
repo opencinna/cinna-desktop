@@ -125,6 +125,16 @@ describe('Local Development entry', () => {
     expect(useLocalDevStore.getState().pageMode).toBe('chat')
     expect(screen.queryByRole('dialog')).toBeNull()
   })
+  it('brings focus back to the composer when the ready footer icon is pressed on the open page', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    render(<QueryClientProvider client={client}><LocalDevStatusButton /><LocalDevelopmentPage /></QueryClientProvider>)
+    const input = await screen.findByRole('textbox', { name: 'Describe the agent you want to build' })
+    const footer = screen.getByRole('button', { name: /Local development is ready/ })
+    footer.focus()
+    expect(document.activeElement).toBe(footer)
+    fireEvent.click(footer)
+    expect(document.activeElement).toBe(input)
+  })
   it('focuses the ready composer with the exact account, runtime and actual CLI guide', async () => {
     renderPage()
     const input = await screen.findByRole('textbox', { name: 'Describe the agent you want to build' })

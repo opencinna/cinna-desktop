@@ -17,6 +17,9 @@ const log = createLogger('local-dev')
 interface LocalDevStore {
   pageMode: 'chat' | 'settings'
   setPageMode: (mode: 'chat' | 'settings') => void
+  /** Bumped by the sidebar's Local development button, so the composer takes focus even when the page is already open. */
+  composerFocusRequest: number
+  requestComposerFocus: () => void
   /**
    * The consent modal, opened only by the sidebar button. Nothing opens it on
    * its own: a user who never clicks that button is never asked.
@@ -59,6 +62,8 @@ function receiveReply(state: LocalDevState, request: number): void {
 export const useLocalDevStore = create<LocalDevStore>((set, get) => ({
   pageMode: 'chat',
   setPageMode: (pageMode) => set({ pageMode }),
+  composerFocusRequest: 0,
+  requestComposerFocus: () => set((s) => ({ composerFocusRequest: s.composerFocusRequest + 1 })),
   consentOpen: false,
   setConsentOpen: (consentOpen) => set({ consentOpen }),
   drafts: {},

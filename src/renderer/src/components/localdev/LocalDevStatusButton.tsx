@@ -46,6 +46,7 @@ export function LocalDevStatusButton(): React.JSX.Element | null {
           if (offered) { useLocalDevStore.getState().setConsentOpen(true); return }
           useLocalDevStore.getState().setPageMode('chat')
           useUIStore.getState().setActiveView('local-development')
+          useLocalDevStore.getState().requestComposerFocus()
         }}
         title={title}
         aria-label={label}

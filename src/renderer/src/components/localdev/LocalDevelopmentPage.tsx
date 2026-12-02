@@ -164,13 +164,15 @@ function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend
   const draft = useLocalDevStore((s) => s.drafts[profileId] ?? '')
   const setDraft = (text: string): void => useLocalDevStore.getState().setDraft(profileId, text)
   const textarea = useRef<HTMLTextAreaElement>(null)
+  // The sidebar button asks again, for a page that is already open and so never remounts.
+  const focusRequest = useLocalDevStore((s) => s.composerFocusRequest)
   useEffect(() => {
     const input = textarea.current
     if (!active || !input || document.querySelector('[role="dialog"]')) return
     input.focus()
     input.setSelectionRange(input.value.length, input.value.length)
     input.scrollTop = input.scrollHeight
-  }, [active])
+  }, [active, focusRequest])
   useLayoutEffect(() => {
     const input = textarea.current
     if (!input) return
