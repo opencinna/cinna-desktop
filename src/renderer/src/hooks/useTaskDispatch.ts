@@ -379,6 +379,6 @@ export function dispatchGateSettledText(
     case 'slot':
       return `Approved. ${when} a task runner slot is free.`
     default:
-      return 'Approved. It is not ready to run yet.'
+      return 'Approved. Press Start on the task to run it.'
   }
 }

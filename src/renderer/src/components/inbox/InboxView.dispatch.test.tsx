@@ -128,8 +128,8 @@ describe('the outside-content approval', () => {
     [{ reason: 'live_turn', mode: 'manual' }, 'Approved. Use Run next when the task’s conversation finishes its turn.'],
     [{ reason: 'slot', mode: 'one' }, 'Approved. It starts when a task runner slot is free.'],
     [{ reason: 'slot', mode: 'up_to' }, 'Approved. It starts when a task runner slot is free.'],
-    [{ reason: 'not_eligible', mode: 'one' }, 'Approved. It is not ready to run yet.'],
-    [{ reason: 'not_eligible', mode: 'manual' }, 'Approved. It is not ready to run yet.']
+    [{ reason: 'not_eligible', mode: 'one' }, 'Approved. Press Start on the task to run it.'],
+    [{ reason: 'not_eligible', mode: 'manual' }, 'Approved. Press Start on the task to run it.']
   ] as const)('says when an approved task it could not start will run (%o)', async (deferral, text) => {
     listMock.mockResolvedValue(snapshot([GATE]))
     answerGate.mockResolvedValue({ ok: true, started: null, ...deferral })
