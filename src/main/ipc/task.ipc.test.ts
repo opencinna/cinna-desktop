@@ -158,11 +158,19 @@ describe('a task write a person made reaches the other devices without waiting a
   it('captures both start scopes and nudges only after acceptance', async () => {
     await invoke('task:start', 't1', { kind: 'agent', agentId: 'a1' })
     // The user's own start: its turns may notify (`started_by_user`).
-    expect(startTask).toHaveBeenCalledWith({ profileUserId: 'profile-1', settingsUserId: 'settings-1' }, 't1', { kind: 'agent', agentId: 'a1' }, { startedBy: 'user' })
+    expect(startTask).toHaveBeenCalledWith({ profileUserId: 'profile-1', settingsUserId: 'settings-1' }, 't1', { kind: 'agent', agentId: 'a1' }, { startedBy: 'user' }, {})
     markDirty.mockClear()
     startTask.mockRejectedValueOnce(new Error('not ready'))
     await expect(invoke('task:start', 't1', { kind: 'model' })).rejects.toThrow('not ready')
     expect(markDirty).not.toHaveBeenCalled()
+  })
+
+  it('passes the task page composer’s message to the start, and refuses a malformed one before it', async () => {
+    await invoke('task:start', 't1', { kind: 'agent', agentId: 'a1' }, { message: 'Use staging.' })
+    expect(startTask).toHaveBeenLastCalledWith(expect.anything(), 't1', { kind: 'agent', agentId: 'a1' }, { startedBy: 'user' }, { message: 'Use staging.' })
+    startTask.mockClear()
+    await expect(invoke('task:start', 't1', { kind: 'agent', agentId: 'a1' }, { files: { scope: 'disk', paths: ['/a'] } })).rejects.toThrow('not valid')
+    expect(startTask).not.toHaveBeenCalled()
   })
 
   it.each([

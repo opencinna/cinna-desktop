@@ -598,6 +598,29 @@ export type DesktopTaskTarget =
   | { kind: 'agent'; agentId: string }
   | { kind: 'model'; modeId?: string }
 
+/**
+ * What the task page's composer adds to a start (`task:start`, and the queue's
+ * Run next for a named task): the first turn is the task prompt, then this.
+ * Validated in main (`parseTaskStartInput`); every field optional.
+ */
+export interface TaskStartInput {
+  /** The user's text from the task page composer, appended after the task prompt in the first turn. */
+  message?: string
+  /** Files picked/dropped in the composer, still on disk (the composer's `pending` attachments' paths), and the scope the composer resolved for the target. */
+  files?: { scope: 'cinna' | 'local'; paths: string[] }
+  /** Notes to attach as .md files. */
+  noteIds?: string[]
+}
+
+/**
+ * The longest message a start takes. A chat message has no limit of its own;
+ * this bounds the payload at five of the composer's largest pastes
+ * (`PASTE_MAX_CHARS`).
+ */
+export const TASK_START_MESSAGE_MAX = 1_000_000
+/** The most files, and the most notes, one start attaches. */
+export const TASK_START_ATTACHMENTS_MAX = 50
+
 export interface TaskStartResult {
   task: TaskDto
   chatId: string

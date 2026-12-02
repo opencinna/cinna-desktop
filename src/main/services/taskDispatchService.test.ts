@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTestDatabase, type TestDatabase } from '../db/testSupport/nodeSqlite'
 import type { RunOutcome } from './runExecutionService'
+import type { TaskStartInput } from '../../shared/tasks'
 
 /**
  * The task dispatcher over a real database and the real task and Inbox
@@ -61,6 +62,8 @@ interface Started {
   continueInChat: boolean
   /** What the dispatcher said about who started it (`taskExecutionService` `startedBy`). */
   startedBy?: 'user'
+  /** The task page composer's message and attachments the start carried. */
+  input?: TaskStartInput
   end(state: RunOutcome['state'], extra?: Partial<RunOutcome>): void
 }
 
@@ -102,6 +105,7 @@ function deps() {
       continueInChat: boolean
       onRunAccepted: (run: { chatId: string; runId: string }) => void
       startedBy?: 'user'
+      input?: TaskStartInput
     }) {
       if (world.startError) throw new Error(world.startError)
       const task = taskRepo.getById(USER, taskId)!
@@ -114,7 +118,7 @@ function deps() {
       let end!: (outcome: RunOutcome) => void
       const completed = new Promise<RunOutcome>((resolve) => { end = resolve })
       world.starts.push({
-        taskId, agentId, chatId, runId, continueInChat: options.continueInChat, startedBy: options.startedBy,
+        taskId, agentId, chatId, runId, continueInChat: options.continueInChat, startedBy: options.startedBy, input: options.input,
         end: (state, extra = {}) => end({ state, text: '', runId, accepted: true, inputRequestIds: [], ...extra })
       })
       return { chatId, runId, completed }
@@ -398,6 +402,22 @@ describe('who started the run', () => {
     expect(await service.runNext(SCOPE, 'agent-a', approved.id)).toMatchObject({ ok: true, taskId: approved.id })
     expect(world.starts[2]).toMatchObject({ taskId: approved.id })
     expect(world.starts[2].startedBy).toBeUndefined()
+  })
+})
+
+describe('the task page composer’s message on Run next', () => {
+  const INPUT = { message: 'Use the staging bucket.', noteIds: ['note-1'] }
+
+  it('goes with the start of the task Run next names', async () => {
+    const named = ready('agent-a')
+    expect(await service.runNext(SCOPE, 'agent-a', named.id, { startedBy: 'user', input: INPUT })).toMatchObject({ ok: true, taskId: named.id })
+    expect(world.starts[0]).toMatchObject({ taskId: named.id, input: INPUT })
+  })
+
+  it('is never used by a Run next that picks the head itself', async () => {
+    const head = ready('agent-a')
+    expect(await service.runNext(SCOPE, 'agent-a', undefined, { startedBy: 'user', input: INPUT })).toMatchObject({ ok: true, taskId: head.id })
+    expect(world.starts[0].input).toBeUndefined()
   })
 })
 

@@ -11,6 +11,8 @@ import {
   type TaskDispatchUpdateResult
 } from '../../shared/taskDispatch'
 import type { RunScope } from '../services/runExecutionService'
+import type { TaskStartInput } from '../../shared/tasks'
+import { parseTaskStartInput } from './taskStartInput'
 
 /**
  * `taskDispatch:*` — an agent's task queue: its run mode, its pause, and Run
@@ -56,9 +58,23 @@ export function registerTaskDispatchHandlers(): void {
     return taskDispatchService.resume(scope(), agentId)
   })
 
-  /** Run one task now, in any mode and while paused; `{ gate }` when its content needs approval first. */
-  ipcHandle('taskDispatch:run-next', async (_event, agentId: unknown, taskId?: unknown): Promise<TaskDispatchRunResult> => {
+  /**
+   * Run one task now, in any mode and while paused; `{ gate }` when its content
+   * needs approval first. `input` (the task page composer's message and
+   * attachments) goes with the start of the named task only; a result without
+   * a `chatId` means it did not start, and the composer keeps its draft.
+   */
+  ipcHandle('taskDispatch:run-next', async (_event, agentId: unknown, taskId?: unknown, input?: unknown): Promise<TaskDispatchRunResult> => {
     userActivation.requireActivated()
-    return taskDispatchService.runNext(scope(), agentId, taskId, { startedBy: 'user' })
+    // The task page composer's message, for the task named; a refusal is data.
+    let startInput: TaskStartInput
+    try {
+      startInput = parseTaskStartInput(input)
+    } catch (error) {
+      return { ok: false, code: 'invalid_input', message: error instanceof Error ? error.message : 'The message is not valid.' }
+    }
+    return taskDispatchService.runNext(scope(), agentId, taskId, {
+      startedBy: 'user', ...(Object.keys(startInput).length > 0 ? { input: startInput } : {})
+    })
   })
 }

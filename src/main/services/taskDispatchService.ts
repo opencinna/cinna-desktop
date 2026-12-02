@@ -22,7 +22,7 @@ import { publishEvent } from '../host/events'
 import { createLogger } from '../logger/logger'
 import { parseHandoverState } from '../../shared/handovers'
 import { DELEGATION_TERMINAL_STATES } from '../../shared/delegations'
-import { TASK_PRIORITIES, type TaskDto } from '../../shared/tasks'
+import { TASK_PRIORITIES, type TaskDto, type TaskStartInput } from '../../shared/tasks'
 import { folderCategoryForStatus } from '../../shared/folderTasks'
 import { parseTaskStatus } from '../../shared/taskStatus'
 import type { InboxQueuedFor, TaskDispatchGateAction, TaskDispatchGateDeferral, TaskDispatchGateResult } from '../../shared/inbox'
@@ -137,6 +137,8 @@ export interface TaskDispatchDeps {
     onRunAccepted: (run: { chatId: string; runId: string }) => void
     /** `user` for the user's own Run next (`taskExecutionService` `startedBy`). */
     startedBy?: 'user'
+    /** The task page composer's message and attachments, for the task Run next named. */
+    input?: TaskStartInput
   }): Promise<DispatchStart>
   /**
    * Send an answer stored on a `next_message` ask: the turn that answers it,
@@ -191,6 +193,11 @@ interface Flight {
    * queue's own: only this marks the task as started by the user.
    */
   startedByUser: boolean
+  /**
+   * The task page composer's message and attachments, when Run next named
+   * this task: they go with its start, and only with it.
+   */
+  input: TaskStartInput | null
   controller: AbortController
   /** The dispatched run, once accepted: the only turn `endTurn` leaves to {@link settle}. */
   run: { chatId: string; runId: string } | null
@@ -595,7 +602,8 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
     return deps.start(runScope, flight.taskId, flight.agentId, {
       continueInChat: !!current.chatId,
       onRunAccepted: (run) => accepted(flight, run),
-      ...(flight.startedByUser ? { startedBy: 'user' as const } : {})
+      ...(flight.startedByUser ? { startedBy: 'user' as const } : {}),
+      ...(flight.input ? { input: flight.input } : {})
     })
   }
 
@@ -649,7 +657,7 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
    */
   function launch(
     runScope: RunScope, agent: DispatchAgent, task: { id: string; title: string }, origin: Flight['origin'],
-    options: { answer?: Flight['answer']; startedByUser?: boolean; explicit?: boolean } = {}
+    options: { answer?: Flight['answer']; startedByUser?: boolean; explicit?: boolean; input?: TaskStartInput } = {}
   ): Promise<DispatchStart> {
     const flight: Flight = {
       userId: runScope.profileUserId,
@@ -663,6 +671,7 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
       explicit: options.explicit ?? false,
       answer: options.answer ?? null,
       startedByUser: options.startedByUser ?? false,
+      input: options.input ?? null,
       controller: new AbortController(),
       run: null
     }
@@ -1109,7 +1118,9 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
      * whose own last turn is still being settled, the task's own chat running
      * a turn, or no free runner slot is a refusal.
      */
-    async runNext(runScope: RunScope, agentId: unknown, taskId?: unknown, options: { startedBy?: 'user' } = {}): Promise<TaskDispatchRunResult> {
+    async runNext(
+      runScope: RunScope, agentId: unknown, taskId?: unknown, options: { startedBy?: 'user'; input?: TaskStartInput } = {}
+    ): Promise<TaskDispatchRunResult> {
       if (taskId !== undefined && taskId !== null && (typeof taskId !== 'string' || !taskId)) {
         return { ok: false, code: 'invalid_input', message: 'That task id is not valid.' }
       }
@@ -1167,7 +1178,12 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
         return { ok: false, code: 'slot', message: 'Every task runner slot is busy. Try again when a run finishes.' }
       }
       try {
-        const start = await launch(runScope, agent, choice.task, 'manual', { startedByUser: options.startedBy === 'user', explicit: true })
+        // The composer's message goes only with the task it was written for:
+        // a Run next that picked the head itself never carries one.
+        const input = typeof taskId === 'string' && options.input ? options.input : undefined
+        const start = await launch(runScope, agent, choice.task, 'manual', {
+          startedByUser: options.startedBy === 'user', explicit: true, ...(input ? { input } : {})
+        })
         return { ok: true, taskId: choice.task.id, chatId: start.chatId }
       } catch (error) {
         if (error instanceof LiveTurnError) return { ok: false, code: 'live_turn', message: error.message }
@@ -1248,7 +1264,7 @@ function productionDeps(): TaskDispatchDeps {
         continueInChat: options.continueInChat,
         onRunAccepted: options.onRunAccepted,
         ...(options.startedBy ? { startedBy: options.startedBy } : {})
-      })
+      }, options.input)
       return { chatId: result.chatId, runId: result.runId, completed: result.completed }
     },
     async resume(runScope, ask, content, options) {

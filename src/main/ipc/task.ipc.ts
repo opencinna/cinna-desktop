@@ -11,6 +11,7 @@ import { syncService } from '../services/syncService'
 import { taskSyncService } from '../services/taskSyncService'
 import { readTaskSessions } from '../tasks/taskSessions'
 import { taskExecutionService } from '../services/taskExecutionService'
+import { parseTaskStartInput } from './taskStartInput'
 import { taskRunnerService } from '../services/taskRunnerService'
 import type { AutonomousTaskStart } from '../../shared/taskRuntime'
 import { parseAnswerPayload } from '../services/askDelivery'
@@ -251,15 +252,16 @@ export function registerTaskHandlers(): void {
     }
   })
 
-  ipcHandle('task:start', async (_event, taskId: string, target: DesktopTaskTarget) => {
+  ipcHandle('task:start', async (_event, taskId: string, target: DesktopTaskTarget, input?: unknown) => {
     userActivation.requireActivated()
     const profileUserId = getProfileScopeUserId()
+    const startInput = parseTaskStartInput(input)
     // `completed` is dropped rather than forwarded: it is a Promise, which
     // `ipcMain.handle`'s structured clone cannot carry, and returning the whole
     // object would fail the call outright. Main-side callers that need the
     // turn's outcome call the service directly.
     const { task, chatId, runId } = await taskExecutionService.start(
-      { profileUserId, settingsUserId: getSettingsScopeUserId() }, taskId, target, { startedBy: 'user' })
+      { profileUserId, settingsUserId: getSettingsScopeUserId() }, taskId, target, { startedBy: 'user' }, startInput)
     syncService.markDirty(profileUserId)
     return { task, chatId, runId }
   })

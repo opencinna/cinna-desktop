@@ -1,3 +1,4 @@
+import { isAbsolute } from 'path'
 import { taskService } from './taskService'
 import { handingOffTasks, taskOperationKey } from './taskOperationState'
 import { taskHandoffRepo } from '../db/taskHandoffs'
@@ -19,7 +20,11 @@ import { userActivation } from '../auth/activation'
 import { canTransition } from '../../shared/taskStatus'
 import { readinessBlocksTurn } from '../../shared/agentDrivers'
 import { TaskError } from '../errors'
-import type { DesktopTaskTarget, TaskAssignee, TaskDto, TaskStartResult } from '../../shared/tasks'
+import type { DesktopTaskTarget, TaskAssignee, TaskDto, TaskStartInput, TaskStartResult } from '../../shared/tasks'
+import type { MessageAttachment } from '../../shared/attachments'
+import { fileService } from './fileService'
+import { notesService } from './notesService'
+import { pathGuard } from './pathGuard'
 import { isVaultAgent, VaultAgentRefused } from '../vault/isVaultAgent'
 
 const starting = new Set<string>()
@@ -31,6 +36,52 @@ export function taskContinuationPrompt(task: Pick<TaskDto, 'goal' | 'description
   }
   if (task.handoffNote?.trim()) sections.push(`Handoff note:\n${task.handoffNote}`)
   return sections.join('\n\n')
+}
+
+/**
+ * The first turn's text: the task prompt, then what the user wrote in the task
+ * page's composer, so the message comes after the goal and the handoff note.
+ */
+export function taskStartContent(task: Pick<TaskDto, 'goal' | 'description' | 'handoffNote'>, message?: string): string {
+  const prompt = taskContinuationPrompt(task)
+  return message?.trim() ? `${prompt}\n\n${message}` : prompt
+}
+
+/**
+ * The composer's files and notes, ingested into the start's chat (local files
+ * need it to exist). Paths go through the allowlist as `files:ingest-paths`
+ * does, notes as `note:attach-as-files` does; a path the user never surfaced,
+ * or a file that did not come through, refuses the start rather than starting
+ * it without what the user attached. Notes go under the files' scope, as the
+ * composer sends them; with no files, under the target's (`targetScope`).
+ */
+async function ingestStartAttachments(
+  userId: string, chatId: string, input: TaskStartInput, targetScope: 'cinna' | 'local'
+): Promise<MessageAttachment[]> {
+  const out: MessageAttachment[] = []
+  const files = input.files
+  if (files && files.paths.length > 0) {
+    const absolute = files.paths.filter((path) => isAbsolute(path))
+    const { allowed } = pathGuard.filterAllowed(absolute)
+    if (allowed.length !== files.paths.length) {
+      throw new TaskError('invalid_input', 'A file you attached is no longer available. Attach it again.')
+    }
+    const ingested = await fileService.ingest({ userId, scope: files.scope, chatId, filePaths: allowed })
+    if (ingested.length !== allowed.length) {
+      throw new TaskError('invalid_input', 'Not every file you attached could be added. Try again.')
+    }
+    out.push(...ingested)
+  }
+  if (input.noteIds && input.noteIds.length > 0) {
+    const notes = await notesService.materializeAsAttachments(userId, {
+      chatId, scope: files?.scope ?? targetScope, noteIds: input.noteIds
+    })
+    if (notes.length !== input.noteIds.length) {
+      throw new TaskError('invalid_input', 'Not every note you attached could be added. Try again.')
+    }
+    out.push(...notes)
+  }
+  return out
 }
 
 /**
@@ -136,7 +187,13 @@ export interface DesktopTaskStart extends TaskStartResult {
 
 /** Start the first local conversation after a task is brought to this device. */
 export const taskExecutionService = {
-  async start(scope: RunScope, taskId: string, target: DesktopTaskTarget, options: TaskStartOptions = {}): Promise<DesktopTaskStart> {
+  /**
+   * `input`: the task page composer's message and attachments, already
+   * validated (`parseTaskStartInput`); attachments are ingested into the
+   * start's chat before its turn, and a refusal there deletes a chat this
+   * call created, as any refused start does.
+   */
+  async start(scope: RunScope, taskId: string, target: DesktopTaskTarget, options: TaskStartOptions = {}, input: TaskStartInput = {}): Promise<DesktopTaskStart> {
     if (!target || (target.kind !== 'model' && target.kind !== 'agent') ||
       (target.kind === 'agent' && (typeof target.agentId !== 'string' || !target.agentId.trim())) ||
       (target.kind === 'model' && target.modeId !== undefined && typeof target.modeId !== 'string')) {
@@ -182,6 +239,10 @@ export const taskExecutionService = {
       let model: TaskModelConfig | null = null
       let assignee: TaskAssignee
       let assertAgentCurrent = (): void => {}
+      // Where notes sent without files are stored, as the new-chat composer
+      // resolves it: the model's own chat and a local-attachment agent read
+      // the local store, every other agent the Cinna upload.
+      let attachmentScope: 'cinna' | 'local' = 'local'
       if (target.kind === 'agent') {
         // An agent in a vault takes no tasks: its chat would be on this computer (D6).
         if (isVaultAgent(target.agentId)) throw new TaskError('invalid_input', new VaultAgentRefused('A task').message)
@@ -205,6 +266,7 @@ export const taskExecutionService = {
           throw new TaskError('invalid_input', readiness.reason ?? 'This agent is not ready. Check its configuration.')
         }
         assignee = { kind: 'agent', agentId: located.row.id, name: located.row.name }
+        attachmentScope = driver.capabilities(located.row).attachments === 'local' ? 'local' : 'cinna'
       } else {
         model = await resolveTaskModelConfig(scope, target.modeId)
         assignee = { kind: 'model', agentId: null, name: null }
@@ -227,8 +289,10 @@ export const taskExecutionService = {
       // from a row that may still be settling.
       createdChatId = reused ? null : chat.id
       if (model) chatMcpRepo.replaceForChat(chat.id, model.mcpIds)
+      const attachments = await ingestStartAttachments(scope.profileUserId, chat.id, input, attachmentScope)
       const handle = runExecutionService.start(scope,
-        { chatId: chat.id, content: taskContinuationPrompt(task) }, {
+        { chatId: chat.id, content: taskStartContent(task, input.message),
+          ...(attachments.length > 0 ? { attachments } : {}) }, {
           preserveOnRefusal: true,
           observe: (ctx, event) => inboxService.recordRunEvent(ctx, event),
           onAccepted: (ctx) => {

@@ -13,6 +13,7 @@ import type {
   TaskDispatchWaiting
 } from '../../../shared/taskDispatch'
 import type { TaskDispatchGateAction, TaskDispatchGateResult } from '../../../shared/inbox'
+import type { TaskStartInput } from '../../../shared/tasks'
 
 /**
  * An agent's task queue (the task dispatcher in main): its run mode, its
@@ -193,11 +194,14 @@ export function useDispatchControls(
   )
 
   const runNext = useCallback(
-    (taskId?: string) =>
+    // `input` (the task page composer's message) goes with the named task's start only.
+    (taskId?: string, input?: TaskStartInput) =>
       run('run', async () => {
         const result: TaskDispatchRunResult = taskId === undefined
           ? await window.api.taskDispatch.runNext(agentId as string)
-          : await window.api.taskDispatch.runNext(agentId as string, taskId)
+          : input === undefined
+            ? await window.api.taskDispatch.runNext(agentId as string, taskId)
+            : await window.api.taskDispatch.runNext(agentId as string, taskId, input)
         if (!result.ok) return result
         refreshAfterDispatch(queryClient)
         if ('gate' in result) openGate(result.gate)

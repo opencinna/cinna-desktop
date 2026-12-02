@@ -5,7 +5,7 @@ import { useUIStore } from '../stores/ui.store'
 import { useChatStream } from './useChatStream'
 import { INBOX_QUERY_KEY } from './useInbox'
 import { unwrapIpcError } from '../utils/ipcError'
-import type { DesktopTaskTarget, TaskCommentDto, TaskCreateInput, TaskDeletePreview, TaskDeleteResult, TaskDto, TaskSessionsDto, TaskUpdateInput } from '../../../shared/tasks'
+import type { DesktopTaskTarget, TaskCommentDto, TaskCreateInput, TaskDeletePreview, TaskDeleteResult, TaskDto, TaskSessionsDto, TaskStartInput, TaskUpdateInput } from '../../../shared/tasks'
 import type { TaskStatus } from '../../../shared/taskStatus'
 
 /**
@@ -137,10 +137,11 @@ export function useStartTask() {
   const [isPending, setPending] = useState(false)
   const setActiveChatId = useChatStore((state) => state.setActiveChatId)
   const setActiveView = useUIStore((state) => state.setActiveView)
-  const start = useCallback(async (taskId: string, target: DesktopTaskTarget): Promise<void> => {
+  /** `input`: the task page composer's message and attachments, sent with the start. */
+  const start = useCallback(async (taskId: string, target: DesktopTaskTarget, input?: TaskStartInput): Promise<void> => {
     setPending(true)
     try {
-      const result = await window.api.tasks.start(taskId, target).catch((error) => {
+      const result = await (input === undefined ? window.api.tasks.start(taskId, target) : window.api.tasks.start(taskId, target, input)).catch((error) => {
         throw new Error(unwrapIpcError(error, 'This task could not be started.'))
       })
       setTaskQueryData(queryClient, result.task)

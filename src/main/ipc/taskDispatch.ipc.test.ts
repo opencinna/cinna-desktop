@@ -74,4 +74,13 @@ describe('taskDispatch channels', () => {
   it('returns the gate Run next answered with', async () => {
     await expect(invoke('taskDispatch:run-next', 'agent-a')).resolves.toEqual({ ok: true, gate: 'dgate_1' })
   })
+
+  it('passes the task page composer’s message on, and answers a malformed one as data', async () => {
+    dispatcher.runNext.mockClear()
+    await invoke('taskDispatch:run-next', 'agent-a', 't-1', { message: 'Use staging.' })
+    expect(dispatcher.runNext).toHaveBeenCalledWith(SCOPE, 'agent-a', 't-1', { startedBy: 'user', input: { message: 'Use staging.' } })
+    dispatcher.runNext.mockClear()
+    await expect(invoke('taskDispatch:run-next', 'agent-a', 't-1', { message: 7 })).resolves.toMatchObject({ ok: false, code: 'invalid_input' })
+    expect(dispatcher.runNext).not.toHaveBeenCalled()
+  })
 })

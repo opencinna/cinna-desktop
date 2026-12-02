@@ -1823,8 +1823,9 @@ const api = {
     runAutonomously: (input: AutonomousTaskStart): Promise<{ taskId: string; chatId: string }> => ipcRenderer.invoke('task:run-autonomously', input),
     resumeRuntime: (taskId: string): Promise<void> => ipcRenderer.invoke('task:resume-runtime', taskId),
     stopRuntime: (taskId: string): Promise<void> => ipcRenderer.invoke('task:stop-runtime', taskId),
-    start: (taskId: string, target: import('../shared/tasks').DesktopTaskTarget): Promise<import('../shared/tasks').TaskStartResult> =>
-      ipcRenderer.invoke('task:start', taskId, target),
+    /** `input`: the task page composer's message (after the task prompt) and attachments. */
+    start: (taskId: string, target: import('../shared/tasks').DesktopTaskTarget, input?: import('../shared/tasks').TaskStartInput): Promise<import('../shared/tasks').TaskStartResult> =>
+      ipcRenderer.invoke('task:start', taskId, target, input),
     /** A task the user writes down by hand; main fills in everything but the title. */
     create: (input: import('../shared/tasks').TaskCreateInput): Promise<TaskDto> =>
       ipcRenderer.invoke('task:create', input),
@@ -1905,8 +1906,9 @@ const api = {
     setMode: (agentId: string, mode: TaskDispatchMode, maxRuns?: number): Promise<TaskDispatchUpdateResult> =>
       ipcRenderer.invoke('taskDispatch:set-mode', agentId, mode, maxRuns),
     resume: (agentId: string): Promise<TaskDispatchUpdateResult> => ipcRenderer.invoke('taskDispatch:resume', agentId),
-    runNext: (agentId: string, taskId?: string): Promise<TaskDispatchRunResult> =>
-      ipcRenderer.invoke('taskDispatch:run-next', agentId, taskId),
+    /** `input` goes with the named task's start only; a result without `chatId` did not start it. */
+    runNext: (agentId: string, taskId?: string, input?: import('../shared/tasks').TaskStartInput): Promise<TaskDispatchRunResult> =>
+      ipcRenderer.invoke('taskDispatch:run-next', agentId, taskId, input),
     /** Told whenever a queue's state may have changed; invalidate on it. Returns an unsubscribe function. */
     onChanged: (handler: (payload: TaskDispatchChangedPayload) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, payload: TaskDispatchChangedPayload): void => handler(payload)

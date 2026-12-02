@@ -411,3 +411,60 @@ describe('continuing a task in its own conversation', () => {
     expect(result.chatId).not.toBe(chat.id)
   })
 })
+
+describe('a start with the task page composer’s message and attachments', () => {
+  const ATTACHMENT = { id: 'file-1', filename: 'plan.pdf', size: 3, mimeType: 'application/pdf', source: 'cinna' as const }
+  const NOTE = { id: 'note-file-1', filename: 'Notes.md', size: 5, mimeType: 'text/markdown', source: 'cinna' as const }
+
+  it('appends the message after the goal and the handoff note', async () => {
+    const task = makeTask()
+    const result = await taskExecutionService.start(SCOPE, task.id, TARGET, {}, { message: 'Use the staging bucket.' })
+    const content = chatRepo.listMessages(result.chatId)[0].content
+    expect(content).toBe(`${taskContinuationPrompt(task)}\n\nUse the staging bucket.`)
+    expect(content.indexOf('Use the staging bucket.')).toBeGreaterThan(content.indexOf('Handoff note:'))
+  })
+
+  it('ingests the files and notes into the created chat and passes them to the first turn', async () => {
+    const { fileService } = await import('./fileService')
+    const { notesService } = await import('./notesService')
+    const { pathGuard } = await import('./pathGuard')
+    pathGuard.record('/tmp/plan.pdf')
+    const ingest = vi.spyOn(fileService, 'ingest').mockResolvedValue([ATTACHMENT])
+    const notes = vi.spyOn(notesService, 'materializeAsAttachments').mockResolvedValue([NOTE])
+    const result = await taskExecutionService.start(SCOPE, makeTask().id, TARGET, {},
+      { files: { scope: 'local', paths: ['/tmp/plan.pdf'] }, noteIds: ['note-1'] })
+    expect(ingest).toHaveBeenCalledWith({ userId: 'profile', scope: 'local', chatId: result.chatId, filePaths: ['/tmp/plan.pdf'] })
+    expect(notes).toHaveBeenCalledWith('profile', { chatId: result.chatId, scope: 'local', noteIds: ['note-1'] })
+    expect(dispatch.mock.calls[0][1]).toMatchObject({ chatId: result.chatId, attachments: [ATTACHMENT, NOTE] })
+  })
+
+  it('refuses a path the user never surfaced, and leaves no chat behind', async () => {
+    const { fileService } = await import('./fileService')
+    const ingest = vi.spyOn(fileService, 'ingest')
+    const task = makeTask()
+    await expect(taskExecutionService.start(SCOPE, task.id, TARGET, {},
+      { message: 'Read this', files: { scope: 'cinna', paths: ['/Users/x/.ssh/id_rsa'] } })).rejects.toThrow('no longer available')
+    expect(ingest).not.toHaveBeenCalled()
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(chatRepo.list('profile')).toEqual([])
+    expect(taskService.getById('profile', task.id).chatId).toBeNull()
+  })
+
+  it('refuses when not every file came through, and leaves no chat behind', async () => {
+    const { fileService } = await import('./fileService')
+    const { pathGuard } = await import('./pathGuard')
+    pathGuard.recordMany(['/tmp/a.pdf', '/tmp/b.pdf'])
+    vi.spyOn(fileService, 'ingest').mockResolvedValue([ATTACHMENT])
+    await expect(taskExecutionService.start(SCOPE, makeTask().id, TARGET, {},
+      { files: { scope: 'cinna', paths: ['/tmp/a.pdf', '/tmp/b.pdf'] } })).rejects.toThrow('Not every file')
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(chatRepo.list('profile')).toEqual([])
+  })
+
+  it('puts notes sent without files under the target agent’s scope', async () => {
+    const { notesService } = await import('./notesService')
+    const notes = vi.spyOn(notesService, 'materializeAsAttachments').mockResolvedValue([NOTE])
+    const result = await taskExecutionService.start(SCOPE, makeTask().id, TARGET, {}, { noteIds: ['note-1'] })
+    expect(notes).toHaveBeenCalledWith('profile', { chatId: result.chatId, scope: 'cinna', noteIds: ['note-1'] })
+  })
+})
