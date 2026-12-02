@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `db2851ea57e64f02`.
+Your current kit is version `7590c55c16beb73e`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,34 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.32.0 — cloud dependency files: system packages and a setup script
+
+Additive. Every 1.x folder stays valid; no manifest key, schema rule, agent template
+or helper changes. Existing agents need no action.
+
+The cloud container now reads two more optional files at the agent root, beside
+`workspace_requirements.txt`: `workspace_system_packages.txt` (apt package names,
+whitespace-separated, `#` comments allowed) and `agent_env_setup.sh` (post-install steps pip and apt cannot express, e.g.
+`python -m playwright install --with-deps chromium`). The cloud installs apt, then
+pip, then runs the script as root with `bash` in `/app/workspace` (output in
+`logs/agent_env_setup.log`), on every new container and on the next start after any
+of the three files changes; a failure shows the environment as "Action required".
+The kit never runs either file on your machine.
+
+### Added
+
+- **`layout.json`** `agent.roles` — `workspace_requirements.txt`
+  (`python_dependencies`), `workspace_system_packages.txt` (`system_packages`) and
+  `agent_env_setup.sh` (`environment_setup`): optional files that survive an update.
+- **`tools/kit.py validate`** — three advisory warnings on `agent_env_setup.sh`:
+  it is a symlink (the cloud ignores it), CRLF line endings, and no `set -e` line.
+
+### Changed
+
+- **`guides/03-scripts-and-data.md`** "Dependencies" — a "Cloud-only setup"
+  paragraph, and a "Done when" bullet for dependencies that need more than pip.
+- **`guides/10-testing-locally.md`** — states that neither file is tested locally.
 
 ## 1.31.0 — one cloud workspace per account
 
