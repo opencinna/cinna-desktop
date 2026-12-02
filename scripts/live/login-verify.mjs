@@ -1156,9 +1156,7 @@ async function laneB4({ afterB3 }) {
     // The composer of a fresh Default-runtime chat.
     await newChat(page)
     const n = await pollUntil(async () => { const c = await logInButtons(page).count(); return c > 0 ? String(c) : null }, 15_000) ?? '0'
-    // Observed, not required: on 2026-12-02 an empty plain chat on the Default runtime showed no Log in
-    // above its composer (the agent composers and both Settings pages did). Recorded for the report.
-    verdict('B4: a new Codex chat\'s composer asks for Log in (observation)', Number(n) > 0 ? true : null, `Log in buttons: ${n}`)
+    verdict('B4: a new Codex chat\'s composer asks for Log in', Number(n) > 0, `Log in buttons: ${n}`)
     await shot(page, 'B4-new-chat')
   } finally {
     await close(app)

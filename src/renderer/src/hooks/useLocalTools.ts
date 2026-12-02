@@ -271,6 +271,8 @@ export function useEngineLogin(engine: EngineLoginId | null): EngineLoginControl
       if (engine) void queryClient.invalidateQueries({ queryKey: ENGINE_AUTH_KEY[engine] })
       void queryClient.invalidateQueries({ queryKey: ENGINE_LOGIN_RUNNING_KEY })
       void queryClient.invalidateQueries({ queryKey: ['agents'] })
+      // A plain chat's composer reads the runtime mode's needs-login from the chat-mode list.
+      void queryClient.invalidateQueries({ queryKey: ['chat-modes'] })
       // The build page's blocker is its own readiness read, not the agent list.
       void queryClient.invalidateQueries({ queryKey: ['local-development-context'] })
     }

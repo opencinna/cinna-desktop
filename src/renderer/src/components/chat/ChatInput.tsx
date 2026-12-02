@@ -64,7 +64,7 @@ import { PastedTextPreviewModal } from './PastedTextPreviewModal'
 import { ComposerPlusMenu, type PlusModeMenu } from './ComposerPlusMenu'
 import { AgentPickerModal } from '../agents/AgentPickerModal'
 import { NotePreviewModal } from '../notes/NotePreviewModal'
-import { useActiveSessionNotices, useComposerNotices, useComposerReadiness } from './ComposerReadiness'
+import { useActiveSessionNotices, useComposerNotices, useComposerReadiness, usePlainChatLoginEngine } from './ComposerReadiness'
 import { useVaultAvailability, useVaultStatus, useVaultTouch } from '../../hooks/useVault'
 import { vaultOtherChatNotice } from './VaultOtherChatNotice'
 import { ComposerNoticePanel, useNoticePanelPresence } from './ComposerNoticePanel'
@@ -1210,7 +1210,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     : routerInfo && routerInfo.router !== 'coordinator'
       ? selectedAgent ?? null
       : null
-  const readiness = useComposerReadiness(directTarget, input)
+  // A plain chat (no agent answers; not coordinated) runs on its mode's runtime: that engine's login is offered here.
+  // An active chat counts only once its row is loaded; on the new-chat screen MCP picks alone keep it plain.
+  const plainChat = !directTarget && !answeringAgent && (chatId
+    ? !!chatData && !chatData.agentId && chatRouting.router === 'direct'
+    : !selectedAgent && (pendingAgentIds ?? []).length === 0 && (!routerInfo || routerInfo.router === 'direct'))
+  const runtimeLogin = usePlainChatLoginEngine(plainChat, chatModeMenu?.activeId ?? null)
+  const readiness = useComposerReadiness(directTarget, input, runtimeLogin)
   // While a turn runs the row's one button is Stop on an empty composer, and
   // Send once there is text, a file or a note to send, or a queued message is
   // being edited — unless readiness refuses the target, whose Send would leave

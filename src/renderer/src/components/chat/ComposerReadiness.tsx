@@ -28,6 +28,10 @@ import { activeSessionSentence, openSessionTitle, runningSessionsOf, useOpenSess
 import { useCinnaReauth } from '../../hooks/useAuth'
 import { useVaultUnlock, useVaultUnlockFailed, useVaultUnlocking, useVaultUnlockPercent, vaultErrorText } from '../../hooks/useVault'
 import { useEngineLogin } from '../../hooks/useLocalTools'
+import { useChatModes } from '../../hooks/useChatModes'
+import { useDefaultRuntime } from '../../hooks/useEngine'
+import type { ChatModeData } from '../../constants/chatModeColors'
+import type { AgentEngine } from '../../../../shared/engine'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { RUN_REFERENCE_PATTERN } from '../../../../shared/kit/manifest'
 import { readinessBlocksTurn } from '../../../../shared/agentDrivers'
@@ -163,6 +167,36 @@ export interface ComposerReadiness {
   action: ReadinessAction | null
 }
 
+/** The readiness a plain chat shows when its runtime's engine needs a login; null for no engine. */
+export function runtimeLoginReadiness(engine: EngineLoginId | null): AgentReadiness | null {
+  return engine ? { state: 'not_logged_in', login: engine, reason: `${ENGINE_LOGIN_NAMES[engine]} is not logged in.` } as AgentReadiness : null
+}
+
+/**
+ * The login engine a plain chat's runtime needs, or null: the active mode's engine (its runtime
+ * mode's, else its own, else the Default runtime's) when that engine's runtime-mode row says
+ * `needs_login`. Only the three login engines; OpenCode never.
+ */
+export function plainChatLoginEngine(
+  modes: readonly ChatModeData[] | undefined,
+  activeModeId: string | null,
+  defaultEngine: AgentEngine | null | undefined
+): EngineLoginId | null {
+  const list = modes ?? []
+  const mode = activeModeId ? list.find((m) => m.id === activeModeId) : undefined
+  const engine = mode?.builtinEngine ?? mode?.engine ?? defaultEngine ?? null
+  if (!isEngineLoginId(engine)) return null
+  const row = list.find((m) => m.builtinEngine === engine)
+  return row?.runtime?.availability === 'needs_login' ? engine : null
+}
+
+/** {@link plainChatLoginEngine} over the modes and Default runtime already fetched; null unless `plain`. */
+export function usePlainChatLoginEngine(plain: boolean, activeModeId: string | null): EngineLoginId | null {
+  const { data: modes } = useChatModes()
+  const { data: defaultRuntime } = useDefaultRuntime()
+  return plain ? plainChatLoginEngine(modes, activeModeId, defaultRuntime?.engine) : null
+}
+
 /**
  * Everything the composer needs for an agent that is not ready: whether to
  * block, what to say, and what to offer. A notice that does not refuse
@@ -172,10 +206,11 @@ export interface ComposerReadiness {
  * action — never on what is typed — so nothing appears or moves while the user
  * types. What is typed decides only `blocksSend`.
  */
-export function useComposerReadiness(target: AgentData | null, typed: string): ComposerReadiness {
+export function useComposerReadiness(target: AgentData | null, typed: string, runtimeLogin: EngineLoginId | null = null): ComposerReadiness {
   const check = useCheckAgentReadiness()
   const reauth = useCinnaReauth()
-  const notice = readinessNotice(target)
+  // A plain chat has no agent: when its runtime's engine needs a login the row is the same one an agent gets.
+  const notice = target ? readinessNotice(target) : runtimeLoginReadiness(runtimeLogin)
   const refusal = readinessRefusal(target)
   const agentId = target?.id ?? null
   // A CLI engine that is not logged in is fixed by its own login, run in-app
@@ -206,13 +241,13 @@ export function useComposerReadiness(target: AgentData | null, typed: string): C
     resetUnlock()
   }, [agentId, notice?.state, notice?.reason, resetCheck, resetReauth, resetLogin, resetUnlock])
 
-  if (!target || !notice) {
+  if (!notice) {
     return { notice: null, refusal: null, blocksSend: false, text: null, title: null, action: null }
   }
 
   // An expired Cinna session is not fixed by asking again: it is fixed by
   // signing in again, the same flow the chat's error bubble offers.
-  const reauthable = notice.state === 'not_logged_in' && target.capabilities.auth === 'cinna'
+  const reauthable = notice.state === 'not_logged_in' && target?.capabilities.auth === 'cinna'
   const vaultLocked = notice.state === 'vault_locked'
   const failure = vaultLocked
     ? unlock.error
@@ -242,9 +277,9 @@ export function useComposerReadiness(target: AgentData | null, typed: string): C
         reserveLabel: 'Unlocking… 100%',
         pending: unlocking,
         icon: LockOpen,
-        run: () => unlock.mutate(target.id),
+        run: () => { if (target) unlock.mutate(target.id) },
         // Opened, not merely answered: an unlock that a lock overtook resolves with `locked`.
-        runAsync: () => unlock.mutateAsync(target.id).then((status) => status?.state === 'unlocked', () => false),
+        runAsync: () => (target ? unlock.mutateAsync(target.id) : Promise.resolve(null)).then((status) => status?.state === 'unlocked', () => false),
         failed: unlock.isError || unlockFailedAnywhere
       }
     : loginEngine
@@ -269,7 +304,7 @@ export function useComposerReadiness(target: AgentData | null, typed: string): C
         label: 'Check again',
         pendingLabel: 'Checking…',
         pending: check.isPending,
-        run: () => check.mutate(target.id)
+        run: () => { if (target) check.mutate(target.id) }
       }
 
   return {
