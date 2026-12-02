@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { test, expect, type CinnaApp } from '../fixtures/app'
-import { openRecentTasks } from '../fixtures/tasksView'
+import { openRecentTasks, openTaskChat } from '../fixtures/tasksView'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import { scriptAcpEngine, SCRIPT_MODEL } from '../fixtures/scriptAcpEngine'
 import { jobRemoteService, linkSandboxAccount, TITLE, GOAL, NOTE, LOCAL_AGENT, REMOTE_AGENT,
@@ -69,7 +69,7 @@ test('a local-origin Job handed remote refreshes through its bound task without 
       remote: { id: REMOTE_ID, key: REMOTE_KEY } })
     expect((await cinna.page.evaluate((id) => window.api.chat.get(id), original.chatId!))?.messages
       .filter((message) => message.role === 'agent_transition').map((message) => message.content)).toEqual([RECEIPT])
-    await cinna.page.getByRole('button', { name: 'Open the chat', exact: true }).click()
+    await openTaskChat(cinna.page)
     await cinna.page.getByRole('button', { name: `From job ${TITLE}`, exact: true }).click()
     await expect(runRow(cinna.page, 'running')).toBeVisible()
     const expected = { id: run.id, type: 'local', taskId: original.id, localChatId: original.chatId,
@@ -146,7 +146,7 @@ test('an accepted main-owned Job starts one ACP step without a renderer model pr
     await expect(runRow(cinna.page, 'succeeded')).toBeVisible()
     await (await openRecentTasks(cinna.page))
       .getByRole('button', { name: title }).click()
-    await cinna.page.getByRole('button', { name: 'Open the chat', exact: true }).click()
+    await openTaskChat(cinna.page)
     await expect(cinna.page.getByText(summary, { exact: true })).toHaveCount(1)
     expect((await cinna.page.evaluate((id) => window.api.chat.get(id), run.localChatId!))?.messages).toEqual(chat?.messages)
     expect(await cinna.page.evaluate((id) => window.api.jobs.listRuns(id), job.id)).toHaveLength(1)

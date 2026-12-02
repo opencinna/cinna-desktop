@@ -112,8 +112,10 @@ test('a hidden job chat is moved into the Chats list and revealed there, and the
     await expect(sidebar(page).getByText(JOB_TITLE, { exact: true })).toBeVisible()
     // Still the task's page, not the chat.
     await expect(page.getByRole('heading', { level: 1, name: JOB_TITLE, exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Open the chat', exact: true })).toBeVisible()
-    await expect(page.getByRole('combobox', { name: 'Type a message...', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('complementary', { name: 'Details', exact: true }).locator('[data-task-session-state]')).toBeVisible()
+    // The task page's own pinned composer is the only one: no chat view is open.
+    await expect(page.locator('[data-task-composer="chat"]')).toBeVisible()
+    await expect(page.getByRole('combobox', { name: 'Type a message...', exact: true })).toHaveCount(1)
     expect(await chatState(cinna, chatId)).toEqual({ hidden: false, listed: true })
   } finally {
     await fake.close()

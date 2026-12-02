@@ -62,7 +62,8 @@ export async function jobRemoteService(): Promise<{
       send({ detail: 'A local run must not start during remote handoff' })
       return
     }
-    if (req.headers.authorization !== `Bearer ${TOKEN}`) state.unauthorized.push(`${req.method} ${url.pathname}`)
+    // The brand theme is a public read the app makes on its own; it carries no token by design.
+    if (req.headers.authorization !== `Bearer ${TOKEN}` && !url.pathname.startsWith('/api/v1/brand-theme')) state.unauthorized.push(`${req.method} ${url.pathname}`)
     let body = ''
     req.on('data', (chunk) => { body += chunk })
     req.on('end', () => {

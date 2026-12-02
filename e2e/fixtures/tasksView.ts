@@ -61,3 +61,50 @@ export async function showTasksLayout(page: Page, name: 'Agents' | 'Recent' | 'B
   await button.click()
   await expect(button).toHaveAttribute('aria-pressed', 'true')
 }
+
+/**
+ * Open the chat bound to the task page that is showing, through the Details
+ * panel's Chat row (the header's "Open the chat" button is gone). The row is
+ * found by its Running/Idle slot (`data-task-session-state`): Started in and
+ * Sessions name the same chat, so a title lookup in Details can match twice.
+ */
+export async function openTaskChat(page: Page): Promise<void> {
+  const link = page.getByRole('complementary', { name: 'Details', exact: true })
+    .locator('span:has(> [data-task-session-state])').getByRole('button')
+  await link.click()
+}
+
+/** The task page's pinned composer (`[data-task-composer]`) and its textarea. */
+export function taskComposer(page: Page): Locator {
+  return page.locator('[data-task-composer]')
+}
+export function taskComposerInput(page: Page): Locator {
+  return page.locator('[data-task-composer] textarea[data-chat-composer]')
+}
+
+/**
+ * Pick an agent for the task page's composer through its `@` popup (the
+ * Continue-with picker is gone), leaving the textarea empty again; a no-op when the agent is the chip already. In start
+ * mode the choice becomes the composer's pending agent chip.
+ */
+export async function pickTaskAgent(page: Page, agentName: string): Promise<void> {
+  // An assignee is the chip already, and picking it again would take it off.
+  if (await taskComposer(page).getByText(agentName, { exact: true }).count() > 0) return
+  const input = taskComposerInput(page)
+  await input.fill('@')
+  const mentions = page.getByRole('listbox', { name: /^Agents( and MCP servers)?$/ })
+  await expect(mentions).toBeVisible()
+  await mentions.getByRole('option').filter({ hasText: agentName }).first().click()
+  await expect(mentions).toHaveCount(0)
+}
+
+/** Press the composer strip's Start: a start with no message. */
+export async function startTaskNoMessage(page: Page): Promise<void> {
+  await page.locator('[data-task-composer] [data-task-start]').click()
+}
+
+/** Switch the task page's work column to a tab (Overview is the default; Subtasks and Comments are behind theirs). */
+export async function openTaskTab(page: Page, tab: 'overview' | 'subtasks' | 'comments'): Promise<void> {
+  await page.locator(`[data-task-tab="${tab}"]`).click()
+  await expect(page.locator(`[data-task-tabpanel="${tab}"]`)).toBeVisible()
+}

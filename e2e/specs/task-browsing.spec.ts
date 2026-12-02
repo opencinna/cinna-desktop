@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { test, expect, type CinnaApp } from '../fixtures/app'
-import { openRecentTasks } from '../fixtures/tasksView'
+import { openRecentTasks, openTaskTab } from '../fixtures/tasksView'
 
 /**
  * Tasks with no asks and no job runs must be reachable through their own UI.
@@ -131,6 +131,7 @@ test('remote work with no ask or job opens from Tasks and a delegated child open
     await expect(cinna.page.getByRole('heading', { name: ROOT_TITLE, level: 1, exact: true })).toBeVisible()
     await expect(cinna.page.getByText(ROOT_GOAL, { exact: true })).toBeVisible()
     await expect(cinna.page.getByRole('button', { name: 'Parent task', exact: true })).toHaveCount(0)
+    await openTaskTab(cinna.page, 'subtasks')
     const subtasks = cinna.page.getByRole('region', { name: 'Subtasks', exact: true })
     await expect(subtasks).toBeVisible()
     await subtasks.getByRole('button', { name: FINISHED_TITLE }).click()

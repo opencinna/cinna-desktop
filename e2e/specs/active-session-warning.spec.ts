@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs'
 import { test, expect, type CinnaApp } from '../fixtures/app'
+import { pickTaskAgent, taskComposer } from '../fixtures/tasksView'
 import { scriptAcpEngine, type ScriptAcpEngine } from '../fixtures/scriptAcpEngine'
 import {
   adoptBare, arrangeScripted, createReady, openTasksTab, openTaskPage, promptFor, report, taskStatus
@@ -216,7 +217,7 @@ test('One at a time starts a Ready task beside a live chat in the agent’s fold
 const ASSIGNED = 'Seal the granite-7401 joints'
 const LOOSE = 'Grade the granite-7402 gravel'
 
-test('a task page warns about the agent its Start or Continue would run: the assignee under Start, the picked agent under Continue with', async ({ cinna }) => {
+test('a task page warns about the agent its Start would run: the assignee, or the agent picked in the composer with @', async ({ cinna }) => {
   test.setTimeout(240_000)
   const fake = await scriptAcpEngine()
   try {
@@ -229,34 +230,28 @@ test('a task page warns about the agent its Start or Continue would run: the ass
     const held = await startHeldChat(cinna, fake, agentId)
     const sentence = conflict(`“${CHAT_TITLE}”`)
 
-    await test.step('a Ready task of the running agent: the warning is last under Start', async () => {
+    await test.step('a Ready task of the running agent: the composer warns about the assignee it would start', async () => {
       await openTaskPage(cinna, AGENT, ASSIGNED)
-      const start = cinna.page.getByRole('region', { name: 'Start this task' })
-      await expect(start.getByRole('button', { name: 'Start', exact: true })).toBeEnabled()
-      await expect(start.getByRole('status')).toHaveText(`${sentence} Open`)
+      const composer = taskComposer(cinna.page)
+      await expect(composer.locator('[data-task-start]')).toBeVisible()
+      await expect(composer.getByText(sentence, { exact: true })).toBeVisible()
     })
 
-    await test.step('an unassigned task: no warning until the running agent is picked under Continue with', async () => {
+    await test.step('an unassigned task: no warning until the running agent is picked with @', async () => {
       await cinna.page.getByRole('button', { name: 'Tasks', exact: true }).click()
       await cinna.page.getByRole('button', { name: 'Remove the Granite Keeper filter' }).click()
       await cinna.page.getByRole('button', { name: new RegExp(`^${LOOSE} — `) }).click()
       await expect(cinna.page.getByRole('heading', { level: 1, name: LOOSE })).toBeVisible()
-      const section = cinna.page.getByRole('region', { name: 'Continue this task' })
-      const picker = section.getByRole('combobox', { name: 'Continue with' })
-      await expect(section.getByRole('status')).toHaveCount(0)
-      await picker.selectOption({ label: IDLE })
-      await expect(section.getByRole('status')).toHaveCount(0)
-      await picker.selectOption({ label: AGENT })
-      await expect(section.getByRole('status')).toHaveText(`${sentence} Open`)
-      await expect(section.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled()
-      await picker.selectOption({ label: IDLE })
-      await expect(section.getByRole('status')).toHaveCount(0)
-      await picker.selectOption({ label: AGENT })
-      await expect(section.getByRole('status')).toHaveText(`${sentence} Open`)
+      const composer = taskComposer(cinna.page)
+      await expect(composer.getByText(sentence, { exact: true })).toHaveCount(0)
+      await pickTaskAgent(cinna.page, IDLE)
+      await expect(composer.getByText(sentence, { exact: true })).toHaveCount(0)
+      await pickTaskAgent(cinna.page, AGENT)
+      await expect(composer.getByText(sentence, { exact: true })).toBeVisible()
     })
 
     await test.step('Open goes to the running chat', async () => {
-      await cinna.page.getByRole('region', { name: 'Continue this task' }).getByRole('button', { name: 'Open', exact: true }).click()
+      await taskComposer(cinna.page).getByRole('button', { name: 'Open', exact: true }).click()
       await expect(cinna.page.getByRole('paragraph').filter({ hasText: CHAT_PROMPT })).toBeVisible()
       await expect(cinna.page.getByRole('combobox', { name: RUNNING_COMPOSER, exact: true })).toBeVisible()
     })

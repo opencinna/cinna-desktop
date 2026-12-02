@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect, homeDir, type CinnaApp } from '../fixtures/app'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
-import { filterTasksByAgent, showTasksLayout } from '../fixtures/tasksView'
+import { filterTasksByAgent, openTaskTab, showTasksLayout } from '../fixtures/tasksView'
 import { scriptAcpEngine, SCRIPT_MODEL, type ScriptAcpHeld } from '../fixtures/scriptAcpEngine'
 import { LOG_CLOSE, LOG_OPEN } from '../../src/shared/folderTasks'
 
@@ -172,6 +172,7 @@ test('a bare agent keeps its own queue through the task tools', async ({ cinna }
       await expect(cinna.page.locator('[data-task-file]')).toHaveText(taskFile.split('/').pop()!)
       // Created and appended by Cinna: the file is still trusted as its own.
       await expect(cinna.page.locator('[data-task-from-outside]')).toHaveCount(0)
+      await openTaskTab(cinna.page, 'comments')
       const comments = cinna.page.locator('section').filter({ has: cinna.page.getByRole('heading', { level: 2, name: 'Comments', exact: true }) })
       await expect(comments.getByRole('listitem')).toHaveCount(1, { timeout: 15_000 })
       await expect(comments.getByRole('listitem').getByText(COMMENT, { exact: true })).toBeVisible()

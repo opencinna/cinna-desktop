@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { test, expect, type CinnaApp } from '../fixtures/app'
+import { pickTaskAgent, startTaskNoMessage, taskComposer } from '../fixtures/tasksView'
 
 /**
  * A remote-only task reaches the app through its real scheduled adapter. The
@@ -188,12 +189,11 @@ test('a remote task is claimed without execution, then Continue starts its chose
     await expect(cinna.page.getByText(GOAL, { exact: true })).toBeVisible()
     await expect(cinna.page.getByText(DESCRIPTION, { exact: true })).toBeVisible()
     await expect(cinna.page.getByRole('combobox', { name: 'Type a message...', exact: true })).toHaveCount(0)
-    await expect(cinna.page.getByRole('region', { name: 'Continue this task' })).toHaveCount(0)
+    await expect(taskComposer(cinna.page)).toHaveCount(0)
     expect(fake.sends).toEqual([])
 
     await cinna.page.getByRole('button', { name: 'Take over', exact: true }).click()
-    const continuation = cinna.page.getByRole('region', { name: 'Continue this task' })
-    await expect(continuation).toBeVisible()
+    await expect(taskComposer(cinna.page)).toBeVisible()
     expect(await tasks()).toEqual([expect.objectContaining({
       id: remote.id, executor: 'desktop', runsHere: true, chatId: null, status: 'blocked'
     })])
@@ -201,8 +201,8 @@ test('a remote task is claimed without execution, then Continue starts its chose
       .toEqual(initialChats.map((chat) => chat.id))
     expect(fake.sends).toEqual([])
 
-    await continuation.getByRole('combobox', { name: 'Continue with' }).selectOption({ label: AGENT })
-    await continuation.getByRole('button', { name: 'Continue', exact: true }).click()
+    await pickTaskAgent(cinna.page, AGENT)
+    await startTaskNoMessage(cinna.page)
     await expect.poll(() => fake.sends.length).toBe(1)
     // The composer mid-turn, by the name it carries while a turn runs. This
     // looked for the *idle* placeholder, which the composer stopped showing

@@ -4,7 +4,7 @@ import type { Locator } from '@playwright/test'
 import { test, expect, homeDir, type CinnaApp } from '../fixtures/app'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import { LIVE_ENGINE, expectTaskTurnSettled, liveEngineOptions, requireLiveEngine, seedLiveModel, useLiveRuntime } from '../fixtures/liveEngine'
-import { showTasksLayout } from '../fixtures/tasksView'
+import { showTasksLayout, openTaskChat, pickTaskAgent, startTaskNoMessage } from '../fixtures/tasksView'
 import {
   HANDOVERS_DIR,
   HANDOVER_BRIEF_FILE,
@@ -163,9 +163,8 @@ test('@live one agent processes a task started from the task page', async ({ cin
   })
 
   await test.step('Continue with the agent starts the work', async () => {
-    const start = cinna.page.getByRole('region', { name: 'Continue this task', exact: true })
-    await start.getByLabel('Continue with', { exact: true }).selectOption({ label: AGENT })
-    await start.getByRole('button', { name: 'Continue', exact: true }).click()
+    await pickTaskAgent(cinna.page, AGENT)
+    await startTaskNoMessage(cinna.page)
     // Continue opens the task's new chat, with the agent's turn under way.
     await expect(cinna.page.getByRole('paragraph').filter({ hasText: goalOf(word) })).toBeVisible()
   })
@@ -383,7 +382,7 @@ test('@live Stop in a running task’s chat cancels the task and leaves nothing 
     await tasksButton(cinna).click()
     await cinna.page.getByRole('button', { name: `${title} — In progress` }).click()
     await expect(cinna.page.getByRole('heading', { level: 1, name: title, exact: true })).toBeVisible()
-    await cinna.page.getByRole('button', { name: 'Open the chat', exact: true }).click()
+    await openTaskChat(cinna.page)
     await expect(cinna.page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible({ timeout: 60_000 })
     // Live means working, not only started: the first file is on disk.
     await expect

@@ -3,7 +3,7 @@ import { basename, join } from 'node:path'
 import { test, expect, homeDir, type CinnaApp } from '../fixtures/app'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import { LIVE_ENGINE, expectTaskTurnSettled, liveEngineOptions, requireLiveEngine, requireOpenCode, seedLiveModel, useLiveRuntime } from '../fixtures/liveEngine'
-import { showTasksLayout } from '../fixtures/tasksView'
+import { showTasksLayout, pickTaskAgent, startTaskNoMessage, taskComposer } from '../fixtures/tasksView'
 import { coreApi, linkLiveCinnaProfile, liveCoreSession } from '../fixtures/liveCinnaLink'
 import type { LiveCinnaConfig } from '../fixtures/liveCinna'
 import { encodeTaskTarget } from '../../src/shared/taskTargets'
@@ -96,17 +96,12 @@ async function startTaskThroughUi(cinna: CinnaApp, title: string, agentName: str
   await showTasksLayout(page, 'List')
   await page.getByRole('region', { name: 'Ready', exact: true }).getByRole('button', { name: `${title} — Ready`, exact: true }).click()
   await expect(page.getByRole('heading', { level: 1, name: title, exact: true })).toBeVisible()
-  const queued = page.getByRole('region', { name: 'Start this task', exact: true })
-  const picker = page.getByRole('region', { name: 'Continue this task', exact: true })
-  await expect(queued.or(picker)).toBeVisible()
-  if (await queued.isVisible()) {
-    await queued.getByRole('button', { name: 'Start', exact: true }).click()
-    await expect(queued).toHaveCount(0, { timeout: 30_000 })
-    return
-  }
-  await picker.getByRole('combobox', { name: 'Continue with', exact: true }).selectOption({ label: agentName })
-  await picker.getByRole('button', { name: 'Continue', exact: true }).click()
-  await expect(picker).toHaveCount(0, { timeout: 30_000 })
+  const composer = taskComposer(page)
+  await expect(composer).toBeVisible()
+  // A queue start fixes the agent; a plain start takes the assignee, or the agent picked here.
+  if ((await composer.getAttribute('data-task-composer')) === 'start') await pickTaskAgent(page, agentName)
+  await startTaskNoMessage(page)
+  await expect(composer).toHaveCount(0, { timeout: 30_000 })
 }
 
 /** Answer the first open gate card in the Inbox with Run, through the real UI. */

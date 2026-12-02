@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import { addAgentRoot } from '../fixtures/seed'
 import { scriptAcpEngine } from '../fixtures/scriptAcpEngine'
-import { showTasksLayout } from '../fixtures/tasksView'
+import { showTasksLayout, openTaskChat } from '../fixtures/tasksView'
 import {
   adoptBare, arrangeScripted, createReady, openInbox, openTaskPage, openTasksTab, openTasksView,
   promptFor, report, setMode, taskStatus
@@ -66,7 +66,7 @@ test('a Stop, an error ending and quitting mid-turn each pause the queue, and Re
     await test.step('Stop in the dispatched chat cancels the task and pauses the queue', async () => {
       const i = await promptFor(fake, STOPPED)
       await openTaskPage(cinna, HEADING, STOPPED)
-      await cinna.page.getByRole('button', { name: 'Open the chat', exact: true }).click()
+      await openTaskChat(cinna.page)
       await cinna.page.getByRole('button', { name: 'Stop', exact: true }).click()
       await expect.poll(() => fake.calls[i].closed, { timeout: 30_000 }).toBe(true)
       await expect.poll(() => taskStatus(cinna, stopped), { timeout: 30_000 }).toBe('cancelled')

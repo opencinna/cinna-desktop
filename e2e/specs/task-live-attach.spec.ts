@@ -1,7 +1,7 @@
 import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { test, expect, type CinnaApp } from '../fixtures/app'
-import { openRecentTasks } from '../fixtures/tasksView'
+import { openRecentTasks, openTaskChat, pickTaskAgent, startTaskNoMessage } from '../fixtures/tasksView'
 
 const AGENT = 'Live Attachment Reporter'
 const CHAT_A = 'Live attachment A'
@@ -209,9 +209,8 @@ test('Task Continue attaches to main-owned live output before the turn finishes'
       .toEqual([expect.objectContaining({ title: TASK_TITLE, chatId: null, executor: 'remote' })])
     await (await openRecentTasks(cinna.page)).getByRole('button', { name: TASK_TITLE }).click()
     await cinna.page.getByRole('button', { name: 'Take over', exact: true }).click()
-    const continuation = cinna.page.getByRole('region', { name: 'Continue this task', exact: true })
-    await continuation.getByRole('combobox', { name: 'Continue with', exact: true }).selectOption({ label: AGENT })
-    await continuation.getByRole('button', { name: 'Continue', exact: true }).click()
+    await pickTaskAgent(cinna.page, AGENT)
+    await startTaskNoMessage(cinna.page)
     // This first chunk is sent immediately by HTTP, without a renderer send.
     await expect(cinna.page.getByText(FIRST, { exact: true })).toHaveCount(1)
     await expect(cinna.page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
@@ -221,7 +220,7 @@ test('Task Continue attaches to main-owned live output before the turn finishes'
     await visitB(cinna)
     fake.emit(FIRST + SECOND)
     await (await openRecentTasks(cinna.page)).getByRole('button', { name: TASK_TITLE }).click()
-    await cinna.page.getByRole('button', { name: 'Open the chat', exact: true }).click()
+    await openTaskChat(cinna.page)
     await expect(cinna.page.getByText(FIRST + SECOND, { exact: true })).toHaveCount(1)
     fake.emit(FIRST + SECOND + THIRD)
     await stopAndCheck(cinna, fake, running.chatId!, TASK_PROMPT)

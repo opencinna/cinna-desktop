@@ -4,6 +4,7 @@ import type { FakeAcpScript } from '../../src/main/agents/drivers/acp/testSuppor
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import { installFakeAcpEngine, type FakeAcpEngine } from '../fixtures/fakeAcpEngine'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
+import { openTaskChat } from '../fixtures/tasksView'
 import type { TaskStatus } from '../../src/shared/taskStatus'
 
 /**
@@ -351,9 +352,10 @@ test('a job parks on a permission ask, the user answers it in the Inbox, and the
     await expect(page.getByRole('complementary', { name: 'Details', exact: true }).getByText('Done', { exact: true })).toBeVisible()
     await expect(page.getByText(JOB_PROMPT, { exact: true })).toBeVisible()
     // A finished task needs no banner (`ux_rules.md` §2).
-    await expect(page.getByRole('status')).toHaveCount(0)
+    // The pinned chat composer's own strip is not a banner; the page around it has none.
+    await expect(page.locator('[role="status"]:not([data-task-composer] *)')).toHaveCount(0)
 
-    await page.getByRole('button', { name: 'Open the chat' }).click()
+    await openTaskChat(page)
     await expect(page.getByText('Permission to run a command', { exact: true })).toBeVisible()
     await expect(page.getByText('rm -rf build', { exact: true })).toBeVisible()
     await expect(page.getByText('Allowed once.', { exact: true })).toBeVisible()

@@ -5,7 +5,7 @@ import type { Locator } from '@playwright/test'
 import { test, expect, homeDir, type CinnaApp } from '../fixtures/app'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import { LIVE_ENGINE, expectNoAgentTurn, expectTaskTurnSettled, liveEngineOptions, requireLiveEngine, seedLiveModel, useLiveRuntime } from '../fixtures/liveEngine'
-import { showTasksLayout } from '../fixtures/tasksView'
+import { showTasksLayout, startTaskNoMessage, taskComposer } from '../fixtures/tasksView'
 import {
   HANDOVERS_DIR,
   HANDOVER_BRIEF_FILE,
@@ -598,8 +598,8 @@ test('@live 5 a real coordinator delegates without execution to an auto bare fol
       await showTasksLayout(page, 'List')
       await page.getByRole('region', { name: 'Ready', exact: true }).getByRole('button', { name: `${TITLE} — Ready`, exact: true }).click()
       // A Ready task of a local folder agent starts through that agent's queue (the task dispatcher).
-      const controls = page.getByRole('region', { name: 'Start this task', exact: true })
-      await controls.getByRole('button', { name: 'Start', exact: true }).click()
+      const controls = taskComposer(page)
+      await startTaskNoMessage(page)
       await expect(controls).toHaveCount(0, { timeout: 30_000 })
     })
 

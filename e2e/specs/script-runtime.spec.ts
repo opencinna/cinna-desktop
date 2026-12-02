@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs'
 import { test, expect, type CinnaApp } from '../fixtures/app'
-import { openRecentTasks } from '../fixtures/tasksView'
+import { openRecentTasks, openTaskChat, openTaskTab } from '../fixtures/tasksView'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import { scriptAcpEngine, SCRIPT_MODEL, type ScriptAcpEngine } from '../fixtures/scriptAcpEngine'
 import { splitTurnHeader } from '../fixtures/turnHeader'
@@ -105,7 +105,7 @@ async function verifyCompleted(cinna: CinnaApp, fake: ScriptAcpEngine, jobId: st
     .toEqual([expect.objectContaining({ taskId, localChatId: chatId, status: 'succeeded' })])
   expect(await cinna.page.evaluate(async () => (await window.api.inbox.list()).entries)).toEqual([])
   await openTask(cinna)
-  await cinna.page.getByRole('button', { name: 'Open the chat', exact: true }).click()
+  await openTaskChat(cinna.page)
   await expect(cinna.page.getByText(summary, { exact: true })).toHaveCount(1)
   const chat = await cinna.page.evaluate((id) => window.api.chat.get(id), chatId)
   expect(chat?.messages.filter((message) => message.role === 'user').map((message) => message.content)).toEqual([GOAL])
@@ -180,9 +180,10 @@ test('a Jobs script runs parallel folder agents, survives its Inbox gate and fin
     const gateChat = await cinna.page.evaluate((id) => window.api.chat.get(id), gate.chatId!)
     expect(gateChat?.messages.filter((message) => message.role === 'user').map((message) => message.content)).toEqual([ANSWER])
     await openTask(cinna)
+    await openTaskTab(cinna.page, 'subtasks')
     await cinna.page.getByRole('region', { name: 'Subtasks', exact: true }).getByRole('button', { name: /^analyse — / }).click()
     await expect(cinna.page.getByRole('button', { name: 'Parent task', exact: true })).toBeVisible()
-    await cinna.page.getByRole('button', { name: 'Open the chat', exact: true }).click()
+    await openTaskChat(cinna.page)
     await expect(cinna.page.getByText(ANALYSIS, { exact: true })).toHaveCount(1)
     await expect(cinna.page.getByText(REVIEW, { exact: true })).toHaveCount(0)
   } finally { await fake.close() }
