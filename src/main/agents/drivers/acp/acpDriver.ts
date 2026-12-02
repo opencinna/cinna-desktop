@@ -3992,7 +3992,6 @@ const ENGINE_DISPLAY_NAMES: Partial<Record<AcpLauncherId, string>> = {
   claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity'
 }
 
-/** The launcher's sentence for a login that is gone, or null. Never throws. */
 /** A JSON-RPC error's numeric code, for the log; never its `data`. */
 function acpErrorCode(error: unknown): number | null {
   const code = (error as { code?: unknown } | null)?.code
@@ -4021,6 +4020,7 @@ async function turnLoginGone(
   }
 }
 
+/** The launcher's sentence for a login that is gone, or null. Never throws. */
 function turnAuthError(
   deps: AcpDriverDeps,
   ctx: { launcherId: AcpLauncherId },
