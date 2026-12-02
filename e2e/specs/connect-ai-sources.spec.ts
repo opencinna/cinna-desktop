@@ -450,6 +450,72 @@ test.describe('a saved Claude login the server refuses', () => {
   })
 })
 
+test.describe('a login a refused turn marked rejected', () => {
+  test.use({ env: envs.claude })
+
+  const MODELS = [
+    { value: 'default', displayName: 'Default', description: 'fake', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'] },
+    { value: 'haiku', displayName: 'Haiku', description: 'fake', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'] }
+  ]
+  const authState = (cinna: CinnaApp) => cinna.page.evaluate(() => window.api.localTools.claudeAuth().then((a) => a.state))
+  const marks = (cinna: CinnaApp): Record<string, unknown> => {
+    try {
+      return JSON.parse(readFileSync(join(cinna.sandbox.userData, 'engine-login-marks.json'), 'utf8'))
+    } catch {
+      return {}
+    }
+  }
+
+  /** A saved subscription login the server refuses, and one turn on it that gets refused. */
+  async function refuseOneTurn(cinna: CinnaApp): Promise<void> {
+    await takeCliOffPath(cinna)
+    await cinna.skipOnboarding()
+    const dead = join(cinna.sandbox.root, 'dead-claude-login')
+    writeFileSync(dead, '')
+    // The saved login's file: the mark's fingerprint is taken from it (an absent file cannot be told apart from a new one).
+    mkdirSync(join(cinna.sandbox.home, '.claude'), { recursive: true })
+    writeFileSync(join(cinna.sandbox.home, '.claude', '.credentials.json'), '{"claudeAiOauth":{"accessToken":"dead"}}')
+    const fake = writeFakeClaudeCli(cinna, { models: MODELS, reply: 'OK', deadLoginMarker: dead })
+    await cinna.page.evaluate(async (path) => {
+      await window.api.settings.set('localAgentsClaudePath', path)
+      await window.api.settings.set('localAgentsDefaultEngine', 'claude')
+    }, fake.path)
+    await expect.poll(() => authState(cinna)).toBe('logged_in')
+    const composer = cinna.page.getByRole('combobox', { name: 'Type a message...', exact: true })
+    await composer.fill('hello')
+    await composer.press('Enter')
+    // The refusal is what marks the login: the local status said logged in until now.
+    await expect.poll(() => authState(cinna), { timeout: 60_000 }).toBe('logged_out')
+  }
+
+  test('the mark survives a restart, stays through an unrelated credential, and ends when the credential file changes', async ({ cinna }) => {
+    await refuseOneTurn(cinna)
+    await expect.poll(() => Object.keys(marks(cinna))).toEqual(['claude'])
+
+    // Restart: the old, memory-only mark came back green here.
+    await cinna.relaunch()
+    await expect.poll(() => authState(cinna)).toBe('logged_out')
+    expect(Object.keys(marks(cinna))).toEqual(['claude'])
+
+    // An unrelated settings change: an enabled API key is not a new Claude login.
+    await cinna.page.evaluate(() => window.api.providers.upsert({ type: 'openai', name: 'OpenAI', apiKey: 'e2e-openai-key', enabled: true }))
+    await cinna.page.reload()
+    await expect.poll(() => authState(cinna)).toBe('logged_out')
+    expect(Object.keys(marks(cinna))).toEqual(['claude'])
+
+    // A login made again outside the app rewrites the credential file under HOME. The
+    // scripted `claude` keeps no such file, so the test writes the one the fingerprint
+    // reads (mtime + size); the verdict comes from the fake's `auth status`, logged in.
+    writeFileSync(join(cinna.sandbox.home, '.claude', '.credentials.json'), '{"claudeAiOauth":{"accessToken":"outside-login-rewritten"}}')
+    // An unforced read compares the credential at most every 30 s; Settings' refresh is the forced one.
+    await expect.poll(async () => {
+      await cinna.page.evaluate(() => window.api.localTools.refresh())
+      return authState(cinna)
+    }).toBe('logged_in')
+    await expect.poll(() => Object.keys(marks(cinna))).toEqual([])
+  })
+})
+
 test.describe('the smallest window', () => {
   test.use({ env: envs.bothWithOllama })
 
