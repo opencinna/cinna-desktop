@@ -11,7 +11,6 @@ import { useChatDetail, useSetChatCoordinator, useSetChatRouter } from '../../ho
 import { useModels } from '../../hooks/useModels'
 import { useChatStream } from '../../hooks/useChatStream'
 import { useChatStore } from '../../stores/chat.store'
-import { useShallow } from 'zustand/react/shallow'
 import { useAuthStore } from '../../stores/auth.store'
 import { useHintsStore } from '../../stores/hints.store'
 import { AgentMentionPopup } from './AgentMentionPopup'
@@ -67,7 +66,8 @@ import { NotePreviewModal } from '../notes/NotePreviewModal'
 import { useActiveSessionNotices, useComposerNotices, useComposerReadiness, usePlainChatLoginEngine } from './ComposerReadiness'
 import { useVaultAvailability, useVaultStatus, useVaultTouch } from '../../hooks/useVault'
 import { vaultOtherChatNotice } from './VaultOtherChatNotice'
-import { ComposerNoticePanel, useNoticePanelPresence } from './ComposerNoticePanel'
+import { ComposerNoticePanel, useNoticePanelPresence, type ComposerNotice } from './ComposerNoticePanel'
+import { useComposerSendError, useComposerTargetStream } from './useComposerTarget'
 import { useGithubNotices } from './composerGithubNotices'
 import { useSkillLinkNotice } from './SkillLinkNotice'
 import { useGuidedBuildNotice } from './GuidedBuildNotice'
@@ -151,6 +151,28 @@ interface ChatInputProps {
    * there is none), so the screen reserves that space above the box.
    */
   onNoticePanelHeight?: (height: number) => void
+  /**
+   * Rows the caller adds to the notice panel, after the composer's own: the
+   * last rows, nearest the box. Drawn in both the new-chat and the open-chat
+   * configuration. Default none.
+   */
+  extraNotices?: ComposerNotice[]
+  /**
+   * The caller's send-error sink. Given, every error the composer raises
+   * (a failed send, stop, queue restore, router change, an edit sent too late)
+   * goes to `onSendError` instead of the chat store's `sendError`, and
+   * `sendError` is its current value, which the composer compares against
+   * when it clears its own notice. Omitted: the chat store's, which the chat
+   * workspace shows as a banner.
+   */
+  sendError?: string | null
+  onSendError?: (message: string | null) => void
+  /**
+   * Fired with `chatId` once a send into that existing chat was dispatched
+   * (not for a new chat's send: `onNewChat` is the caller's already, and not
+   * for saving an edited queued message).
+   */
+  onSent?: (chatId: string) => void
   /**
    * Minimal view's cloud presentation: the same composer, restyled by class
    * only (borderless frosted glass, no toolbar row, no notice panel) so the
@@ -350,6 +372,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     placeholder,
     guidedBuildAgentId = null,
     onNoticePanelHeight,
+    extraNotices,
+    sendError,
+    onSendError,
+    onSent,
     minimal = false,
     onCloudShownChange,
     controllerVoice = false
@@ -432,12 +458,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     chatId ? state.addressedAgentByChat[chatId] : undefined
   )
   const setAddressedAgent = useChatStore((state) => state.setAddressedAgent)
-  const setSendError = useChatStore((state) => state.setSendError)
+  // The caller's error sink when it gives one, else the chat store's banner.
+  const { setSendError, current: currentSendError } = useComposerSendError(sendError, onSendError)
+  const onSentRef = useRef(onSent)
+  onSentRef.current = onSent
   // Drops the too-late notice, and only that one, once the text it speaks of is
   // sent or cleared.
   const clearEditTooLate = useCallback(() => {
-    if (useChatStore.getState().sendError === QUEUED_EDIT_TOO_LATE) setSendError(null)
-  }, [setSendError])
+    if (currentSendError() === QUEUED_EDIT_TOO_LATE) setSendError(null)
+  }, [setSendError, currentSendError])
   const queryClient = useQueryClient()
   const { data: models } = useModels()
   const answerTarget = useMemo(
@@ -628,17 +657,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     el.style.height = Math.min(el.scrollHeight, 180) + 'px'
   }, [textValue, draftKey])
   const { cancel: cancelStream } = useChatStream()
-  const hasPortStream = useChatStore((state) => state.isStreaming)
-  const activeRequestId = useChatStore((state) => state.activeRequestId)
-  const storeChatId = useChatStore((state) => state.activeChatId)
-  // Only what the running turn took in from the user: subscribing to the
-  // whole block list re-rendered the composer on every streamed chunk.
-  const steeredTexts = useChatStore(useShallow((state) =>
-    state.streamingBlocks.flatMap((block) => (block.type === 'user' && block.content.trim() ? [block.content] : []))))
-  // The store holds one port stream: the chat last on screen's. It is this
-  // composer's only when it is this chat's — a new-chat composer (on the agent
-  // page, say) must not inherit another chat's running turn as its own.
-  const isStreaming = (chatId !== null && hasPortStream && storeChatId === chatId) || !!chatData?.activeRunId
+  // The store holds one port stream: the chat last on screen's. These read it
+  // only when it is this composer's chat's — a new-chat composer (on the agent
+  // page, the task page) must not inherit another chat's running turn as its
+  // own, show its steered messages, or stop it.
+  const { portStreaming: hasPortStream, requestId: activeRequestId, steeredTexts } = useComposerTargetStream(chatId)
+  const isStreaming = hasPortStream || !!chatData?.activeRunId
   // Cloud bundle agents of this chat whose conversation can go to their publisher.
   const improvementTargets = useImprovementTargets(chatId, isStreaming)
   const createImprovement = useCreateImprovementRequest((sent) => setImprovementChatId((open) => (open === sent ? null : open)))
@@ -746,12 +770,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     const delivered = (chatData?.messages ?? [])
       .filter((message) => message.role === 'user' && typeof message.content === 'string' && message.content.trim())
       .map((message) => ({ text: message.content }))
-    const steered = storeChatId === chatId ? steeredTexts.map((text) => ({ text })) : []
+    const steered = steeredTexts.map((text) => ({ text }))
     const queued = runQueue && !runQueue.held
       ? (runQueue.items ?? []).flatMap((item) => (item.content.trim() ? [{ text: item.content, queuedId: item.id }] : []))
       : []
     return [...delivered, ...steered, ...queued]
-  }, [chatId, chatData?.messages, storeChatId, steeredTexts, runQueue])
+  }, [chatId, chatData?.messages, steeredTexts, runQueue])
 
   // Editing a recalled queued message. The bubble shows it. If the message
   // leaves the queue first, edit mode ends and the text stays here as an
@@ -764,10 +788,24 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   // this one's.
   const editingId = chatId ? activeRecall?.queuedId : undefined
   const setEditingQueued = useChatStore((state) => state.setEditingQueued)
+  // The store holds one edit: clearing it, a composer clears only the one it
+  // set, so a second mounted composer (the task page's) never ends another's.
+  const ownEditingRef = useRef<{ chatId: string; id: string } | null>(null)
+  const releaseEditingQueued = useCallback(() => {
+    const own = ownEditingRef.current
+    ownEditingRef.current = null
+    const current = useChatStore.getState().editingQueued
+    if (own && current && current.chatId === own.chatId && current.id === own.id) setEditingQueued(null)
+  }, [setEditingQueued])
   useEffect(() => {
-    setEditingQueued(chatId && editingId ? { chatId, id: editingId } : null)
-  }, [chatId, editingId, setEditingQueued])
-  useEffect(() => () => setEditingQueued(null), [setEditingQueued])
+    if (chatId && editingId) {
+      ownEditingRef.current = { chatId, id: editingId }
+      setEditingQueued({ chatId, id: editingId })
+    } else {
+      releaseEditingQueued()
+    }
+  }, [chatId, editingId, setEditingQueued, releaseEditingQueued])
+  useEffect(() => releaseEditingQueued, [releaseEditingQueued])
   useEffect(() => {
     if (!editingId || !runQueue) return
     if ((runQueue.items ?? []).some((item) => item.id === editingId)) return
@@ -1308,7 +1346,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     ...(skillLinkNotice ? [skillLinkNotice] : []),
     // Unlocking or logging in would not let this chat send: the row that does is the only one.
     ...(vaultOtherChat ? [vaultOtherChat] : [...readinessNotices, ...githubNotices]),
-    ...sessionNotices
+    ...sessionNotices,
+    // The caller's rows last, nearest the box (the task page's strip).
+    ...(extraNotices ?? [])
   ]
   // An open chat whose prompt cache has gone cold over a large context. In the
   // notice slot only when nothing there says the turn cannot run, nor has since
@@ -2003,6 +2043,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         clearComposer()
         clearEditTooLate()
         vanishedEditRef.current = null
+        onSentRef.current?.(chatId)
       }
     } finally {
       useComposerDraftStore.getState().endSend(draftKey)
@@ -2386,7 +2427,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   // another chat's rows are drawn fresh rather than folded and unfolded.
   const noticePanel = useNoticePanelPresence(notices, chatId)
   const noticePanelKey = chatId ?? 'new'
-  const noticeAnchored = chatId === null && noticePanel.notices.length > 0
+  // Out of the flow only for a caller that reserves the reach
+  // (`onNoticePanelHeight`, the new-chat screen); another empty-screen caller
+  // (the task page, its composer pinned under a scroll area) keeps it in the flow.
+  const noticeAnchored = chatId === null && !!onNoticePanelHeight && noticePanel.notices.length > 0
   useLayoutEffect(() => {
     const el = noticeAnchorRef.current
     if (!noticeAnchored || !el) {

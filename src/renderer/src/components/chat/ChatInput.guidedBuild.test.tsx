@@ -69,7 +69,7 @@ beforeEach(() => {
 
 describe('the composer’s guided-build row', () => {
   it('is the first row on the new-chat screen, in a panel anchored at the box’s top edge, out of the flow', () => {
-    mount(null, { guidedBuildAgentId: 'folder:a' })
+    mount(null, { guidedBuildAgentId: 'folder:a', onNoticePanelHeight: vi.fn() })
     const panel = screen.getByRole('status', { name: 'Guidance' })
     expect(panel.textContent).toContain('New agent — this chat starts with guidance')
     // Mutation: render it in the flow, and the panel appearing or going moves the composer.
