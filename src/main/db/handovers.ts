@@ -161,6 +161,20 @@ export const handoverRepo = {
       .get()
   },
 
+  /**
+   * Every row of this profile for one handover id. The same id can name a
+   * folder under more than one agent (the unique index is per agent), so this
+   * is a list; the task page's field links pick the one whose agent folder
+   * holds the file.
+   */
+  listByHandoverId(userId: string, handoverId: string): HandoverRow[] {
+    return getDb()
+      .select()
+      .from(handovers)
+      .where(and(eq(handovers.userId, userId), eq(handovers.handoverId, handoverId)))
+      .all()
+  },
+
   listForAgent(userId: string, agentId: string): HandoverRow[] {
     return getDb()
       .select()

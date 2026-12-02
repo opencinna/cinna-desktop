@@ -53,6 +53,20 @@ describe('handoverRepo', () => {
     expect(() => insert({ agentId: 'folder:external:root:other' })).not.toThrow()
   })
 
+  it('lists the rows for one handover id within the profile only', () => {
+    holder.current!.raw.exec(
+      `INSERT INTO users (id, type, username, display_name, created_at) VALUES ('p2', 'cinna_user', 'p2', 'P2', 1)`
+    )
+    const first = insert()
+    const second = insert({ agentId: 'folder:external:root:other' })
+    insert({ handoverId: '20260917-1300-other' })
+    insert({ userId: 'p2', agentId: 'folder:external:root:third' })
+    const ids = handoverRepo.listByHandoverId(USER, '20260917-1200-retry').map((row) => row.id)
+    expect(ids.sort()).toEqual([first.id, second.id].sort())
+    expect(handoverRepo.listByHandoverId('p2', '20260917-1200-retry')).toHaveLength(1)
+    expect(handoverRepo.listByHandoverId('someone-else', '20260917-1200-retry')).toEqual([])
+  })
+
   it('updates only within the profile that owns the row', () => {
     const row = insert()
     expect(handoverRepo.update('someone-else', row.id, { state: 'done' })).toBeUndefined()

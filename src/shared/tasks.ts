@@ -280,12 +280,38 @@ export function validateTaskCustomFields(input: unknown): { fields: TaskCustomFi
  * why such a task never syncs.
  */
 export interface TaskFileRef {
-  /** Absolute path, for Reveal. */
+  /** Absolute path; the task page opens it in the preview through the assignee. */
   path: string
   /** Custom field keys that are nested or over-long in the file: shown, never written. */
   readOnlyFields: string[]
   /** The file's `blocked_by` ids, read-only in this phase. */
   blockedBy: string[]
+}
+
+/**
+ * A custom field whose value resolved to a file (`TaskDto.fieldFiles`).
+ *
+ * `value` is the field's raw string when main resolved it: the page uses the
+ * entry only while the field still holds that value, so a stale map is
+ * harmless. `path` is the realpath and always lies inside `agentId`'s own
+ * folder, so opening it through that agent never needs the user's approval —
+ * except for an entry that only exists to hide a duplicate of the File row
+ * (`taskFile` true, outside every agent folder), which the page never links.
+ */
+export interface TaskFieldFile {
+  value: string
+  /** The agent whose `openAgentFile` opens it. */
+  agentId: string
+  path: string
+  /**
+   * The path relative to the linking agent's folder realpath (the form
+   * `AgentFileRef.displayPath` has for an inside file), so the renderer's
+   * credential-file rule sees `credentials/x`; the absolute path for an entry
+   * linked through no agent.
+   */
+  displayPath: string
+  /** The value is the task's own file (`file.path`), which the File row already shows. */
+  taskFile: boolean
 }
 
 /** One `blocked_by` id of a file task, resolved (`TaskDto.blockedBy`). */
@@ -430,6 +456,13 @@ export interface TaskDto {
   errorMessage: string | null
   /** User-defined fields (`validateTaskCustomFields`); null when the task has none. */
   customFields: TaskCustomFields | null
+  /**
+   * Custom field values that name an existing file the page can open, keyed
+   * by field key ({@link TaskFieldFile}). Resolved in main on the single-task
+   * read (`task:get`) only — it touches the disk — so list reads and write
+   * results omit it, and a page keeps the last read's map across a write.
+   */
+  fieldFiles?: Record<string, TaskFieldFile>
   /**
    * The status as the task's home spells it — a folder's own word (`doing`,
    * `Up Next`) — or null when it has none. `status` stays the canonical value

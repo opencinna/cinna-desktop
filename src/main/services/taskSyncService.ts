@@ -75,6 +75,7 @@ import type { TaskBoardColumn } from '../../shared/folderTasks'
 import { installTaskRunnerHooks } from './taskRunnerBridge'
 import { taskService, type RemoteSnapshotPatch } from './taskService'
 import { taskStatusPath } from '../tasks/taskStatusPath'
+import { resolveTaskFieldFiles } from '../tasks/taskFieldFiles.wiring'
 import { adapterFor, allAdapters, localHomeFor } from '../tasks/adapters'
 import {
   RemoteTaskError,
@@ -926,8 +927,12 @@ export const taskSyncService = {
     }
   },
 
-  /** Read SQLite immediately; refresh a watched binding without blocking its page. */
-  getWatched(userId: string, taskId: string): TaskDto {
+  /**
+   * Read SQLite immediately; refresh a watched binding without blocking its
+   * page. The one read that carries `fieldFiles`: the field values that name a
+   * file the page can open, resolved on disk here and never in a list read.
+   */
+  async getWatched(userId: string, taskId: string): Promise<TaskDto> {
     const task = taskService.getById(userId, taskId)
     if (task.remote) {
       const error = refreshErrors.get(bindingKey(userId, task.remote))
@@ -936,6 +941,10 @@ export const taskSyncService = {
         logger.warn('watched task could not be refreshed', { taskId, error: describe(error) })
       })
     }
+    task.fieldFiles = await resolveTaskFieldFiles(userId, task).catch((error: unknown) => {
+      logger.warn('task field files could not be resolved', { taskId, error: describe(error) })
+      return {}
+    })
     return task
   },
   /**
