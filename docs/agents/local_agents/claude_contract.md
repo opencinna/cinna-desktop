@@ -522,6 +522,7 @@ process-exit error with `Claude Code returned an error result: ${text}`. So:
   works as described — `claude --print --output-format json 'say OK'` exits **1** with
   `is_error: true` and `result: "Not logged in · Please run /login"`, and **0** otherwise — it is
   just no longer the cheapest.
+- **`auth status` is local-only, and a dead login is found only by a request** (measured 2026-12-02, free probe, Claude Code 2.1.318, Codex 0.162.1). `claude auth status` reported `loggedIn: true` with the network routed to a dead proxy and for a login whose tokens expired in January 2025. A prompt-free ACP `session/new` also succeeds on a dead login, offline too. The **prompt** fails with ACP `-32000 Authentication required` (the agent's own text reads *401 OAuth access token is invalid*), about 2.6 s. Codex differs: `codex login status` is local-only as well, but Codex refuses an expired login already at `session/new`, with the same error. Desktop therefore verifies a saved subscription login with one cheap prompt on connect, and marks the login rejected when a turn is refused ([AI Sources](ai_sources.md)).
 - **`SDKAuthStatusMessage` was never emitted** in any probe, including the not-logged-in run. The
   plan's readiness design leans on it. It exists in the type union; nothing observed produces it.
   Treat it as a signal that may arrive, never as the mechanism.

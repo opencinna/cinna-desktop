@@ -32,7 +32,7 @@ A `cinna://connect` deep link opens the same screen on a **confirm** step instea
 
 ### Runtime Card (Claude / ChatGPT / Antigravity)
 1. User clicks the card. The screen moves to a step of its own that names the phase — *Installing…* (the pinned CLI downloads), *Checking…*, *Sign in in your browser…* — with a hint line under it and a **Cancel** that is live only while signing in. While *Installing…* a thin progress bar (named `<card name> download`) sits under the hint, filled from the download's own byte counts; before the first byte, or when the size is unknown, it only pulses. Its slot is there in every state of the step, so the bar coming and going changes no height
-2. Main runs the whole connect ([AI Sources](../../agents/local_agents/ai_sources.md)); on success the engine is the Default runtime and first run ends `connected`
+2. Main runs the whole connect ([AI Sources](../../agents/local_agents/ai_sources.md)). *Checking…* also covers proving a saved login with one real request, so a login the server no longer accepts goes to *Sign in in your browser…* instead of reading connected; on success the engine is the Default runtime and first run ends `connected`
 3. Cancel returns to the card list. A failure stays on the step with the reason, **Back** and **Try again**; the card list never grows an error line
 
 ### Ollama Card
