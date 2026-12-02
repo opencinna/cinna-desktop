@@ -174,6 +174,13 @@ interface ChatInputProps {
    */
   onSent?: (chatId: string) => void
   /**
+   * A new chat's send takes a draft that holds only files or notes (no text),
+   * as an open chat's does. Default off: a new chat needs text for its title.
+   */
+  newChatAcceptsFilesOnly?: boolean
+  /** The send button's `title` and `aria-label` when it is a plain send. Default "Send". */
+  sendLabel?: string
+  /**
    * Minimal view's cloud presentation: the same composer, restyled by class
    * only (borderless frosted glass, no toolbar row, no notice panel) so the
    * textarea never remounts and keeps focus, IME and selection. Visible only
@@ -345,6 +352,8 @@ export interface ChatInputHandle {
    * transcript-wide drop target hands its drops here.
    */
   dropFiles: (dataTransfer: DataTransfer) => void
+  /** Run the composer's own send, with its refusals and holds: what a click on Send does. */
+  send: () => void
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function ChatInput(
@@ -376,6 +385,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     sendError,
     onSendError,
     onSent,
+    newChatAcceptsFilesOnly = false,
+    sendLabel,
     minimal = false,
     onCloudShownChange,
     controllerVoice = false
@@ -512,9 +523,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   // Published for the surfaces outside the composer that add a file to it
   // (a command's output): same draft, same scope, decided only here.
   const setAttachTarget = useComposerAttachTargetStore((s) => s.set)
+  const clearAttachTarget = useComposerAttachTargetStore((s) => s.clear)
   useEffect(() => {
-    if (chatId) setAttachTarget(chatId, { draftKey, scope: attachScope })
-  }, [chatId, draftKey, attachScope, setAttachTarget])
+    if (!chatId) return
+    const target = { draftKey, scope: attachScope }
+    setAttachTarget(chatId, target)
+    // Gone with the composer, unless another one has registered since.
+    return () => clearAttachTarget(chatId, target)
+  }, [chatId, draftKey, attachScope, setAttachTarget, clearAttachTarget])
   // Dictated text joins the draft after a space, and the cursor goes to its end.
   // Writes the draft store, so a transcription that finishes after this
   // composer unmounted still lands in its draft. One from a chat the user has
@@ -636,6 +652,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     },
     acceptsFileDrop: () => dropRef.current.canAcceptDrop,
     dropFiles: (dataTransfer: DataTransfer) => dropRef.current.dropFiles(dataTransfer),
+    send: () => { void handleSendRef.current() },
     clearInput: () => {
       setInput('')
       const el = textareaRef.current
@@ -1959,7 +1976,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       trimmed.length > 0 ||
       pathRefs.length > 0 ||
       pastes.length > 0 ||
-      (chatId !== null && (pendingAttachments.length > 0 || pendingNotes.length > 0))
+      ((chatId !== null || newChatAcceptsFilesOnly) && (pendingAttachments.length > 0 || pendingNotes.length > 0))
     if (!hasContent) return
     // Reference chips name their paths in the text itself; nothing is attached.
     // Paste chips go before it all as blocks: material first, instruction after.
@@ -2363,7 +2380,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
 
   // Something a send would carry: text (live dictated words included), a path
   // chip, a paste chip, or files where they can go.
-  const hasSendContent = !!textValue.trim() || pathRefs.length > 0 || pastes.length > 0 || (chatId !== null && hasSendableFiles)
+  const hasSendContent = !!textValue.trim() || pathRefs.length > 0 || pastes.length > 0 || ((chatId !== null || newChatAcceptsFilesOnly) && hasSendableFiles)
   const sendDisabled =
     sending ||
     (editingId
@@ -2912,9 +2929,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                 if (liveDictation) liveDictation.controls.send()
                 else void handleSend()
               }}
-              aria-label={editingId ? 'Save' : 'Send'}
+              aria-label={editingId ? 'Save' : sendLabel ?? 'Send'}
               aria-describedby={!editingId ? (vaultOtherChat ? vaultOtherChatId : readiness.text ? readinessReasonId : undefined) : undefined}
-              title={editingId ? 'Save queued message' : (held ? sendHold : null) ?? (vaultOtherChat ? vaultOtherChat.title : null) ?? (readiness.refusal ? readiness.title : null) ?? (isStreaming ? 'Send a follow-up · Esc Esc to stop' : undefined)}
+              title={editingId ? 'Save queued message' : (held ? sendHold : null) ?? (vaultOtherChat ? vaultOtherChat.title : null) ?? (readiness.refusal ? readiness.title : null) ?? (isStreaming ? 'Send a follow-up · Esc Esc to stop' : sendLabel)}
               disabled={sendDisabled}
               className={`p-1.5 rounded-lg ${isStreaming ? 'bg-[var(--color-send-queued)]' : 'bg-[var(--color-success)]'} hover:opacity-80 text-white
                 disabled:opacity-20 disabled:cursor-not-allowed transition-opacity`}

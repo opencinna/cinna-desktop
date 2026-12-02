@@ -169,7 +169,7 @@ describe('a task write a person made reaches the other devices without waiting a
     await invoke('task:start', 't1', { kind: 'agent', agentId: 'a1' }, { message: 'Use staging.' })
     expect(startTask).toHaveBeenLastCalledWith(expect.anything(), 't1', { kind: 'agent', agentId: 'a1' }, { startedBy: 'user' }, { message: 'Use staging.' })
     startTask.mockClear()
-    await expect(invoke('task:start', 't1', { kind: 'agent', agentId: 'a1' }, { files: { scope: 'disk', paths: ['/a'] } })).rejects.toThrow('not valid')
+    await expect(invoke('task:start', 't1', { kind: 'agent', agentId: 'a1' }, { files: { paths: [7] } })).rejects.toThrow('not valid')
     expect(startTask).not.toHaveBeenCalled()
   })
 

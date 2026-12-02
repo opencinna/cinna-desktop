@@ -471,6 +471,10 @@
   .composer-notice-panel[data-tone="accent"] {
     --notice-tone: var(--color-accent);
   }
+  /* Plain information (the task page's strip): muted, never tinted like an offer or a problem. */
+  .composer-notice-panel[data-tone="neutral"] {
+    --notice-tone: var(--color-text-muted);
+  }
   .composer-notice-border {
     position: absolute;
     inset: -1px -1px 0 -1px;

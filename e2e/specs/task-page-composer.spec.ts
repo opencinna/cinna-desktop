@@ -31,6 +31,8 @@ const FIRST_REPLY = 'The first pass is done.'
 const FOLLOW_UP = 'Now check the east wall as well.'
 const DONE_TITLE = 'Polish the granite-8803 slab'
 const REASSIGN_TITLE = 'Level the granite-8804 floor'
+const STRIP_TITLE = 'Fit the granite-8805 lintel'
+const STRIP_MESSAGE = 'Use the long chisel for it.'
 
 async function arrange(cinna: CinnaApp, fake: ScriptAcpEngine): Promise<{ agentId: string; otherId: string }> {
   await arrangeScripted(cinna, fake)
@@ -127,18 +129,17 @@ test.describe('task page composer', () => {
     try {
       const { agentId } = await arrange(cinna, fake)
       const taskId = await createBacklog(cinna, agentId, BOUND_TITLE, BOUND_GOAL)
-      // The chat the task is bound to: the first turn, answered, so the next message is not queued.
+      // The chat the task is bound to: the first turn, held open.
       const started = await cinna.page.evaluate(
         (input) => window.api.tasks.start(input.taskId, { kind: 'agent', agentId: input.agentId }),
         { taskId, agentId }
       )
       expect(started).toBeTruthy()
       const i = await promptFor(fake, BOUND_GOAL)
-      fake.calls[i].release(FIRST_REPLY)
+      // The first turn is still running: the task is in progress, so it has its chat composer
+      // (a finished task has none), and a message typed now is queued into that turn's chat.
       await expect.poll(async () => (await cinna.page.evaluate((id) => window.api.tasks.get(id), taskId)).chatId).toBeTruthy()
       const chatId = (await cinna.page.evaluate((id) => window.api.tasks.get(id), taskId)).chatId!
-      await expect.poll(async () => (await cinna.page.evaluate((id) => window.api.chat.get(id), chatId))
-        ?.messages.some((m) => m.role === 'assistant' && m.content === FIRST_REPLY)).toBe(true)
 
       await cinna.page.getByRole('button', { name: 'Tasks', exact: true }).click()
       await cinna.page.getByRole('button', { name: new RegExp(`^${BOUND_TITLE} — `) }).first().click()
@@ -150,8 +151,9 @@ test.describe('task page composer', () => {
       const input = taskComposerInput(cinna.page)
       await input.fill(FOLLOW_UP)
       await input.press('Enter')
-      await expect.poll(() => fake.calls.findIndex((call) => call.text.includes(FOLLOW_UP))).toBeGreaterThan(-1)
       await expect(taskComposer(cinna.page)).toHaveCount(0)
+      fake.calls[i].release(FIRST_REPLY)
+      await expect.poll(() => fake.calls.findIndex((call) => call.text.includes(FOLLOW_UP))).toBeGreaterThan(-1)
       await expect(cinna.page.getByRole('paragraph').filter({ hasText: FOLLOW_UP })).toBeVisible()
       const users = await userMessages(cinna, chatId)
       expect(users.at(-1)).toBe(FOLLOW_UP)
@@ -172,14 +174,16 @@ test.describe('task page composer', () => {
       await expect(composer.locator('[data-task-reassign]')).toHaveCount(0)
       await pickTaskAgent(cinna.page, OTHER)
       await taskComposerInput(cinna.page).fill(MESSAGE)
-      await expect(composer.locator('[data-task-reassign]')).toHaveText(`This task will be reassigned to ${OTHER}.`)
+      await expect(composer.locator('[data-task-reassign]')).toHaveText(`Starting reassigns this task to ${OTHER}.`)
       // Nothing was sent: no turn reached the engine.
       expect(fake.calls).toHaveLength(0)
+      // The rows have finished sliding in: the screenshot shows the settled panel.
+      await expect(cinna.page.locator('.composer-notice-row-enter')).toHaveCount(0)
       await shot(cinna, '2-typed-draft-with-reassignment')
     } finally { await fake.close() }
   })
 
-  test('a done task whose chat was deleted has no composer, and Details still lists its Sessions', async ({ cinna }) => {
+  test('a done task with a live chat has no composer, and Details still lists its Chat and Sessions', async ({ cinna }) => {
     const fake = await scriptAcpEngine()
     try {
       const { agentId } = await arrange(cinna, fake)
@@ -195,14 +199,34 @@ test.describe('task page composer', () => {
       await expect.poll(async () => (await cinna.page.evaluate((id) => window.api.chat.get(id), chatId))
         ?.messages.some((m) => m.role === 'assistant' && m.content === 'Polished.')).toBe(true)
       await cinna.page.evaluate((id) => window.api.tasks.setStatus(id, 'completed'), taskId)
-      expect((await cinna.page.evaluate((id) => window.api.chat.delete(id), chatId)).success).toBe(true)
 
       await openTaskPage(cinna, DONE_TITLE)
       await expect(taskComposer(cinna.page)).toHaveCount(0)
       const details = cinna.page.getByRole('complementary', { name: 'Details', exact: true })
+      // The chat is live and the task's own: Details' Chat row reaches it (Started in says nothing, it is the same chat).
+      await expect(details.locator('[data-task-session-state]')).toBeVisible()
       await expect(details.getByText('Sessions', { exact: true })).toBeVisible()
       await expect(details.locator('[data-task-sessions]').getByRole('button')).toHaveText('1 chat')
       await shot(cinna, '5-done-task-no-composer')
+    } finally { await fake.close() }
+  })
+
+  test('the strip says what Start does, and Start sends the typed draft as the start message', async ({ cinna }) => {
+    const fake = await scriptAcpEngine()
+    try {
+      const { agentId } = await arrange(cinna, fake)
+      const taskId = await createBacklog(cinna, agentId, STRIP_TITLE, STRIP_TITLE)
+      await openTaskPage(cinna, STRIP_TITLE)
+      const composer = taskComposer(cinna.page)
+      await expect(composer.locator('[data-task-starts]')).toHaveText(`Starts with ${AGENT}`)
+      await expect(composer.getByRole('button', { name: 'Start the task', exact: true })).toBeVisible()
+      await taskComposerInput(cinna.page).fill(STRIP_MESSAGE)
+      await composer.locator('[data-task-start]').click()
+      const i = await promptFor(fake, STRIP_TITLE)
+      const prompt = fake.calls[i].text
+      expect(prompt.indexOf(STRIP_MESSAGE)).toBeGreaterThan(prompt.indexOf(STRIP_TITLE))
+      await expect.poll(async () => (await cinna.page.evaluate((id) => window.api.tasks.get(id), taskId)).chatId).toBeTruthy()
+      fake.calls[i].release('Fitted.')
     } finally { await fake.close() }
   })
 })

@@ -26,12 +26,17 @@ interface StubProps {
   sendError?: string | null
   selectedAgent?: { id: string } | null
   pendingMcpIds?: string[]
+  sendLabel?: string
+  newChatAcceptsFilesOnly?: boolean
+  ref?: { current: unknown }
 }
+const sendNow = vi.fn()
 let props: StubProps | null = null
 
 vi.mock('../chat/ChatInput', () => ({
   ChatInput: (p: StubProps) => {
     props = p
+    if (p.ref) p.ref.current = { send: sendNow }
     return createElement('div', { 'data-testid': 'chat-input', 'data-chat-id': p.chatId ?? '' },
       createElement('ul', { 'data-testid': 'notices' },
         (p.extraNotices ?? []).map((n) => createElement('li', { key: n.key, 'data-notice-key': n.key, 'data-tone': n.tone }, n.text, n.action))))
@@ -172,20 +177,20 @@ describe('start: a task with no chat that runs here', () => {
     })
     expect(sent).toBe(true)
     expect(startTask).toHaveBeenCalledExactlyOnceWith('t1', { kind: 'agent', agentId: 'a1' },
-      { message: 'Only the August ones', files: { scope: 'cinna', paths: ['/x/a.pdf'] }, noteIds: ['n1'] })
+      { message: 'Only the August ones', files: { paths: ['/x/a.pdf'] }, noteIds: ['n1'] })
     expect(useChatStore.getState().activeChatId).toBe('new-chat')
     expect(useUIStore.getState().activeView).toBe('chat')
   })
 
-  it('a pick replaces the agent and says the task will be reassigned; its files go where that agent reads them', async () => {
+  it('a pick replaces the agent and says the task will be reassigned; its files go with it', async () => {
     startTask.mockResolvedValue({ task: BASE, chatId: 'c9', runId: 'r' })
     renderComposer()
     const p = await ready()
     act(() => p.onTogglePendingAgent!('folder:m1'))
     await waitFor(() => expect(props!.pendingAgentIds).toEqual(['folder:m1']))
-    expect(row('task-reassign')!.textContent).toBe('This task will be reassigned to Ledger Folder.')
+    expect(row('task-reassign')!.textContent).toBe('Starting reassigns this task to Ledger Folder.')
     await act(async () => { await props!.onNewChat!('go', [{ id: '/x/b.txt', filename: 'b.txt', size: 1, mimeType: 'text/plain', source: 'pending' }]) })
-    expect(startTask).toHaveBeenCalledWith('t1', { kind: 'agent', agentId: 'folder:m1' }, { message: 'go', files: { scope: 'local', paths: ['/x/b.txt'] } })
+    expect(startTask).toHaveBeenCalledWith('t1', { kind: 'agent', agentId: 'folder:m1' }, { message: 'go', files: { paths: ['/x/b.txt'] } })
   })
 
   it('removing the agent leaves the default chat model, and says so', async () => {
@@ -194,7 +199,7 @@ describe('start: a task with no chat that runs here', () => {
     const p = await ready()
     act(() => p.onRemovePendingAgent!('a1'))
     await waitFor(() => expect(props!.pendingAgentIds).toEqual([]))
-    expect(row('task-reassign')!.textContent).toBe('This task will be reassigned to the default chat model.')
+    expect(row('task-reassign')!.textContent).toBe('Starting reassigns this task to the default chat model.')
     await act(async () => { await props!.onNewChat!('hi') })
     expect(startTask).toHaveBeenCalledWith('t1', { kind: 'model' }, { message: 'hi' })
   })
@@ -218,7 +223,7 @@ describe('start: a task with no chat that runs here', () => {
     await screen.findByTestId('chat-input')
     await waitFor(() => expect(row('task-reassign')).not.toBeNull())
     expect(props!.pendingAgentIds).toEqual([])
-    expect(row('task-reassign')!.textContent).toBe('This task will be reassigned to the default chat model.')
+    expect(row('task-reassign')!.textContent).toBe('Starting reassigns this task to the default chat model.')
   })
 
   it('keeps the draft when main refuses: the reason goes to the error row', async () => {
@@ -264,18 +269,41 @@ describe('queue: a Ready agent task whose queue Cinna works', () => {
     expect(useUIStore.getState().activeView).toBe('chat')
   })
 
-  it('an approval keeps the draft (false), opens the Inbox on it, and says so in the error row', async () => {
+  it('an approval keeps the draft (false), stays on the page, and says so in a row that survives a remount', async () => {
     dispatchList.mockResolvedValue([QUEUE])
     runNext.mockResolvedValue({ ok: true, gate: 'g-9' })
-    renderComposer(READY)
+    const first = renderComposer(READY)
     await waitFor(() => expect(document.querySelector('[data-task-composer="queue"]')).not.toBeNull())
     let sent: unknown
     await act(async () => { sent = await props!.onNewChat!('hi') })
     expect(sent).toBe(false)
     expect(runNext).toHaveBeenCalledWith('folder:m1', 't1', { message: 'hi' })
+    expect(useUIStore.getState().activeView).toBe('task')
+    expect(row('task-gate')!.textContent).toContain(QUEUE_GATE_TEXT)
+    expect(QUEUE_GATE_TEXT).toBe('This task waits for your approval in the Inbox. Your message was not sent.')
+    expect(row('task-error')).toBeNull()
+    first.unmount()
+    renderComposer(READY)
+    await waitFor(() => expect(document.querySelector('[data-task-composer="queue"]')).not.toBeNull())
+    expect(row('task-gate')).not.toBeNull()
+    expect(useUIStore.getState().activeView).toBe('task')
+    fireEvent.click(within(row('task-gate')!).getByRole('button', { name: 'Open the Inbox' }))
     expect(useUIStore.getState().activeView).toBe('inbox')
     expect(useUIStore.getState().revealInboxGateId).toBe('g-9')
-    expect(row('task-error')!.textContent).toBe(QUEUE_GATE_TEXT)
+  })
+
+  it('the approval row goes when the task has started, and on the next successful start', async () => {
+    dispatchList.mockResolvedValue([QUEUE])
+    useUIStore.setState({ taskQueueGates: { t1: 'g-9' } } as never)
+    runNext.mockResolvedValue({ ok: true, taskId: 't1', chatId: 'c42' })
+    renderComposer(READY)
+    await waitFor(() => expect(row('task-gate')).not.toBeNull())
+    await act(async () => { await props!.onNewChat!('hi') })
+    expect(useUIStore.getState().taskQueueGates.t1).toBeUndefined()
+    cleanup()
+    useUIStore.setState({ taskQueueGates: { t1: 'g-9' } } as never)
+    renderComposer({ ...READY, status: 'in_progress', chatId: 'c1', chat: { id: 'c1', title: 'x', running: false } })
+    await waitFor(() => expect(useUIStore.getState().taskQueueGates.t1).toBeUndefined())
   })
 
   it('a refusal keeps the draft and shows the queue’s sentence; Start goes through the queue with no input', async () => {
@@ -334,6 +362,14 @@ describe('chat: a task with a bound chat', () => {
   })
 })
 
+describe('chat composer on unfinished tasks', () => {
+  it.each(['blocked', 'error'] as const)('a %s task with a chat keeps the chat composer', async (status) => {
+    renderComposer({ status, chatId: 'c1', chat: { id: 'c1', title: 'August', running: false } })
+    await screen.findByTestId('chat-input')
+    await waitFor(() => expect(props!.chatId).toBe('c1'))
+  })
+})
+
 describe('no composer', () => {
   it.each([
     ['a script-routed task', { router: 'script' as const }],
@@ -342,6 +378,9 @@ describe('no composer', () => {
     ['a vault assignee', { assignee: { agentId: 'folder:v1', name: 'Vaulted Payroll', kind: 'agent' as const } }],
     ['a completed task with no chat', { status: 'completed' as const }],
     ['a cancelled task with no chat', { status: 'cancelled' as const }],
+    ['a done task with a live chat', { status: 'completed' as const, chatId: 'c1', chat: { id: 'c1', title: 'August', running: false } }],
+    ['a cancelled task with a live chat', { status: 'cancelled' as const, chatId: 'c1', chat: { id: 'c1', title: 'August', running: false } }],
+    ['an archived task with a live chat', { status: 'archived' as const, chatId: 'c1', chat: { id: 'c1', title: 'August', running: false } }],
     ['a chat this profile cannot see', { status: 'in_progress' as const, chatId: 'c-hidden', chat: null }],
     ['a runtime task', { runtime: {} as TaskDto['runtime'] }]
   ])('renders nothing for %s', async (_label, overrides) => {
@@ -373,12 +412,13 @@ describe('the strip', () => {
         otherProfiles: 0
       })
     })
-    const menu = await within(strip).findByRole('button', { name: 'Sessions (2)' })
+    const menu = await within(strip).findByRole('button', { name: 'Sessions: 2 chats' })
     // The same row, still first: only its text changed.
     expect(row('task-strip')).toBe(strip)
     expect(document.querySelectorAll('[data-notice-key]')[0]).toBe(strip)
     expect(strip.querySelector('[data-task-strip-state]')!.textContent).toBe('Running')
-    expect(strip.textContent).toContain('August')
+    expect(strip.textContent).not.toContain('August')
+    expect(menu.textContent).toBe('2 chats')
     fireEvent.click(menu)
     const entry = await screen.findByRole('menuitem', { name: /Planning/ })
     fireEvent.click(entry)
@@ -386,9 +426,65 @@ describe('the strip', () => {
     expect(useUIStore.getState().activeView).toBe('chat')
   })
 
-  it('says No sessions yet when the task has none', async () => {
+  it('says what Start does when the task has no session', async () => {
     renderComposer()
     await ready()
-    await waitFor(() => expect(row('task-strip')!.textContent).toContain('No sessions yet'))
+    await waitFor(() => expect(row('task-strip')!.querySelector('[data-task-starts]')!.textContent).toBe('Starts with Invoice Checker'))
+    expect(row('task-strip')!.getAttribute('data-tone')).toBe('neutral')
+  })
+
+  it('says Starts with the default chat model once the agent is removed, and through the queue for a queued task', async () => {
+    renderComposer()
+    const p = await ready()
+    act(() => p.onRemovePendingAgent!('a1'))
+    await waitFor(() => expect(row('task-strip')!.querySelector('[data-task-starts]')!.textContent).toBe('Starts with the default chat model'))
+    cleanup()
+    dispatchList.mockResolvedValue([QUEUE])
+    renderComposer(READY)
+    await waitFor(() => expect(row('task-strip')!.querySelector('[data-task-starts]')!.textContent).toBe('Starts through Ledger Folder’s queue'))
+  })
+
+  it('names one session as 1 chat, with its Running or Idle word', async () => {
+    taskSessions.mockResolvedValue({
+      sessions: [{ chatId: 'c1', title: 'August', running: false, state: 'open', role: 'started', firstAt: 2, lastAt: 3 }],
+      origin: null, otherProfiles: 0
+    })
+    renderComposer({ status: 'in_progress', chatId: 'c1', chat: { id: 'c1', title: 'August', running: false } })
+    const menu = await within(await screen.findByTestId('notices')).findByRole('button', { name: 'Sessions: 1 chat' })
+    expect(menu.textContent).toBe('1 chat')
+    expect(row('task-strip')!.querySelector('[data-task-strip-state]')!.textContent).toBe('Idle')
+  })
+})
+
+describe('Start with a draft', () => {
+  it('sends the draft through the composer when it holds content, and starts bare when it does not', async () => {
+    startTask.mockResolvedValue({ task: BASE, chatId: 'c5', runId: 'r' })
+    renderComposer()
+    const p = await ready()
+    expect(p.sendLabel).toBe('Start the task')
+    expect(p.newChatAcceptsFilesOnly).toBe(true)
+    const key = p.draftKey!
+    const clickStart = async (): Promise<void> => { await act(async () => { fireEvent.click(within(row('task-strip')!).getByRole('button', { name: 'Start' })) }) }
+    await clickStart()
+    expect(sendNow).not.toHaveBeenCalled()
+    expect(startTask).toHaveBeenCalledTimes(1)
+    for (const draft of [{ text: 'use staging' }, { notes: [{ id: 'n1', title: 'N' }] }, { pastes: [{ id: 'p', text: 'x' }] },
+      { files: { attachments: [{ id: '/x/a.pdf', source: 'pending' }], uploading: false, error: null, token: null } }]) {
+      sendNow.mockClear(); startTask.mockClear()
+      useComposerDraftStore.getState().update(key, () => ({ text: '', notes: [], pathRefs: [], pastes: [], files: { attachments: [], uploading: false, error: null, token: null }, ...draft }) as never)
+      await clickStart()
+      expect(sendNow).toHaveBeenCalledTimes(1)
+      expect(startTask).not.toHaveBeenCalled()
+    }
+  })
+
+  it('a queued Start with a draft sends it too', async () => {
+    dispatchList.mockResolvedValue([QUEUE])
+    renderComposer(READY)
+    await waitFor(() => expect(document.querySelector('[data-task-composer="queue"]')).not.toBeNull())
+    useComposerDraftStore.getState().update(props!.draftKey!, () => ({ text: 'go' }))
+    await act(async () => { fireEvent.click(within(row('task-strip')!).getByRole('button', { name: 'Start' })) })
+    expect(sendNow).toHaveBeenCalledTimes(1)
+    expect(runNext).not.toHaveBeenCalled()
   })
 })

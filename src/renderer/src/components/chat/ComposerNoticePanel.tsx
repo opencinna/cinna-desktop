@@ -10,8 +10,10 @@ import { MENU_ITEM } from '../agents/local/OpenInMenu'
 /**
  * `accent` is an offer, not a problem (a skill link's Add to agent): a panel
  * holding only accent rows is tinted with the accent, never the warning colour.
+ * `neutral` is plain information with nothing to act on or fix (the task page's
+ * strip): quiet, muted; a panel holding only neutral rows is tinted muted.
  */
-export type ComposerNoticeTone = 'warning' | 'danger' | 'accent'
+export type ComposerNoticeTone = 'warning' | 'danger' | 'accent' | 'neutral'
 
 /** One thing about the composer's target the user should know: a line, and at most one way to act on it. */
 export interface ComposerNotice {
@@ -86,7 +88,8 @@ export const NOTICE_DISMISS_BUTTON =
 const TONE_TEXT: Record<ComposerNoticeTone, string> = {
   warning: 'text-[var(--color-warning)]',
   danger: 'text-[var(--color-danger)]',
-  accent: 'text-[var(--color-accent)]'
+  accent: 'text-[var(--color-accent)]',
+  neutral: 'text-[var(--color-text-muted)]'
 }
 
 /**
@@ -195,10 +198,11 @@ export function ComposerNoticePanel({ notices, leaving: panelLeaving = false, on
   const onLeft = (key: string): void => setLeaving((list) => list.filter((r) => r.notice.key !== key))
   const tone: ComposerNoticeTone = notices.some((n) => n.tone === 'danger') ? 'danger'
     : notices.some((n) => n.tone === 'warning') ? 'warning'
+    : notices.every((n) => n.tone === 'neutral') ? 'neutral'
     : 'accent'
-  // An offer alone (every row accent) is not the agent's status; it is named for what it is.
+  // An offer alone (every row accent or neutral) is not the agent's status; it is named for what it is.
   const offerLabels = new Set(notices.map((n) => n.panelLabel ?? 'Skill link'))
-  const label = notices.every((n) => n.tone === 'accent') && offerLabels.size === 1 ? [...offerLabels][0] : 'Agent status'
+  const label = notices.every((n) => n.tone === 'accent' || n.tone === 'neutral') && offerLabels.size === 1 ? [...offerLabels][0] : 'Agent status'
   return (
     <div role="status" aria-label={label} data-tone={tone} inert={panelLeaving || undefined}
       className={`composer-notice-panel relative mx-3 -mb-3 rounded-t-xl pb-3 ${panelLeaving ? 'composer-notice-panel-leave' : ''}`}

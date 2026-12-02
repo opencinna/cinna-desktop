@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -521,7 +521,9 @@ function TaskPage({
               {(tab) => tab === 'overview' ? (
                 <div className="space-y-6">
                   {/* Only when it says more than the title (a file task's goal usually repeats it, §7). */}
-                  {summarizeUserText(task.goal).trim() !== task.title.trim() && (
+                  {/* Or when it is all the tab would hold: never a blank panel. */}
+                  {(summarizeUserText(task.goal).trim() !== task.title.trim() ||
+                    (!task.description && !task.handoffNote && task.artifacts.length === 0)) && (
                     <Section title="Goal">
                       <Prose>{summarizeUserText(task.goal)}</Prose>
                     </Section>
@@ -850,16 +852,21 @@ function TaskTabs({ task, commentCount, children }: {
 }): React.JSX.Element {
   const stored = useUIStore((s) => s.taskPageTabs[task.id])
   const setTab = useUIStore((s) => s.setTaskPageTab)
-  const tabs: TaskPageTab[] = task.parentTaskId ? ['overview', 'comments'] : ['overview', 'subtasks', 'comments']
+  // Subtasks only where there are some or one can be added: never an empty tab that offers nothing.
+  const tabs: TaskPageTab[] = task.parentTaskId || (task.subtaskCount === 0 && subtaskParentOf(task) === null)
+    ? ['overview', 'comments']
+    : ['overview', 'subtasks', 'comments']
   const active: TaskPageTab = stored && tabs.includes(stored) ? stored : 'overview'
   const refs = useRef<Partial<Record<TaskPageTab, HTMLButtonElement | null>>>({})
-  const count = (tab: TaskPageTab): { text: string; title?: string; width: string } | null => {
+  // The slot's width: Subtasks' count is on the task from the first paint, so its slot is its
+  // own text's width (the chip's padding added); Comments' arrives late, so its slot is fixed.
+  const slotFor = (text: string): CSSProperties => ({ minWidth: `calc(${text.length}ch + 0.5rem)` })
+  const count = (tab: TaskPageTab): { text: string; title?: string; style: CSSProperties } | null => {
     if (tab === 'subtasks') {
-      return task.subtaskCount > 0
-        ? { text: `${task.subtaskCompletedCount}/${task.subtaskCount}`, title: `${task.subtaskCompletedCount} of ${task.subtaskCount} done`, width: 'min-w-[3.25rem]' }
-        : { text: '0', width: 'min-w-[3.25rem]' }
+      const text = task.subtaskCount > 0 ? `${task.subtaskCompletedCount}/${task.subtaskCount}` : '0'
+      return { text, title: task.subtaskCount > 0 ? `${task.subtaskCompletedCount} of ${task.subtaskCount} done` : undefined, style: slotFor(text) }
     }
-    if (tab === 'comments') return { text: commentCount === undefined ? '' : String(commentCount), width: 'min-w-[1.75rem]' }
+    if (tab === 'comments') return { text: commentCount === undefined ? '' : String(commentCount), style: { minWidth: '1.75rem' } }
     return null
   }
   const onKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
@@ -894,7 +901,7 @@ function TaskTabs({ task, commentCount, children }: {
               {TAB_LABELS[tab]}
               {badge && (
                 // The slot keeps its width whatever the count, so a late or changed count moves nothing.
-                <span className={`ml-1.5 inline-flex ${badge.width}`}>
+                <span className="ml-1.5 inline-flex" style={badge.style}>
                   {badge.text && (
                     <span data-task-tab-count title={badge.title}
                       className="rounded bg-[var(--color-bg-tertiary)] px-1 text-[10px] tabular-nums text-[var(--color-text-muted)]">

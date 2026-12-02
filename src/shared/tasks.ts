@@ -606,8 +606,8 @@ export type DesktopTaskTarget =
 export interface TaskStartInput {
   /** The user's text from the task page composer, appended after the task prompt in the first turn. */
   message?: string
-  /** Files picked/dropped in the composer, still on disk (the composer's `pending` attachments' paths), and the scope the composer resolved for the target. */
-  files?: { scope: 'cinna' | 'local'; paths: string[] }
+  /** Files picked/dropped in the composer, still on disk (the composer's `pending` attachments' paths). Main picks the storage scope from the target. */
+  files?: { paths: string[] }
   /** Notes to attach as .md files. */
   noteIds?: string[]
 }

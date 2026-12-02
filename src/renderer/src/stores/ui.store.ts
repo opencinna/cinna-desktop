@@ -217,6 +217,14 @@ interface UIStore {
    * the session only, never persisted.
    */
   taskPageTabs: Record<string, TaskPageTab>
+  /**
+   * Tasks whose composer's Start went to a dispatcher approval in the Inbox
+   * instead of starting: task id → the approval's gate id. The composer's row
+   * "waits for your approval, your message was not sent" reads it, so it
+   * survives the page remounting. Session-only; cleared on the next start or
+   * when the task leaves its queue.
+   */
+  taskQueueGates: Record<string, string>
   /** The top bar's Tasks button; on by default (Settings → Features → Interface). */
   showTasksButton: boolean
   /** The Tasks view's last Agents | Recent | Board | List choice. */
@@ -388,6 +396,8 @@ interface UIStore {
   setActiveTaskId: (id: string | null) => void
   setTaskOpenedFromTasks: (fromTasks: boolean) => void
   setTaskPageTab: (taskId: string, tab: TaskPageTab) => void
+  /** Record (`gateId`) or clear (null) the approval a task's start is waiting on. */
+  setTaskQueueGate: (taskId: string, gateId: string | null) => void
   /** Turning it off while the Tasks view is open leaves the view for the chats. */
   setShowTasksButton: (show: boolean) => void
   setTasksViewMode: (mode: TasksViewMode) => void
@@ -454,6 +464,7 @@ export const useUIStore = create<UIStore>((set, get) => ({
   activeTaskId: null,
   taskOpenedFromTasks: false,
   taskPageTabs: {},
+  taskQueueGates: {},
   showTasksButton: localStorage.getItem(TASKS_BUTTON_KEY) !== '0',
   tasksViewMode: readTasksViewMode(),
   tasksAgentFilter: 'all',
@@ -513,6 +524,14 @@ export const useUIStore = create<UIStore>((set, get) => ({
   setActiveTaskId: (id) => set({ activeTaskId: id }),
   setTaskOpenedFromTasks: (taskOpenedFromTasks) => set({ taskOpenedFromTasks }),
   setTaskPageTab: (taskId, tab) => set((s) => ({ taskPageTabs: { ...s.taskPageTabs, [taskId]: tab } })),
+  setTaskQueueGate: (taskId, gateId) => set((s) => {
+    if (gateId === null) {
+      if (!(taskId in s.taskQueueGates)) return s
+      const { [taskId]: _gone, ...rest } = s.taskQueueGates
+      return { taskQueueGates: rest }
+    }
+    return s.taskQueueGates[taskId] === gateId ? s : { taskQueueGates: { ...s.taskQueueGates, [taskId]: gateId } }
+  }),
   setShowTasksButton: (showTasksButton) => {
     localStorage.setItem(TASKS_BUTTON_KEY, showTasksButton ? '1' : '0')
     set((state) => (!showTasksButton && state.activeView === 'tasks'

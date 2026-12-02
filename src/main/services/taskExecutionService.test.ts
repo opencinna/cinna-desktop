@@ -432,9 +432,9 @@ describe('a start with the task page composer’s message and attachments', () =
     const ingest = vi.spyOn(fileService, 'ingest').mockResolvedValue([ATTACHMENT])
     const notes = vi.spyOn(notesService, 'materializeAsAttachments').mockResolvedValue([NOTE])
     const result = await taskExecutionService.start(SCOPE, makeTask().id, TARGET, {},
-      { files: { scope: 'local', paths: ['/tmp/plan.pdf'] }, noteIds: ['note-1'] })
-    expect(ingest).toHaveBeenCalledWith({ userId: 'profile', scope: 'local', chatId: result.chatId, filePaths: ['/tmp/plan.pdf'] })
-    expect(notes).toHaveBeenCalledWith('profile', { chatId: result.chatId, scope: 'local', noteIds: ['note-1'] })
+      { files: { paths: ['/tmp/plan.pdf'] }, noteIds: ['note-1'] })
+    expect(ingest).toHaveBeenCalledWith({ userId: 'profile', scope: 'cinna', chatId: result.chatId, filePaths: ['/tmp/plan.pdf'] })
+    expect(notes).toHaveBeenCalledWith('profile', { chatId: result.chatId, scope: 'cinna', noteIds: ['note-1'] })
     expect(dispatch.mock.calls[0][1]).toMatchObject({ chatId: result.chatId, attachments: [ATTACHMENT, NOTE] })
   })
 
@@ -443,7 +443,7 @@ describe('a start with the task page composer’s message and attachments', () =
     const ingest = vi.spyOn(fileService, 'ingest')
     const task = makeTask()
     await expect(taskExecutionService.start(SCOPE, task.id, TARGET, {},
-      { message: 'Read this', files: { scope: 'cinna', paths: ['/Users/x/.ssh/id_rsa'] } })).rejects.toThrow('no longer available')
+      { message: 'Read this', files: { paths: ['/Users/x/.ssh/id_rsa'] } })).rejects.toThrow('no longer available')
     expect(ingest).not.toHaveBeenCalled()
     expect(dispatch).not.toHaveBeenCalled()
     expect(chatRepo.list('profile')).toEqual([])
@@ -456,9 +456,55 @@ describe('a start with the task page composer’s message and attachments', () =
     pathGuard.recordMany(['/tmp/a.pdf', '/tmp/b.pdf'])
     vi.spyOn(fileService, 'ingest').mockResolvedValue([ATTACHMENT])
     await expect(taskExecutionService.start(SCOPE, makeTask().id, TARGET, {},
-      { files: { scope: 'cinna', paths: ['/tmp/a.pdf', '/tmp/b.pdf'] } })).rejects.toThrow('Not every file')
+      { files: { paths: ['/tmp/a.pdf', '/tmp/b.pdf'] } })).rejects.toThrow('Not every file')
     expect(dispatch).not.toHaveBeenCalled()
     expect(chatRepo.list('profile')).toEqual([])
+  })
+
+  it('ignores a scope the payload names: main resolves it from the target', async () => {
+    const { fileService } = await import('./fileService')
+    const { pathGuard } = await import('./pathGuard')
+    pathGuard.record('/tmp/plan.pdf')
+    const ingest = vi.spyOn(fileService, 'ingest').mockResolvedValue([ATTACHMENT])
+    await taskExecutionService.start(SCOPE, makeTask().id, TARGET, {},
+      { files: { scope: 'local', paths: ['/tmp/plan.pdf'] } } as never)
+    expect(ingest).toHaveBeenCalledWith(expect.objectContaining({ scope: 'cinna' }))
+  })
+
+  it('removes what it ingested, and hard-deletes the created chat, when the run refuses', async () => {
+    const { fileService } = await import('./fileService')
+    const { notesService } = await import('./notesService')
+    const { pathGuard } = await import('./pathGuard')
+    const removal = await import('./chatRemoval')
+    pathGuard.record('/tmp/plan.pdf')
+    vi.spyOn(fileService, 'ingest').mockResolvedValue([ATTACHMENT])
+    vi.spyOn(notesService, 'materializeAsAttachments').mockResolvedValue([NOTE])
+    const remove = vi.spyOn(fileService, 'remove').mockResolvedValue(undefined)
+    const hard = vi.spyOn(removal, 'chatHardDeleted').mockImplementation(() => {})
+    dispatch.mockImplementation(() => { throw new Error('refused') })
+    await expect(taskExecutionService.start(SCOPE, makeTask().id, TARGET, {},
+      { files: { paths: ['/tmp/plan.pdf'] }, noteIds: ['note-1'] })).rejects.toThrow('refused')
+    expect(remove).toHaveBeenCalledWith({ userId: 'profile', attachmentId: 'file-1', source: 'cinna' })
+    expect(remove).toHaveBeenCalledWith({ userId: 'profile', attachmentId: 'note-file-1', source: 'cinna' })
+    expect(hard).toHaveBeenCalledTimes(1)
+    expect(chatRepo.list('profile')).toEqual([])
+  })
+
+  it('removes the ingested files of a reused chat but keeps the chat', async () => {
+    const { fileService } = await import('./fileService')
+    const { pathGuard } = await import('./pathGuard')
+    const removal = await import('./chatRemoval')
+    pathGuard.record('/tmp/plan.pdf')
+    vi.spyOn(fileService, 'ingest').mockResolvedValue([ATTACHMENT])
+    const remove = vi.spyOn(fileService, 'remove').mockResolvedValue(undefined)
+    const hard = vi.spyOn(removal, 'chatHardDeleted').mockImplementation(() => {})
+    const reuse = chatRepo.create('profile', { title: 'Reused', router: 'direct', agentId: TARGET.agentId, origin: 'task' })
+    dispatch.mockImplementation(() => { throw new Error('refused') })
+    await expect(taskExecutionService.start(SCOPE, makeTask().id, TARGET, { reuseChatId: reuse.id },
+      { files: { paths: ['/tmp/plan.pdf'] } })).rejects.toThrow('refused')
+    expect(remove).toHaveBeenCalledWith({ userId: 'profile', attachmentId: 'file-1', source: 'cinna' })
+    expect(hard).not.toHaveBeenCalled()
+    expect(chatRepo.list('profile').map((c) => c.id)).toContain(reuse.id)
   })
 
   it('puts notes sent without files under the target agent’s scope', async () => {

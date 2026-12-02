@@ -163,3 +163,52 @@ it("a second composer mounting or unmounting leaves another composer's queued ed
   second.unmount()
   expect(useChatStore.getState().editingQueued).toEqual({ chatId: 'chat-a', id: 'q-1' })
 })
+
+const NOTE = { id: 'n1', title: 'Plan' }
+
+it('a new chat takes a draft of only files or notes when newChatAcceptsFilesOnly, and not otherwise', async () => {
+  const onNewChat = vi.fn(async () => true)
+  const key = nextDraftKey()
+  useComposerDraftStore.getState().update(key, () => ({ notes: [NOTE] }))
+  const first = mount({ chatId: null, onNewChat, draftKey: key })
+  expect((screen.queryByRole('button', { name: 'Send' }) as HTMLButtonElement | null)?.disabled ?? true).toBe(true)
+  fireEvent.keyDown(box(), { key: 'Enter' })
+  await act(async () => { await Promise.resolve() })
+  expect(onNewChat).not.toHaveBeenCalled()
+  first.unmount()
+  mount({ chatId: null, onNewChat, draftKey: key, newChatAcceptsFilesOnly: true })
+  fireEvent.keyDown(box(), { key: 'Enter' })
+  await waitFor(() => expect(onNewChat).toHaveBeenCalledWith('', undefined, ['n1']))
+})
+
+it('the send button is named by sendLabel, and the handle’s send runs the composer’s own send', async () => {
+  const onNewChat = vi.fn(async () => true)
+  const ref = { current: null as { send: () => void } | null }
+  mount({ chatId: null, onNewChat, sendLabel: 'Start the task', ref })
+  fireEvent.change(box(), { target: { value: 'Go ahead' } })
+  const button = screen.getByRole('button', { name: 'Start the task' })
+  expect(button.getAttribute('title')).toBe('Start the task')
+  await act(async () => { ref.current!.send() })
+  await waitFor(() => expect(onNewChat).toHaveBeenCalledWith('Go ahead', undefined, undefined))
+})
+
+it('the handle’s send keeps the composer’s refusals: a held send goes nowhere', async () => {
+  const onNewChat = vi.fn(async () => true)
+  const ref = { current: null as { send: () => void } | null }
+  mount({ chatId: null, onNewChat, sendHold: 'Still drafting the agent', ref })
+  fireEvent.change(box(), { target: { value: 'Go ahead' } })
+  await act(async () => { ref.current!.send() })
+  expect(onNewChat).not.toHaveBeenCalled()
+})
+
+it('removes its attach-target registration when it unmounts, but not a newer composer’s', async () => {
+  const { useComposerAttachTargetStore } = await import('../../stores/composerAttachTarget.store')
+  const first = mount({ chatId: 'chat-b', draftKey: 'draft-first' }, { 'chat-b': null })
+  expect(useComposerAttachTargetStore.getState().targets['chat-b']?.draftKey).toBe('draft-first')
+  const second = mount({ chatId: 'chat-b', draftKey: 'draft-second' }, { 'chat-b': null })
+  expect(useComposerAttachTargetStore.getState().targets['chat-b']?.draftKey).toBe('draft-second')
+  first.unmount()
+  expect(useComposerAttachTargetStore.getState().targets['chat-b']?.draftKey).toBe('draft-second')
+  second.unmount()
+  expect(useComposerAttachTargetStore.getState().targets['chat-b']).toBeUndefined()
+})

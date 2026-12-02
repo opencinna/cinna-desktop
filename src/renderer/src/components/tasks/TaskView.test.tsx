@@ -2036,7 +2036,10 @@ describe('the work column’s tabs', () => {
     expect(screen.getByRole('tab', { name: /Overview/ }).getAttribute('aria-selected')).toBe('true')
     const comments = screen.getByRole('tab', { name: /Comments/ })
     const slot = comments.lastElementChild as HTMLElement
-    expect(slot.className).toContain('min-w-')
+    expect(slot.style.minWidth).toBe('1.75rem')
+    // Subtasks' count is known from the first paint: its slot is as wide as its own text, not a fixed 55px.
+    const subtasksSlot = screen.getByRole('tab', { name: /Subtasks/ }).lastElementChild as HTMLElement
+    expect(subtasksSlot.style.minWidth).toBe('calc(3ch + 0.5rem)')
     await act(async () => {
       resolveComments([{ id: 'k1', authorKind: 'user', authorAgentId: null, authorName: null, body: 'Hi', createdAt: new Date(), remoteStatus: null }])
     })
@@ -2050,6 +2053,22 @@ describe('the work column’s tabs', () => {
   it('has no Subtasks tab on a subtask', async () => {
     await renderTask({ parentTaskId: 'p0' })
     expect(tabs()).toEqual(['Overview', 'Comments'])
+  })
+
+  it.each([
+    ['an archived task with no subtasks', { status: 'archived' as const }],
+    ['a remote agent’s task with no subtasks', { assignee: { kind: 'remote_agent' as const, agentId: 'r1', name: 'Cloud' } }]
+  ])('omits the Subtasks tab on %s, and shows Overview when it was the stored tab', async (_label, overrides) => {
+    useUIStore.setState({ taskPageTabs: { t1: 'subtasks' } } as never)
+    await renderTask(overrides)
+    expect(tabs()).toEqual(['Overview', 'Comments'])
+    expect(screen.getByRole('tab', { name: /Overview/ }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByRole('tabpanel').getAttribute('data-task-tabpanel')).toBe('overview')
+  })
+
+  it('keeps the Subtasks tab on an archived task that has subtasks', async () => {
+    await renderTask({ status: 'archived', subtaskCount: 2, subtaskCompletedCount: 2 })
+    expect(tabs()).toEqual(['Overview', 'Subtasks2/2', 'Comments'])
   })
 
   it('keeps the chosen tab per task id, and moves with the arrow keys', async () => {
@@ -2077,13 +2096,19 @@ describe('the work column’s tabs', () => {
   })
 
   it('shows Goal only when it says more than the title', async () => {
-    await renderTask({ title: 'Check the invoices', goal: '  Check the invoices ' })
+    await renderTask({ title: 'Check the invoices', goal: '  Check the invoices ', description: 'August only.' })
     expect(screen.queryByRole('heading', { name: 'Goal' })).toBeNull()
     cleanup()
     client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: false } } })
     await renderTask()
     expect(screen.getByRole('heading', { name: 'Goal' })).toBeTruthy()
     expect(screen.getByText('Look at every invoice from August.')).toBeTruthy()
+  })
+
+  it('shows the Goal when it repeats the title but is all the Overview would hold', async () => {
+    await renderTask({ title: 'Check the invoices', goal: 'Check the invoices', description: null, handoffNote: null, artifacts: [] })
+    expect(screen.getByRole('heading', { name: 'Goal' })).toBeTruthy()
+    expect(screen.getByRole('tabpanel').textContent).toContain('Check the invoices')
   })
 
   it('puts the composer under the scroll area, never inside it', async () => {

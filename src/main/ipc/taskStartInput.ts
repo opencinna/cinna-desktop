@@ -21,14 +21,15 @@ export function parseTaskStartInput(payload: unknown): TaskStartInput {
     if (message.trim()) input.message = message
   }
   if (raw.files !== undefined && raw.files !== null) {
-    const files = raw.files as { scope?: unknown; paths?: unknown }
-    if (typeof files !== 'object' || (files.scope !== 'cinna' && files.scope !== 'local') || !Array.isArray(files.paths) ||
+    const files = raw.files as { paths?: unknown }
+    // A `scope` a caller still sends is ignored: main resolves it from the target.
+    if (typeof files !== 'object' || !Array.isArray(files.paths) ||
       files.paths.some((path) => typeof path !== 'string' || !path)) {
       refuse('The files to start this task with are not valid.')
     }
     const paths = files.paths as string[]
     if (paths.length > TASK_START_ATTACHMENTS_MAX) refuse(`A task starts with at most ${TASK_START_ATTACHMENTS_MAX} files.`)
-    if (paths.length > 0) input.files = { scope: files.scope as 'cinna' | 'local', paths: [...paths] }
+    if (paths.length > 0) input.files = { paths: [...paths] }
   }
   if (raw.noteIds !== undefined && raw.noteIds !== null) {
     if (!Array.isArray(raw.noteIds) || raw.noteIds.some((id) => typeof id !== 'string' || !id)) {

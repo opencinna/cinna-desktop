@@ -15,6 +15,8 @@ export interface ComposerAttachTarget {
 interface ComposerAttachTargetState {
   targets: Record<string, ComposerAttachTarget>
   set: (chatId: string, target: ComposerAttachTarget) => void
+  /** Drop the chat's target, only while it is still `target` (a newer composer's registration stays). */
+  clear: (chatId: string, target: ComposerAttachTarget) => void
 }
 
 export const useComposerAttachTargetStore = create<ComposerAttachTargetState>((set) => ({
@@ -23,5 +25,11 @@ export const useComposerAttachTargetStore = create<ComposerAttachTargetState>((s
     const current = state.targets[chatId]
     if (current && current.draftKey === target.draftKey && current.scope === target.scope) return state
     return { targets: { ...state.targets, [chatId]: target } }
+  }),
+  clear: (chatId, target) => set((state) => {
+    const current = state.targets[chatId]
+    if (!current || current.draftKey !== target.draftKey || current.scope !== target.scope) return state
+    const { [chatId]: _gone, ...rest } = state.targets
+    return { targets: rest }
   })
 }))

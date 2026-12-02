@@ -25,8 +25,11 @@ import type { MessageAttachment } from '../../shared/attachments'
 import { fileService } from './fileService'
 import { notesService } from './notesService'
 import { pathGuard } from './pathGuard'
+import { chatHardDeleted } from './chatRemoval'
+import { createLogger } from '../logger/logger'
 import { isVaultAgent, VaultAgentRefused } from '../vault/isVaultAgent'
 
+const logger = createLogger('task')
 const starting = new Set<string>()
 
 export function taskContinuationPrompt(task: Pick<TaskDto, 'goal' | 'description' | 'handoffNote'>): string {
@@ -52,13 +55,13 @@ export function taskStartContent(task: Pick<TaskDto, 'goal' | 'description' | 'h
  * need it to exist). Paths go through the allowlist as `files:ingest-paths`
  * does, notes as `note:attach-as-files` does; a path the user never surfaced,
  * or a file that did not come through, refuses the start rather than starting
- * it without what the user attached. Notes go under the files' scope, as the
- * composer sends them; with no files, under the target's (`targetScope`).
+ * it without what the user attached. Both go under the scope main resolved
+ * for the target (`scope`), never one the renderer names. Everything ingested
+ * is pushed to `out` as it lands, so a refusal part-way can remove it.
  */
 async function ingestStartAttachments(
-  userId: string, chatId: string, input: TaskStartInput, targetScope: 'cinna' | 'local'
+  userId: string, chatId: string, input: TaskStartInput, scope: 'cinna' | 'local', out: MessageAttachment[]
 ): Promise<MessageAttachment[]> {
-  const out: MessageAttachment[] = []
   const files = input.files
   if (files && files.paths.length > 0) {
     const absolute = files.paths.filter((path) => isAbsolute(path))
@@ -66,20 +69,20 @@ async function ingestStartAttachments(
     if (allowed.length !== files.paths.length) {
       throw new TaskError('invalid_input', 'A file you attached is no longer available. Attach it again.')
     }
-    const ingested = await fileService.ingest({ userId, scope: files.scope, chatId, filePaths: allowed })
+    const ingested = await fileService.ingest({ userId, scope, chatId, filePaths: allowed })
+    out.push(...ingested)
     if (ingested.length !== allowed.length) {
       throw new TaskError('invalid_input', 'Not every file you attached could be added. Try again.')
     }
-    out.push(...ingested)
   }
   if (input.noteIds && input.noteIds.length > 0) {
     const notes = await notesService.materializeAsAttachments(userId, {
-      chatId, scope: files?.scope ?? targetScope, noteIds: input.noteIds
+      chatId, scope, noteIds: input.noteIds
     })
+    out.push(...notes)
     if (notes.length !== input.noteIds.length) {
       throw new TaskError('invalid_input', 'Not every note you attached could be added. Try again.')
     }
-    out.push(...notes)
   }
   return out
 }
@@ -204,6 +207,11 @@ export const taskExecutionService = {
     starting.add(key)
     let createdChatId: string | null = null
     let accepted = false
+    const ingestedAttachments: MessageAttachment[] = []
+    // Where the start's files and notes are stored, as the new-chat composer
+    // resolves it: the model's own chat and a local-attachment agent read the
+    // local store, every other agent the Cinna upload. Main's decision alone.
+    let attachmentScope: 'cinna' | 'local' = 'local'
     // `acceptingChatId`: inside acceptance the run being accepted is already
     // registered on its chat, so that chat counts as running. Only another
     // running turn refuses the start.
@@ -239,10 +247,6 @@ export const taskExecutionService = {
       let model: TaskModelConfig | null = null
       let assignee: TaskAssignee
       let assertAgentCurrent = (): void => {}
-      // Where notes sent without files are stored, as the new-chat composer
-      // resolves it: the model's own chat and a local-attachment agent read
-      // the local store, every other agent the Cinna upload.
-      let attachmentScope: 'cinna' | 'local' = 'local'
       if (target.kind === 'agent') {
         // An agent in a vault takes no tasks: its chat would be on this computer (D6).
         if (isVaultAgent(target.agentId)) throw new TaskError('invalid_input', new VaultAgentRefused('A task').message)
@@ -289,7 +293,8 @@ export const taskExecutionService = {
       // from a row that may still be settling.
       createdChatId = reused ? null : chat.id
       if (model) chatMcpRepo.replaceForChat(chat.id, model.mcpIds)
-      const attachments = await ingestStartAttachments(scope.profileUserId, chat.id, input, attachmentScope)
+      await ingestStartAttachments(scope.profileUserId, chat.id, input, attachmentScope, ingestedAttachments)
+      const attachments = ingestedAttachments
       const handle = runExecutionService.start(scope,
         { chatId: chat.id, content: taskStartContent(task, input.message),
           ...(attachments.length > 0 ? { attachments } : {}) }, {
@@ -310,7 +315,19 @@ export const taskExecutionService = {
       taskFileService.exportHandoff(current)
       return { task: current, chatId: chat.id, runId: handle.id, completed: handle.completed }
     } catch (error) {
-      if (createdChatId && !accepted) chatRepo.permanentDelete(scope.profileUserId, createdChatId)
+      if (!accepted) {
+        // A refused start leaves nothing it ingested behind, in a created chat or a reused one.
+        for (const attachment of ingestedAttachments) {
+          await fileService.remove({
+            userId: scope.profileUserId, attachmentId: attachment.id, source: attachment.source ?? attachmentScope
+          }).catch((cause) => logger.warn('start attachment could not be removed', {
+            attachmentId: attachment.id, error: cause instanceof Error ? cause.message : String(cause)
+          }))
+        }
+        if (createdChatId) {
+          if (chatRepo.permanentDelete(scope.profileUserId, createdChatId)) chatHardDeleted(scope.profileUserId, createdChatId)
+        }
+      }
       throw error
     } finally {
       starting.delete(key)

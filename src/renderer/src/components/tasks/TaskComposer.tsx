@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertTriangle, ChevronDown, Loader2, MessagesSquare, Play, UserRoundPen } from 'lucide-react'
-import { ChatInput } from '../chat/ChatInput'
+import { ChatInput, type ChatInputHandle } from '../chat/ChatInput'
 import { NoticeButton, StableLabel, type ComposerNotice } from '../chat/ComposerNoticePanel'
 import { ChatModeGlyph } from '../chat/ChatModeGlyph'
 import { usePopover } from '../ui/usePopover'
@@ -11,16 +11,17 @@ import { useChatModes, useDefaultChatMode } from '../../hooks/useChatModes'
 import { useComposerDraftField } from '../../hooks/useComposerDraft'
 import { useOpenChatFromRun } from '../../hooks/useJobs'
 import { useOpenTask, useStartTask, useTaskSessions } from '../../hooks/useTasks'
-import { useDispatchControls, useTaskDispatchList } from '../../hooks/useTaskDispatch'
+import { useDispatchControls, useOpenInboxGate, useTaskDispatchList } from '../../hooks/useTaskDispatch'
 import { useAuthStore } from '../../stores/auth.store'
-import { composerDraftKey } from '../../stores/composerDraft.store'
+import { composerDraftKey, useComposerDraftStore } from '../../stores/composerDraft.store'
+import { useUIStore } from '../../stores/ui.store'
 import { getPreset, type ChatModeData } from '../../constants/chatModeColors'
 import { composerModes } from '../../utils/composerModes'
 import { readinessBlocksTurn } from '../../../../shared/agentDrivers'
-import { routingOf } from '../../../../shared/chatRouting'
 import { isPendingAttachment, type ComposerAttachment } from '../../../../shared/attachments'
 import type { DesktopTaskTarget, TaskDto, TaskSessionDto, TaskStartInput } from '../../../../shared/tasks'
 import { ROLE_WORDS, sessionText } from './TaskSessionRows'
+import type { TaskStatus } from '../../../../shared/taskStatus'
 import { TASK_START_STATUSES, isUnassigned } from './tasksViewModel'
 
 type AgentData = Awaited<ReturnType<typeof window.api.agents.list>>[number]
@@ -40,7 +41,7 @@ type AgentData = Awaited<ReturnType<typeof window.api.agents.list>>[number]
  * - **chat** — a chat is bound: the composer sends into it (queued while a turn
  *   runs), then opens it (D1).
  * - **none** — held elsewhere, run by a service, a vault assignee, a runtime or
- *   script task, or a finished one with no chat: no composer at all. The page's
+ *   script task, or a finished (done, cancelled, archived) one: no composer at all. The page's
  *   Details reach its chats.
  *
  * The notice panel always holds the strip (Sessions, the last session, the
@@ -58,6 +59,9 @@ export type TaskComposerMode =
   /** `ready`: the queue read is in, so Start may go through it. */
   | { kind: 'queue'; agentId: string; ready: boolean }
   | { kind: 'chat'; chatId: string }
+
+/** Statuses with no composer, even with a chat bound. Error and blocked keep the chat's. */
+const FINISHED_STATUSES: readonly TaskStatus[] = ['completed', 'cancelled', 'archived']
 
 /** An agent a task can be started with: enabled, not in an Agent Vault (main refuses it too), not refused by its readiness. */
 export function canTakeTask(agent: AgentData): boolean {
@@ -84,7 +88,7 @@ function cannotTakeReason(agent: AgentData | undefined): string {
  *
  * `onStarted` runs when the queue started the task (not for an approval gate).
  */
-export function useTaskComposerMode(task: TaskDto, onStarted: (chatId: string) => void): {
+export function useTaskComposerMode(task: TaskDto, onStarted: (chatId: string) => void, onGate?: (gateId: string) => void): {
   mode: TaskComposerMode
   controls: ReturnType<typeof useDispatchControls>
 } {
@@ -92,7 +96,10 @@ export function useTaskComposerMode(task: TaskDto, onStarted: (chatId: string) =
   const list = useTaskDispatchList()
   const queueAgentId = task.assignee.kind === 'agent' && task.status === 'open' && !task.chatId ? task.assignee.agentId : null
   const controls = useDispatchControls(queueAgentId, {
-    onStarted: useCallback(({ chatId }: { chatId: string }) => onStarted(chatId), [onStarted])
+    onStarted: useCallback(({ chatId }: { chatId: string }) => onStarted(chatId), [onStarted]),
+    // The page stays put on an approval: the draft is still in the box, and a row says where the start went.
+    navigateOnGate: false,
+    onGate
   })
   const mode = ((): TaskComposerMode => {
     if (task.script || task.router === 'script' || task.runtime) return { kind: 'none' }
@@ -102,6 +109,8 @@ export function useTaskComposerMode(task: TaskDto, onStarted: (chatId: string) =
       if (agentsPending) return { kind: 'none' }
       if ((agents ?? []).find((agent) => agent.id === task.assignee.agentId)?.source === 'vault') return { kind: 'none' }
     }
+    // A finished task has nothing to continue: its chats are reached from Details (§3.4).
+    if (FINISHED_STATUSES.includes(task.status)) return { kind: 'none' }
     if (task.chatId) return task.chat ? { kind: 'chat', chatId: task.chatId } : { kind: 'none' }
     if (!TASK_START_STATUSES.includes(task.status)) return { kind: 'none' }
     if (!queueAgentId) return { kind: 'start', lead: null }
@@ -143,8 +152,8 @@ function WaitsOn({ blockers }: { blockers: TaskDto['blockedBy'] }): React.JSX.El
   )
 }
 
-/** The sentence an approval gate leaves in the error row: the start went to the Inbox, the draft stays. */
-export const QUEUE_GATE_TEXT = 'This task waits for your approval in the Inbox before it starts.'
+/** The sentence an approval gate leaves in its row: the start went to the Inbox, the draft stays. */
+export const QUEUE_GATE_TEXT = 'This task waits for your approval in the Inbox. Your message was not sent.'
 
 export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | null {
   const profileId = useAuthStore((s) => s.currentUser?.id)
@@ -152,11 +161,20 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
   const openChat = useOpenChatFromRun()
   /** Set by the queue's onStarted: a Run next that resolved true without it went to an approval. */
   const startedRef = useRef(false)
+  const gateId = useUIStore((s) => s.taskQueueGates[task.id])
+  const setQueueGate = useUIStore((s) => s.setTaskQueueGate)
+  const openInboxGate = useOpenInboxGate()
+  const chatInputRef = useRef<ChatInputHandle>(null)
   const onQueueStarted = useCallback((chatId: string) => {
     startedRef.current = true
     openChat(chatId)
   }, [openChat])
-  const { mode, controls } = useTaskComposerMode(task, onQueueStarted)
+  const onGate = useCallback((id: string) => setQueueGate(task.id, id), [setQueueGate, task.id])
+  const { mode, controls } = useTaskComposerMode(task, onQueueStarted, onGate)
+  // The approval row goes when the task leaves its queue (approved and started, or moved).
+  // Not for `none`: that is also what a page still loading its agents reads as.
+  const leftQueue = mode.kind === 'start' || mode.kind === 'chat'
+  useEffect(() => { if (leftQueue && gateId) setQueueGate(task.id, null) }, [leftQueue, gateId, setQueueGate, task.id])
   const { start, isPending: startPending } = useStartTask()
   const { data: agents, isPending: agentsPending } = useAgents()
   const { data: chatModes } = useChatModes()
@@ -215,21 +233,12 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
     if (queueError) clearControlsError()
   }, [text, queueError, clearControlsError])
 
-  /** Files and notes for a start, under the scope the chosen target reads them with. */
+  /** Files and notes for a start; main decides the scope they are stored under from the target. */
   const startInput = (message: string, attachments: ComposerAttachment[] | undefined, noteIds: string[] | undefined): TaskStartInput => {
     const input: TaskStartInput = {}
     if (message.trim()) input.message = message
     const paths = (attachments ?? []).filter(isPendingAttachment).map((file) => file.id)
-    if (paths.length > 0) {
-      const agentId = mode.kind === 'queue' ? mode.agentId : target.kind === 'agent' ? target.agentId : null
-      const agent = agentId ? (agents ?? []).find((a) => a.id === agentId) : undefined
-      // As a new chat decides it: the model reads local files, an agent Cinna's
-      // uploads unless it reads its files locally.
-      const scope = agent?.capabilities.attachments === 'local'
-        ? 'local'
-        : routingOf({ router: 'direct', agentId }).attachmentTarget
-      input.files = { scope, paths }
-    }
+    if (paths.length > 0) input.files = { paths }
     if (noteIds && noteIds.length > 0) input.noteIds = noteIds
     return input
   }
@@ -237,8 +246,9 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
   /** A queue start: true only when it started (the chat opens); an approval or a refusal keeps the draft. */
   const runThroughQueue = async (input?: TaskStartInput): Promise<boolean> => {
     startedRef.current = false
+    setQueueGate(task.id, null)
     const ok = await controls.runNext(task.id, input)
-    if (ok && !startedRef.current) setError(QUEUE_GATE_TEXT)
+    // An approval is not a start: the draft stays and the gate row says why (set by `onGate`).
     return ok && startedRef.current
   }
 
@@ -256,6 +266,9 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
   const onStart = async (): Promise<void> => {
     if (startDisabled) return
     setError(null)
+    // What is typed (or attached) goes with the start, through the composer's own send
+    // so its refusals and holds apply; an empty draft starts with the goal alone.
+    if (draftHasContent(draftKey)) { chatInputRef.current?.send(); return }
     if (mode.kind === 'queue') { await runThroughQueue(); return }
     try {
       await start(task.id, target)
@@ -269,11 +282,13 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
 
   const notices: ComposerNotice[] = [{
     key: 'task-strip',
-    tone: 'accent',
+    tone: 'neutral',
     icon: MessagesSquare,
     panelLabel: 'Task',
     singleLine: true,
-    text: <TaskStrip sessions={sessions?.sessions} lead={mode.kind === 'start' ? mode.lead : null} onOpen={openChat} />,
+    text: <TaskStrip sessions={sessions?.sessions} lead={mode.kind === 'start' ? mode.lead : null}
+      starts={mode.kind === 'chat' ? null : startsText(mode.kind === 'queue', chosenAgent?.name ?? (mode.kind === 'queue' || pickedIds.length > 0 ? task.assignee.name : null))}
+      onOpen={openChat} />,
     action: starting ? (
       <NoticeButton className="composer-notice-button-primary" data-task-start aria-label="Start"
         title="Start the task with its goal and handoff note"
@@ -289,6 +304,15 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
   if (reassignment) {
     notices.push({ key: 'task-reassign', tone: 'accent', icon: UserRoundPen, panelLabel: 'Task', text: <span data-task-reassign>{reassignment}</span>, title: reassignment })
   }
+  if (gateId && mode.kind === 'queue') {
+    notices.push({
+      key: 'task-gate', tone: 'warning', icon: AlertTriangle, panelLabel: 'Task',
+      text: <span role="status" data-task-gate>{QUEUE_GATE_TEXT}</span>, title: QUEUE_GATE_TEXT, singleLine: true,
+      action: (
+        <NoticeButton data-task-open-inbox onClick={() => openInboxGate(gateId)}>Open the Inbox</NoticeButton>
+      )
+    })
+  }
   if (shownError) {
     notices.push({ key: 'task-error', tone: 'danger', icon: AlertTriangle, text: <span role="alert">{shownError}</span>, title: shownError })
   }
@@ -298,12 +322,14 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
   return (
     <div data-task-composer={mode.kind}>
       <ChatInput
+        ref={chatInputRef}
         chatId={mode.kind === 'chat' ? mode.chatId : null}
         draftKey={draftKey}
         extraNotices={notices}
         sendError={shownError}
         onSendError={setError}
         placeholder={starting ? 'Add a message to send with the task…' : undefined}
+        {...(starting ? { sendLabel: 'Start the task', newChatAcceptsFilesOnly: true } : {})}
         {...(mode.kind === 'chat'
           ? { onSent: (chatId: string) => openChat(chatId) }
           : {
@@ -328,57 +354,66 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
 
 /** The reassignment row's sentence (D2), or null when the start keeps the assignee. */
 function reassignmentText(task: TaskDto, target: DesktopTaskTarget, agent: AgentData | null): string | null {
-  const unassigned = isUnassigned(task)
-  const verb = unassigned ? 'assigned' : 'reassigned'
+  const verb = isUnassigned(task) ? 'assigns' : 'reassigns'
   if (target.kind === 'model') {
-    return task.assignee.kind === 'model' ? null : `This task will be ${verb} to the default chat model.`
+    return task.assignee.kind === 'model' ? null : `Starting ${verb} this task to the default chat model.`
   }
   if (task.assignee.kind === 'agent' && task.assignee.agentId === target.agentId) return null
-  return `This task will be ${verb} to ${agent?.name ?? 'another agent'}.`
+  return `Starting ${verb} this task to ${agent?.name ?? 'another agent'}.`
+}
+
+/** Whether the composer's draft holds anything a send would carry (text, pastes, path chips, files, notes). */
+function draftHasContent(draftKey: string): boolean {
+  const draft = useComposerDraftStore.getState().drafts[draftKey]
+  return !!draft && (!!draft.text.trim() || draft.pastes.length > 0 || draft.pathRefs.length > 0 ||
+    draft.files.attachments.length > 0 || draft.notes.length > 0)
+}
+
+/** What Start does, for a task with no session yet. `name` null: the default chat model. */
+function startsText(queue: boolean, name: string | null | undefined): string {
+  if (queue) return `Starts through ${name ?? 'the agent'}’s queue`
+  return name ? `Starts with ${name}` : 'Starts with the default chat model'
 }
 
 /**
- * The strip's line: Sessions (n) ▾, the last session and whether it runs, and
- * the lead sentence. One line in every state, so a poll that brings the
+ * The strip's line: n chats ▾, whether the last one runs, and the lead sentence
+ * (or, with no session, what Start does). One line in every state, so a poll that brings the
  * sessions changes text and never the row (ux_rules rule 1).
  */
-function TaskStrip({ sessions, lead, onOpen }: {
+function TaskStrip({ sessions, lead, starts, onOpen }: {
   sessions: TaskSessionDto[] | undefined
   lead: React.ReactNode | null
+  /** What Start does, said while there is no session; null where Start is not offered. */
+  starts: string | null
   onOpen: (chatId: string) => void
 }): React.JSX.Element {
   const last = sessions?.[0]
   return (
     <span data-task-composer-strip className="flex min-w-0 items-center gap-2">
       {sessions && sessions.length > 0 && <SessionsMenu sessions={sessions} onOpen={onOpen} />}
-      {last && (
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 truncate" title={sessionText(last)}>{sessionText(last)}</span>
-          {last.state === 'open' && (
-            <span data-task-strip-state className="shrink-0 text-[var(--color-text-muted)]">{last.running ? 'Running' : 'Idle'}</span>
-          )}
-        </span>
+      {last?.state === 'open' && (
+        <span data-task-strip-state className="shrink-0 text-[var(--color-text-muted)]">{last.running ? 'Running' : 'Idle'}</span>
       )}
       {lead ? (
         <span className="flex min-w-0 items-center gap-2">
           {last && <span aria-hidden="true" className="shrink-0 text-[var(--color-text-muted)]">·</span>}
           {lead}
         </span>
-      ) : sessions && sessions.length === 0 ? (
-        <span className="text-[var(--color-text-muted)]">No sessions yet</span>
+      ) : sessions && sessions.length === 0 && starts ? (
+        <span data-task-starts className="min-w-0 truncate text-[var(--color-text-muted)]">{starts}</span>
       ) : null}
     </span>
   )
 }
 
-/** "Sessions (n) ▾": every chat that worked on the task; an entry opens its chat. */
+/** "n chats ▾", as Details' Sessions row says it: every chat that worked on the task; an entry opens its chat. */
 function SessionsMenu({ sessions, onOpen }: { sessions: TaskSessionDto[]; onOpen: (chatId: string) => void }): React.JSX.Element {
   const menu = usePopover<HTMLButtonElement>('below-left', { flipWhenNoRoom: true })
-  const label = `Sessions (${sessions.length})`
+  const label = `${sessions.length} ${sessions.length === 1 ? 'chat' : 'chats'}`
   return (
     <>
       <button ref={menu.triggerRef} type="button" data-task-sessions-menu aria-haspopup="menu" aria-expanded={menu.open}
-        aria-label={label} onClick={() => menu.setOpen(!menu.open)}
+        aria-label={`Sessions: ${label}`} onClick={() => menu.setOpen(!menu.open)}
         onKeyDown={(e) => {
           if (e.key !== 'Escape' || !menu.open) return
           e.preventDefault()

@@ -107,11 +107,18 @@ type Refusal = { code: TaskDispatchRefusalCode; message: string }
  *
  * Run next: a started task stays where it is (its row moves to In progress by
  * itself) unless `onStarted` says otherwise; `{ gate }` opens the Inbox on the
- * approval it is waiting for.
+ * approval it is waiting for — unless `navigateOnGate` is false, for a surface
+ * that must stay where it is (the task page's composer keeps the user's draft):
+ * it is told the gate through `onGate` and shows the way to the Inbox itself.
  */
 export function useDispatchControls(
   agentId: string | null,
-  options: { onStarted?: (started: { taskId: string; chatId: string }) => void } = {}
+  options: {
+    onStarted?: (started: { taskId: string; chatId: string }) => void
+    /** Default true: a gate opens the Inbox. */
+    navigateOnGate?: boolean
+    onGate?: (gateId: string) => void
+  } = {}
 ): {
   /** Each resolves true when main did it, false on a refusal or failure (shown in `error`). `maxRuns` is N for `up_to`. */
   setMode: (mode: TaskDispatchMode, maxRuns?: number) => Promise<boolean>
@@ -139,6 +146,8 @@ export function useDispatchControls(
   } | null>(null)
   const pendingRef = useRef(false)
   const onStarted = options.onStarted
+  const navigateOnGate = options.navigateOnGate ?? true
+  const onGate = options.onGate
 
   const run = useCallback(
     async (action: DispatchAction, call: () => Promise<Refusal | null>, fallback: string): Promise<boolean> => {
@@ -204,14 +213,17 @@ export function useDispatchControls(
             : await window.api.taskDispatch.runNext(agentId as string, taskId, input)
         if (!result.ok) return result
         refreshAfterDispatch(queryClient)
-        if ('gate' in result) openGate(result.gate)
+        if ('gate' in result) {
+          onGate?.(result.gate)
+          if (navigateOnGate) openGate(result.gate)
+        }
         else {
           void queryClient.invalidateQueries({ queryKey: ['chats'] })
           onStarted?.({ taskId: result.taskId, chatId: result.chatId })
         }
         return null
       }, 'The next task could not be started.'),
-    [agentId, onStarted, openGate, queryClient, run]
+    [agentId, onStarted, onGate, navigateOnGate, openGate, queryClient, run]
   )
 
   const clearError = useCallback(() => setError(null), [])
