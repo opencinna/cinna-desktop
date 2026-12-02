@@ -80,7 +80,7 @@ const AGENTS = [
   }
 }
 
-const { TaskComposer, QUEUE_GATE_TEXT } = await import('./TaskComposer')
+const { TaskComposer, QUEUE_GATE_TEXT, QUEUE_GATE_WAIT_TEXT } = await import('./TaskComposer')
 const { useUIStore } = await import('../../stores/ui.store')
 const { useChatStore } = await import('../../stores/chat.store')
 const { useComposerDraftStore } = await import('../../stores/composerDraft.store')
@@ -154,7 +154,7 @@ beforeEach(() => {
   dispatchList.mockResolvedValue([])
   taskSessions.mockResolvedValue({ sessions: [], origin: null, otherProfiles: 0 })
   useComposerDraftStore.setState({ drafts: {} } as never)
-  useUIStore.setState({ activeView: 'task', activeTaskId: 't1' } as never)
+  useUIStore.setState({ activeView: 'task', activeTaskId: 't1', taskQueueGates: {} } as never)
   useChatStore.setState({ activeChatId: null } as never)
 })
 
@@ -183,6 +183,27 @@ describe('start: a task with no chat that runs here', () => {
       { message: 'Only the August ones', files: { paths: ['/x/a.pdf'] }, noteIds: ['n1'] })
     expect(useChatStore.getState().activeChatId).toBe('new-chat')
     expect(useUIStore.getState().activeView).toBe('chat')
+  })
+
+  it('a start answered with an Inbox gate keeps the draft and shows the approval row, saying "not sent" only with content', async () => {
+    startTask.mockResolvedValue({ gate: 'g-3' })
+    renderComposer()
+    const p = await ready()
+    let sent: unknown
+    await act(async () => { sent = await p.onNewChat!('hi') })
+    expect(sent).toBe(false)
+    expect(useUIStore.getState().activeView).not.toBe('chat')
+    await waitFor(() => expect(row('task-gate')).not.toBeNull())
+    expect(row('task-gate')!.querySelector('[data-task-gate]')!.textContent).toBe(QUEUE_GATE_TEXT)
+    expect(row('task-error')).toBeNull()
+    act(() => useUIStore.getState().setTaskQueueGate('t1', null))
+    await waitFor(() => expect(row('task-gate')).toBeNull())
+    // The Start button with an empty draft: the row waits, and does not say a message was lost.
+    fireEvent.click(document.querySelector('[data-task-start]')!)
+    await waitFor(() => expect(row('task-gate')).not.toBeNull())
+    expect(startTask).toHaveBeenLastCalledWith('t1', { kind: 'agent', agentId: 'a1' })
+    expect(row('task-gate')!.querySelector('[data-task-gate]')!.textContent).toBe(QUEUE_GATE_WAIT_TEXT)
+    expect(QUEUE_GATE_TEXT).toBe('This task waits for your approval in the Inbox. Your message was not sent.')
   })
 
   it('a pick replaces the agent and says the task will be reassigned; its files go with it', async () => {
@@ -295,29 +316,39 @@ describe('queue: a Ready agent task whose queue Cinna works', () => {
     expect(useUIStore.getState().revealInboxGateId).toBe('g-9')
   })
 
+  it('an empty-draft Run next that goes to an approval does not claim a message was lost', async () => {
+    dispatchList.mockResolvedValue([QUEUE])
+    runNext.mockResolvedValue({ ok: true, gate: 'g-9' })
+    renderComposer(READY)
+    await waitFor(() => expect(document.querySelector('[data-task-composer="queue"]')).not.toBeNull())
+    await act(async () => { await props!.onNewChat!('') })
+    await waitFor(() => expect(row('task-gate')).not.toBeNull())
+    expect(row('task-gate')!.querySelector('[data-task-gate]')!.textContent).toBe(QUEUE_GATE_WAIT_TEXT)
+  })
+
   it('the approval row goes when the task has started, and on the next successful start', async () => {
     dispatchList.mockResolvedValue([QUEUE])
-    useUIStore.setState({ taskQueueGates: { t1: 'g-9' } } as never)
+    useUIStore.setState({ taskQueueGates: { t1: { gateId: 'g-9', withMessage: true } } } as never)
     runNext.mockResolvedValue({ ok: true, taskId: 't1', chatId: 'c42' })
     renderComposer(READY)
     await waitFor(() => expect(row('task-gate')).not.toBeNull())
     await act(async () => { await props!.onNewChat!('hi') })
     expect(useUIStore.getState().taskQueueGates.t1).toBeUndefined()
     cleanup()
-    useUIStore.setState({ taskQueueGates: { t1: 'g-9' } } as never)
+    useUIStore.setState({ taskQueueGates: { t1: { gateId: 'g-9', withMessage: true } } } as never)
     renderComposer({ ...READY, status: 'in_progress', chatId: 'c1', chat: { id: 'c1', title: 'x', running: false } })
     await waitFor(() => expect(useUIStore.getState().taskQueueGates.t1).toBeUndefined())
   })
 
   it('the approval row goes once the Inbox no longer holds its gate, and stays while it does', async () => {
     dispatchList.mockResolvedValue([QUEUE])
-    useUIStore.setState({ taskQueueGates: { t1: 'g-9' } } as never)
+    useUIStore.setState({ taskQueueGates: { t1: { gateId: 'g-9', withMessage: true } } } as never)
     const gate = { kind: 'dispatch_gate', gateId: 'g-9', taskId: 't1', taskTitle: 'x', agentId: 'folder:m1', filePath: null, body: '', createdAt: new Date() }
     inboxList.mockResolvedValue({ entries: [], unreadable: [], dispatch: [gate] })
     renderComposer(READY)
     await waitFor(() => expect(inboxList).toHaveBeenCalled())
     await waitFor(() => expect(row('task-gate')).not.toBeNull())
-    expect(useUIStore.getState().taskQueueGates.t1).toBe('g-9')
+    expect(useUIStore.getState().taskQueueGates.t1?.gateId).toBe('g-9')
     cleanup()
     inboxList.mockResolvedValue({ entries: [], unreadable: [], dispatch: [] })
     renderComposer(READY)

@@ -447,7 +447,7 @@ async function bindToChat(session: DelegationSession, taskId: string, attach: bo
   // Before the start, so the start's write (the one sync pushes) carries it.
   taskRepo.setSessionOwned(profileUserId, row.id, true)
   try {
-    plain(() => taskService.start(profileUserId, row.id, { chatId: session.chatId }))
+    plain(() => taskService.start(profileUserId, row.id, { chatId: session.chatId, allowOutsideContent: true }))
   } catch (error) {
     taskRepo.setSessionOwned(profileUserId, row.id, false)
     if (assigns) {

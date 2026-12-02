@@ -219,12 +219,13 @@ interface UIStore {
   taskPageTabs: Record<string, TaskPageTab>
   /**
    * Tasks whose composer's Start went to a dispatcher approval in the Inbox
-   * instead of starting: task id → the approval's gate id. The composer's row
-   * "waits for your approval, your message was not sent" reads it, so it
+   * instead of starting: task id → the approval's gate id, and whether that
+   * start carried a message or files (the row says "not sent" only then). The
+   * composer's row "waits for your approval" reads it, so it
    * survives the page remounting. Session-only; cleared on the next start or
    * when the task leaves its queue.
    */
-  taskQueueGates: Record<string, string>
+  taskQueueGates: Record<string, { gateId: string; withMessage: boolean }>
   /** The top bar's Tasks button; on by default (Settings → Features → Interface). */
   showTasksButton: boolean
   /** The Tasks view's last Agents | Recent | Board | List choice. */
@@ -397,7 +398,7 @@ interface UIStore {
   setTaskOpenedFromTasks: (fromTasks: boolean) => void
   setTaskPageTab: (taskId: string, tab: TaskPageTab) => void
   /** Record (`gateId`) or clear (null) the approval a task's start is waiting on. */
-  setTaskQueueGate: (taskId: string, gateId: string | null) => void
+  setTaskQueueGate: (taskId: string, gateId: string | null, withMessage?: boolean) => void
   /** Turning it off while the Tasks view is open leaves the view for the chats. */
   setShowTasksButton: (show: boolean) => void
   setTasksViewMode: (mode: TasksViewMode) => void
@@ -524,13 +525,15 @@ export const useUIStore = create<UIStore>((set, get) => ({
   setActiveTaskId: (id) => set({ activeTaskId: id }),
   setTaskOpenedFromTasks: (taskOpenedFromTasks) => set({ taskOpenedFromTasks }),
   setTaskPageTab: (taskId, tab) => set((s) => ({ taskPageTabs: { ...s.taskPageTabs, [taskId]: tab } })),
-  setTaskQueueGate: (taskId, gateId) => set((s) => {
+  setTaskQueueGate: (taskId, gateId, withMessage = true) => set((s) => {
     if (gateId === null) {
       if (!(taskId in s.taskQueueGates)) return s
       const { [taskId]: _gone, ...rest } = s.taskQueueGates
       return { taskQueueGates: rest }
     }
-    return s.taskQueueGates[taskId] === gateId ? s : { taskQueueGates: { ...s.taskQueueGates, [taskId]: gateId } }
+    const held = s.taskQueueGates[taskId]
+    return held?.gateId === gateId && held.withMessage === withMessage ? s
+      : { taskQueueGates: { ...s.taskQueueGates, [taskId]: { gateId, withMessage } } }
   }),
   setShowTasksButton: (showTasksButton) => {
     localStorage.setItem(TASKS_BUTTON_KEY, showTasksButton ? '1' : '0')

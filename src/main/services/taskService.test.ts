@@ -887,6 +887,28 @@ describe('start', () => {
     expect(taskService.getById(USER, task.id).executorDevice).toBe('device-a')
   })
 
+  describe('a folder task whose file changed outside Cinna', () => {
+    function outsideTask() {
+      const task = makeTask()
+      taskRepo.update(USER, task.id, { localFile: { path: '/tmp/t.md', digest: 'd2', readOnlyFields: [], blockedBy: [] } })
+      expect(taskService.getById(USER, task.id).fromOutside).toBe(true)
+      return task
+    }
+    const refusal = (run: () => unknown): string | undefined => {
+      try { run() } catch (err) { return (err as TaskError).code }
+      return undefined
+    }
+
+    it('refuses start and beginDesktopChat until the digest is trusted', () => {
+      const task = outsideTask()
+      expect(refusal(() => taskService.start(USER, task.id))).toBe('outside_content')
+      expect(refusal(() => taskService.beginDesktopChat(USER, task.id, 'chat-1', { kind: 'model', agentId: null, name: 'Model' } as never))).toBe('outside_content')
+      expect(taskService.getById(USER, task.id).status).not.toBe('in_progress')
+      taskRepo.setTrustedDigest(USER, task.id, 'd2')
+      expect(taskService.start(USER, task.id).status).toBe('in_progress')
+    })
+  })
+
   it('refuses to start an archived task', () => {
     const task = makeTask()
     taskService.setStatus(USER, task.id, 'archived')

@@ -122,6 +122,7 @@ async function createAndStart(
   return cinna.page.evaluate(async ({ title, goal, agentId }) => {
     const task = await window.api.tasks.create({ title, goal, assignee: { kind: 'agent', agentId } })
     const started = await window.api.tasks.start(task.id, { kind: 'agent', agentId })
+    if ('gate' in started) throw new Error('The task waits for approval in the Inbox.')
     return { taskId: task.id, chatId: started.chatId }
   }, input)
 }
@@ -222,6 +223,7 @@ test('@live two tasks for the same agent run at once without cross-talk', async 
     for (const job of jobs) {
       const task = await window.api.tasks.create({ title: job.title, goal: job.goal, assignee: { kind: 'agent', agentId } })
       const run = await window.api.tasks.start(task.id, { kind: 'agent', agentId })
+      if ('gate' in run) throw new Error('The task waits for approval in the Inbox.')
       started.push({ taskId: task.id, chatId: run.chatId })
     }
     const statuses = await Promise.all(started.map(async (s) => (await window.api.tasks.get(s.taskId)).status))

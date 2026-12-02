@@ -138,18 +138,24 @@ export function useStartTask() {
   const setActiveChatId = useChatStore((state) => state.setActiveChatId)
   const setActiveView = useUIStore((state) => state.setActiveView)
   /** `input`: the task page composer's message and attachments, sent with the start. */
-  const start = useCallback(async (taskId: string, target: DesktopTaskTarget, input?: TaskStartInput): Promise<void> => {
+  /** Resolves to the approval's gate id when the task's file changed outside Cinna (nothing started), else null. */
+  const start = useCallback(async (taskId: string, target: DesktopTaskTarget, input?: TaskStartInput): Promise<string | null> => {
     setPending(true)
     try {
       const result = await (input === undefined ? window.api.tasks.start(taskId, target) : window.api.tasks.start(taskId, target, input)).catch((error) => {
         throw new Error(unwrapIpcError(error, 'This task could not be started.'))
       })
+      if ('gate' in result) {
+        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
+        return result.gate
+      }
       setTaskQueryData(queryClient, result.task)
       void queryClient.invalidateQueries({ queryKey: ['chats'] })
       void queryClient.invalidateQueries({ queryKey: ['chat', result.chatId] })
       void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
       setActiveChatId(result.chatId)
       setActiveView('chat')
+      return null
     } finally { setPending(false) }
   }, [queryClient, setActiveChatId, setActiveView])
   return { start, isPending }

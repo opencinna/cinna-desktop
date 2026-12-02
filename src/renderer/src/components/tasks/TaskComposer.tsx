@@ -155,7 +155,9 @@ function WaitsOn({ blockers }: { blockers: TaskDto['blockedBy'] }): React.JSX.El
 }
 
 /** The sentence an approval gate leaves in its row: the start went to the Inbox, the draft stays. */
-export const QUEUE_GATE_TEXT = 'This task waits for your approval in the Inbox. Your message was not sent.'
+export const QUEUE_GATE_WAIT_TEXT = 'This task waits for your approval in the Inbox.'
+/** With a message or files in the gated start: the draft stays, and the row says so. */
+export const QUEUE_GATE_TEXT = `${QUEUE_GATE_WAIT_TEXT} Your message was not sent.`
 
 export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | null {
   const profileId = useAuthStore((s) => s.currentUser?.id)
@@ -163,7 +165,10 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
   const openChat = useOpenChatFromRun()
   /** Set by the queue's onStarted: a Run next that resolved true without it went to an approval. */
   const startedRef = useRef(false)
-  const gateId = useUIStore((s) => s.taskQueueGates[task.id])
+  const queueGate = useUIStore((s) => s.taskQueueGates[task.id])
+  const gateId = queueGate?.gateId
+  /** Whether the Run next now in flight carries a message or files, for the row its approval leaves. */
+  const gatedWithMessageRef = useRef(true)
   const setQueueGate = useUIStore((s) => s.setTaskQueueGate)
   const openInboxGate = useOpenInboxGate()
   const chatInputRef = useRef<ChatInputHandle>(null)
@@ -171,11 +176,11 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
     startedRef.current = true
     openChat(chatId)
   }, [openChat])
-  const onGate = useCallback((id: string) => setQueueGate(task.id, id), [setQueueGate, task.id])
+  const onGate = useCallback((id: string) => setQueueGate(task.id, id, gatedWithMessageRef.current), [setQueueGate, task.id])
   const { mode, controls } = useTaskComposerMode(task, onQueueStarted, onGate)
-  // The approval row goes when the task leaves its queue (approved and started, or moved).
+  // The approval row goes when the task got a chat (approved and started, or moved).
   // Not for `none`: that is also what a page still loading its agents reads as.
-  const leftQueue = mode.kind === 'start' || mode.kind === 'chat'
+  const leftQueue = mode.kind === 'chat'
   useEffect(() => { if (leftQueue && gateId) setQueueGate(task.id, null) }, [leftQueue, gateId, setQueueGate, task.id])
   // And when the gate is no longer open in the Inbox (skipped, approved and deferred,
   // superseded): the row would point at a card that is gone. Only on a read that has
@@ -241,6 +246,8 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
     if (queueError) clearControlsError()
   }, [text, queueError, clearControlsError])
 
+  const hasStartContent = (input: TaskStartInput): boolean => !!(input.message || input.files || input.noteIds)
+
   /** Files and notes for a start; main decides the scope they are stored under from the target. */
   const startInput = (message: string, attachments: ComposerAttachment[] | undefined, noteIds: string[] | undefined): TaskStartInput => {
     const input: TaskStartInput = {}
@@ -254,6 +261,7 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
   /** A queue start: true only when it started (the chat opens); an approval or a refusal keeps the draft. */
   const runThroughQueue = async (input?: TaskStartInput): Promise<boolean> => {
     startedRef.current = false
+    gatedWithMessageRef.current = input !== undefined && hasStartContent(input)
     setQueueGate(task.id, null)
     const ok = await controls.runNext(task.id, input)
     // An approval is not a start: the draft stays and the gate row says why (set by `onGate`).
@@ -265,7 +273,9 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
     const input = startInput(message, attachments, noteIds)
     if (mode.kind === 'queue') return runThroughQueue(input)
     // A failure throws: the composer keeps the draft and sends the reason to onSendError.
-    await start(task.id, target, input)
+    const gate = await start(task.id, target, input)
+    // Outside content: the approval is in the Inbox, nothing started, the draft stays.
+    if (gate) { setQueueGate(task.id, gate, hasStartContent(input)); return false }
     return true
   }
 
@@ -280,7 +290,8 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
     if (draftHasContent(draftKey) || useLiveDictationStore.getState().live[draftKey]) { chatInputRef.current?.send(); return }
     if (mode.kind === 'queue') { await runThroughQueue(); return }
     try {
-      await start(task.id, target)
+      const gate = await start(task.id, target)
+      if (gate) setQueueGate(task.id, gate, false)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'This task could not be started.')
     }
@@ -313,10 +324,11 @@ export function TaskComposer({ task }: { task: TaskDto }): React.JSX.Element | n
   if (reassignment) {
     notices.push({ key: 'task-reassign', tone: 'accent', icon: UserRoundPen, panelLabel: 'Task', text: <span data-task-reassign>{reassignment}</span>, title: reassignment })
   }
-  if (gateId && mode.kind === 'queue') {
+  if (gateId && (mode.kind === 'queue' || mode.kind === 'start')) {
+    const gateText = queueGate?.withMessage === false ? QUEUE_GATE_WAIT_TEXT : QUEUE_GATE_TEXT
     notices.push({
       key: 'task-gate', tone: 'warning', icon: AlertTriangle, panelLabel: 'Task',
-      text: <span role="status" data-task-gate>{QUEUE_GATE_TEXT}</span>, title: QUEUE_GATE_TEXT, singleLine: true,
+      text: <span role="status" data-task-gate>{gateText}</span>, title: gateText, singleLine: true,
       action: (
         <NoticeButton data-task-open-inbox onClick={() => openInboxGate(gateId)}>Open the Inbox</NoticeButton>
       )

@@ -81,6 +81,16 @@ describe('desktop task start', () => {
     expect(chatRepo.list('profile')).toEqual([])
   })
 
+  it('refuses a folder task whose file changed outside Cinna before any chat is created, until it is trusted', async () => {
+    const task = makeTask()
+    taskRepo.update('profile', task.id, { localFile: { path: '/tmp/t.md', digest: 'd2', readOnlyFields: [], blockedBy: [] } })
+    await expect(taskExecutionService.start(SCOPE, task.id, TARGET)).rejects.toMatchObject({ code: 'outside_content' })
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(chatRepo.list('profile')).toEqual([])
+    taskRepo.setTrustedDigest('profile', task.id, 'd2')
+    await expect(taskExecutionService.start(SCOPE, task.id, TARGET)).resolves.toBeTruthy()
+  })
+
   it('refuses a future script router before model resolution or ordinary agent dispatch', async () => {
     const task = makeTask()
     state.db!.raw.prepare('UPDATE tasks SET router = ?, script = ? WHERE id = ?')

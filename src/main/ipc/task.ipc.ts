@@ -260,10 +260,23 @@ export function registerTaskHandlers(): void {
     // `ipcMain.handle`'s structured clone cannot carry, and returning the whole
     // object would fail the call outright. Main-side callers that need the
     // turn's outcome call the service directly.
-    const { task, chatId, runId } = await taskExecutionService.start(
-      { profileUserId, settingsUserId: getSettingsScopeUserId() }, taskId, target, { startedBy: 'user' }, startInput)
-    syncService.markDirty(profileUserId)
-    return { task, chatId, runId }
+    const runScope = { profileUserId, settingsUserId: getSettingsScopeUserId() }
+    try {
+      const { task, chatId, runId } = await taskExecutionService.start(runScope, taskId, target, { startedBy: 'user' }, startInput)
+      syncService.markDirty(profileUserId)
+      return { task, chatId, runId }
+    } catch (error) {
+      if (!(error instanceof TaskError) || error.code !== 'outside_content') throw error
+      // The file changed outside Cinna: the same Inbox approval the queue opens. The thrown
+      // code would not cross IPC, so the gate goes back as data.
+      const assignee = taskService.getById(profileUserId, taskId).assignee
+      const gate = await taskDispatchService.requestApproval(runScope, taskId, [
+        target.kind === 'agent' ? target.agentId : null,
+        assignee.kind === 'agent' ? assignee.agentId : null
+      ])
+      if (gate) return { gate }
+      throw new TaskError('outside_content', 'This task’s file changed outside Cinna. Start it with one of your agents to approve the change in the Inbox.')
+    }
   })
 
   /**

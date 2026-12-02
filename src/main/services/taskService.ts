@@ -103,6 +103,13 @@ function thisDeviceId(userId: string): string | null {
   return syncRepo.getState(userId)?.deviceId ?? null
 }
 
+/** A folder task's file differs from what Cinna last wrote or the user approved. */
+function requireTrustedContent(task: TaskRow): void {
+  if (task.localFile && task.localFile.digest !== task.trustedDigest) {
+    throw new TaskError('outside_content', 'This task’s file changed outside Cinna. Approve it in the Inbox to run it.')
+  }
+}
+
 function requireTask(userId: string, taskId: string): TaskRow {
   const task = taskRepo.getById(userId, taskId)
   if (!task || task.deletedAt) throw new TaskError('not_found', 'Task not found')
@@ -980,6 +987,7 @@ export const taskService = {
   beginDesktopChat(userId: string, taskId: string, chatId: string, assignee: TaskAssignee): TaskDto {
     const task = requireTask(userId, taskId)
     requireRunsHere(userId, task)
+    requireTrustedContent(task)
     if (!canTransition(parseTaskStatus(task.status), 'in_progress')) {
       throw new TaskError('invalid_transition', `A ${task.status} task cannot be started`)
     }
@@ -1059,12 +1067,13 @@ export const taskService = {
    * `adapter.execute`). Until then this is the bookkeeping both branches will
    * share, which is the part that has to be right either way.
    */
-  start(userId: string, taskId: string, opts: { chatId?: string | null } = {}): TaskDto {
+  start(userId: string, taskId: string, opts: { chatId?: string | null; allowOutsideContent?: boolean } = {}): TaskDto {
     const task = requireTask(userId, taskId)
     const from = parseTaskStatus(task.status)
     if (!canTransition(from, 'in_progress')) {
       throw new TaskError('invalid_transition', `A ${from} task cannot be started`)
     }
+    if (!opts.allowOutsideContent) requireTrustedContent(task)
 
     const patch: TaskPatch = statusPatch(task, 'in_progress')
     if (opts.chatId !== undefined) patch.chatId = opts.chatId

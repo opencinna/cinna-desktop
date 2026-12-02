@@ -1,5 +1,6 @@
 import { agentTaskDispatchRepo, taskDispatchGateRepo, type TaskDispatchGateRow } from '../db/taskDispatch'
 import { taskRepo } from '../db/tasks'
+import { TaskError } from '../errors'
 import { taskInputRequestRepo, type TaskInputRequestRow } from '../db/taskInputRequests'
 import { taskRuntimeRepo } from '../db/taskRuntimes'
 import { scriptRuntimeRepo } from '../db/scriptRuntimes'
@@ -544,6 +545,13 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
     if (error instanceof LiveTurnError || error instanceof AgentFullError ||
       error instanceof NoLongerEligibleError || error instanceof AbandonedError ||
       flight.controller.signal.aborted || quitting) return
+    // The file changed outside Cinna after the task was chosen: ask again, as a pass would. Not a failure.
+    if (error instanceof TaskError && error.code === 'outside_content') {
+      try { gateFor(flight.userId, flight.agentId, taskService.getById(flight.userId, flight.taskId), false) } catch (cause) {
+        logger.warn('an approval could not be opened', { taskId: flight.taskId, error: String(cause) })
+      }
+      return
+    }
     logger.warn('a dispatched task could not be started', { taskId: flight.taskId, agentId: flight.agentId, error: String(error) })
     if (flight.origin === 'queue') pause(flight.userId, flight.agentId, 'error', flight.taskId)
     // An answer that could not be sent says why on its ask, which can be
@@ -1188,8 +1196,30 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
       } catch (error) {
         if (error instanceof LiveTurnError) return { ok: false, code: 'live_turn', message: error.message }
         if (error instanceof NoLongerEligibleError) return { ok: false, code: 'not_eligible', message: error.message }
+        if (error instanceof TaskError && error.code === 'outside_content') {
+          const gate = gateFor(userId, agent.id, taskService.getById(userId, choice.task.id), true)
+          if (gate) return { ok: true, gate: gate.id }
+        }
         return { ok: false, code: 'start_failed', message: error instanceof Error ? error.message : 'The task could not be started.' }
       }
+    },
+
+    /**
+     * The approval for a task a Start refused because its file changed outside
+     * Cinna: the first of these agents that is dispatchable gets the card
+     * (reopened when skipped). The gate id, or null when no agent can hold it.
+     */
+    async requestApproval(runScope: RunScope, taskId: string, agentIds: Array<string | null>): Promise<string | null> {
+      const userId = runScope.profileUserId
+      const row = taskRepo.getById(userId, taskId)
+      if (!row || row.deletedAt) return null
+      for (const agentId of agentIds) {
+        const found = await dispatchable(runScope, agentId)
+        if (!found) continue
+        const gate = gateFor(userId, found.id, taskService.getById(userId, taskId), true)
+        if (gate) return gate.id
+      }
+      return null
     },
 
     /**

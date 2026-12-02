@@ -1824,7 +1824,7 @@ const api = {
     resumeRuntime: (taskId: string): Promise<void> => ipcRenderer.invoke('task:resume-runtime', taskId),
     stopRuntime: (taskId: string): Promise<void> => ipcRenderer.invoke('task:stop-runtime', taskId),
     /** `input`: the task page composer's message (after the task prompt) and attachments. */
-    start: (taskId: string, target: import('../shared/tasks').DesktopTaskTarget, input?: import('../shared/tasks').TaskStartInput): Promise<import('../shared/tasks').TaskStartResult> =>
+    start: (taskId: string, target: import('../shared/tasks').DesktopTaskTarget, input?: import('../shared/tasks').TaskStartInput): Promise<import('../shared/tasks').TaskStartOutcome> =>
       ipcRenderer.invoke('task:start', taskId, target, input),
     /** A task the user writes down by hand; main fills in everything but the title. */
     create: (input: import('../shared/tasks').TaskCreateInput): Promise<TaskDto> =>

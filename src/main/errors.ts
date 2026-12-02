@@ -157,6 +157,12 @@ export type TaskErrorCode =
    */
   | 'remote_unknown'
   /**
+   * A folder task whose file changed outside Cinna and whose current content
+   * the user has not approved. Nothing starts it until the Inbox approval
+   * (the dispatch gate) trusts that content.
+   */
+  | 'outside_content'
+  /**
    * Delete task while a turn is still working in the chat of the job run it
    * would take with it. Nothing was removed; stopping the turn clears it.
    */

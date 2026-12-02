@@ -56,6 +56,9 @@ export async function dispatchQueuesFor(userId: string): Promise<ReadonlyMap<str
   try { return dispatchQueues ? await dispatchQueues(userId) : new Map() } catch { return new Map() }
 }
 
+/** Statuses a Start can come from; a running or finished task has no approval to give. */
+const GATE_STATUSES: ReadonlySet<string> = new Set(['new', 'refining', 'open', 'blocked', 'error'])
+
 export async function taskDispatchInboxItems(userId: string): Promise<TaskDispatchInboxItem[]> {
   // Unregistered, or unreadable: list every card rather than hide one the
   // user must answer.
@@ -65,7 +68,7 @@ export async function taskDispatchInboxItems(userId: string): Promise<TaskDispat
   for (const gate of taskDispatchGateRepo.listOpen(userId)) {
     const task = taskRepo.getById(userId, gate.taskId)
     if (agentIds && !agentIds.has(gate.agentId)) continue
-    if (!task || task.deletedAt || task.status !== 'open') continue
+    if (!task || task.deletedAt || !GATE_STATUSES.has(task.status)) continue
     if (task.localFile?.digest !== gate.digest || task.trustedDigest === gate.digest) continue
     items.push({
       kind: 'dispatch_gate',

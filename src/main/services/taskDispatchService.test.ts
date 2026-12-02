@@ -34,7 +34,7 @@ vi.mock('../db/client', () => ({
 vi.mock('../db/sync', () => ({ syncRepo: { getState: () => null } }))
 
 const { createTaskDispatchService, WAKE_DEBOUNCE_MS, NOT_DISPATCHABLE_ANSWER, dispatchableAgentIds, dispatchQueueOf } = await import('./taskDispatchService')
-const { setDispatchableAgentsSource, setDispatchQueuesSource } = await import('./taskDispatchInbox')
+const { setDispatchableAgentsSource, setDispatchQueuesSource, taskDispatchInboxItems } = await import('./taskDispatchInbox')
 const { agentService } = await import('./agentService')
 const { setDispatchOwnedTurnSettler } = await import('../tasks/dispatchedTurns')
 const { installTaskRunnerHooks } = await import('./taskRunnerBridge')
@@ -76,6 +76,8 @@ interface World {
   inUse: number
   slotFree: boolean
   startError: string | null
+  /** Runs inside `start` before the chat is bound (a file rewritten mid-start). */
+  beforeBind?: (taskId: string) => void
   refresh: ((taskId: string) => void | Promise<void>) | null
   /** The slot wait ignores its abort signal, as a slot granted in the same tick would. */
   ignoreAbort: boolean
@@ -113,6 +115,7 @@ function deps() {
       if (!['new', 'refining', 'open', 'error'].includes(task.status)) throw new Error(`A ${task.status} task cannot be started.`)
       const chatId = options.continueInChat && task.chatId ? task.chatId : chatRepo.create(USER, { title: task.title, agentId }).id
       const runId = `run-${world.starts.length + 1}`
+      world.beforeBind?.(taskId)
       taskService.beginDesktopChat(USER, taskId, chatId, { kind: 'agent', agentId, name: agentId })
       options.onRunAccepted?.({ chatId, runId })
       let end!: (outcome: RunOutcome) => void
@@ -633,6 +636,33 @@ describe('the report rule', () => {
     expect(world.starts.map((s) => s.taskId)).toEqual([task.id, next.id])
   })
 
+  it('asks for approval again, without pausing, when the file changes outside Cinna during the start', async () => {
+    // Mutation: drop startFailed's outside_content branch → the queue pauses with 'error' and no card opens.
+    const task = ready('agent-a', { file: { key: 't-race', trusted: true, digest: 'd1' } })
+    world.beforeBind = (taskId) => {
+      const row = taskRepo.getById(USER, taskId)!
+      taskRepo.update(USER, taskId, { localFile: { ...row.localFile!, digest: 'd2' } })
+    }
+    agentTaskDispatchRepo.setMode(USER, 'agent-a', 'one')
+    service.start(SCOPE)
+    await drain()
+    expect(rowOf('agent-a')).toMatchObject({ pausedReason: null })
+    expect(taskDispatchGateRepo.listOpen(USER)).toEqual([expect.objectContaining({ taskId: task.id, digest: 'd2' })])
+    expect(world.starts).toHaveLength(0)
+  })
+
+  it('answers an explicit Run next with the approval when the file changes during the start', async () => {
+    const task = ready('agent-a', { file: { key: 't-race', trusted: true, digest: 'd1' } })
+    world.beforeBind = (taskId) => {
+      const row = taskRepo.getById(USER, taskId)!
+      taskRepo.update(USER, taskId, { localFile: { ...row.localFile!, digest: 'd2' } })
+    }
+    const result = await service.runNext(SCOPE, 'agent-a', task.id)
+    const [gate] = taskDispatchGateRepo.listOpen(USER)
+    expect(gate).toMatchObject({ taskId: task.id, digest: 'd2' })
+    expect(result).toEqual({ ok: true, gate: gate.id })
+  })
+
   it('pauses on a task the queue could not start', async () => {
     const task = ready('agent-a')
     world.startError = 'That agent is unavailable.'
@@ -905,6 +935,18 @@ describe('the outside-content gate', () => {
     taskRepo.update(USER, outside.id, { localFile: { ...row.localFile!, digest: 'd3' } })
     expect(await service.answerGate(SCOPE, second[0].id, 'approve')).toMatchObject({ ok: false, code: 'changed' })
     expect(taskRepo.getById(USER, outside.id)?.trustedDigest).toBeNull()
+  })
+
+  it('opens the approval a refused Start asks for on the first dispatchable agent, and lists it from a new task', async () => {
+    const outside = ready('agent-a', { file: { key: 't-out', trusted: false, digest: 'd1' } })
+    expect(await service.requestApproval(SCOPE, outside.id, ['not-an-agent', null, 'agent-a'])).toEqual(expect.any(String))
+    expect(taskDispatchGateRepo.listOpen(USER)).toHaveLength(1)
+    expect(await service.requestApproval(SCOPE, outside.id, ['nobody'])).toBeNull()
+    // A Start can come from a task that is not Ready.
+    taskRepo.update(USER, outside.id, { status: 'new' })
+    expect(await taskDispatchInboxItems(USER)).toHaveLength(1)
+    taskRepo.update(USER, outside.id, { status: 'in_progress' })
+    expect(await taskDispatchInboxItems(USER)).toHaveLength(0)
   })
 
   it('approves and runs beside the agent’s own run and a live chat, and defers only on the task’s own chat', async () => {

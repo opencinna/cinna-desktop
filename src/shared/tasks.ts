@@ -629,6 +629,13 @@ export interface TaskStartResult {
 }
 
 /**
+ * What `task:start` answers: the start, or `{ gate }` when the task's file
+ * changed outside Cinna and the start opened the Inbox approval instead
+ * (nothing ran; a thrown code would not survive IPC, so it is data).
+ */
+export type TaskStartOutcome = TaskStartResult | { gate: string }
+
+/**
  * What `task:delete` removed. A task a job run produced goes together with that
  * run and the run's chat, the way Delete run always removed them; any other
  * task goes alone and its chat stays. Returned as data so the renderer knows

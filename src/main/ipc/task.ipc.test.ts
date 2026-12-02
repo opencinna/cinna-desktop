@@ -96,7 +96,8 @@ const comments = vi.hoisted(() => vi.fn(() => [] as unknown[]))
 vi.mock('../services/taskToolService', () => ({ taskToolService: { comments } }))
 
 const dispatchGate = vi.hoisted(() => vi.fn(async () => ({ ok: true, started: null })))
-vi.mock('../services/taskDispatchService', () => ({ taskDispatchService: { answerGate: dispatchGate } }))
+const requestApproval = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => null as string | null))
+vi.mock('../services/taskDispatchService', () => ({ taskDispatchService: { answerGate: dispatchGate, requestApproval } }))
 
 const { registerTaskHandlers } = await import('./task.ipc')
 
@@ -163,6 +164,21 @@ describe('a task write a person made reaches the other devices without waiting a
     startTask.mockRejectedValueOnce(new Error('not ready'))
     await expect(invoke('task:start', 't1', { kind: 'model' })).rejects.toThrow('not ready')
     expect(markDirty).not.toHaveBeenCalled()
+  })
+
+  it('answers an outside-content refusal with the Inbox gate as data, trying the target agent then the assignee', async () => {
+    service.getById.mockReturnValue({ id: 't1', assignee: { kind: 'agent', agentId: 'a2' } } as never)
+    startTask.mockRejectedValueOnce(new TaskError('outside_content', 'changed'))
+    requestApproval.mockResolvedValueOnce('gate-1')
+    await expect(invoke('task:start', 't1', { kind: 'model' })).resolves.toEqual({ gate: 'gate-1' })
+    expect(requestApproval).toHaveBeenCalledWith({ profileUserId: 'profile-1', settingsUserId: 'settings-1' }, 't1', [null, 'a2'])
+    expect(markDirty).not.toHaveBeenCalled()
+  })
+
+  it('says to start with an agent when no agent can hold the approval', async () => {
+    service.getById.mockReturnValue({ id: 't1', assignee: { kind: 'model' } } as never)
+    startTask.mockRejectedValueOnce(new TaskError('outside_content', 'changed'))
+    await expect(invoke('task:start', 't1', { kind: 'model' })).rejects.toThrow('Start it with one of your agents')
   })
 
   it('passes the task page composer’s message to the start, and refuses a malformed one before it', async () => {
