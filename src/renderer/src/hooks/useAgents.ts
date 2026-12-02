@@ -6,10 +6,7 @@ import { useChatStore } from '../stores/chat.store'
 import { unwrapIpcError } from '../utils/ipcError'
 import { useAppSettings } from './useAppSettings'
 import { routerOf } from '../../../shared/chatRouting'
-import { ANTIGRAVITY_AUTH_KEY, CLAUDE_AUTH_KEY, CODEX_AUTH_KEY } from './useLocalTools'
-
-/** Each engine's login answer, by the `login` a `not_logged_in` readiness names. */
-const ENGINE_AUTH_KEYS = { claude: CLAUDE_AUTH_KEY, codex: CODEX_AUTH_KEY, antigravity: ANTIGRAVITY_AUTH_KEY } as const
+import { ENGINE_AUTH_KEY } from './useLocalTools'
 
 const onDemandLog = createLogger('on-demand-agent')
 
@@ -48,7 +45,7 @@ export function useAgents() {
       queryClient.invalidateQueries({ queryKey: ['agents'] }, { cancelRefetch: false })
       const login = payload?.readiness?.state === 'not_logged_in' ? payload.readiness.login : undefined
       if (login) {
-        queryClient.invalidateQueries({ queryKey: ENGINE_AUTH_KEYS[login] }, { cancelRefetch: false })
+        queryClient.invalidateQueries({ queryKey: ENGINE_AUTH_KEY[login] }, { cancelRefetch: false })
         // Settings → Chat Modes reads the runtime's availability from the mode list, not the login query.
         queryClient.invalidateQueries({ queryKey: ['chat-modes'] }, { cancelRefetch: false })
       }

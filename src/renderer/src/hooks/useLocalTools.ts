@@ -163,7 +163,7 @@ export function useEngineLoginRunning(enabled = true) {
 }
 
 /** Each login's own auth answer — a table, not a branch on the engine id. */
-const ENGINE_AUTH_KEY: Record<EngineLoginId, readonly string[]> = {
+export const ENGINE_AUTH_KEY: Record<EngineLoginId, readonly string[]> = {
   claude: CLAUDE_AUTH_KEY,
   codex: CODEX_AUTH_KEY,
   antigravity: ANTIGRAVITY_AUTH_KEY

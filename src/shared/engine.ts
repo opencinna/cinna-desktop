@@ -423,6 +423,14 @@ export interface RuntimeSetupEvent {
 
 export const RUNTIME_SETUP_CHANNEL = 'engine:runtime-setup-state'
 
+/**
+ * An engine's login was found gone (a refused request, a rejected verify), its
+ * probe already answering `logged_out`. Payload {@link EngineLoginChangedPayload}:
+ * every surface that shows that login or a runtime's availability re-reads.
+ */
+export const ENGINE_LOGIN_CHANGED_CHANNEL = 'engine:login-changed'
+export interface EngineLoginChangedPayload { engine: EngineLoginId }
+
 /** The product name each login engine is shown under. */
 export const ENGINE_LOGIN_NAMES: Record<EngineLoginId, string> = {
   claude: 'Claude Code',

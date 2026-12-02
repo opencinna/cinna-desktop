@@ -81,7 +81,8 @@ import { fetchAgentCard } from '../a2a-client'
 import { folderReadinessBlocksTurn, type LocalAgentKind } from '../../../shared/localAgents'
 import type { AcpRuntimeMode } from './acp/types'
 import type { LocalPermissionRequest } from '../../../shared/localAgentRequests'
-import { DEFAULT_CLAUDE_APPROVAL } from '../../../shared/engine'
+import { DEFAULT_CLAUDE_APPROVAL, ENGINE_LOGIN_CHANGED_CHANNEL, type EngineLoginChangedPayload } from '../../../shared/engine'
+import { publishEvent } from '../../host/events'
 import type { AcpLauncherId, AgentDriverId } from '../../../shared/agentDrivers'
 import { createA2aDriver } from './a2aDriver'
 import { createA2aTurnRecoverer } from './a2aTurnRecoverer'
@@ -115,7 +116,7 @@ import {
 import { startAcpConnection } from './acp/acpConnection'
 import type { AcpConnection } from './acp/types'
 import { resolveAccessToken, resolveEndpointIfNeeded } from './a2aConnection'
-import { agentsSharingLogin, driverOfRow } from './driverOf'
+import { agentsOnEngine, agentsSharingLogin, driverOfRow } from './driverOf'
 import { unsupportedDriver } from './unsupportedDriver'
 import { createManagedDriver } from './managed/managedDriver'
 import { createManagedTurnRecoverer } from './managed/managedTurnRecoverer'
@@ -692,6 +693,32 @@ installRuntimeModelCatalogProbe(probeModelCatalog)
 /** The whole login verify, start to prompt; past it the verdict is `inconclusive`. */
 const LOGIN_VERIFY_BUDGET_MS = 45_000
 
+/**
+ * An engine's login was found gone, and its probe already answers `logged_out`.
+ * Re-checks every enabled agent on that engine (the failing row first, when
+ * there is one), then tells every surface that shows the login or a runtime's
+ * availability to re-read. Never throws; the publish follows the re-check kick,
+ * not its result, because the probe's answer is already what the readers need.
+ */
+export function engineLoginLost(userId: string, engine: AcpLauncherId, failing?: AgentRow): void {
+  if (isEngineLoginId(engine)) {
+    try { publishEvent(ENGINE_LOGIN_CHANGED_CHANNEL, { engine } satisfies EngineLoginChangedPayload) } catch { /* nothing to tell */ }
+  }
+  void import('../../services/agentReadinessService')
+    .then(({ agentReadinessService }) => {
+      let rows: AgentRow[]
+      try {
+        const all = agentRepo.list(userId)
+        rows = failing ? agentsSharingLogin(failing, engine, all, isVaultAgent) : agentsOnEngine(engine, all, isVaultAgent)
+      } catch {
+        rows = failing ? [failing] : []
+      }
+      // `refresh` coalesces with a check already running for the same agent.
+      for (const row of rows) void agentReadinessService.refresh(row.userId, row).catch(() => undefined)
+    })
+    .catch(() => undefined)
+}
+
 export async function verifyEngineLogin(userId: string, engine: EngineLoginId): Promise<EngineLoginVerdict> {
   const startedAt = Date.now()
   const done = ({ verdict, reason }: { verdict: EngineLoginVerdict; reason: string }): EngineLoginVerdict => {
@@ -702,6 +729,7 @@ export async function verifyEngineLogin(userId: string, engine: EngineLoginId): 
     if (verdict === 'rejected') {
       if (engine === 'claude') claudeAuthProbe.markRejected()
       else if (engine === 'codex') codexAuthProbe.markRejected()
+      engineLoginLost(userId, engine)
     } else if (verdict === 'verified') {
       // A real request just went through on this login: whatever refused it
       // before (a persisted mark from an earlier run) no longer describes it.
@@ -1503,20 +1531,7 @@ export const acpDriver = createAcpDriver({
   // The launcher has re-read (or marked) its login. The login is the engine's,
   // so every enabled agent on that engine is re-checked now, and the readiness
   // push brings each one's Log in up without waiting for a list read.
-  loginLost: (agent, launcherId) => {
-    void import('../../services/agentReadinessService')
-      .then(({ agentReadinessService }) => {
-        let rows: AgentRow[]
-        try {
-          rows = agentsSharingLogin(agent, launcherId, agentRepo.list(agent.userId), isVaultAgent)
-        } catch {
-          rows = [agent]
-        }
-        // `refresh` coalesces with a check already running for the same agent.
-        for (const row of rows) void agentReadinessService.refresh(row.userId, row).catch(() => undefined)
-      })
-      .catch(() => undefined)
-  },
+  loginLost: (agent, launcherId) => engineLoginLost(agent.userId, launcherId, agent),
   pool: acpProcessPool,
   prepareConductor: async (userId, agent, input, plan, stop, wake) => {
     const { conductorBridge } = await import('../../services/conductorBridge')

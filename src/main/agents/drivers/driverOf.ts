@@ -81,8 +81,17 @@ export function agentsSharingLogin<T extends Pick<AgentRow, 'id' | 'enabled' | '
   isVault: (agentId: string) => boolean
 ): T[] {
   if (!isAgentEngine(launcherId) || isVault(failing.id)) return [failing]
-  const others = rows.filter((row) =>
-    row.id !== failing.id && row.enabled && driverOfRow(row) === 'acp' &&
-    row.driverConfig?.transport !== 'websocket' && !isVault(row.id) && launcherOfRow(row) === launcherId)
-  return [failing, ...others]
+  return [failing, ...agentsOnEngine(launcherId, rows, isVault).filter((row) => row.id !== failing.id)]
+}
+
+/** Every enabled ACP agent in `rows` that runs on `engine` on this host (no vault, `custom` or remote agent). */
+export function agentsOnEngine<T extends Pick<AgentRow, 'id' | 'enabled' | 'driver' | 'driverConfig'>>(
+  engine: AcpLauncherId,
+  rows: readonly T[],
+  isVault: (agentId: string) => boolean
+): T[] {
+  if (!isAgentEngine(engine)) return []
+  return rows.filter((row) =>
+    row.enabled && driverOfRow(row) === 'acp' &&
+    row.driverConfig?.transport !== 'websocket' && !isVault(row.id) && launcherOfRow(row) === engine)
 }

@@ -94,7 +94,7 @@ import type {
   RuntimeSetupRunning,
   LocalAgentRuntimeInput
 } from '../shared/engine'
-import { ANTIGRAVITY_BINARY_CHANNEL, CLAUDE_BINARY_CHANNEL, CODEX_BINARY_CHANNEL, ENGINE_BINARY_CHANNEL, RUNTIME_SETUP_CHANNEL } from '../shared/engine'
+import { ENGINE_LOGIN_CHANGED_CHANNEL, type EngineLoginChangedPayload, ANTIGRAVITY_BINARY_CHANNEL, CLAUDE_BINARY_CHANNEL, CODEX_BINARY_CHANNEL, ENGINE_BINARY_CHANNEL, RUNTIME_SETUP_CHANNEL } from '../shared/engine'
 import { CINNA_REAUTH_REQUIRED_CHANNEL, type ReauthRequiredEvent } from '../shared/cinnaErrors'
 import { CONNECT_INTENT_CHANNEL, type ConnectIntent } from '../shared/connectIntent'
 import {
@@ -3027,6 +3027,12 @@ const api = {
      * installed. One value, so no surface has to do that sum itself.
      */
     defaultRuntime: (): Promise<DefaultEngineDto> => ipcRenderer.invoke('engine:default-runtime'),
+    /** An engine's login was found gone (refused request, rejected verify); re-read what shows it. Returns an unsubscribe. */
+    onLoginChanged: (handler: (payload: EngineLoginChangedPayload) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: EngineLoginChangedPayload): void => handler(payload)
+      ipcRenderer.on(ENGINE_LOGIN_CHANGED_CHANNEL, listener)
+      return () => ipcRenderer.off(ENGINE_LOGIN_CHANGED_CHANNEL, listener)
+    },
     /** Fires whenever that state changes. Returns an unsubscribe. */
     onState: (handler: (state: EngineBinaryState) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, state: EngineBinaryState): void => handler(state)

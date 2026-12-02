@@ -46,6 +46,7 @@ const state = vi.hoisted(() => ({
   /** The agent id each marker launcher's `plan` was asked for, in order. */
   plannedAgentIds: [] as string[],
   liveRows: [] as AgentRow[],
+  verifyResult: null as null | { verdict: string; reason: string },
   configInput: null as null | ((userId: string) => Promise<{ agents: { agentId: string; prompt: string; permissions?: Record<string, unknown> | null }[] }>),
   development: false,
   restore: vi.fn(),
@@ -274,6 +275,10 @@ vi.mock('./acp/claudeAuth', () => ({
     refresh = async (): Promise<{ state: string }> => ({ state: 'unknown' })
   }
 }))
+vi.mock('./acp/loginVerify', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./acp/loginVerify')>()
+  return { ...actual, runLoginVerify: async (input: unknown) => state.verifyResult ?? actual.runLoginVerify(input as never) }
+})
 vi.mock('./acp/claudeEnv', () => ({ buildClaudeEnv: () => ({}) }))
 vi.mock('../../services/localAgents/runtimeService', () => ({
   runtimeService: { resolve: () => ({ launcher: state.utilityEngine, modelId: 'sonnet', credentialId: null, modelSource: state.modelSource }) }
@@ -860,5 +865,41 @@ describe('loginEndClearsMark', () => {
     expect(loginEndClearsMark({ reason: 'cancelled', exitCode: null })).toBe(false)
     expect(loginEndClearsMark({ reason: 'timeout', exitCode: null })).toBe(false)
     expect(loginEndClearsMark(undefined)).toBe(false)
+  })
+})
+
+describe('engineLoginLost', () => {
+  async function published(): Promise<unknown[]> {
+    const { installEventPublisher } = await import('../../host/events')
+    const seen: unknown[] = []
+    installEventPublisher((channel, payload) => { seen.push([channel, payload]) })
+    return seen
+  }
+
+  it('tells every surface the engine\u2019s login changed, for a refused turn (loginLost)', async () => {
+    const seen = await published()
+    const { engineLoginLost } = await import('./index')
+    engineLoginLost('user-1', 'codex', { id: 'a', userId: 'user-1', enabled: true, driver: 'acp', driverConfig: null } as unknown as AgentRow)
+    expect(seen).toEqual([['engine:login-changed', { engine: 'codex' }]])
+  })
+
+  it('tells them when a login verify is rejected', async () => {
+    const seen = await published()
+    state.verifyResult = { verdict: 'rejected', reason: 'refused' }
+    try {
+      const { verifyEngineLogin } = await import('./index')
+      expect(await verifyEngineLogin('user-1', 'antigravity')).toBe('rejected')
+    } finally { state.verifyResult = null }
+    expect(seen).toEqual([['engine:login-changed', { engine: 'antigravity' }]])
+  })
+
+  it('says nothing for a verdict that is not a refusal', async () => {
+    const seen = await published()
+    state.verifyResult = { verdict: 'verified', reason: 'ok' }
+    try {
+      const { verifyEngineLogin } = await import('./index')
+      await verifyEngineLogin('user-1', 'antigravity')
+    } finally { state.verifyResult = null }
+    expect(seen).toEqual([])
   })
 })

@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { DefaultEngineDto, EngineBinaryState } from '../../../shared/engine'
+import { ENGINE_AUTH_KEY } from './useLocalTools'
 
 /**
  * The local engine's binary, as Settings and the Runs-with panel see it.
@@ -53,7 +54,14 @@ export function useEngineWatch(): void {
     const offCodex = window.api.engine.onCodexState((state) => setBinary(CODEX_BINARY_KEY, state))
     const offClaude = window.api.engine.onClaudeState((state) => setBinary(CLAUDE_BINARY_KEY, state))
     const offAntigravity = window.api.engine.onAntigravityState((state) => setBinary(ANTIGRAVITY_BINARY_KEY, state))
+    // A login found gone: its auth answer, every runtime's availability and the agents' readiness re-read.
+    const offLogin = window.api.engine.onLoginChanged(({ engine }) => {
+      queryClient.invalidateQueries({ queryKey: ENGINE_AUTH_KEY[engine] }, { cancelRefetch: false })
+      queryClient.invalidateQueries({ queryKey: ['chat-modes'] }, { cancelRefetch: false })
+      queryClient.invalidateQueries({ queryKey: ['agents'] }, { cancelRefetch: false })
+    })
     return () => {
+      offLogin()
       offEngine()
       offCodex()
       offClaude()
