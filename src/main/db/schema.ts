@@ -26,6 +26,7 @@ import type {
   TaskCustomFields,
   TaskLocalFile,
   TaskBudget,
+  TaskChatRole,
   TaskExecutor,
   TaskInputRequestStatus,
   TaskOrigin,
@@ -1097,6 +1098,26 @@ export const localScheduleOccurrences = sqliteTable('local_schedule_occurrences'
   resultKind: text('result_kind').$type<'quiet_ok' | 'agent_started' | 'execution_error'>(),
   commandOutcome: text('command_outcome', { mode: 'json' }).$type<ScheduleCommandOutcome>()
 })
+
+/**
+ * Every chat that worked on a task, one row per (task, chat): the task page's
+ * Started in and Sessions rows. `userId` is the task row's profile, never the
+ * chat's owner (a `__default__` chat is shared into account profiles). No FK
+ * to chats, as `tasks.job_id`: a deleted chat keeps its row, so the page can
+ * say so. Device-local, never synced. See `migrations/task-chats.ts`.
+ */
+export const taskChats = sqliteTable(
+  'task_chats',
+  {
+    taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+    chatId: text('chat_id').notNull(),
+    userId: text('user_id').notNull(),
+    role: text('role').$type<TaskChatRole>().notNull(),
+    firstAt: integer('first_at', { mode: 'timestamp' }).notNull(),
+    lastAt: integer('last_at', { mode: 'timestamp' }).notNull()
+  },
+  (table) => [primaryKey({ columns: [table.taskId, table.chatId] })]
+)
 
 export const taskRuntimes = sqliteTable('task_runtimes', {
   taskId: text('task_id').primaryKey().references(() => tasks.id, { onDelete: 'cascade' }),

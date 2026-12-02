@@ -384,6 +384,44 @@ export interface TaskChatRef {
   running: boolean
 }
 
+/**
+ * How a chat took part in a task (`task_chats.role`): it created the task
+ * (`tasks_create`), was bound to it (a start), reported on it (a successful
+ * `tasks_report`), or worked it as a delegation or handover executor. One per
+ * chat, the strongest kept: created > delegated > started > reported.
+ */
+export type TaskChatRole = 'created' | 'started' | 'reported' | 'delegated'
+
+/**
+ * Where a session's chat stands for the active profile: openable here, in the
+ * Trash, deleted for good, or a chat this profile cannot see.
+ */
+export type TaskSessionState = 'open' | 'trash' | 'gone' | 'other_profile'
+
+/** One chat that worked on a task, as the task page shows it (`task:sessions`). */
+export interface TaskSessionDto {
+  /** Only when `state` is `open`: the renderer never gets a chat id it cannot open. */
+  chatId: string | null
+  /** The chat's title for `open` and `trash`; null when blank (the page says "New Chat") or not visible. */
+  title: string | null
+  /** A turn is live in it now; false unless `open`. */
+  running: boolean
+  state: TaskSessionState
+  role: TaskChatRole
+  /** Epoch milliseconds. */
+  firstAt: number
+  lastAt: number
+}
+
+/** `task:sessions`: the task's sessions in this profile, newest first, and where it started. */
+export interface TaskSessionsDto {
+  sessions: TaskSessionDto[]
+  /** The `created` session if any, else the earliest; null when the task has none. */
+  origin: TaskSessionDto | null
+  /** Sessions recorded on the same task file's rows in other profiles (0 for a non-folder task). */
+  otherProfiles: number
+}
+
 /** One task, as every surface sees it. */
 export interface TaskDto {
   /** Portable definition; execution checkpoints stay on the executing device. */

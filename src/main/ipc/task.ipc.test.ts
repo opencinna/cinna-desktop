@@ -77,6 +77,8 @@ const authoring = vi.hoisted(() => ({
 }))
 vi.mock('../services/taskAuthoringService', () => ({ taskAuthoringService: authoring }))
 vi.mock('../services/taskSyncService', () => ({ taskSyncService: sync }))
+const readTaskSessions = vi.hoisted(() => vi.fn(() => ({ sessions: [], origin: null, otherProfiles: 0 })))
+vi.mock('../tasks/taskSessions', () => ({ readTaskSessions }))
 vi.mock('../services/taskExecutionService', () => ({ taskExecutionService: { start: startTask } }))
 vi.mock('../services/inboxService', () => ({
   inboxService: { list: vi.fn(() => []), answer: vi.fn() }
@@ -166,6 +168,7 @@ describe('a task write a person made reaches the other devices without waiting a
   it.each([
     ['task:list', []],
     ['task:get', ['t1']],
+    ['task:sessions', ['t1']],
     // A probe, and nothing about this device changed by asking.
     ['task:remote-live', ['t1']],
     // What a delete would remove, read before its dialog opens.
@@ -177,6 +180,11 @@ describe('a task write a person made reaches the other devices without waiting a
       expect(markDirty).not.toHaveBeenCalled()
     }
   )
+})
+
+it('reads a task’s sessions in the captured profile', async () => {
+  expect(await invoke('task:sessions', 't1')).toEqual({ sessions: [], origin: null, otherProfiles: 0 })
+  expect(readTaskSessions).toHaveBeenCalledWith('profile-1', 't1')
 })
 
 it('reads saved children with refresh metadata in the captured profile', async () => {

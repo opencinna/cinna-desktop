@@ -9,6 +9,7 @@ import { dirname } from 'node:path'
 import { getDb } from '../db/client'
 import { taskHandoffRepo } from '../db/taskHandoffs'
 import { taskInputRequestRepo } from '../db/taskInputRequests'
+import { taskChatRepo } from '../db/taskChats'
 import { jobRunChatId, jobRunsRepo, jobsRepo, type JobRunRow } from '../db/jobs'
 import { visibleChat } from '../auth/chatScope'
 import { syncRepo } from '../db/sync'
@@ -651,6 +652,9 @@ export const taskService = {
             ? thisDeviceId(userId)
             : null
     })
+    // A task made already bound to its chat (an autonomous runner's, a test's
+    // fixture) records that chat as its session, as a start would.
+    if (row.chatId) taskChatRepo.recordBind(userId, row.id, row.chatId, row.createdAt)
     logger.info('task created', {
       taskId: row.id,
       origin: row.origin,
@@ -948,6 +952,7 @@ export const taskService = {
       ...statusPatch(task, 'in_progress'), executorDevice: thisDeviceId(userId)
     })
     if (!row) throw new TaskError('not_found', 'Task not found')
+    taskChatRepo.recordBind(userId, taskId, chatId)
     return written(userId, row)
   },
 
@@ -989,6 +994,9 @@ export const taskService = {
       assigneeRef: null
     }, ['status', 'assignee']))
     if (!row) throw new TaskError('not_found', 'Task not found')
+    // In the same transaction as the bind: a delegation's or a handover's
+    // executor chat records `delegated` (their rows exist before they start).
+    taskChatRepo.recordBind(userId, taskId, chatId)
     // Export after acceptance commits; a filesystem write cannot roll back.
     return toTaskDto(row, thisDeviceId(userId))
   },
@@ -1072,6 +1080,7 @@ export const taskService = {
 
     const row = taskRepo.update(userId, taskId, dirtied(task, patch, ['status']))
     if (!row) throw new TaskError('not_found', 'Task not found')
+    if (typeof opts.chatId === 'string') taskChatRepo.recordBind(userId, taskId, opts.chatId)
     logger.info('task started', { taskId, executor: row.executor, chatId: row.chatId ?? undefined })
     return written(userId, row)
   },

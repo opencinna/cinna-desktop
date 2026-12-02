@@ -3,6 +3,7 @@ import type { TaskScript } from '../../shared/taskScript'
 import { nanoid } from 'nanoid'
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import { getDb } from './client'
+import { taskChatRepo } from './taskChats'
 import { tasks, jobRuns, taskInputRequests, localScheduleOccurrences } from './schema'
 import type { JobDepDescriptor } from '../../shared/sync'
 import type { TaskStatus } from '../../shared/taskStatus'
@@ -301,6 +302,8 @@ const rawTaskRepo = {
           db.update(tasks).set({ chatId: loser.chatId }).where(eq(tasks.id, winner.id)).run()
           winner.chatId = loser.chatId
         }
+        // So are the chats that worked it: the page reads the winner's.
+        taskChatRepo.moveToTask(userId, loser.id, winner.id)
         if (!loser.deletedAt) {
           db.update(tasks).set({ deletedAt: new Date(), updatedAt: new Date() }).where(eq(tasks.id, loser.id)).run()
           changed.push(loser.id)

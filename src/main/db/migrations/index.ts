@@ -37,6 +37,7 @@ import { migrateLocalScheduleCursors } from './local-schedule-cursors'
 import { migrateLocalSchedules } from './local-schedules'
 import { migrateHandovers } from './handovers'
 import { migrateDelegations } from './delegations'
+import { migrateTaskChats } from './task-chats'
 import { migrateNotes } from './notes'
 import { migrateAppSettings, backfillAiFunctionsCredential, pinLegacyAgentsHome, pinVoiceCloudService } from './app-settings'
 import { migrateInboxDismissals } from './inbox-dismissals'
@@ -160,6 +161,9 @@ export function runAllMigrations(sqlite: Database.Database): void {
   // `chats.origin` + its one-time backfill, which reads `tasks`, `delegations`
   // and `handovers`: DML, so after every table exists.
   migrateChatOrigin(sqlite)
+  // `task_chats` + its one-time backfill, which reads `tasks`, `delegations`,
+  // `handovers` and `messages`: DML, so after every table exists.
+  migrateTaskChats(sqlite)
   // `chats.guided_build`; a column with a default, no DML.
   migrateChatGuidedBuild(sqlite)
   // `chats.vault_id` (Agent Vault); a nullable column, no DML.

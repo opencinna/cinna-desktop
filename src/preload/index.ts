@@ -1818,6 +1818,8 @@ const api = {
     list: (query?: TaskListQuery): Promise<TaskDto[]> =>
       ipcRenderer.invoke('task:list', query),
     get: (taskId: string): Promise<TaskDto> => ipcRenderer.invoke('task:get', taskId),
+    /** The chats that worked on a task in this profile, newest first, and where it started. */
+    sessions: (taskId: string): Promise<import('../shared/tasks').TaskSessionsDto> => ipcRenderer.invoke('task:sessions', taskId),
     runAutonomously: (input: AutonomousTaskStart): Promise<{ taskId: string; chatId: string }> => ipcRenderer.invoke('task:run-autonomously', input),
     resumeRuntime: (taskId: string): Promise<void> => ipcRenderer.invoke('task:resume-runtime', taskId),
     stopRuntime: (taskId: string): Promise<void> => ipcRenderer.invoke('task:stop-runtime', taskId),

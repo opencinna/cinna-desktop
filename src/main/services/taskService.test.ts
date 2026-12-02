@@ -1500,3 +1500,36 @@ describe('remote delegation result', () => {
     expect(result.artifacts).toEqual([{ kind: 'link', name: 'result', ref: 'https://example.com/result' }])
   })
 })
+
+describe('the chats that worked a task follow a coalesced replica', () => {
+  it('moves the loser’s sessions onto the winner, merged', async () => {
+    const { taskChatRepo } = await import('../db/taskChats')
+    taskRepo.create(USER, { id: 'a-win', title: 'R', goal: 'R', executor: 'remote', origin: 'remote', remoteAdapter: 'fake', remoteId: 'r-9' })
+    taskRepo.create(USER, { id: 'b-lose', title: 'R', goal: 'R', executor: 'remote', origin: 'remote', remoteAdapter: 'fake', remoteId: 'r-9' })
+    taskChatRepo.record(USER, 'a-win', 'c1', 'reported', new Date(50_000))
+    taskChatRepo.record(USER, 'b-lose', 'c1', 'started', new Date(20_000))
+    taskChatRepo.record(USER, 'b-lose', 'c2', 'created', new Date(10_000))
+    taskService.reconcileRemoteReplicas(USER, 'fake', 'r-9')
+    expect(taskRepo.getById(USER, 'b-lose')?.deletedAt).not.toBeNull()
+    expect(taskChatRepo.listForTask(USER, 'b-lose')).toEqual([])
+    expect(taskChatRepo.listForTask(USER, 'a-win').map(({ chatId, role, firstAt, lastAt }) => ({ chatId, role, firstAt: firstAt.getTime(), lastAt: lastAt.getTime() })))
+      .toEqual([
+        { chatId: 'c1', role: 'started', firstAt: 20_000, lastAt: 50_000 },
+        { chatId: 'c2', role: 'created', firstAt: 10_000, lastAt: 10_000 }
+      ])
+  })
+})
+
+describe('resuming a finished task in its chat', () => {
+  it('bumps the chat’s last use in the task’s sessions', async () => {
+    const { taskChatRepo } = await import('../db/taskChats')
+    const task = taskService.create(USER, { title: "Resume", goal: "Resume" })
+    holder.current!.raw.exec("INSERT INTO chats (id, user_id, title, created_at, updated_at) VALUES ('resume-chat', '__default__', 'Continue', 0, 0)")
+    taskRepo.update(USER, task.id, { status: 'completed', chatId: 'resume-chat', remoteAdapter: null, remoteId: null })
+    taskChatRepo.record(USER, task.id, 'resume-chat', 'started', new Date(1_000))
+    taskService.resumeFinishedChat(USER, task.id, 'resume-chat')
+    const [session] = taskChatRepo.listForTask(USER, task.id)
+    expect(session.chatId).toBe('resume-chat')
+    expect(session.lastAt.getTime()).toBeGreaterThan(1_000)
+  })
+})

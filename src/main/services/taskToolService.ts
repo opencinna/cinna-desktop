@@ -5,6 +5,7 @@ import { taskRepo, type TaskRow } from '../db/tasks'
 import { delegationRepo, type DelegationRow } from '../db/delegations'
 import { handoverRepo } from '../db/handovers'
 import { taskCommentRepo, type TaskCommentRow } from '../db/taskComments'
+import { taskChatRepo } from '../db/taskChats'
 import { taskRuntimeRepo } from '../db/taskRuntimes'
 import { taskInputRequestRepo } from '../db/taskInputRequests'
 import { scriptRuntimeRepo } from '../db/scriptRuntimes'
@@ -564,6 +565,7 @@ async function createTask(session: DelegationSession, input: Record<string, unkn
     },
     { parentTaskId, createdByAgentId: session.agentId, createdByChatId: session.chatId, chainDepth: depth }
   ))
+  taskChatRepo.record(profileUserId, created.id, session.chatId, 'created')
   if (active) {
     try {
       const bound = await bindToChat(session, created.id, false)
@@ -573,11 +575,24 @@ async function createTask(session: DelegationSession, input: Record<string, unkn
       const { taskSyncService } = await import('./taskSyncService')
       await taskSyncService.removeTask(profileUserId, created.id).catch((removeError: unknown) =>
         logger.warn('an active task whose bind failed could not be removed', { taskId: created.id, error: removeError instanceof Error ? removeError.message : String(removeError) }))
+      // A delete is a soft one, so the cascade keeps the row: this chat did not make a task.
+      taskChatRepo.removeForTask(profileUserId, created.id)
       throw error
     }
   }
   const row = taskRepo.getById(profileUserId, created.id)
   return row ? summary(row, ['assigned', 'created'], undefined) : { ref: created.id, title: created.title, status: created.status }
+}
+
+/**
+ * The task row a successful `tasks_report` landed on, from its result: `ref`
+ * (a task's own report, a handover's), or `taskId` (a delegation's, through
+ * the bus).
+ */
+function reportedTaskId(result: unknown): string | null {
+  if (!result || typeof result !== 'object') return null
+  const { ref, taskId } = result as { ref?: unknown; taskId?: unknown }
+  return typeof ref === 'string' ? ref : typeof taskId === 'string' ? taskId : null
 }
 
 const NO_REQUESTER = 'No agent asked for this task, so there is no requester; leave audience out or choose user.'
@@ -895,7 +910,12 @@ export const taskToolService = {
     }
     // Serialized with this chat's creates: an attaching report and an
     // `active` create may not both bind the chat.
-    return serializedInChat(session.chatId, () => reportTask(session, input, named))
+    const result = await serializedInChat(session.chatId, () => reportTask(session, input, named))
+    // Only a report that went through is evidence this chat worked the task:
+    // a refusal threw above and records nothing.
+    const taskId = reportedTaskId(result)
+    if (taskId) taskChatRepo.record(session.scope.profileUserId, taskId, session.chatId, 'reported')
+    return result
   },
 
   /** `tasks_reply`: an answer or follow-up to work the agent delegated, by the delegated task's ref. */

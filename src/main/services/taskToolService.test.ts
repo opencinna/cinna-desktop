@@ -1187,3 +1187,103 @@ describe('a conversation taking a task on itself (session-owned)', () => {
     await expect(taskToolService.tasksReport(kit, { ref: stranger.id, status: 'in_progress', summary: 'S' })).rejects.toThrow('assigned to you')
   })
 })
+
+describe('the chats that worked a task (task_chats)', () => {
+  function sessionsOf(taskId: string): Array<{ chat_id: string; role: string; first_at: number; last_at: number }> {
+    return holder.current!.raw.prepare('SELECT chat_id, role, first_at, last_at FROM task_chats WHERE task_id = ? ORDER BY chat_id')
+      .all(taskId) as Array<{ chat_id: string; role: string; first_at: number; last_at: number }>
+  }
+
+  /** Push a row's times into the past, so a later write's bump is visible within the same second. */
+  function backdate(taskId: string, chatId: string): void {
+    holder.current!.raw.prepare('UPDATE task_chats SET first_at = 10, last_at = 10 WHERE task_id = ? AND chat_id = ?').run(taskId, chatId)
+  }
+
+  it('records the chat a tasks_create came from as created, and an active one keeps created over its bind', async () => {
+    const kit = session('kit-1')
+    const queued = await taskToolService.tasksCreate(kit, { title: 'Later', description: 'x' }) as { ref: string }
+    expect(sessionsOf(queued.ref)).toEqual([expect.objectContaining({ chat_id: kit.chatId, role: 'created' })])
+    const other = session('kit-1')
+    const active = await taskToolService.tasksCreate(other, { title: 'Now', description: 'x', category: 'active' }) as { ref: string }
+    expect(taskRepo.getById(USER, active.ref)?.chatId).toBe(other.chatId)
+    expect(sessionsOf(active.ref)).toEqual([expect.objectContaining({ chat_id: other.chatId, role: 'created' })])
+  })
+
+  it('drops the row of an active create whose bind was refused, with the task', async () => {
+    const kit = session('kit-1')
+    const start = vi.spyOn(taskService, 'start').mockImplementationOnce(() => { throw new Error('moved on') })
+    try {
+      await expect(taskToolService.tasksCreate(kit, { title: 'Refused', description: 'x', category: 'active' })).rejects.toThrow()
+    } finally {
+      start.mockRestore()
+    }
+    // A soft delete: the row stays, its sessions do not.
+    const refused = holder.current!.raw.prepare("SELECT id, deleted_at FROM tasks WHERE title = 'Refused'").get() as { id: string; deleted_at: number | null }
+    expect(refused.deleted_at).not.toBeNull()
+    expect(sessionsOf(refused.id)).toEqual([])
+  })
+
+  it('records a start that binds a chat as started', async () => {
+    const task = taskService.create(USER, { title: 'Run me', goal: 'x', assigneeAgentId: 'kit-1' })
+    const chat = chatRepo.create(USER)
+    taskService.start(USER, task.id, { chatId: chat.id })
+    expect(sessionsOf(task.id)).toEqual([expect.objectContaining({ chat_id: chat.id, role: 'started' })])
+    // A start with no chat records nothing more.
+    const bare = taskService.create(USER, { title: 'No chat', goal: 'x' })
+    taskService.start(USER, bare.id)
+    expect(sessionsOf(bare.id)).toEqual([])
+  })
+
+  it('records a report that went through as reported, bound or not, and a refused one not at all', async () => {
+    const kit = session('kit-1', {})
+    const other = taskService.create(USER, { title: 'Other', goal: 'x', assigneeAgentId: 'kit-1' })
+    // The chat has a task in hand, so this one is not attached: still evidence.
+    const result = await taskToolService.tasksReport(kit, { ref: other.id, status: 'in_progress', summary: 'Noted' })
+    expect(result).not.toHaveProperty('attached')
+    expect(sessionsOf(other.id)).toEqual([expect.objectContaining({ chat_id: kit.chatId, role: 'reported' })])
+
+    // Refused after the attach decision: another conversation took it on.
+    const owner = session('kit-1')
+    const owned = await taskToolService.tasksCreate(owner, { title: 'Elsewhere', description: 'x', category: 'active' }) as { ref: string }
+    const late = session('kit-1')
+    await expect(taskToolService.tasksReport(late, { ref: owned.ref, status: 'done', summary: 'Mine now' })).rejects.toThrow('another conversation')
+    expect(sessionsOf(owned.ref).map((row) => row.chat_id)).toEqual([owner.chatId])
+  })
+
+  it('records a delegation executor’s chat in another agent as delegated, and its report bumps last without changing the role', async () => {
+    const requester = session('kit-1')
+    const task = taskService.create(USER, { title: 'Delegated', goal: 'x', assigneeAgentId: 'kit-2' })
+    delegationRepo.insert({ userId: USER, requesterKey: 'r', originKind: 'local_chat', originChatId: requester.chatId, originAgentId: 'kit-1', targetKind: 'kit', targetAgentId: 'kit-2', channel: 'local', depth: 1, taskId: task.id })
+    const executorChat = chatRepo.create(USER)
+    // The delegation's row exists before its executor chat binds, as in `delegationService.start`.
+    taskService.beginDesktopChat(USER, task.id, executorChat.id, { kind: 'agent', agentId: 'kit-2', name: 'Kit 2' })
+    expect(sessionsOf(task.id)).toEqual([expect.objectContaining({ chat_id: executorChat.id, role: 'delegated' })])
+    backdate(task.id, executorChat.id)
+    holder.report.mockResolvedValueOnce({ delegationId: 'd-1', taskId: task.id, status: 'done' })
+    await taskToolService.tasksReport({ scope: SCOPE, chatId: executorChat.id, agentId: 'kit-2' }, { status: 'done', summary: 'Done' })
+    const [row] = sessionsOf(task.id)
+    expect(row).toMatchObject({ chat_id: executorChat.id, role: 'delegated', first_at: 10 })
+    expect(row.last_at).toBeGreaterThan(10)
+  })
+
+  it('records a handover executor’s chat as delegated, and its report through the handover bumps last', async () => {
+    const task = taskService.create(USER, { title: 'Brief', goal: 'x', assigneeAgentId: 'kit-2' })
+    holder.current!.raw.prepare(`INSERT INTO handovers (id, user_id, handover_id, agent_id, origin_agent_id, folder_path, brief_digest, task_id, created_at, updated_at)
+      VALUES ('h-1', ?, 'hid', 'kit-2', 'kit-1', ?, 'dg', ?, 1, 1)`).run(USER, holder.agentPath, task.id)
+    const executorChat = chatRepo.create(USER)
+    taskService.beginDesktopChat(USER, task.id, executorChat.id, { kind: 'agent', agentId: 'kit-2', name: 'Kit 2' })
+    expect(sessionsOf(task.id)).toEqual([expect.objectContaining({ chat_id: executorChat.id, role: 'delegated' })])
+    backdate(task.id, executorChat.id)
+    const { handoverService } = await import('./handoverService')
+    const apply = vi.spyOn(handoverService, 'applyReport').mockImplementation(() => {})
+    try {
+      const result = await taskToolService.tasksReport({ scope: SCOPE, chatId: executorChat.id, agentId: 'kit-2' }, { status: 'done', summary: 'Shipped' })
+      expect(result).toEqual({ handoverId: 'h-1', ref: task.id, status: 'done' })
+    } finally {
+      apply.mockRestore()
+    }
+    const [row] = sessionsOf(task.id)
+    expect(row).toMatchObject({ role: 'delegated', first_at: 10 })
+    expect(row.last_at).toBeGreaterThan(10)
+  })
+})

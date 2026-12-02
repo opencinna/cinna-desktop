@@ -1124,3 +1124,69 @@ describe('chats.vault_id', () => {
     raw.close()
   })
 })
+
+describe('task_chats backfill', () => {
+  function seeded(): DatabaseSync {
+    const raw = freshDatabase()
+    raw.exec('DROP TABLE task_chats')
+    raw.exec(`
+      INSERT INTO users (id, type, username, display_name, created_at) VALUES ('acct', 'local_user', 'acct', 'Account', 1);
+      INSERT INTO chats (id, user_id, title, router, hidden_from_list, created_at, updated_at) VALUES
+        ('c-def', '__default__', 'Shared', 'direct', 0, 1, 1),
+        ('c-exec', 'acct', 'Executor', 'direct', 0, 1, 1),
+        ('c-acct', 'acct', 'Mine', 'direct', 0, 1, 1);
+      INSERT INTO tasks (id, user_id, title, goal, created_at, updated_at, started_at, chat_id, created_by_chat_id) VALUES
+        ('t1', 'acct', 'Made here', 'g', 100, 100, 110, 'c-def', 'c-def'),
+        ('t2', 'acct', 'Delegated', 'g', 120, 120, 130, 'c-exec', NULL),
+        ('t3', 'acct', 'Reported only', 'g', 140, 140, NULL, NULL, NULL);
+      INSERT INTO delegations (id, user_id, requester_key, origin_key, origin_kind, target_kind, target_agent_id, channel, root_delegation_id, task_id, created_at, updated_at)
+        VALUES ('d1', 'acct', 'r', '[]', 'local_chat', 'kit', 'a2', 'local', 'd1', 't2', 1, 1);
+      INSERT INTO messages (id, chat_id, role, content, tool_name, tool_error, sort_order, created_at) VALUES
+        ('m1', 'c-def', 'tool_call', '{"ref":"t3","status":"done"}', 'tasks_report', 0, 1, 200),
+        ('m2', 'c-def', 'tool_call', '{"ref":"t3","status":"done","taskStatus":"completed"}', 'tasks_report', 0, 2, 250),
+        ('m3', 'c-acct', 'tool_call', 'The active profile changed.', 'tasks_report', 1, 1, 260),
+        ('m4', 'c-acct', 'tool_call', '{"ref":"t1","status":"done"}', 'tasks_report', 1, 2, 270),
+        ('m5', 'c-acct', 'tool_call', '{"ref":"nope","status":"done"}', 'tasks_report', 0, 3, 280),
+        ('m6', 'c-acct', 'tool_call', 'ok', 'tasks_report', 0, 4, 285),
+        ('m7', 'c-exec', 'tool_call', '{"delegationId":"d1","taskId":"t2","status":"done"}', 'tasks_report', 0, 1, 300),
+        ('m8', 'c-def', 'tool_call', '{"ref":"t1","status":"in_progress"}', 'tasks_report', 0, 3, 400),
+        ('m9', 'c-acct', 'tool_call', '{"ref":"t3"}', 'tasks_get', 0, 5, 290);
+    `)
+    runAllMigrations(adaptDatabase(raw))
+    return raw
+  }
+
+  function rows(raw: DatabaseSync): unknown[] {
+    return raw.prepare('SELECT task_id, chat_id, user_id, role, first_at, last_at FROM task_chats ORDER BY task_id, chat_id').all()
+  }
+
+  it('records created, started/delegated and each successful report, under the task row’s profile', () => {
+    const raw = seeded()
+    expect(rows(raw)).toEqual([
+      // A __default__ chat's sessions land on the account profile that holds the task row.
+      { task_id: 't1', chat_id: 'c-def', user_id: 'acct', role: 'created', first_at: 100, last_at: 400 },
+      { task_id: 't2', chat_id: 'c-exec', user_id: 'acct', role: 'delegated', first_at: 130, last_at: 300 },
+      { task_id: 't3', chat_id: 'c-def', user_id: 'acct', role: 'reported', first_at: 200, last_at: 250 }
+    ])
+    raw.close()
+  })
+
+  it('skips an error result, even one that names a task, a result naming no task row, and plain text', () => {
+    const raw = seeded()
+    expect(raw.prepare("SELECT count(*) AS n FROM task_chats WHERE chat_id = 'c-acct'").get()).toEqual({ n: 0 })
+    raw.close()
+  })
+
+  it('runs once: a later pass never rewrites what the live writers recorded', () => {
+    const raw = seeded()
+    raw.exec("UPDATE task_chats SET last_at = 999 WHERE task_id = 't3'")
+    raw.exec("DELETE FROM task_chats WHERE task_id = 't2'")
+    runAllMigrations(adaptDatabase(raw))
+    expect(raw.prepare("SELECT last_at FROM task_chats WHERE task_id = 't3'").get()).toEqual({ last_at: 999 })
+    expect(raw.prepare("SELECT count(*) AS n FROM task_chats WHERE task_id = 't2'").get()).toEqual({ n: 0 })
+    // The cascade from tasks holds.
+    raw.exec("DELETE FROM tasks WHERE id = 't1'")
+    expect(raw.prepare("SELECT count(*) AS n FROM task_chats WHERE task_id = 't1'").get()).toEqual({ n: 0 })
+    raw.close()
+  })
+})

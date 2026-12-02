@@ -9,6 +9,7 @@ import type { TaskDelegationsDto } from '../../shared/delegations'
 import { handoverService } from '../services/handoverService'
 import { syncService } from '../services/syncService'
 import { taskSyncService } from '../services/taskSyncService'
+import { readTaskSessions } from '../tasks/taskSessions'
 import { taskExecutionService } from '../services/taskExecutionService'
 import { taskRunnerService } from '../services/taskRunnerService'
 import type { AutonomousTaskStart } from '../../shared/taskRuntime'
@@ -35,7 +36,7 @@ import {
 } from '../../shared/tasks'
 import type { TaskStatus } from '../../shared/taskStatus'
 import type { TaskBoardColumn } from '../../shared/folderTasks'
-import type { TaskCommentDto } from '../../shared/tasks'
+import type { TaskCommentDto, TaskSessionsDto } from '../../shared/tasks'
 
 /**
  * `task:*` and `inbox:*` — one module, because the inbox is a view over tasks
@@ -199,6 +200,13 @@ export function registerTaskHandlers(): void {
   ipcHandle('task:get', async (_event, taskId: string): Promise<TaskDto> => {
     userActivation.requireActivated()
     return taskSyncService.getWatched(getProfileScopeUserId(), taskId)
+  })
+
+  // The chats that worked on the task, in this profile: the page's Started in
+  // and Sessions rows. A read; no chat id the page cannot open.
+  ipcHandle('task:sessions', async (_event, taskId: string): Promise<TaskSessionsDto> => {
+    userActivation.requireActivated()
+    return readTaskSessions(getProfileScopeUserId(), taskId)
   })
 
   ipcHandle('task:children', async (_event, taskId: string) => {
