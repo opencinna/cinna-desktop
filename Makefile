@@ -10,7 +10,7 @@ PW := npx playwright test -c e2e/playwright.config.ts
 # (CINNA_E2E_LIVE_ENGINE, e2e/fixtures/liveEngine.ts); claude/codex/antigravity use your own login.
 LIVE_ENV = $(if $(LIVE_ENGINE),CINNA_E2E_LIVE_ENGINE=$(LIVE_ENGINE) )
 
-.PHONY: help test test-hub typecheck build speech-helper vault-image vault-helper vault-release vault-clean vault-helper-smoke vault-dev vault-dev-restart vault-move-smoke vault-live vault-switch-live vault-send-now-live vault-provider-error-smoke kit-sync contract contract-next contract-snapshot pin-assets demo-localdev demo-clean dashboard-gallery e2e e2e-only e2e-one e2e-notes-matrix e2e-live e2e-integration e2e-integration-notes e2e-offline e2e-engine e2e-ui e2e-trace e2e-clean e2e-clean-engine bare-mac-image bare-mac bare-mac-clean live-ctl live-help live-flow
+.PHONY: help test test-hub typecheck build speech-helper vault-image vault-helper vault-release vault-clean vault-helper-smoke vault-dev vault-dev-restart vault-move-smoke vault-live vault-switch-live vault-send-now-live vault-provider-error-smoke kit-sync contract contract-next contract-snapshot pin-assets demo-localdev demo-clean dashboard-gallery e2e e2e-only e2e-one e2e-notes-matrix e2e-live e2e-integration e2e-integration-notes e2e-offline e2e-engine e2e-ui e2e-trace e2e-clean e2e-clean-engine bare-mac-image bare-mac bare-mac-clean live-ctl live-help live-flow live-login-verify
 
 help: ## List targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -215,6 +215,15 @@ live-flow: ## BILLED, manual: the whole flow on your REAL Claude/Codex login, th
 # ONLY, DROP_PATH, KEEP and CONFIRM reach the script through make's exported
 # command-line variables. Without CONFIRM=1 it asks on a terminal and refuses
 # anywhere else; it is never run by CI. Results: scripts/live/results/.
+
+live-login-verify: ## BILLED, manual: login verify lanes B1–B5 (B1 real Claude login; B3/B4 a copy of ~/.codex/auth.json; B5 .env keys), throwaway userData: make live-login-verify LANE=b1|b2|b3|b4|b5[,…] [B5=claude|codex] [B2_FROM=turn] [KEEP=1] [PREFLIGHT=1] CONFIRM=1
+	@test -n "$(LANE)" || (echo "usage: make live-login-verify LANE=b1|b2|b3|b4|b5[,…] [B5=claude|codex] [B2_FROM=turn] [KEEP=1] [PREFLIGHT=1] CONFIRM=1"; exit 2)
+	@test -f out/main/index.js || (echo "no build — run: npx electron-vite build"; exit 2)
+	$(STRIP) scripts/live/login-verify.mjs
+# LANE, B5, B2_FROM, KEEP, PREFLIGHT and CONFIRM reach the script through make's
+# exported command-line variables. PREFLIGHT=1 sends no prompt and needs no
+# CONFIRM; otherwise it asks on a terminal and refuses anywhere else. Prompt
+# budgets per lane are in the script's header. Results: scripts/live/results/.
 
 live-help: ## How to drive live-backend tests from a shell
 	@echo "source scripts/live-backend/live.sh && live_preflight && live_help"
