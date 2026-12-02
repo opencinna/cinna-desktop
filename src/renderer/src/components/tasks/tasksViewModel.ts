@@ -322,6 +322,9 @@ export function taskStatusText(task: { status: string; statusLabel?: string | nu
   return label ? label : taskStatusLabel(task.status)
 }
 
+/** The statuses a task with no chat can be started from on its page (the composer's start). */
+export const TASK_START_STATUSES: readonly TaskStatus[] = ['new', 'refining', 'open', 'in_progress', 'blocked', 'error']
+
 /**
  * A `model` assignee with no conversation has nobody on it yet: main stores
  * "no agent" as the default chat model, and until a chat runs it the task is

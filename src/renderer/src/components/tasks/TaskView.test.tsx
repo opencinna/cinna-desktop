@@ -10,7 +10,7 @@ import type { TaskCommentDto, TaskDto, TaskSessionDto, TaskSessionsDto } from '.
 import type { TaskStatus } from '../../../../shared/taskStatus'
 import type { TaskBoardColumn } from '../../../../shared/folderTasks'
 import type { AgentDispatchState, TaskDispatchRunResult, TaskDispatchUpdateResult } from '../../../../shared/taskDispatch'
-import type { AgentActiveSession, AgentActiveSessionsResult } from '../../../../shared/agentSessions'
+import type { AgentActiveSessionsResult } from '../../../../shared/agentSessions'
 
 /**
  * The task page, driven.
@@ -54,14 +54,6 @@ const resumeQueue = vi.fn<(agentId: string) => Promise<TaskDispatchUpdateResult>
 const createTask = vi.fn<(input: unknown) => Promise<TaskDto>>()
 const activeSessions = vi.fn<() => Promise<AgentActiveSessionsResult>>(async () => ({ ok: true, sessions: [] }))
 const sessionListeners = new Set<() => void>()
-/** Main's `agentSessions:changed`: a run started or ended somewhere. */
-async function sessionsChanged(sessions: AgentActiveSession[]): Promise<void> {
-  activeSessions.mockResolvedValue({ ok: true, sessions })
-  const before = activeSessions.mock.calls.length
-  await act(async () => { for (const listener of sessionListeners) listener() })
-  await waitFor(() => expect(activeSessions.mock.calls.length).toBeGreaterThan(before))
-  await act(async () => {})
-}
 
 ;(window as unknown as { api: Record<string, unknown> }).api = {
   app: { setTheme: async () => undefined },
@@ -114,6 +106,15 @@ async function sessionsChanged(sessions: AgentActiveSession[]): Promise<void> {
     }
   }
 }
+
+/*
+  The composer under the page is its own component, driven in
+  TaskComposer.test.tsx (start, queue start, chat send). Here a stub stands in
+  for it, so the page's tests do not mount the app's whole ChatInput.
+*/
+vi.mock('./TaskComposer', () => ({
+  TaskComposer: ({ task }: { task: TaskDto }) => createElement('div', { 'data-testid': 'task-composer', 'data-task-id': task.id })
+}))
 
 const { TaskView } = await import('./TaskView')
 const { useUIStore } = await import('../../stores/ui.store')
@@ -209,7 +210,7 @@ beforeEach(() => {
   taskSessions.mockResolvedValue({ sessions: [], origin: null, otherProfiles: 0 })
   delegationLinks.mockResolvedValue({ from: null, to: [] })
   dispatchList.mockResolvedValue([])
-  useUIStore.setState({ activeView: 'task', activeTaskId: 't1', activeJobId: null } as never)
+  useUIStore.setState({ activeView: 'task', activeTaskId: 't1', activeJobId: null, taskPageTabs: {} } as never)
   useChatStore.setState({ activeChatId: null } as never)
 })
 
@@ -435,77 +436,13 @@ describe('a failed task', () => {
 })
 
 describe('a task whose conversation is gone', () => {
-  it('does not offer an agent in an Agent Vault', async () => {
+  it('offers no re-run and no Continue-with picker: the composer under the page starts it', async () => {
     await renderTask({ chatId: null })
-    await screen.findByRole('option', { name: 'Ledger Folder' })
-    expect(screen.queryByRole('option', { name: 'Vaulted Payroll' })).toBeNull()
-  })
-
-  it('starts through main once and navigates only after acceptance', async () => {
-    await renderTask({ chatId: null })
-    await screen.findByRole('option', { name: 'Invoice Checker' })
+    await waitFor(() => expect(screen.getByTestId('task-composer')).toBeTruthy())
     expect(screen.queryByRole('button', { name: /Re-run from the last message/ })).toBeNull()
-    fireEvent.change(screen.getByRole('combobox', { name: 'Continue with' }), { target: { value: 'a1' } })
-    startTask.mockResolvedValueOnce({ task: { ...BASE, chatId: 'new-chat' }, chatId: 'new-chat', runId: 'turn1' })
-    await act(async () => { screen.getByRole('button', { name: 'Continue' }).click() })
-    expect(startTask).toHaveBeenCalledExactlyOnceWith('t1', { kind: 'agent', agentId: 'a1' })
-    expect(runSend).not.toHaveBeenCalled()
-    expect(useChatStore.getState().activeChatId).toBe('new-chat')
-    expect(useUIStore.getState().activeView).toBe('chat')
-  })
-
-  it('warns about the agent chosen in the picker, not the task’s assignee, and nothing for the chat model', async () => {
-    // Mutation: name `task.assignee` in the picker's notice → Invoice Checker's
-    // session is named before anything is chosen, and Ledger Folder's never is.
-    activeSessions.mockResolvedValue({ ok: true, sessions: [
-      { agentId: 'a1', chatId: 'c-inv', title: 'Invoices run' },
-      { agentId: 'folder:m1', chatId: 'c-ledger', title: 'Month end' }
-    ] })
-    try {
-      await renderTask({ chatId: null })
-      await screen.findByRole('option', { name: 'Ledger Folder' })
-      // Long enough for a notice reading the sessions to have shown them.
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
-      const picker = screen.getByRole('region', { name: 'Continue this task' })
-      expect(picker.querySelector('[data-agent-active-session]')).toBeNull()
-      fireEvent.change(screen.getByRole('combobox', { name: 'Continue with' }), { target: { value: 'folder:m1' } })
-      const notice = await waitFor(() => {
-        const found = picker.querySelector('[data-agent-active-session]') as HTMLElement | null
-        expect(found).not.toBeNull()
-        return found!
-      })
-      expect(notice.textContent).toBe('Ledger Folder is already running in “Month end”. Make sure this request won’t conflict with it. Open')
-      // Last in the section, with no empty error slot above it.
-      expect(picker.lastElementChild).toBe(notice)
-      expect(within(picker).queryByRole('alert')).toBeNull()
-      fireEvent.change(screen.getByRole('combobox', { name: 'Continue with' }), { target: { value: 'model' } })
-      expect(picker.querySelector('[data-agent-active-session]')).toBeNull()
-    } finally {
-      activeSessions.mockResolvedValue({ ok: true, sessions: [] })
-    }
-  })
-
-  it('reserves no space for an error until there is one', async () => {
-    // Mutation: bring back the `min-h-8` slot → an empty div sits under the picker.
-    await renderTask({ chatId: null })
-    await screen.findByRole('option', { name: 'Ledger Folder' })
-    const picker = screen.getByRole('region', { name: 'Continue this task' })
-    expect(picker.lastElementChild?.querySelector('select, button')).not.toBeNull()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continue' })) })
-    expect((await within(picker).findByRole('alert')).textContent).toBe('Choose who will continue this task.')
-  })
-
-  it('keeps the selection and control when main refuses to start', async () => {
-    await renderTask({ chatId: null })
-    fireEvent.change(screen.getByRole('combobox', { name: 'Continue with' }), { target: { value: 'model' } })
-    startTask.mockRejectedValueOnce(new Error("Error invoking remote method 'task:start': Error: Choose a default chat mode"))
-    await act(async () => { screen.getByRole('button', { name: 'Continue' }).click() })
-    expect((await screen.findByText('Choose a default chat mode')).textContent).not.toContain('Error invoking')
-    expect((screen.getByRole('combobox', { name: 'Continue with' }) as HTMLSelectElement).value).toBe('model')
-    fireEvent.change(screen.getByRole('combobox', { name: 'Continue with' }), { target: { value: 'a1' } })
-    expect(screen.queryByText('Choose a default chat mode')).toBeNull()
-    expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false)
-    expect(runSend).not.toHaveBeenCalled()
+    expect(screen.queryByRole('combobox', { name: 'Continue with' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Continue this task' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Start this task' })).toBeNull()
   })
 })
 
@@ -1829,160 +1766,6 @@ describe('a task kept in its agent’s folder', () => {
     expect(document.querySelector('[data-task-dispatch-note]')).toBeNull()
   })
 
-  describe('Start on a Ready task of a folder agent whose queue Cinna works', () => {
-    const QUEUE: AgentDispatchState = { agentId: 'folder:m1', mode: 'manual', maxRuns: null, paused: null, running: [], next: null, waiting: null }
-    const READY: Partial<TaskDto> = { ...FOLDER, status: 'open', statusLabel: null }
-    /** The section once the queue read is in (it remounts from its loading shape). */
-    async function startSection(): Promise<HTMLElement> {
-      return waitFor(() => {
-        const section = screen.getByRole('region', { name: 'Start this task' })
-        expect((within(section).getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(false)
-        return section
-      })
-    }
-
-    it('starts through the queue and opens the chat it started', async () => {
-      dispatchList.mockResolvedValue([QUEUE])
-      runNext.mockResolvedValue({ ok: true, taskId: 't1', chatId: 'c42' })
-      await renderTask(READY)
-      const section = await startSection()
-      expect(screen.queryByRole('combobox', { name: 'Continue with' })).toBeNull()
-      await act(async () => { fireEvent.click(within(section).getByRole('button', { name: 'Start' })) })
-      expect(runNext).toHaveBeenCalledWith('folder:m1', 't1')
-      expect(startTask).not.toHaveBeenCalled()
-      expect(useChatStore.getState().activeChatId).toBe('c42')
-      expect(useUIStore.getState().activeView).toBe('chat')
-    })
-
-    it('opens the Inbox on the approval its file needs', async () => {
-      dispatchList.mockResolvedValue([QUEUE])
-      runNext.mockResolvedValue({ ok: true, gate: 'g-9' })
-      await renderTask(READY)
-      const section = await startSection()
-      await act(async () => { fireEvent.click(within(section).getByRole('button', { name: 'Start' })) })
-      expect(useUIStore.getState().activeView).toBe('inbox')
-      expect(useUIStore.getState().revealInboxGateId).toBe('g-9')
-    })
-
-    it('shows a refusal beside the button and stays', async () => {
-      dispatchList.mockResolvedValue([QUEUE])
-      runNext.mockResolvedValue({ ok: false, code: 'slot', message: 'Every task runner slot is busy. Try again when a run finishes.' })
-      await renderTask(READY)
-      const section = await startSection()
-      await act(async () => { fireEvent.click(within(section).getByRole('button', { name: 'Start' })) })
-      expect(within(section).getByRole('alert').textContent).toBe('Every task runner slot is busy. Try again when a run finishes.')
-      expect(useUIStore.getState().activeView).toBe('task')
-    })
-
-    it('warns under Start when the task’s agent already runs a session, and Open goes to it', async () => {
-      dispatchList.mockResolvedValue([QUEUE])
-      activeSessions.mockResolvedValue({ ok: true, sessions: [{ agentId: 'folder:m1', chatId: 'c-live', title: 'Month end' }] })
-      try {
-        await renderTask(READY)
-        const section = await startSection()
-        const notice = await within(section).findByRole('status')
-        expect(notice.textContent).toContain('is already running in “Month end”. Make sure this request won’t conflict with it.')
-        // Last in the section, below the Start button.
-        expect(section.lastElementChild?.hasAttribute('data-agent-active-session')).toBe(true)
-        fireEvent.click(within(notice).getByRole('button', { name: 'Open' }))
-        expect(useChatStore.getState().activeChatId).toBe('c-live')
-        expect(useUIStore.getState().activeView).toBe('chat')
-      } finally {
-        activeSessions.mockResolvedValue({ ok: true, sessions: [] })
-      }
-    })
-
-    it('keeps the notice as it stood when the page opened: a run starting or ending elsewhere neither adds nor removes it', async () => {
-      // Mutation: render the task page's notice live → the pushes below add
-      // and remove it, moving Goal and Details under the cursor.
-      dispatchList.mockResolvedValue([QUEUE])
-      try {
-        await renderTask(READY)
-        const section = await startSection()
-        await waitFor(() => expect(activeSessions).toHaveBeenCalled())
-        await act(async () => {})
-        expect(section.querySelector('[data-agent-active-session]')).toBeNull()
-        await sessionsChanged([{ agentId: 'folder:m1', chatId: 'c-live', title: 'Month end' }])
-        expect(section.querySelector('[data-agent-active-session]')).toBeNull()
-
-        cleanup()
-        client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: false } } })
-        await renderTask(READY)
-        const reopened = await startSection()
-        const notice = await within(reopened).findByRole('status')
-        expect(notice.textContent).toContain('“Month end”')
-        await sessionsChanged([])
-        expect(within(reopened).getByRole('status')).toBe(notice)
-        // Open still goes to the chat it named.
-        fireEvent.click(within(notice).getByRole('button', { name: 'Open' }))
-        expect(useChatStore.getState().activeChatId).toBe('c-live')
-      } finally {
-        activeSessions.mockResolvedValue({ ok: true, sessions: [] })
-      }
-    })
-
-    it('says nothing standing beside Start', async () => {
-      dispatchList.mockResolvedValue([QUEUE])
-      await renderTask(READY)
-      const section = await startSection()
-      expect(section.textContent).toBe('Start')
-    })
-
-    it('keeps the picker when blockers are open, and says which it waits on', async () => {
-      dispatchList.mockResolvedValue([QUEUE])
-      await renderTask({
-        ...READY,
-        blockedBy: [
-          { id: 't-2', taskId: 't9', title: 'Rotate the keys', status: 'completed', done: true },
-          { id: 't-4', taskId: 't7', title: 'Draft the notice', status: 'in_progress', done: false },
-          { id: 't-3', taskId: null, title: null, status: null, done: false }
-        ]
-      })
-      const picker = await screen.findByRole('region', { name: 'Continue this task' })
-      expect(screen.queryByRole('region', { name: 'Start this task' })).toBeNull()
-      const waits = picker.querySelector('[data-task-waits-on]') as HTMLElement
-      // The done one is not named; the open one is a link; the missing one is its id.
-      expect(waits.textContent).toBe('Waits on Draft the notice, t-3 (not found)')
-      fireEvent.click(within(waits).getByRole('button', { name: 'Draft the notice' }))
-      expect(useUIStore.getState().activeTaskId).toBe('t7')
-    })
-
-    it('keeps the picker for a script-routed task', async () => {
-      dispatchList.mockResolvedValue([QUEUE])
-      await renderTask({ ...READY, router: 'script' })
-      expect(await screen.findByRole('combobox', { name: 'Continue with' })).toBeTruthy()
-      await waitFor(() => expect(dispatchList).toHaveBeenCalled())
-      expect(screen.queryByRole('region', { name: 'Start this task' })).toBeNull()
-    })
-
-    it('falls back to the picker, with the queue’s sentence, when the queue refuses the task as not eligible', async () => {
-      dispatchList.mockResolvedValue([QUEUE])
-      runNext.mockResolvedValue({ ok: false, code: 'not_eligible', message: 'This task is not ready to run.' })
-      await renderTask(READY)
-      const section = await startSection()
-      await act(async () => { fireEvent.click(within(section).getByRole('button', { name: 'Start' })) })
-      const picker = await screen.findByRole('region', { name: 'Continue this task' })
-      expect(within(picker).getByRole('status').textContent).toBe('This task is not ready to run.')
-      expect(within(picker).getByRole('combobox', { name: 'Continue with' })).toBeTruthy()
-      expect(screen.queryByRole('region', { name: 'Start this task' })).toBeNull()
-    })
-
-    it('keeps the Continue-with picker for a folder agent with no queue, and for a task that is not Ready', async () => {
-      dispatchList.mockResolvedValue([])
-      await renderTask(READY)
-      expect(await screen.findByRole('combobox', { name: 'Continue with' })).toBeTruthy()
-      expect(screen.queryByRole('region', { name: 'Start this task' })).toBeNull()
-      cleanup()
-      client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: false } } })
-      dispatchList.mockResolvedValue([QUEUE])
-      await renderTask({ ...FOLDER, status: 'new', statusLabel: null })
-      expect(await screen.findByRole('combobox', { name: 'Continue with' })).toBeTruthy()
-      // The page reads the queues (for a pause on this task), but a task that is not Ready never starts through one.
-      await waitFor(() => expect(dispatchList).toHaveBeenCalledTimes(2))
-      expect(screen.queryByRole('region', { name: 'Start this task' })).toBeNull()
-    })
-  })
-
   it('has no File row for a task with no file', async () => {
     await renderTask({ chatId: null })
     expect(document.querySelector('[data-task-file]')).toBeNull()
@@ -2093,6 +1876,8 @@ describe('a task kept in its agent’s folder', () => {
 })
 
 describe('comments', () => {
+  // The list is the Comments tab's.
+  beforeEach(() => { useUIStore.setState({ taskPageTabs: { t1: 'comments' } } as never) })
   function comment(id: string, overrides: Partial<TaskCommentDto> = {}): TaskCommentDto {
     return { id, authorKind: 'agent', authorAgentId: 'gone', authorName: null, body: `Body ${id}.`, createdAt: new Date(), remoteStatus: null, ...overrides }
   }
@@ -2142,14 +1927,16 @@ describe('comments', () => {
     expect(await within(await commentsSection()).findByText('Back again.')).toBeTruthy()
   })
 
-  it('comes last on the page, after the Details panel and the Subtasks list, so a polled comment moves nothing above it', async () => {
+  it('is the Comments tab’s panel, in the work column beside Details, with the Subtasks list not drawn', async () => {
     taskComments.mockResolvedValue([comment('c1')])
     await renderTask({ subtaskCount: 2 })
     const section = await commentsSection()
+    const panel = screen.getByRole('tabpanel')
+    expect(panel.contains(section)).toBe(true)
+    expect(panel.getAttribute('aria-labelledby')).toBe(screen.getByRole('tab', { name: /Comments/ }).id)
     const details = screen.getByRole('complementary', { name: 'Details' })
-    const subtasks = await screen.findByRole('region', { name: 'Subtasks' })
-    expect(details.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(subtasks.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(details.contains(section)).toBe(false)
+    expect(screen.queryByRole('region', { name: 'Subtasks' })).toBeNull()
   })
 
   it('shows the latest five, adds a polled one at the bottom without dropping any, and shows the rest in place', async () => {
@@ -2213,6 +2000,7 @@ describe('comments', () => {
     await renderTask({ goal: '## Plan\n\nDo it.' })
     const heading = within(await commentsSection()).getByRole('heading', { name: 'Findings' })
     expect(heading.closest('.markdown-body')!.classList.contains('markdown-compact')).toBe(true)
+    fireEvent.click(screen.getByRole('tab', { name: /Overview/ }))
     expect(screen.getByRole('heading', { name: 'Plan' }).closest('.markdown-body')!.classList.contains('markdown-compact')).toBe(false)
   })
 
@@ -2234,7 +2022,83 @@ describe('comments', () => {
   })
 })
 
+describe('the work column’s tabs', () => {
+  function tabs(): string[] {
+    return screen.getAllByRole('tab').map((tab) => tab.textContent ?? '')
+  }
+
+  it('renders Overview | Subtasks n/m | Comments from the first paint, Overview selected, and a late count changes only a number', async () => {
+    let resolveComments: (value: TaskCommentDto[]) => void = () => {}
+    taskComments.mockReturnValue(new Promise((resolve) => { resolveComments = resolve }))
+    await renderTask({ subtaskCount: 3, subtaskCompletedCount: 1 })
+    const list = screen.getByRole('tablist', { name: 'Task' })
+    expect(tabs()).toEqual(['Overview', 'Subtasks1/3', 'Comments'])
+    expect(screen.getByRole('tab', { name: /Overview/ }).getAttribute('aria-selected')).toBe('true')
+    const comments = screen.getByRole('tab', { name: /Comments/ })
+    const slot = comments.lastElementChild as HTMLElement
+    expect(slot.className).toContain('min-w-')
+    await act(async () => {
+      resolveComments([{ id: 'k1', authorKind: 'user', authorAgentId: null, authorName: null, body: 'Hi', createdAt: new Date(), remoteStatus: null }])
+    })
+    await waitFor(() => expect(tabs()).toEqual(['Overview', 'Subtasks1/3', 'Comments1']))
+    // Same row, same tab, same slot: only its text changed.
+    expect(screen.getByRole('tablist', { name: 'Task' })).toBe(list)
+    expect(screen.getByRole('tab', { name: /Comments/ })).toBe(comments)
+    expect(comments.lastElementChild).toBe(slot)
+  })
+
+  it('has no Subtasks tab on a subtask', async () => {
+    await renderTask({ parentTaskId: 'p0' })
+    expect(tabs()).toEqual(['Overview', 'Comments'])
+  })
+
+  it('keeps the chosen tab per task id, and moves with the arrow keys', async () => {
+    await renderTask()
+    const list = screen.getByRole('tablist', { name: 'Task' })
+    fireEvent.keyDown(list, { key: 'ArrowRight' })
+    expect(screen.getByRole('tab', { name: /Subtasks/ }).getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: /Subtasks/ }))
+    fireEvent.keyDown(list, { key: 'ArrowRight' })
+    expect(screen.getByRole('tab', { name: /Comments/ }).getAttribute('aria-selected')).toBe('true')
+    fireEvent.keyDown(list, { key: 'ArrowRight' })
+    expect(screen.getByRole('tab', { name: /Overview/ }).getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(screen.getByRole('tab', { name: /Comments/ }))
+    expect(useUIStore.getState().taskPageTabs).toEqual({ t1: 'comments' })
+    cleanup()
+    // Another task opens on Overview; this one comes back on Comments.
+    useUIStore.setState({ activeTaskId: 't2' } as never)
+    await renderTask({ id: 't2' })
+    expect(screen.getByRole('tab', { name: /Overview/ }).getAttribute('aria-selected')).toBe('true')
+    cleanup()
+    useUIStore.setState({ activeTaskId: 't1' } as never)
+    await renderTask()
+    expect(screen.getByRole('tab', { name: /Comments/ }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByRole('tabpanel').getAttribute('data-task-tabpanel')).toBe('comments')
+  })
+
+  it('shows Goal only when it says more than the title', async () => {
+    await renderTask({ title: 'Check the invoices', goal: '  Check the invoices ' })
+    expect(screen.queryByRole('heading', { name: 'Goal' })).toBeNull()
+    cleanup()
+    client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: false } } })
+    await renderTask()
+    expect(screen.getByRole('heading', { name: 'Goal' })).toBeTruthy()
+    expect(screen.getByText('Look at every invoice from August.')).toBeTruthy()
+  })
+
+  it('puts the composer under the scroll area, never inside it', async () => {
+    await renderTask()
+    const scroll = document.querySelector('[data-task-scroll]') as HTMLElement
+    const composer = await screen.findByTestId('task-composer')
+    expect(scroll.contains(composer)).toBe(false)
+    expect(scroll.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(scroll.className).toContain('flex-1')
+  })
+})
+
 describe('Add subtask', () => {
+  // The list is the Subtasks tab's.
+  beforeEach(() => { useUIStore.setState({ taskPageTabs: { t1: 'subtasks' } } as never) })
   it('shows the Subtasks heading with Add subtask on a task with none', async () => {
     await renderTask()
     const subtasks = await screen.findByRole('region', { name: 'Subtasks' })
@@ -2325,18 +2189,11 @@ describe('the Chat row in Details', () => {
     expect(within(details()).queryByText('Chat')).toBeNull()
   })
 
-  it('opens the chat the way the header’s Open the chat does', async () => {
+  it('opens the chat; the header has no Open the chat of its own (T9)', async () => {
     await renderTask({ chat: { id: 'c1', title: 'August invoices', running: false } })
-    await act(async () => { screen.getByRole('button', { name: 'Open the chat' }).click() })
-    const viaHeader = { chat: useChatStore.getState().activeChatId, view: useUIStore.getState().activeView }
-    cleanup()
-    useUIStore.setState({ activeView: 'task', activeTaskId: 't1', activeJobId: null } as never)
-    useChatStore.setState({ activeChatId: null } as never)
-
-    await renderTask({ chat: { id: 'c1', title: 'August invoices', running: false } })
+    expect(screen.queryByRole('button', { name: 'Open the chat' })).toBeNull()
     await act(async () => { within(details()).getByRole('button', { name: 'August invoices' }).click() })
-    expect({ chat: useChatStore.getState().activeChatId, view: useUIStore.getState().activeView }).toEqual(viaHeader)
-    expect(viaHeader).toEqual({ chat: 'c1', view: 'chat' })
+    expect({ chat: useChatStore.getState().activeChatId, view: useUIStore.getState().activeView }).toEqual({ chat: 'c1', view: 'chat' })
   })
 })
 

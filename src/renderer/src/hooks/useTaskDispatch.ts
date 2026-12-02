@@ -116,7 +116,7 @@ export function useDispatchControls(
   /** Each resolves true when main did it, false on a refusal or failure (shown in `error`). `maxRuns` is N for `up_to`. */
   setMode: (mode: TaskDispatchMode, maxRuns?: number) => Promise<boolean>
   resume: () => Promise<boolean>
-  runNext: (taskId?: string) => Promise<boolean>
+  runNext: (taskId?: string, input?: TaskStartInput) => Promise<boolean>
   pending: DispatchAction | null
   /** The mode being saved, so a select shows the choice rather than snapping back. */
   pendingMode: TaskDispatchMode | null

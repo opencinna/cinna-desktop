@@ -2821,7 +2821,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
             )}
             {chatId ? (
               <OnDemandAgentChips chatId={chatId} addressing={chipAddressing} coordinatorMenu={chipCoordinatorMenu} />
-            ) : pendingAgentIds && onRemovePendingAgent ? (
+            ) : pendingAgentIds ? (
+              // Without onRemovePendingAgent the picks are fixed (the task page's queue start): chips without ×.
               <OnDemandAgentChips
                 pendingIds={pendingAgentIds}
                 onRemovePending={onRemovePendingAgent}

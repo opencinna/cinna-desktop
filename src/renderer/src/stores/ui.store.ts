@@ -152,6 +152,9 @@ function applyTheme(theme: Theme): void {
   void window.api?.app?.setTheme(theme)?.catch(() => {})
 }
 
+/** The task page's body tabs (`TaskView`). */
+export type TaskPageTab = 'overview' | 'subtasks' | 'comments'
+
 /** A local agent page's Settings tabs (`LocalAgentPage`). */
 export type AgentPageTab = 'overview' | 'addons' | 'commands' | 'schedules' | 'tasks' | 'dashboards' | 'security' | 'folder' | 'credentials' | 'interface' | 'sharing'
 
@@ -209,6 +212,11 @@ interface UIStore {
    * the Inbox. Set by `useOpenTask` from the view it is called in.
    */
   taskOpenedFromTasks: boolean
+  /**
+   * The task page's selected body tab, per task id (default Overview). Kept for
+   * the session only, never persisted.
+   */
+  taskPageTabs: Record<string, TaskPageTab>
   /** The top bar's Tasks button; on by default (Settings → Features → Interface). */
   showTasksButton: boolean
   /** The Tasks view's last Agents | Recent | Board | List choice. */
@@ -379,6 +387,7 @@ interface UIStore {
   setActiveCinnaRunId: (id: string | null) => void
   setActiveTaskId: (id: string | null) => void
   setTaskOpenedFromTasks: (fromTasks: boolean) => void
+  setTaskPageTab: (taskId: string, tab: TaskPageTab) => void
   /** Turning it off while the Tasks view is open leaves the view for the chats. */
   setShowTasksButton: (show: boolean) => void
   setTasksViewMode: (mode: TasksViewMode) => void
@@ -444,6 +453,7 @@ export const useUIStore = create<UIStore>((set, get) => ({
   activeCinnaRunId: null,
   activeTaskId: null,
   taskOpenedFromTasks: false,
+  taskPageTabs: {},
   showTasksButton: localStorage.getItem(TASKS_BUTTON_KEY) !== '0',
   tasksViewMode: readTasksViewMode(),
   tasksAgentFilter: 'all',
@@ -502,6 +512,7 @@ export const useUIStore = create<UIStore>((set, get) => ({
   setActiveCinnaRunId: (id) => set({ activeCinnaRunId: id }),
   setActiveTaskId: (id) => set({ activeTaskId: id }),
   setTaskOpenedFromTasks: (taskOpenedFromTasks) => set({ taskOpenedFromTasks }),
+  setTaskPageTab: (taskId, tab) => set((s) => ({ taskPageTabs: { ...s.taskPageTabs, [taskId]: tab } })),
   setShowTasksButton: (showTasksButton) => {
     localStorage.setItem(TASKS_BUTTON_KEY, showTasksButton ? '1' : '0')
     set((state) => (!showTasksButton && state.activeView === 'tasks'

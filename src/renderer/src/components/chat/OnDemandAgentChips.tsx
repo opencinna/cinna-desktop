@@ -33,7 +33,8 @@ export const CANNOT_CONDUCT_REASON = 'Only a local agent can coordinate'
 
 type OnDemandAgentChipsProps = (
   | { chatId: string; pendingIds?: never; onRemovePending?: never }
-  | { chatId?: null; pendingIds: string[]; onRemovePending: (id: string) => void }
+  /** No `onRemovePending`: the pending agents are fixed (the task page's queue start) and their chips carry no ×. */
+  | { chatId?: null; pendingIds: string[]; onRemovePending?: (id: string) => void }
 ) & {
   addressing?: ChipAddressing
   /** New chat that will be coordinated: who conducts, a null id being the hidden Default runtime. */
@@ -126,7 +127,7 @@ export function OnDemandAgentChips(
             coordinator={coordinator}
             addressed={addressed}
             label={label}
-            onRemove={() => handleRemove(a.id)}
+            onRemove={props.chatId || props.onRemovePending ? () => handleRemove(a.id) : undefined}
             menu={{
               agent: a,
               address: props.addressing && !addressed ? () => props.addressing?.onAddress(a.id) : undefined,

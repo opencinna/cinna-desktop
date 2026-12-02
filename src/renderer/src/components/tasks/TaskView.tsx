@@ -10,14 +10,12 @@ import {
   Laptop,
   Link as LinkIcon,
   Loader2,
-  MessageSquare,
   Plus,
   RotateCcw,
   Server,
   User
 } from 'lucide-react'
 import { useAgents } from '../../hooks/useAgents'
-import { AgentActiveSessionNotice } from '../agents/AgentActiveSessionNotice'
 import { useTaskDelegations } from '../../hooks/useDelegations'
 import { delegationNoteText, delegationStateLabel } from '../../utils/delegationText'
 import { useHandoverForTask } from '../../hooks/useHandovers'
@@ -37,7 +35,6 @@ import {
   useCreateTask,
   useRerunTask,
   useTakeOverTask,
-  useStartTask,
   useOpenTask,
   useTask,
   useTaskComments,
@@ -49,10 +46,8 @@ import { useAgentColor } from '../../utils/agentColors'
 import { AgentChip, AgentChipMenuHost } from '../chat/AgentChip'
 import { middleEllipsisParts } from '../chat/PinnedFilesCard'
 import { CONTEXT_MENU_ITEM, ContextMenu } from '../ui/ContextMenu'
-import { useUIStore } from '../../stores/ui.store'
+import { useUIStore, type TaskPageTab } from '../../stores/ui.store'
 import { useDispatchControls, useTaskDispatchList } from '../../hooks/useTaskDispatch'
-import { useChatStore } from '../../stores/chat.store'
-import { readinessBlocksTurn } from '../../../../shared/agentDrivers'
 import { formatRelativeFromDate } from '../../utils/cinnaTime'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { TaskStatusIcon } from './TaskStatusIcon'
@@ -60,12 +55,13 @@ import { TaskStatusPill } from './TaskStatusPill'
 import { PendingHandoffControl } from './PendingHandoffControl'
 import { HandOffTaskControl } from './HandOffTaskControl'
 import { TaskList } from './TaskList'
+import { TaskComposer } from './TaskComposer'
 import { NewTaskDialog, type NewTaskParent } from './TaskFormDialog'
 import { TaskRuntimeControl } from './TaskRuntimeControl'
 import { TaskActionsMenu } from './TaskActionsMenu'
 import { DETAIL_LINK, Detail, HEADER_BUTTON, Prose, Section } from './DetailParts'
 import { ChatSessionValue, SessionsRow, StartedInRow } from './TaskSessionRows'
-import { customFieldText, isUnassigned, taskFileName, taskStatusText } from './tasksViewModel'
+import { TASK_START_STATUSES, customFieldText, isUnassigned, taskFileName, taskStatusText } from './tasksViewModel'
 import { hasAgentPage, useOpenAgentPage } from '../../hooks/useOpenAgentPage'
 import { TASK_PRIORITIES, type TaskArtifact, type TaskCommentDto, type TaskDto, type TaskFieldFile, type TaskPriority } from '../../../../shared/tasks'
 import type { AgentFileRef } from '../../../../shared/agentFiles'
@@ -395,7 +391,9 @@ function TaskPage({
    * `chatId`, ~400 px away on the same header row) — two controls, one
    * destination, one noun (`ux_rules.md` §2, §7).
    *
-   * So the labelled header control stays and the link is not added. The gap
+   * So the link is not added. (The header's Open the chat has since gone too:
+   * the chat is reached from Details — the Chat, Started in and Sessions rows —
+   * and the composer under the page opens it after a send.) The gap
    * step 6 described was real for a task with **neither** a job nor a chat, and
    * that is a peer copy whose chat did not travel — there is genuinely nowhere
    * on this machine to go back to, so nothing is the right answer.
@@ -425,14 +423,20 @@ function TaskPage({
     The page follows the local agent page: the title row with the actions level
     with it, then a body — the work (goal, description, handoff note,
     artifacts) with the facts about it in a panel beside it, below it when the
-    page is narrower than `@2xl` — and the subtasks under both.
+    page is narrower than `@2xl`. The work column is tabbed (Overview,
+    Subtasks, Comments); Details stays beside every tab.
+
+    The page is a column: everything above scrolls, and the composer sits
+    under it, pinned where the chat's composer sits, so nothing in the scroll
+    area can move it.
 
     The first row sits where the local agent page's does (`py-6` under the
     top bar), with the title and the actions sharing a top edge, so moving
     between the two pages moves nothing.
   */
   return (
-    <div data-task-scroll className="@container flex-1 overflow-y-auto pt-[var(--topbar-h)] [scrollbar-gutter:stable]">
+    <div data-task-page className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div data-task-scroll className="@container min-h-0 flex-1 overflow-y-auto pt-[var(--topbar-h)] [scrollbar-gutter:stable]">
       <div data-sidebar-band-limit className="max-w-5xl mx-auto px-6 py-6 space-y-3">
         {/*
           **One line, always.** The title is a sentence an agent or a job
@@ -485,18 +489,6 @@ function TaskPage({
                 <ExternalLink size={14} />
               </button>
             )}
-            {task.chatId && (
-              <button
-                type="button"
-                onClick={() => openChat(task.chatId as string)}
-                // The same box as ⋯ beside it and the job page's header buttons.
-                className={`${HEADER_BUTTON} whitespace-nowrap px-3 border-[var(--color-accent)]
-                  bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] hover:border-[var(--color-accent-hover)] text-white transition-colors`}
-              >
-                <MessageSquare size={12} />
-                Open the chat
-              </button>
-            )}
             {/* Last: occasional actions, the destructive one inside it (§2). */}
             <TaskActionsMenu task={task} onDeleted={back.go} onError={setOpenError} />
           </div>
@@ -524,32 +516,63 @@ function TaskPage({
         <Attention task={task} asks={asks} />
 
         <div className="grid gap-6 @2xl:grid-cols-[minmax(0,1fr)_19rem]">
-          <div className="min-w-0 space-y-6">
-            <Section title="Goal">
-              <Prose>{summarizeUserText(task.goal)}</Prose>
-            </Section>
+          <div className="min-w-0">
+            <TaskTabs task={task} commentCount={commentsQuery.data?.length}>
+              {(tab) => tab === 'overview' ? (
+                <div className="space-y-6">
+                  {/* Only when it says more than the title (a file task's goal usually repeats it, §7). */}
+                  {summarizeUserText(task.goal).trim() !== task.title.trim() && (
+                    <Section title="Goal">
+                      <Prose>{summarizeUserText(task.goal)}</Prose>
+                    </Section>
+                  )}
 
-            {task.description && (
-              <Section title="Description">
-                <Prose>{task.description}</Prose>
-              </Section>
-            )}
+                  {task.description && (
+                    <Section title="Description">
+                      <Prose>{task.description}</Prose>
+                    </Section>
+                  )}
 
-            {task.handoffNote && (
-              <Section title="Handoff note">
-                <Prose>{task.handoffNote}</Prose>
-              </Section>
-            )}
+                  {task.handoffNote && (
+                    <Section title="Handoff note">
+                      <Prose>{task.handoffNote}</Prose>
+                    </Section>
+                  )}
 
-            {task.artifacts.length > 0 && (
-              <Section title="Artifacts">
-                <ul className="space-y-1 list-none m-0 p-0">
-                  {task.artifacts.map((artifact, i) => (
-                    <ArtifactRow key={`${artifact.ref}-${i}`} artifact={artifact} onOpen={openUrl} />
-                  ))}
-                </ul>
-              </Section>
-            )}
+                  {task.artifacts.length > 0 && (
+                    <Section title="Artifacts">
+                      <ul className="space-y-1 list-none m-0 p-0">
+                        {task.artifacts.map((artifact, i) => (
+                          <ArtifactRow key={`${artifact.ref}-${i}`} artifact={artifact} onOpen={openUrl} />
+                        ))}
+                      </ul>
+                    </Section>
+                  )}
+                </div>
+              ) : tab === 'subtasks' ? (
+                /*
+                  Renders nothing for a task with no subtasks that cannot take one —
+                  see `TaskList`. One that can shows the heading with Add subtask from
+                  the first render, so the control never arrives late (§1).
+                */
+                <TaskList key={`subtasks-${task.id}`} parentTaskId={task.id} expected={task.subtaskCount > 0}
+                  action={subtaskParent && (
+                    <button type="button" onClick={() => { createSubtask.reset(); setAddingSubtask(true) }}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-accent)] transition-colors hover:text-[var(--color-accent-hover)]">
+                      <Plus size={12} aria-hidden="true" />
+                      Add subtask
+                    </button>
+                  )} />
+              ) : (
+                <>
+                  {/* A comment arriving on the poll grows this list; only what is below it may move (§1). */}
+                  <TaskComments key={`comments-${task.id}`} query={commentsQuery} home={task.file ? 'file' : task.remote ? 'service' : null} now={now} />
+                  {commentsQuery.isSuccess && commentsQuery.data.length === 0 && (
+                    <p className="m-0 text-xs text-[var(--color-text-muted)]">No comments yet.</p>
+                  )}
+                </>
+              )}
+            </TaskTabs>
           </div>
 
           {/* One menu for the panel's chips, held above them so a poll that
@@ -594,8 +617,8 @@ function TaskPage({
                 </span>
               </Detail>
               {/*
-                The session working on it: its chat, one click away as the
-                header's Open the chat, and whether a turn is live there. The
+                The session working on it: its chat, one click away (the
+                header has no Open the chat), and whether a turn is live there. The
                 word has a slot of its own, so a poll that flips it moves
                 nothing (§1); the name wraps to two lines beside it rather
                 than cutting at ten characters. A blank title reads "New
@@ -781,31 +804,9 @@ function TaskPage({
           </AgentChipMenuHost>
         </div>
 
-        {/*
-          Renders nothing for a task with no subtasks that cannot take one —
-          see `TaskList`. One that can shows the heading with Add subtask from
-          the first render, so the control never arrives late (§1).
-        */}
-        {!task.parentTaskId && (
-          <TaskList key={`subtasks-${task.id}`} parentTaskId={task.id} expected={task.subtaskCount > 0}
-            action={subtaskParent && (
-              <button type="button" onClick={() => { createSubtask.reset(); setAddingSubtask(true) }}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-accent)] transition-colors hover:text-[var(--color-accent-hover)]">
-                <Plus size={12} aria-hidden="true" />
-                Add subtask
-              </button>
-            )} />
-        )}
         {addingSubtask && subtaskParent && (
           <NewTaskDialog create={createSubtask} parent={subtaskParent} onClose={() => setAddingSubtask(false)} />
         )}
-
-        {/*
-          Last, under the subtasks: a comment arriving on the poll grows this
-          section, and only what is below it may move (§1). Renders nothing
-          while there are no comments.
-        */}
-        <TaskComments key={`comments-${task.id}`} query={commentsQuery} home={task.file ? 'file' : task.remote ? 'service' : null} now={now} />
 
         {/*
           Under everything, never over it: a poll can fail at any moment,
@@ -819,6 +820,95 @@ function TaskPage({
             <span>Showing the last read — this task could not be refreshed.</span>
           </div>
         )}
+      </div>
+    </div>
+    {/* The composer's frame is the page's, as the chat's sits under its transcript. */}
+    <div className="shrink-0">
+      <div className="max-w-5xl mx-auto px-6">
+        <TaskComposer key={task.id} task={task} />
+      </div>
+    </div>
+    </div>
+  )
+}
+
+const TAB_LABELS: Record<TaskPageTab, string> = { overview: 'Overview', subtasks: 'Subtasks', comments: 'Comments' }
+
+/**
+ * The work column's tabs (task page §3.3): Overview | Subtasks n/m | Comments n.
+ * Subtasks is absent for a subtask (one level only). The counts sit in slots of
+ * a fixed width from the first paint, so a count arriving late changes a
+ * number and never the row (§1). The selection is kept per task id for the
+ * session (the UI store), Overview by default. Arrow keys, Home and End move
+ * between tabs and select them, as ARIA tabs do.
+ */
+function TaskTabs({ task, commentCount, children }: {
+  task: TaskDto
+  /** Undefined until the comments read is in. */
+  commentCount: number | undefined
+  children: (tab: TaskPageTab) => React.ReactNode
+}): React.JSX.Element {
+  const stored = useUIStore((s) => s.taskPageTabs[task.id])
+  const setTab = useUIStore((s) => s.setTaskPageTab)
+  const tabs: TaskPageTab[] = task.parentTaskId ? ['overview', 'comments'] : ['overview', 'subtasks', 'comments']
+  const active: TaskPageTab = stored && tabs.includes(stored) ? stored : 'overview'
+  const refs = useRef<Partial<Record<TaskPageTab, HTMLButtonElement | null>>>({})
+  const count = (tab: TaskPageTab): { text: string; title?: string; width: string } | null => {
+    if (tab === 'subtasks') {
+      return task.subtaskCount > 0
+        ? { text: `${task.subtaskCompletedCount}/${task.subtaskCount}`, title: `${task.subtaskCompletedCount} of ${task.subtaskCount} done`, width: 'min-w-[3.25rem]' }
+        : { text: '0', width: 'min-w-[3.25rem]' }
+    }
+    if (tab === 'comments') return { text: commentCount === undefined ? '' : String(commentCount), width: 'min-w-[1.75rem]' }
+    return null
+  }
+  const onKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
+    const at = tabs.indexOf(active)
+    const next = event.key === 'ArrowRight' ? tabs[(at + 1) % tabs.length]
+      : event.key === 'ArrowLeft' ? tabs[(at - 1 + tabs.length) % tabs.length]
+      : event.key === 'Home' ? tabs[0]
+      : event.key === 'End' ? tabs[tabs.length - 1]
+      : null
+    if (!next) return
+    event.preventDefault()
+    setTab(task.id, next)
+    refs.current[next]?.focus()
+  }
+  return (
+    <div className="space-y-4">
+      {/* The local agent page's tab row (§13). */}
+      <div role="tablist" aria-label="Task" onKeyDown={onKeyDown}
+        className="flex flex-wrap gap-x-1 shadow-[inset_0_-1px_0_var(--color-border)]">
+        {tabs.map((tab) => {
+          const selected = tab === active
+          const badge = count(tab)
+          return (
+            <button key={tab} ref={(el) => { refs.current[tab] = el }} id={`task-tab-${tab}`} type="button" role="tab"
+              data-task-tab={tab} aria-selected={selected} aria-controls={`task-tabpanel-${tab}`} tabIndex={selected ? 0 : -1}
+              onClick={() => setTab(task.id, tab)}
+              className={`relative flex items-center border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                selected
+                  ? 'border-[var(--color-accent)] text-[var(--color-text)]'
+                  : 'border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]'
+              }`}>
+              {TAB_LABELS[tab]}
+              {badge && (
+                // The slot keeps its width whatever the count, so a late or changed count moves nothing.
+                <span className={`ml-1.5 inline-flex ${badge.width}`}>
+                  {badge.text && (
+                    <span data-task-tab-count title={badge.title}
+                      className="rounded bg-[var(--color-bg-tertiary)] px-1 text-[10px] tabular-nums text-[var(--color-text-muted)]">
+                      {badge.text}
+                    </span>
+                  )}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </div>
+      <div role="tabpanel" id={`task-tabpanel-${active}`} aria-labelledby={`task-tab-${active}`} data-task-tabpanel={active}>
+        {children(active)}
       </div>
     </div>
   )
@@ -891,189 +981,6 @@ interface AskState {
 const CLAIM_MATTERS: readonly TaskStatus[] = ['in_progress', 'blocked', 'error']
 
 /**
- * The Continue-with picker. `lead` replaces its opening sentence when the
- * task came here from its agent's queue for a reason worth saying (the
- * blockers it waits on, why the queue would not start it).
- */
-function StartTaskControls({ task, lead }: { task: TaskDto; lead?: React.ReactNode }): React.JSX.Element {
-  const { data: agents, isPending: agentsPending } = useAgents()
-  const { start, isPending } = useStartTask()
-  const [selected, setSelected] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  // An agent in an Agent Vault takes no tasks (main refuses it too).
-  const available = (agents ?? []).filter((agent) => agent.enabled && agent.source !== 'vault' &&
-    !readinessBlocksTurn(agent.readiness, agent.capabilities))
-  const onStart = async (): Promise<void> => {
-    setError(null)
-    if (!selected) { setError('Choose who will continue this task.'); return }
-    try {
-      await start(task.id, selected === 'model' ? { kind: 'model' } : { kind: 'agent', agentId: selected })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'This task could not be started.')
-    }
-  }
-  return (
-    <section aria-label="Continue this task" className="rounded-md border border-[var(--color-border)] px-3 py-2">
-      <div className="text-xs text-[var(--color-text-secondary)] mb-2">
-        {lead ?? 'Start a conversation with the task’s goal and handoff note.'}
-      </div>
-      <div className="flex items-center gap-2">
-        <select aria-label="Continue with" value={selected} disabled={isPending}
-          onChange={(event) => { setSelected(event.target.value); setError(null) }}
-          className="min-w-0 flex-1 rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1.5 text-xs text-[var(--color-text)]">
-          <option value="">Choose who continues</option>
-          <option value="model">Default chat model</option>
-          {available.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-        </select>
-        <button type="button" disabled={isPending || (agentsPending && selected !== 'model')}
-          onClick={() => void onStart()}
-          className="inline-flex w-24 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-white disabled:opacity-50">
-          {isPending && <Loader2 size={11} className="animate-spin" />}
-          Continue
-        </button>
-      </div>
-      {/* Only when there is one, last but for the notice: it moves nothing above it (§1). */}
-      {error && <div role="alert" className="pt-1 text-[11px] leading-4 text-[var(--color-danger)]">{error}</div>}
-      {/* The agent chosen here, not the task's assignee: Continue starts that one. */}
-      <TaskSessionNotice
-        task={task}
-        agent={selected && selected !== 'model'
-          ? { id: selected, name: available.find((agent) => agent.id === selected)?.name ?? 'This agent' }
-          : null}
-        className="pt-1"
-      />
-    </section>
-  )
-}
-
-/**
- * The warning, last under a task's Start, when the agent that Start would
- * run already works in a session: starting this one goes beside it. Nothing
- * for no agent (none chosen yet, the default chat model) or an idle one.
- *
- * A snapshot, not live (`live={false}`): Goal, Details and Add subtask sit
- * below this section, so a notice popping in or out as runs start and end
- * elsewhere would move them with no gesture (§1). It is taken when the page
- * opens on this task and when the agent changes (the picker), and Open still
- * goes to the chat it named.
- */
-function TaskSessionNotice({ task, agent, className }: {
-  task: TaskDto
-  agent: { id: string; name: string } | null
-  className?: string
-}): React.JSX.Element | null {
-  if (!agent) return null
-  return <AgentActiveSessionNotice agents={[agent]} live={false} snapshotKey={task.id} className={className} />
-}
-
-/** The task's assigned agent, for a Start through its queue. */
-function assignedAgent(task: TaskDto): { id: string; name: string } | null {
-  return task.assignee.kind === 'agent' && task.assignee.agentId
-    ? { id: task.assignee.agentId, name: task.assignee.name ?? 'This agent' }
-    : null
-}
-
-/**
- * Which Start a task gets. A **Ready task assigned to an agent whose queue
- * Cinna works** (main's list: enabled folder agents, bare and kit) starts
- * through that queue (`taskDispatch.runNext` with this task), so the
- * outside-content approval applies to a start from this page exactly as to
- * one the queue makes. Like any Run next it starts beside whatever the agent
- * already runs; the notice under Start says when that is.
- *
- * The Continue-with picker stays for every other task, and as the fallback
- * for one the queue cannot take: blockers still open or missing ("Waits on
- * …" says which), a `script` router, a queue that refused it as not
- * eligible (its sentence replaces the picker's), or a failed queue read. The
- * user may still start it by hand.
- *
- * While the queue read is in flight a Ready agent task shows the queue's
- * shape with its button disabled, rather than the picker it would then
- * replace (§1). The read is shared with the Tasks view and usually cached.
- */
-function StartControls({ task }: { task: TaskDto }): React.JSX.Element {
-  const agentId = task.assignee.kind === 'agent' && task.status === 'open' ? task.assignee.agentId : null
-  if (!agentId) return <StartTaskControls task={task} />
-  return <QueueStartGate task={task} agentId={agentId} />
-}
-
-function QueueStartGate({ task, agentId }: { task: TaskDto; agentId: string }): React.JSX.Element {
-  const list = useTaskDispatchList()
-  const setActiveChatId = useChatStore((state) => state.setActiveChatId)
-  const setActiveView = useUIStore((s) => s.setActiveView)
-  // Owned here, above both shapes, so a not-eligible refusal survives the
-  // switch to the picker it causes (§5).
-  const controls = useDispatchControls(agentId, {
-    onStarted: ({ chatId }) => {
-      setActiveChatId(chatId)
-      setActiveView('chat')
-    }
-  })
-  const openBlockers = task.blockedBy.filter((blocker) => !blocker.done)
-  const refusal = controls.error?.action === 'run' && controls.error.code === 'not_eligible' ? controls.error.message : null
-  const noQueue = list.isError || (!!list.data && !list.data.some((state) => state.agentId === agentId))
-  if (openBlockers.length > 0) return <StartTaskControls task={task} lead={<WaitsOn blockers={openBlockers} />} />
-  if (refusal) return <StartTaskControls task={task} lead={<span role="status">{refusal}</span>} />
-  if (noQueue || task.router === 'script') return <StartTaskControls task={task} />
-  return <DispatchStartControls task={task} controls={controls} ready={!!list.data} />
-}
-
-/**
- * "Waits on <task>, <task>": each open blocker a link to its task, a missing
- * one its id. One line, cut at the end, the whole sentence in the tooltip.
- */
-function WaitsOn({ blockers }: { blockers: TaskDto['blockedBy'] }): React.JSX.Element {
-  const openTask = useOpenTask()
-  return (
-    <span data-task-waits-on className="flex min-w-0 items-baseline whitespace-pre"
-      title={`Waits on ${blockers.map((blocker) => blocker.taskId ? blocker.title ?? blocker.id : `${blocker.id} (not found)`).join(', ')}`}>
-      <span className="shrink-0">Waits on </span>
-      {blockers.map((blocker, index) => (
-        <span key={blocker.id} className="flex min-w-0 items-baseline">
-          {blocker.taskId ? (
-            <button type="button" onClick={() => openTask(blocker.taskId!)}
-              className="min-w-0 truncate font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] transition-colors">
-              {blocker.title ?? blocker.id}
-            </button>
-          ) : (
-            <span className="min-w-0 truncate font-mono text-[11px]">{blocker.id} (not found)</span>
-          )}
-          {index < blockers.length - 1 && <span className="shrink-0">, </span>}
-        </span>
-      ))}
-    </span>
-  )
-}
-
-/**
- * Start through the agent's queue. A started task opens its chat, as the
- * picker's Continue does; a task whose file needs approval opens the Inbox on
- * that card; a refusal (the task's chat is still running a turn, every
- * runner slot is taken) is shown beside the button, and nothing closes (§6).
- */
-function DispatchStartControls({ task, controls, ready }: {
-  task: TaskDto
-  controls: ReturnType<typeof useDispatchControls>
-  ready: boolean
-}): React.JSX.Element {
-  const pending = controls.pending === 'run'
-  const error = controls.error?.action === 'run' ? controls.error.message : null
-  return (
-    <section aria-label="Start this task" className="rounded-md border border-[var(--color-border)] px-3 py-2">
-      <button type="button" disabled={!ready} aria-disabled={pending} aria-busy={pending}
-        onClick={() => { if (!pending) void controls.runNext(task.id) }}
-        className="inline-flex w-24 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-white disabled:opacity-50 aria-disabled:opacity-50">
-        {pending && <Loader2 size={11} className="animate-spin" />}
-        Start
-      </button>
-      {/* Only when there is one, last in the section: it moves nothing above it (§1). */}
-      {error && <div role="alert" className="pt-1 text-[11px] leading-4 text-[var(--color-danger)]">{error}</div>}
-      <TaskSessionNotice task={task} agent={assignedAgent(task)} className="pt-1" />
-    </section>
-  )
-}
-
-/**
  * "Paused <agent>'s queue" with **Resume**, on the page of the task the queue
  * paused on, beside the dispatch note that says why. Resume restarts the
  * queue; this task stays where it is. A refusal shows under it, last (§1, §6).
@@ -1133,9 +1040,10 @@ function Attention({ task, asks }: { task: TaskDto; asks: AskState }): React.JSX
 
   if (task.runtime && task.executor === 'desktop' && task.runsHere) return <TaskRuntimeControl key={task.id} task={task} />
 
-  if (!task.chatId && task.executor === 'desktop' && task.runsHere &&
-    ['new', 'refining', 'open', 'in_progress', 'blocked', 'error'].includes(task.status)) {
-    return <StartControls task={task} />
+  // A task with no chat that runs here starts from the composer under the page
+  // (`TaskComposer`); nothing below applies to it — a re-run has no chat to send into.
+  if (!task.chatId && task.executor === 'desktop' && task.runsHere && TASK_START_STATUSES.includes(task.status)) {
+    return null
   }
 
   if (task.status === 'blocked' && asks.count > 0) {

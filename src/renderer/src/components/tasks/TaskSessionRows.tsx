@@ -13,7 +13,8 @@ import type { TaskChatRole, TaskSessionDto, TaskSessionsDto } from '../../../../
  * its Running/Idle slot, shared with the Chat row.
  */
 
-const ROLE_WORDS: Record<TaskChatRole, string> = {
+/** What a chat did on the task, as the Sessions list and the composer's menu name it. */
+export const ROLE_WORDS: Record<TaskChatRole, string> = {
   created: 'Created',
   started: 'Picked up',
   reported: 'Reported',
@@ -51,8 +52,8 @@ export function ChatSessionValue({ title, running, onOpen, chatRow = false }: {
   )
 }
 
-/** A session that cannot be opened from here, as text. Only `open` sessions carry a chat id. */
-function sessionText(session: TaskSessionDto): string {
+/** A session's name as text (the composer strip's menu, and a session that cannot be opened from here). Only `open` sessions carry a chat id. */
+export function sessionText(session: TaskSessionDto): string {
   switch (session.state) {
     case 'open':
       return session.title ?? 'New Chat'
