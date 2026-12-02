@@ -19,7 +19,8 @@ import type { CinnaApp } from './app'
  * SDK's `interrupt`, which ends it as the real CLI does (`interrupted()` is the
  * witness that a stop reached the CLI). `--version`
  * and `auth status` answer as a logged-in install, so the launcher's own login
- * check passes without stubbing anything in main.
+ * check passes without stubbing anything in main; `deadLoginMarker` makes that
+ * saved login one the server refuses, until `claude auth login` runs.
  *
  * What the adapter asked of the CLI is the witness: an ACP
  * `session/set_config_option` for `model` reaches the CLI as `set_model`, and
@@ -68,6 +69,12 @@ export interface FakeClaudeInput {
   holdMarker?: string
   /** A regex source: a prompt it matches is answered `Heard <match>.` instead of `reply`. */
   echoPattern?: string
+  /**
+   * A saved login the server refuses: while this file exists, `auth status` still
+   * says logged in but every prompt is refused for authentication (the adapter's
+   * `-32000 Authentication required`), and `claude auth login` deletes it.
+   */
+  deadLoginMarker?: string
 }
 
 export const FAKE_CLAUDE_VERSION = '9.9.9'
@@ -80,7 +87,7 @@ export function writeFakeClaudeCli(cinna: CinnaApp, input: FakeClaudeInput): Fak
   const configPath = join(dir, 'config.json')
   const logPath = join(dir, 'log.jsonl')
   const path = join(dir, 'claude')
-  writeFileSync(configPath, JSON.stringify({ models: input.models, reply: input.reply, holdMarker: input.holdMarker, echoPattern: input.echoPattern }, null, 2))
+  writeFileSync(configPath, JSON.stringify({ models: input.models, reply: input.reply, holdMarker: input.holdMarker, echoPattern: input.echoPattern, deadLoginMarker: input.deadLoginMarker }, null, 2))
   // The launcher builds the child's whole environment, so the shim names node,
   // the script and its files itself.
   writeFileSync(path, [

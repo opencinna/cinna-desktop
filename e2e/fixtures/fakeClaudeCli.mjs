@@ -4,6 +4,8 @@
 // short turn:
 //
 // - `--version` and `auth status` answer as a logged-in install does;
+// - while the file `deadLoginMarker` exists, every prompt ends in the CLI's login-required
+//   error result (a saved login the server refused), and `auth login` deletes the file;
 // - `control_request` `initialize` answers with the models in FAKE_CLAUDE_CONFIG
 //   (`{ models: [{ value, displayName, description, supportsEffort?, supportedEffortLevels? }] }`);
 // - every other `control_request` succeeds with an empty response;
@@ -22,7 +24,7 @@
 // Every line it reads, and its argv, is appended to FAKE_CLAUDE_LOG (JSONL, each entry
 // with the process's `pid` and `cwd`), the only witness of what the adapter asked of
 // the CLI.
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 
@@ -35,11 +37,24 @@ if (args[0] === '--version' || args[0] === '-v') {
   process.exit(0)
 }
 if (args[0] === 'auth' && args[1] === 'status') {
-  process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: 'api_key', apiProvider: 'firstParty' }) + '\n')
+  // A dead-login setup is a saved subscription login (the only kind the connect
+  // proves with a prompt); every other setup keeps the key-based answer.
+  let subscription = false
+  try { subscription = !!JSON.parse(readFileSync(process.env.FAKE_CLAUDE_CONFIG, 'utf8')).deadLoginMarker } catch { /* no config */ }
+  process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: subscription ? 'claude.ai' : 'api_key', apiProvider: 'firstParty' }) + '\n')
   process.exit(0)
 }
 
 const config = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_CONFIG, 'utf8'))
+// A saved login the server no longer takes: `auth status` above still says logged in
+// (it reads the local credential), every prompt is refused, and `auth login` fixes it.
+const deadLogin = () => !!config.deadLoginMarker && existsSync(config.deadLoginMarker)
+if (args[0] === 'auth' && args[1] === 'login') {
+  log({ dir: 'argv', args })
+  if (config.deadLoginMarker) rmSync(config.deadLoginMarker, { force: true })
+  process.stdout.write('Login successful.\n')
+  process.exit(0)
+}
 const flag = (name) => {
   const joined = args.find((arg) => arg.startsWith(`${name}=`))
   if (joined) return joined.slice(name.length + 1)
@@ -129,6 +144,17 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line)
       send({ type: 'user', message: message.message, session_id: sessionId, parent_tool_use_id: null, uuid: message.uuid ?? randomUUID(), isReplay: true })
     }
     init()
+    if (deadLogin()) {
+      // What the real CLI ends a turn with on a revoked or expired login; the adapter
+      // turns it into the ACP `authRequired` error (-32000 "Authentication required").
+      const text = 'Invalid authentication credentials · Please run /login'
+      send({
+        type: 'result', subtype: 'success', is_error: true, duration_ms: 5, duration_api_ms: 5, num_turns: 1,
+        result: text, stop_reason: 'stop_sequence', session_id: sessionId, uuid: randomUUID(), total_cost_usd: 0, usage,
+        modelUsage: {}, permission_denials: []
+      })
+      return
+    }
     if (config.holdMarker && said.includes(config.holdMarker)) {
       held = `toolu_${randomUUID().replace(/-/g, '').slice(0, 24)}`
       log({ dir: 'event', event: 'held', toolUseId: held })

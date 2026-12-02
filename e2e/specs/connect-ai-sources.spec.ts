@@ -1,11 +1,12 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { RUNTIME_PINS } from '../../src/shared/runtimePins'
 import { test, expect, type CinnaApp } from '../fixtures/app'
+import { writeFakeClaudeCli } from '../fixtures/fakeClaudeCli'
 
 /**
  * The ways to give Cinna an AI source: the first-run Welcome's card list, and
@@ -401,6 +402,51 @@ test.describe('Claude Desktop installed', () => {
     await expect(card(page, 'Claude')).toHaveAccessibleDescription(described('Claude', true))
     await expect(page.getByRole('alert')).toHaveCount(0)
     expect(await page.evaluate(() => window.api.settings.getAll().then((s) => s.localAgentsDefaultEngine))).not.toBe('claude')
+  })
+})
+
+test.describe('a saved Claude login the server refuses', () => {
+  test.use({ env: envs.claude })
+
+  test('the Claude card verifies the saved login with one prompt, signs in when it is refused, then makes Claude the default', async ({ cinna }) => {
+    // `claude auth status` reads the local credential only, so a revoked or
+    // expired login still reads "logged in"; the connect proves it with one
+    // real request. The scripted `claude` (named through the Claude path; the
+    // download is off) refuses every prompt while the marker exists, as the
+    // real CLI does on a dead login, and its `auth login` removes the marker.
+    await takeCliOffPath(cinna)
+    const page = cinna.page
+    await expect(welcome(page)).toBeVisible()
+    const dead = join(cinna.sandbox.root, 'dead-claude-login')
+    writeFileSync(dead, '')
+    const fake = writeFakeClaudeCli(cinna, {
+      models: [
+        { value: 'default', displayName: 'Default', description: 'fake', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'] },
+        { value: 'haiku', displayName: 'Haiku', description: 'fake', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'] }
+      ],
+      reply: 'OK',
+      deadLoginMarker: dead
+    })
+    await page.evaluate((path) => window.api.settings.set('localAgentsClaudePath', path), fake.path)
+    await expect.poll(() => page.evaluate(() => window.api.localTools.claudeAuth().then((a) => a.state))).toBe('logged_in')
+
+    await card(page, 'Claude').click()
+
+    // Connected: first run goes on to the first agent's name.
+    const form = page.getByRole('dialog', { name: 'Welcome to Cinna!' })
+    await expect(form).toBeVisible({ timeout: 60_000 })
+    await expect(welcome(page)).toHaveCount(0)
+
+    // The verify's prompt went first, on the cheapest model, and was refused;
+    // the sign-in ran because of it, not because the probe said logged out.
+    expect(fake.prompts()).toEqual(['Reply with OK.'])
+    expect(fake.controls('set_model').map((entry) => entry.message?.request?.model)).toContain('haiku')
+    const order = fake.log().flatMap((entry) =>
+      entry.dir === 'argv' && entry.args?.[0] === 'auth' ? ['auth login'] : entry.dir === 'in' && entry.message?.type === 'user' ? ['prompt'] : [])
+    expect(order).toEqual(['prompt', 'auth login'])
+    expect(existsSync(dead)).toBe(false)
+    expect(await page.evaluate(() => window.api.localTools.claudeAuth().then((a) => a.state))).toBe('logged_in')
+    expect(await page.evaluate(() => window.api.settings.getAll().then((s) => s.localAgentsDefaultEngine))).toBe('claude')
   })
 })
 
