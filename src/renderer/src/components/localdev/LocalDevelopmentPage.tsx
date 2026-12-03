@@ -23,7 +23,7 @@ const actionClass = 'ambient-button inline-flex items-center justify-center gap-
 const primaryActionClass = 'inline-flex items-center justify-center gap-2 rounded-md bg-[var(--color-accent)] px-3 py-2 text-xs font-medium text-white hover:bg-[var(--color-accent-hover)] disabled:opacity-50 transition-colors'
 const EXAMPLES = [
   { title: 'Build a new agent', text: 'Help me build an agent that ' },
-  { title: 'Improve an existing agent', text: 'Show me the agents I can build on this Cinna instance, then help me improve one.' },
+  { title: 'Review and improve my agent', text: 'Show me the agents I can build on this Cinna instance, then review the one I choose and recommend improvements before changing anything.' },
   { title: 'Explore what’s possible', text: 'Explain what I can build with Cinna and help me turn my idea into an agent.' }
 ]
 

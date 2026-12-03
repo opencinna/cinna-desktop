@@ -195,7 +195,8 @@ describe('Local Development entry', () => {
   it('inserts starters without sending and routes the first message to the prepared local assistant', async () => {
     renderPage()
     await screen.findByRole('textbox')
-    fireEvent.click(screen.getByRole('button', { name: 'Improve an existing agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review and improve my agent' }))
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Show me the agents I can build on this Cinna instance, then review the one I choose and recommend improvements before changing anything.')
     expect(mocks.start).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Start building' }))
     await waitFor(() => expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ agentIds: ['builder'], mode: null, providerId: null, mcpIds: [] })))
