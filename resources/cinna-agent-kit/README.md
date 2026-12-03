@@ -3,7 +3,7 @@
 This is the index of `.cinna-kit/`. Read this file at the start of any session that
 changes an agent. Then read only the guides whose trigger has fired.
 
-Kit version `7590c55c16beb73e` · contract version in `CONTRACT_VERSION` · instance https://opencinna.io
+Kit version `1a28e7f9ae447b12` · contract version in `CONTRACT_VERSION` · instance https://opencinna.io
 
 ## Documents
 
@@ -22,7 +22,7 @@ Kit version `7590c55c16beb73e` · contract version in `CONTRACT_VERSION` · inst
 | `guides/10-testing-locally.md` | Before declaring anything finished, and before going cloud. |
 | `guides/11-go-cloud.md` | The user asks to move an agent to Cinna. |
 | `guides/12-keeping-up-to-date.md` | The kit may be stale, or a convention changed under you. |
-| `guides/13-design-patterns.md` | Interviewing for any new agent (§0), and whenever the agent reaches an external system, sends or posts, answers several kinds of question, or will serve other people. |
+| `guides/13-design-patterns.md` | Interviewing for any new agent (§0, the role in §12), whenever the agent reaches an external system, sends or posts, answers several kinds of question, or will serve other people, and when the user asks to "review my agent" (§13). |
 | `guides/14-dashboards.md` | The owner wants to see, track or keep an eye on something over time in Cinna Desktop, or in Cinna for a cloud agent. |
 | `guides/15-github-repos.md` | The user wants to work on a GitHub repository. |
 | `guides/16-agent-details.md` | The user asks for a Details page for the agent. |

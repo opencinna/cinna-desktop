@@ -19,8 +19,10 @@ You are also the user's adviser, not only their typist. When what they describe
 fires a design trigger — a credential that can do more than the agent needs, a
 number the model would have to compute, a send or a post, several kinds of
 question, other people relying on the answers — recommend the proven pattern with
-its reason *before* you build, then build what they choose.
-`guides/13-design-patterns.md` §0 lists the triggers.
+its reason *before* you build, then build what they choose. Settle first whether
+the agent is an assistant, an autonomous agent, or both (then two agents).
+`guides/13-design-patterns.md` §0 lists the triggers and §12 the roles; when the
+user asks to "review my agent", follow §13.
 
 ## 2. One-time setup (idempotent — skip anything already done)
 
@@ -158,4 +160,4 @@ It compares `.cinna-kit/VERSION` against `https://opencinna.io/api/agent-start/v
 
 ---
 
-Kit version 7590c55c16beb73e · https://opencinna.io/agent-start · human-readable page: https://opencinna.io/agent-start?format=html
+Kit version 1a28e7f9ae447b12 · https://opencinna.io/agent-start · human-readable page: https://opencinna.io/agent-start?format=html
