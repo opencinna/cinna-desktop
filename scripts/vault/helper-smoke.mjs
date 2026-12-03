@@ -422,6 +422,21 @@ try {
   const codeOf = (out, tag) => new RegExp(`${tag}=(\\d+)/(\\d+)`).exec(out)?.slice(1).join('/')
 
   if (!NO_NET) {
+    // The probes below go out to the internet and outlast both the short test window (3 s) and
+    // the test hold cap (HOLD_MAX_MS): one pypi request took 11 s on 2026-12-03. A vault that
+    // locks mid-step throws, and the throw aborts every check after it. So keep it open the way
+    // a long turn would, with a fresh hold before the current one reaches the cap.
+    let holdN = 0
+    let holdCur = 'net-probes-0'
+    await call('vault.hold', { vaultId, holdId: holdCur })
+    const keepAlive = setInterval(() => {
+      const prev = holdCur
+      holdCur = `net-probes-${++holdN}`
+      call('vault.hold', { vaultId, holdId: holdCur })
+        .finally(() => call('vault.release', { vaultId, holdId: prev }))
+        .catch(() => {})
+    }, HOLD_MAX_MS / 2)
+    try {
     await step('egress from inside the guest', async () => {
       const cred = credOf(inst0.token)
       const out = await guestShell([
@@ -468,9 +483,8 @@ try {
     // D37 fail closed: a vaultd restart drops the event subscription; every live credential is
     // revoked then, and the helper reopens the subscription (vault-init's killvaultd=touch hook).
     await step('vaultd restart: credentials revoked, subscription back', async () => {
-      // Waiting for the reopen involves no gated action: hold the vault open past the short window.
-      await call('vault.hold', { vaultId, holdId: 'restart-probe' })
-      try { await restartProbe() } finally { await call('vault.release', { vaultId, holdId: 'restart-probe' }).catch(() => {}) }
+      // Waiting for the reopen involves no gated action: the net-probes hold above keeps it open.
+      await restartProbe()
     })
     async function restartProbe() {
       const inst = await call('vault.approve', { vaultId, action: 'install', detail: 'restart probe' })
@@ -501,6 +515,10 @@ try {
       const out2 = await guestShell(probeCmd('AFTEREND2', 'https://pypi.org/simple/', cred2))
       check(stderrLog.filter((l) => l.includes('install credential revoked')).length > revokedBefore && codeOf(out2, 'AFTEREND2') === '000/403',
         'D37: exec-end over the reopened subscription revokes the credential', codeOf(out2, 'AFTEREND2'))
+    }
+    } finally {
+      clearInterval(keepAlive)
+      await call('vault.release', { vaultId, holdId: holdCur }).catch(() => {})
     }
   }
 
