@@ -41,7 +41,7 @@ Implementation companion to [developer_tools.md](developer_tools.md). All three 
 
 ### `managedGit.ts`
 - `createManagedGit(deps)` — `root()` = `<runtimes>/git-<version>`; `installed()` = `bin/git` is a file; `ensureInstalled()` (single-flight, once per run, returns null when failed/off/unsupported/marked); `wrapperPath()` writes the wrapper (temp + rename, only on change) when installed and `markUsed(root)` at most every `MARK_USED_INTERVAL_MS` (1 h); `wrapperLocation()` without looking; `fallback({install})`; `supported()`
-- `install()` — `sweepStaging` then `installPinnedAsset` with `locate` = `bin/git` exists **and** `probeVersion` (run with `managedGitEnv(unpacked)`) equals `versionOutput`, `publishDir` = the tree root. A `locate` rejection writes `unsupportedMarkerName(version)` (`.git-<v>-unsupported`, dot-prefixed so neither sweep takes it). A fresh publish runs `sweepSuperseded(runtimes, 'git', …)`
+- `install()` — `sweepStaging` then `installPinnedAsset` with `locate` = `bin/git` exists **and** `probeVersion` (run with `managedGitEnv(unpacked)`) matches `versionOutput` (`reportsPinnedVersion`: exact, or with `.dirty` appended, which dugite-native's linux-arm64 build prints), `publishDir` = the tree root. A `locate` rejection writes `unsupportedMarkerName(version)` (`.git-<v>-unsupported`, dot-prefixed so neither sweep takes it). A fresh publish runs `sweepSuperseded(runtimes, 'git', …)`
 - `managedGitEnv(root, platform)`, `gitWrapperScript(root, platform, version)`, `shellQuote(value)`
 
 ## Configuration

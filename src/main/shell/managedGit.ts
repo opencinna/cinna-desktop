@@ -108,6 +108,16 @@ export function managedGitEnv(
   return vars
 }
 
+/**
+ * Whether `git --version` answered the pin. dugite-native's linux-arm64 build
+ * reports `git version <x.y.z>.dirty` (built from a tree with local patches; the
+ * other three platforms print the bare version), so that one suffix is allowed.
+ * The archive's sha256 already fixes the bytes; this only proves the tree runs.
+ */
+export function reportsPinnedVersion(answer: string | null, versionOutput: string): boolean {
+  return answer === versionOutput || answer === `${versionOutput}.dirty`
+}
+
 /** The `git` wrapper for a managed tree at `root`. */
 export function gitWrapperScript(root: string, platform: NodeJS.Platform, version: string): string {
   const lines = ['#!/bin/sh', `# Cinna's managed git ${version} (dugite-native). Written by the app; do not edit.`]
@@ -191,7 +201,7 @@ export function createManagedGit(deps: ManagedGitDeps) {
         const env: Record<string, string> = {}
         for (const { name, value } of managedGitEnv(unpacked, deps.platform)) env[name] = value
         const answer = await deps.probeVersion(git, env)
-        if (answer !== deps.versionOutput) {
+        if (!reportsPinnedVersion(answer, deps.versionOutput)) {
           logger.warn('the downloaded git failed its version check', { answer })
           rejected = `version check answered ${JSON.stringify(answer)}`
           return null

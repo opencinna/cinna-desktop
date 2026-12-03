@@ -202,3 +202,16 @@ describe('runtime pins', () => {
     expect(PINNED_ANTIGRAVITY_VERSION).toBe(RUNTIME_PINS.antigravity.cli)
   })
 })
+
+describe('the Agent Vault guest’s git', () => {
+  it('is the desktop’s pinned linux-arm64 git, byte for byte (bump native/vault/guest/build/inputs.lock with it)', () => {
+    const lock = readJson('native/vault/guest/build/inputs.lock') as { files: Record<string, unknown> }
+    const asset = RUNTIME_PINS.git.assets['linux-arm64']!
+    expect(lock.files['git']).toEqual({
+      version: RUNTIME_PINS.git.cli,
+      release: RUNTIME_PINS.git.release,
+      url: asset.url,
+      sha256: asset.sha256
+    })
+  })
+})

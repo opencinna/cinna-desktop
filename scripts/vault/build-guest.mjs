@@ -35,9 +35,13 @@ function sh(script, args = [], opts = {}) {
   return execFileSync('/bin/sh', ['-c', script, 'sh', ...args], { stdio: ['ignore', 'pipe', 'inherit'], ...opts })
 }
 
-/** Cached download, verified against the pin every time; a mismatch deletes the file and fails. */
+/**
+ * Cached download, verified against the pin every time; a mismatch deletes the file and fails.
+ * Cached under the pin's digest as well as the URL's name: some names carry no version
+ * (`uv-aarch64-unknown-linux-gnu.tar.gz`), and a bumped pin must not meet the old bytes.
+ */
 async function input(name, pin) {
-  const file = path.join(CACHE, path.basename(new URL(pin.url).pathname))
+  const file = path.join(CACHE, `${pin.sha256.slice(0, 12)}-${path.basename(new URL(pin.url).pathname)}`)
   if (!fs.existsSync(file)) {
     log(`download ${name}: ${pin.url}`)
     const part = `${file}.part`
@@ -69,6 +73,8 @@ function unpackZboot(vmlinuz) {
 async function main() {
   const lock = JSON.parse(fs.readFileSync(LOCK_PATH, 'utf8'))
   const pins = lock.files
+  for (const name of ['node', 'uv', 'git']) if (!pins[name]) fail(`inputs.lock has no ${name} pin`)
+  if (!lock.debian.securityMirror) fail('inputs.lock has no debian.securityMirror')
   fs.mkdirSync(CACHE, { recursive: true })
   fs.rmSync(WORK, { recursive: true, force: true })
   fs.mkdirSync(WORK, { recursive: true })
@@ -107,6 +113,7 @@ async function main() {
   fs.chmodSync(path.join(stage, 'init'), 0o755)
   fs.copyFileSync(files.node, path.join(inputs, 'node.tar.xz'))
   fs.copyFileSync(files.uv, path.join(inputs, 'uv.tar.gz'))
+  fs.copyFileSync(files.git, path.join(inputs, 'git.tar.gz'))
   sh('bsdtar -xOf "$1" data.tar.xz | bsdtar -xOf - ./usr/share/keyrings/debian-archive-keyring.pgp > "$2"', [
     files['debian-archive-keyring'],
     path.join(inputs, 'debian-archive-keyring.gpg')
@@ -116,7 +123,7 @@ async function main() {
   fs.copyFileSync(path.join(GUEST_SRC, 'rootfs/usr/lib/cinna/boot.js'), path.join(inputs, 'boot.js'))
   fs.copyFileSync(path.join(GUEST_SRC, 'rootfs/sbin/vault-init'), path.join(inputs, 'vault-init'))
   fs.copyFileSync(path.join(GUEST_SRC, 'initrd/init'), path.join(inputs, 'initrd-init'))
-  const imageJson = { version: VERSION, node: pins.node.version, uv: pins.uv.version }
+  const imageJson = { version: VERSION, node: pins.node.version, uv: pins.uv.version, git: pins.git.version }
   fs.writeFileSync(path.join(inputs, 'image.json'), JSON.stringify(imageJson) + '\n')
   const q = (s) => `'${String(s).replaceAll("'", "'\\''")}'`
   fs.writeFileSync(
@@ -126,9 +133,11 @@ async function main() {
       `IMAGE_VERSION=${q(VERSION)}`,
       `DEBIAN_SUITE=${q(lock.debian.suite)}`,
       `DEBIAN_MIRROR=${q(lock.debian.mirror)}`,
+      `DEBIAN_SECURITY_MIRROR=${q(lock.debian.securityMirror)}`,
       `DEBIAN_INCLUDE=${q(lock.debian.include.join(','))}`,
       `NODE_VERSION=${q(pins.node.version)}`,
-      `UV_VERSION=${q(pins.uv.version)}`
+      `UV_VERSION=${q(pins.uv.version)}`,
+      `GIT_VERSION=${q(pins.git.version)}`
     ].join('\n') + '\n'
   )
   const buildInitrd = path.join(WORK, 'build.cpio.gz')
@@ -220,6 +229,7 @@ async function main() {
     debian: lock.debian,
     node: pins.node.version,
     uv: pins.uv.version,
+    git: pins.git.version,
     kernelRelease: KVER,
     verity: {
       dataBlocks: build.dataBlocks,

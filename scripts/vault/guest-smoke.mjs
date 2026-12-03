@@ -52,7 +52,7 @@ function check(name, ok, detail) {
 // ---------------------------------------------------------------- host services
 
 const proxyLog = []
-const ALLOW = new Set(['example.com'])
+const ALLOW = new Set(['example.com', 'github.com'])
 function proxyServer(sock) {
   return unixServer(sock, (c) => {
     let buf = Buffer.alloc(0)
@@ -384,6 +384,10 @@ async function main() {
         'echo "@@direct $(curl -sS -m 3 --noproxy "*" http://1.1.1.1 2>&1 | head -n 1)"',
         'echo "@@deny $(curl -sS -m 10 -o /dev/null -w "%{http_code}" https://denied.example.net 2>&1 | tail -c 100)"',
         'echo "@@allow $(curl -sS -m 15 -o /dev/null -w "%{http_code}" https://example.com 2>&1 | tail -c 100)"',
+        // The image's own git (not Debian's) over https through the proxy, as the agent.
+        'echo "@@git $(command -v git) $(git --version 2>&1)"',
+        'echo "@@gitremote $(timeout 30 git ls-remote https://github.com/git/git HEAD 2>&1 | head -c 120)"',
+        'echo "@@uv $(uv --version 2>&1)"',
         'echo "@@rootro $(touch /usr/smoke 2>&1 | grep -c "Read-only")"',
         'echo "@@root $(findmnt -n -o SOURCE,FSTYPE /)"',
         'echo "@@vault $(findmnt -n -o SOURCE,FSTYPE /vault)"',
@@ -430,6 +434,9 @@ async function main() {
       check('direct egress fails', /unreachable|Could not connect|Failed to connect/i.test(v.direct ?? ''), v.direct)
       check('proxy denies a host off the allowlist', /403/.test(v.deny ?? ''), v.deny)
       check('proxy lets an allowlisted host through', /^(200|301|302)$/.test(v.allow ?? ''), v.allow)
+      check('git is the pinned upstream release at /usr/bin/git', new RegExp(`^/usr/bin/git git version ${lock.git.replaceAll('.', '\\.')}(\\.dirty)?$`).test(v.git ?? ''), v.git)
+      check('git reaches an allowlisted https remote through the proxy', /^[0-9a-f]{40}\tHEAD/.test(v.gitremote ?? ''), v.gitremote)
+      check('uv is the pinned release', (v.uv ?? '').startsWith(`uv ${lock.uv} `), v.uv)
       check('root is read-only dm-verity erofs', v.rootro === '1' && /\/dev\/mapper\/root erofs/.test(v.root ?? ''), `${v.rootro} ${v.root}`)
       check('/vault is the LUKS mapping', /\/dev\/mapper\/vault ext4/.test(v.vault ?? ''), v.vault)
       check('terminal runs as agent 1000:1000, no other groups', v.ids === '1000:1000:1000', v.ids)

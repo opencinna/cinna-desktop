@@ -20,7 +20,7 @@ fail() { echo "VAULT build FAILED: $*"; sync; poweroff -f; sleep 10; }
 date -s "@$(arg vault.time)" >/dev/null || fail "clock"
 EPOCH=$(arg vault.epoch)
 . /inputs/build.env || fail "build.env"
-# build.env: KVER IMAGE_VERSION DEBIAN_SUITE DEBIAN_MIRROR DEBIAN_INCLUDE NODE_VERSION UV_VERSION
+# build.env: KVER IMAGE_VERSION DEBIAN_SUITE DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR DEBIAN_INCLUDE NODE_VERSION UV_VERSION GIT_VERSION
 
 for m in virtio_blk virtio_net virtio_rng vsock vmw_vsock_virtio_transport ext4 erofs dm_mod dm_verity loop; do
   modprobe "$m" || echo "modprobe $m failed"
@@ -45,8 +45,27 @@ debootstrap --arch=arm64 --variant=minbase --include="$DEBIAN_INCLUDE" \
   --keyring=/inputs/debian-archive-keyring.gpg \
   "$DEBIAN_SUITE" "$ROOT" "$DEBIAN_MIRROR" >/work/debootstrap.log 2>&1 \
   || { tail -n 30 /work/debootstrap.log; fail "debootstrap"; }
+step "debootstrap done"
+
+# debootstrap installs the suite as released; fixes published since come from debian-security
+# (signed by the same archive keyring). The upgrade takes them up to the build day.
+step "security upgrade from $DEBIAN_SECURITY_MIRROR"
+cp /etc/resolv.conf "$ROOT/etc/resolv.conf" || fail "resolv.conf for apt"
+echo "deb $DEBIAN_SECURITY_MIRROR $DEBIAN_SUITE-security main" >"$ROOT/etc/apt/sources.list.d/security.list"
+chroot "$ROOT" env DEBIAN_FRONTEND=noninteractive apt-get -q update >/work/apt.log 2>&1 \
+  || { tail -n 20 /work/apt.log; fail "apt-get update"; }
+# --with-new-pkgs: a fix that needs a new dependency is installed, not kept back; anything still
+# kept back fails the build rather than shipping without its fix.
+chroot "$ROOT" env DEBIAN_FRONTEND=noninteractive apt-get -q -y -o Dpkg::Options::=--force-confold upgrade --with-new-pkgs >>/work/apt.log 2>&1 \
+  || { tail -n 20 /work/apt.log; fail "apt-get upgrade"; }
+SIM=$(chroot "$ROOT" apt-get -s upgrade --with-new-pkgs 2>&1) || { echo "$SIM" | tail -n 20; fail "apt-get -s upgrade"; }
+NOT_UPGRADED=$(echo "$SIM" | sed -n 's/.* \([0-9][0-9]*\) not upgraded\.$/\1/p')
+[ "$NOT_UPGRADED" = 0 ] || { echo "$SIM" | tail -n 20; fail "security updates kept back (not upgraded: ${NOT_UPGRADED:-unknown})"; }
+step "security upgrade: $(grep -c '^Unpacking ' /work/apt.log) packages upgraded"
+# Debian's git is not installed: the image carries the pinned upstream release below instead.
+! chroot "$ROOT" dpkg-query -W git >/dev/null 2>&1 || fail "Debian's git is in the root"
 chroot "$ROOT" dpkg-query -W -f '${Package} ${Version} ${Architecture}\n' | sort >"$OUT/packages.txt" || fail "package list"
-step "debootstrap done: $(wc -l <"$OUT/packages.txt") packages"
+step "debian root: $(wc -l <"$OUT/packages.txt") packages"
 
 step "node $NODE_VERSION"
 tar -xJf /inputs/node.tar.xz -C "$ROOT/usr/local" --strip-components=1 --no-same-owner || fail "node extract"
@@ -58,6 +77,31 @@ step "uv $UV_VERSION"
 mkdir -p /tmp/uv && tar -xzf /inputs/uv.tar.gz -C /tmp/uv --strip-components=1 --no-same-owner || fail "uv extract"
 install -m 0755 /tmp/uv/uv /tmp/uv/uvx "$ROOT/usr/local/bin/" || fail "uv install"
 chroot "$ROOT" /usr/local/bin/uv --version | grep -q "^uv $UV_VERSION" || fail "uv --version in the root"
+
+# git: dugite-native's relocatable build (the same bytes the desktop pins for linux-arm64), because
+# Debian's git trails upstream security releases. Its https helper links the root's libcurl4t64, so
+# libcurl's default CA bundle is Debian's and the proxy env applies as for curl. The wrapper sets what
+# dugite sets except PREFIX (npm reads it as its global prefix) and GIT_SSL_CAINFO (not needed, see above).
+step "git $GIT_VERSION"
+GIT_ROOT=/usr/lib/cinna/git
+mkdir -p "$ROOT$GIT_ROOT" && tar -xzf /inputs/git.tar.gz -C "$ROOT$GIT_ROOT" --no-same-owner || fail "git extract"
+rm -rf "$ROOT$GIT_ROOT/ssl"
+cat >"$ROOT/usr/bin/git" <<EOF
+#!/bin/sh
+# Agent Vault: git $GIT_VERSION (dugite-native), written by the image build. Debian's git is not installed.
+GIT_EXEC_PATH=$GIT_ROOT/libexec/git-core; export GIT_EXEC_PATH
+GIT_TEMPLATE_DIR=$GIT_ROOT/share/git-core/templates; export GIT_TEMPLATE_DIR
+if [ -z "\${GIT_CONFIG_SYSTEM:-}" ]; then GIT_CONFIG_SYSTEM=$GIT_ROOT/etc/gitconfig; export GIT_CONFIG_SYSTEM; fi
+exec $GIT_ROOT/bin/git "\$@"
+EOF
+chmod 0755 "$ROOT/usr/bin/git"
+chroot "$ROOT" git --version | grep -Eq "^git version $GIT_VERSION(\.dirty)?\$" || fail "git --version in the root: $(chroot "$ROOT" git --version 2>&1)"
+[ -x "$ROOT$GIT_ROOT/libexec/git-core/git-remote-https" ] || fail "no git-remote-https in the git tree"
+LDD=$(chroot "$ROOT" ldd "$GIT_ROOT/libexec/git-core/git-remote-https") || fail "ldd git-remote-https"
+! echo "$LDD" | grep -q "not found" || fail "git-remote-https has a missing library: $LDD"
+chroot "$ROOT" sh -c 'set -e; cd /tmp; git init -q g; cd g; echo x >f; git add f; git -c user.name=b -c user.email=b@b commit -qm b; cd ..; git clone -q g g2; test -f g2/f; test -d g/.git/hooks; rm -rf g g2' \
+  || fail "git init/commit/clone in the root"
+step "git: $(chroot "$ROOT" git --version)"
 
 step "cinna files"
 install -d -m 0755 "$ROOT/usr/lib/cinna" "$ROOT/etc/cinna" "$ROOT/etc/profile.d" "$ROOT/vault"

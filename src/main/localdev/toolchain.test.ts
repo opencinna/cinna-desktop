@@ -4,9 +4,10 @@ vi.mock('../host/runtimeHost', async () => {
 })
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   createToolchain,
   managedUvLayoutAt,
@@ -715,4 +716,18 @@ describe('installed desktop CLI', () => {
     })
   })
 
+})
+
+describe('the Agent Vault guest’s uv', () => {
+  it('is the desktop’s pinned uv, byte for byte (bump native/vault/guest/build/inputs.lock with it)', () => {
+    const lock = JSON.parse(
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../../native/vault/guest/build/inputs.lock'), 'utf8')
+    ) as { files: Record<string, { version: string; url: string; sha256: string }> }
+    const linux = UV_ASSETS['linux-arm64']!
+    expect(lock.files['uv']).toEqual({
+      version: PINNED_UV_VERSION,
+      url: uvAssetUrl(PINNED_UV_VERSION, linux.file),
+      sha256: linux.sha256
+    })
+  })
 })

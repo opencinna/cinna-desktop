@@ -9,7 +9,7 @@ vi.mock('../logger/logger', () => ({
   createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} })
 }))
 
-const { createManagedGit, gitWrapperScript, MARK_USED_INTERVAL_MS, shellQuote, unsupportedMarkerName } = await import('./managedGit')
+const { createManagedGit, gitWrapperScript, MARK_USED_INTERVAL_MS, reportsPinnedVersion, shellQuote, unsupportedMarkerName } = await import('./managedGit')
 const { extractArchive } = await import('../managed/managedAsset')
 
 /**
@@ -124,6 +124,19 @@ describe('installing the managed git', () => {
     expect(nextStart.git.ensureInstalled()).toBeNull()
     expect(await nextStart.git.fallback()).toBeNull()
     expect(nextStart.download).not.toHaveBeenCalled()
+  })
+
+  it('accepts the .dirty suffix dugite-native’s linux-arm64 build prints, and nothing else', async () => {
+    expect(reportsPinnedVersion('git version 2.53.0', 'git version 2.53.0')).toBe(true)
+    expect(reportsPinnedVersion('git version 2.53.0.dirty', 'git version 2.53.0')).toBe(true)
+    expect(reportsPinnedVersion('git version 2.53.01', 'git version 2.53.0')).toBe(false)
+    expect(reportsPinnedVersion('git version 2.53.0.windows.1', 'git version 2.53.0')).toBe(false)
+    expect(reportsPinnedVersion(null, 'git version 2.53.0')).toBe(false)
+    ;({ archive, sha } = packTree('2.53.0.dirty'))
+    const { git } = managed()
+    await git.ensureInstalled()
+    expect(readdirSync(runtimes)).toEqual(['git-2.53.0'])
+    expect(await git.installed()).toBe(true)
   })
 
   it('keeps the unsupported marker through a sweep', async () => {
