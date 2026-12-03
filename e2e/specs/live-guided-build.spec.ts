@@ -1,10 +1,21 @@
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import type { Locator, Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { test, expect, type CinnaApp } from '../fixtures/app'
-import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
-import { LIVE_ENGINE, liveEngineOptions, requireLiveEngine, seedLiveModel, useLiveRuntime } from '../fixtures/liveEngine'
-import { SCAFFOLD_SCRIPT_FILES, SCAFFOLD_SKILL_FILES } from '../../src/main/services/localAgents/guidedBuild'
+import { LIVE_ENGINE, liveEngineOptions, requireLiveEngine } from '../fixtures/liveEngine'
+import {
+  activeRun,
+  arrange as arrangeAgent,
+  briefCard,
+  builtParts,
+  chatIdsFor,
+  drive,
+  guidedComposer as guidedComposerOf,
+  invitation,
+  openGuidedAgent,
+  saveTranscript,
+  transcript,
+  turnStarted,
+  type Arranged
+} from '../fixtures/liveGuided'
 
 /**
  * @live — **the guided first build on a real agent**: a new user's blank kit
@@ -46,6 +57,7 @@ test.use(liveEngineOptions())
 
 const AGENT = 'News Digest'
 const DESCRIPTION = 'Keeps me up to date on AI news.'
+
 /**
  * A daily check as a new user types it: when and what,
  * but not where from or how it reaches them — so the interview has something
@@ -53,183 +65,12 @@ const DESCRIPTION = 'Keeps me up to date on AI news.'
  */
 const JOB = 'Every weekday morning, check what is new in AI and tell me what matters.'
 const TASK = 'Summarize this for me: "The quarterly report shows revenue up 12% while costs grew 4%; the board approved a new office in Lisbon."'
-/** A plain-text question gets this reply instead of a modal answer. */
-const NUDGE = 'Your recommendations are fine. Please use what you have and propose the build brief.'
 
-const MAX_ROUNDS = 6
-/** Permission asks a build may raise before the run counts as stuck. */
-const MAX_ASKS = 40
-
-/** The composer's guided-build row (it names no agent: one shows at a time). */
-function invitation(page: Page): Locator {
-  return page.getByRole('listitem').filter({ hasText: 'this chat starts with guidance' })
-}
-
-function guidedComposer(page: Page, name = AGENT): Locator {
-  return page.getByRole('combobox', { name: `Describe what ${name} should do for you…`, exact: true })
-}
-
-function anyComposer(page: Page): Locator {
-  return page.locator('textarea[data-chat-composer]').first()
-}
-
-const briefCard = (page: Page): Locator => page.getByRole('group', { name: 'Build brief', exact: true }).last()
-
-interface Arranged { agentId: string; folder: string }
-
-async function arrange(cinna: CinnaApp, name = AGENT, description = DESCRIPTION): Promise<Arranged> {
-  await cinna.skipOnboarding()
-  const model = await seedLiveModel(cinna)
-  console.log(`live-guided-build engine: ${LIVE_ENGINE.label}, chat model: ${model}`)
-  await cinna.page.evaluate(() => window.api.settings.set('autoChatTitles', false))
-  const root = await addAgentRoot(cinna)
-  const agent = await createFolderAgent(cinna, root, name, description, { unbuilt: true })
-  expect(agent.unbuilt).toBe(true)
-  await useLiveRuntime(cinna, agent.id)
-  await cinna.relaunch()
-  await cinna.skipOnboarding()
-  await cinna.page.evaluate(() => window.api.localAgents.rescan())
-  if (!agent.path) throw new Error('the scaffolded agent has no folder')
-  return { agentId: agent.id, folder: agent.path }
-}
-
-/** The agent page's new-chat composer, with the guided-build row on it. */
-async function openAgent(page: Page, name = AGENT): Promise<void> {
-  await expect(async () => {
-    await page.getByRole('button', { name: 'Agents', exact: true }).click()
-    await page.getByRole('button', { name, exact: true }).click()
-    await expect(guidedComposer(page, name)).toBeVisible({ timeout: 2000 })
-    await expect(invitation(page)).toBeVisible({ timeout: 2000 })
-  }).toPass({ timeout: 30_000 })
-}
-
-/** Entries beyond the scaffold under `scripts/` and `skills/`, and the manifest's schedules. */
-function builtParts(folder: string): { scripts: string[]; skills: string[]; schedules: number; credentials: number } {
-  const list = (dir: string, scaffold: readonly string[]): string[] => existsSync(join(folder, dir))
-    ? readdirSync(join(folder, dir)).filter((n) => !n.startsWith('.') && n !== '__pycache__' && !scaffold.includes(n))
-    : []
-  let schedules = 0
-  let credentials = 0
-  try {
-    const manifest = JSON.parse(readFileSync(join(folder, 'cinna-agent.json'), 'utf8'))
-    schedules = Array.isArray(manifest.schedules) ? manifest.schedules.length : 0
-    credentials = Array.isArray(manifest.credentials) ? manifest.credentials.length : 0
-  } catch { /* unreadable: counts as none */ }
-  return { scripts: list('scripts', SCAFFOLD_SCRIPT_FILES), skills: list('skills', SCAFFOLD_SKILL_FILES), schedules, credentials }
-}
-
-async function chatIdsFor(page: Page, agentId: string): Promise<string[]> {
-  return page.evaluate(async (id) => (await window.api.chat.list()).filter((c) => c.agentId === id).map((c) => c.id), agentId)
-}
-
-async function activeRun(page: Page, chatId: string): Promise<string | null> {
-  return page.evaluate(async (id) => (await window.api.chat.get(id))?.activeRunId ?? null, chatId)
-}
-
-/**
- * The chat is listed before its first run starts (the new-chat flow binds the
- * agent, then sends), so "no run" right after a send is not "turn ended".
- * Wait until a run has started or the agent has already answered.
- */
-async function turnStarted(page: Page, chatId: string): Promise<void> {
-  await expect.poll(() => page.evaluate(async (id) => {
-    const chat = await window.api.chat.get(id)
-    return (chat?.activeRunId ?? null) !== null || (chat?.messages ?? []).some((m) => m.role !== 'user')
-  }, chatId), { message: 'the first turn starts', timeout: 60_000 }).toBe(true)
-}
-
-/** The chat's messages as markdown, for the transcript file and failure messages. */
-async function transcript(page: Page, chatId: string): Promise<string> {
-  const chat = await page.evaluate((id) => window.api.chat.get(id), chatId)
-  if (!chat) return '(no chat)'
-  return chat.messages.map((m) => {
-    if (m.role === 'tool_call') return `**tool_call ${m.toolName}** (${m.toolProvider ?? ''})${m.toolError ? ' ERROR' : ''}\n\`\`\`json\n${JSON.stringify(m.toolInput ?? {}, null, 2)}\n\`\`\``
-    if (m.role === 'tool_result') return `**tool_result ${m.toolName ?? ''}**: ${(m.content ?? '').slice(0, 600)}`
-    const parts = Array.isArray((m as { parts?: unknown[] }).parts) ? JSON.stringify((m as { parts?: unknown[] }).parts).slice(0, 1500) : ''
-    return `**${m.role}**: ${m.content ?? ''}${parts && m.role !== 'user' ? `\n<parts>${parts}</parts>` : ''}`
-  }).join('\n\n')
-}
-
-function saveTranscript(name: string, text: string): void {
-  const path = test.info().outputPath(name)
-  writeFileSync(path, text)
-  console.log(`transcript: ${path}`)
-}
-
-type Step = 'brief' | 'question' | 'permission' | 'idle'
-
-/**
- * Answer what the agent puts in front of the person until `done` holds or
- * the rounds run out: a question modal (recommended option, else the first),
- * a permission ask (Allow once), or a turn that ended with neither (a plain
- * text reply, answered with {@link NUDGE} when `nudge` is set).
- */
-async function drive(
-  cinna: CinnaApp,
-  chatId: () => Promise<string>,
-  done: () => Promise<boolean>,
-  opts: { nudge: boolean; log: string[]; timeout: number }
-): Promise<void> {
-  const page = cinna.page
-  const answer = page.getByRole('button', { name: /^Answer( questions)?$/ }).last()
-  const allow = page.getByRole('button', { name: 'Allow once', exact: true }).first()
-  const deadline = Date.now() + opts.timeout
-  let rounds = 0
-  let asks = 0
-  await turnStarted(page, await chatId())
-  while (!(await done())) {
-    if (Date.now() > deadline) throw new Error(`timed out driving the chat:\n${opts.log.join('\n')}`)
-    if (rounds - asks > MAX_ROUNDS || asks > MAX_ASKS) throw new Error(`more than ${MAX_ROUNDS} rounds:\n${opts.log.join('\n')}`)
-    let step: Step | null = null
-    await expect.poll(async () => {
-      if (await done()) step = 'brief'
-      else if (await allow.isVisible()) step = 'permission'
-      else if (await answer.isVisible() && await answer.isEnabled()) step = 'question'
-      else if ((await activeRun(page, await chatId())) === null) step = 'idle'
-      return step
-    }, { timeout: Math.max(1000, deadline - Date.now()), intervals: [1000] }).not.toBeNull()
-    rounds += 1
-    if (step === 'brief') break
-    if (step === 'permission') {
-      asks += 1
-      const text = (await allow.locator('xpath=ancestor::*[4]').innerText().catch(() => '')).slice(0, 300)
-      opts.log.push(`round ${rounds}: permission ask — ${text.replace(/\s+/g, ' ')}`)
-      await allow.click()
-      continue
-    }
-    if (step === 'question') {
-      await answer.click()
-      const modal = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: /^Send answers?$/ }) })
-      await expect(modal).toBeVisible()
-      const questions = modal.locator('[data-question-index]')
-      const n = await questions.count()
-      const picked: string[] = []
-      for (let i = 0; i < n; i++) {
-        const q = questions.nth(i)
-        const text = (await q.locator('.font-medium').first().innerText()).trim()
-        const options = q.getByRole('button').filter({ hasNotText: 'Other (enter custom answer)' })
-        const recommended = options.filter({ hasText: /Recommended/i })
-        const choice = (await recommended.count()) > 0 ? recommended.first() : options.first()
-        const label = (await choice.innerText()).split('\n')[0].trim()
-        await choice.click()
-        picked.push(`  - ${text} → ${label}`)
-      }
-      opts.log.push(`round ${rounds}: ${n} question(s)\n${picked.join('\n')}`)
-      await modal.getByRole('button', { name: /^Send answers?$/ }).click()
-      await expect(modal).toHaveCount(0, { timeout: 30_000 })
-      continue
-    }
-    // idle with no brief and nothing to answer — unless the brief landed as the turn ended
-    if (await done()) break
-    opts.log.push(`round ${rounds}: the turn ended with no question tool and no brief`)
-    if (!opts.nudge) break
-    const input = anyComposer(page)
-    await input.fill(NUDGE)
-    await input.press('Enter')
-    const id = await chatId()
-    await expect.poll(async () => (await activeRun(page, id)) !== null || (await done()), { timeout: 30_000 }).toBe(true)
-  }
-}
+/** The shared harness (`e2e/fixtures/liveGuided.ts`), with this spec's agent as the default. */
+const arrange = (cinna: CinnaApp, name = AGENT, description = DESCRIPTION): Promise<Arranged> =>
+  arrangeAgent(cinna, { name, description, unbuilt: true })
+const guidedComposer = (page: Page, name = AGENT): ReturnType<typeof guidedComposerOf> => guidedComposerOf(page, name)
+const openAgent = (page: Page, name = AGENT): Promise<void> => openGuidedAgent(page, name)
 
 test('a daily-check job is interviewed into a brief, and Start building gets the agent built', async ({ cinna }) => {
   test.setTimeout(20 * 60_000)
