@@ -10,6 +10,18 @@ import { useUIStore } from '../stores/ui.store'
 import { useLocalDevStore } from '../stores/localDev.store'
 import { unwrapIpcError } from '../utils/ipcError'
 import { describeOpenExternalFailure } from './useSystem'
+import { composerDraftKey, EMPTY_COMPOSER_DRAFT, useComposerDraftStore } from '../stores/composerDraft.store'
+import { dropQueuedComposerFiles } from '../utils/composerUpload'
+
+/**
+ * The build page's files live in the shared composer draft store, under their
+ * own surface, so a pick, drop or paste lands exactly as in the chat composer
+ * (paths held until send, uploads finishing into this draft after navigation).
+ * The text stays in the local-development store beside it.
+ */
+export function developmentDraftKey(profileId: string | undefined): string {
+  return composerDraftKey(profileId, 'local-development')
+}
 
 /**
  * Which action is running, not merely *that* one is.
@@ -64,11 +76,16 @@ export function useDevelopmentWorkspace() {
       if (!mounted.current || useAuthStore.getState().currentUser?.id !== data.profileId) return
       await queryClient.invalidateQueries({ queryKey: ['agents'] })
       if (!mounted.current || useAuthStore.getState().currentUser?.id !== data.profileId) return
-      await startNewChat({ isCurrent: () => mounted.current && useAuthStore.getState().currentUser?.id === data.profileId, message: draft.trim(), agentIds: [agentId], mode: null, providerId: null, providers: undefined, allModels: undefined, mcpIds: [] })
+      // Read at send, not passed in: the files are whatever the draft holds now.
+      const filesKey = developmentDraftKey(data.profileId)
+      const attachments = useComposerDraftStore.getState().drafts[filesKey]?.files.attachments ?? []
+      await startNewChat({ isCurrent: () => mounted.current && useAuthStore.getState().currentUser?.id === data.profileId, message: draft.trim(), agentIds: [agentId], mode: null, providerId: null, providers: undefined, allModels: undefined, mcpIds: [], attachments: attachments.length ? attachments : undefined })
       if (!mounted.current || useAuthStore.getState().currentUser?.id !== data.profileId) return
       const sendError = useChatStore.getState().sendError
       if (sendError) { setError(sendError); return }
       useLocalDevStore.getState().setDraft(data.profileId, '')
+      dropQueuedComposerFiles(filesKey)
+      useComposerDraftStore.getState().update(filesKey, () => ({ files: EMPTY_COMPOSER_DRAFT.files }))
       useUIStore.getState().setSidebarTab('chats')
       useUIStore.getState().setActiveView('chat')
     } catch (err) { if (mounted.current) setError(unwrapIpcError(err, 'Could not start your build session.')) }

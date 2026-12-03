@@ -5,6 +5,7 @@ import { useAuthStore } from '../../stores/auth.store'
 import { useLocalDevStore } from '../../stores/localDev.store'
 import { useUIStore } from '../../stores/ui.store'
 import { useChatStore } from '../../stores/chat.store'
+import { useComposerDraftStore } from '../../stores/composerDraft.store'
 import type { DevelopmentContext } from '../../../../shared/developmentSession'
 import { LocalDevelopmentPage } from './LocalDevelopmentPage'
 import { LocalDevStatusButton } from './LocalDevStatusButton'
@@ -61,6 +62,9 @@ const context = {
 } as DevelopmentContext
 let sessionContext = vi.fn()
 let prepareSession = vi.fn()
+const IMAGE = '/userData/tmp/pasted/Pasted image.png'
+const pendingImage = { id: IMAGE, filename: 'Pasted image.png', size: 3, mimeType: 'image/png', source: 'pending' as const }
+let files: Record<string, ReturnType<typeof vi.fn>>
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return render(<QueryClientProvider client={client}><LocalDevelopmentPage /></QueryClientProvider>)
@@ -71,7 +75,17 @@ beforeEach(() => {
   mocks.start.mockReset().mockResolvedValue(undefined)
   sessionContext = vi.fn().mockResolvedValue(context)
   prepareSession = vi.fn().mockResolvedValue({ agentId: 'builder' })
-  window.api = { localDev: { sessionContext, prepareSession } } as unknown as typeof window.api
+  files = {
+    pasteFromClipboard: vi.fn().mockResolvedValue({ success: true, paths: [IMAGE] }),
+    clipboardHasFileRefs: vi.fn().mockResolvedValue(false),
+    resolvePaths: vi.fn().mockResolvedValue({ success: true, files: [pendingImage] }),
+    pickPaths: vi.fn().mockResolvedValue({ success: true, files: [pendingImage] }),
+    getPathForFile: vi.fn().mockReturnValue(IMAGE),
+    readImageThumbnail: vi.fn().mockResolvedValue({ success: false, error: 'none' }),
+    readImageDataUrl: vi.fn().mockResolvedValue({ success: false, error: 'none' })
+  }
+  window.api = { localDev: { sessionContext, prepareSession }, files } as unknown as typeof window.api
+  useComposerDraftStore.setState({ drafts: {} })
   useAuthStore.getState().setCurrentUser({ id: 'alice', username: 'alice@example.com', displayName: 'Alice', type: 'cinna_user', hasPassword: false, cinnaServerUrl: context.serverUrl })
   useLocalDevStore.setState({ state: ready, subscribed: true, drafts: {}, pageMode: 'chat' })
   useChatStore.setState({ sendError: null })
@@ -408,5 +422,58 @@ describe('an account workspace that needs attention', () => {
     expect(await screen.findByText('Signed in as bob@example.com, but this account is alice@example.com.')).toBeTruthy()
     expect(screen.getByText(expired.detail)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Re-authenticate' })).toHaveProperty('disabled', false)
+  })
+})
+
+describe('files on the build page, as in the chat composer', () => {
+  const paste = (types: string[]): boolean =>
+    !fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { types, getData: () => 'Q3 report.pdf', files: [] } })
+  it('attaches a pasted image and sends it with the first message, then clears it', async () => {
+    renderPage()
+    await screen.findByRole('textbox')
+    expect(paste(['Files'])).toBe(true)
+    await waitFor(() => expect(files.resolvePaths).toHaveBeenCalledWith({ paths: [IMAGE] }))
+    expect(await screen.findByRole('button', { name: 'Remove Pasted image.png' })).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Build an agent like this mockup' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start building' }))
+    await waitFor(() => expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ agentIds: ['builder'], attachments: [pendingImage] })))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Pasted image.png' })).toBeNull())
+  })
+  it('keeps the files when the first send fails', async () => {
+    mocks.start.mockImplementation(async () => { useChatStore.setState({ sendError: 'Some files are no longer available.' }) })
+    renderPage()
+    await screen.findByRole('textbox')
+    paste(['Files'])
+    expect(await screen.findByRole('button', { name: 'Remove Pasted image.png' })).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Build it' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start building' }))
+    expect(await screen.findByText('Some files are no longer available.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove Pasted image.png' })).toBeTruthy()
+  })
+  it('leaves a text paste native and keeps the text of an ambiguous one when it holds no files', async () => {
+    renderPage()
+    await screen.findByRole('textbox')
+    expect(paste(['text/plain'])).toBe(false)
+    expect(paste(['Files', 'text/plain'])).toBe(true)
+    await waitFor(() => expect(files.clipboardHasFileRefs).toHaveBeenCalled())
+    expect(files.pasteFromClipboard).not.toHaveBeenCalled()
+  })
+  it('attaches a dropped file and a picked one', async () => {
+    renderPage()
+    const box = (await screen.findByRole('textbox')).parentElement!
+    const dataTransfer = { types: ['Files'], files: [new File(['x'], 'mockup.png')], dropEffect: 'none' }
+    fireEvent.dragEnter(box, { dataTransfer })
+    fireEvent.drop(box, { dataTransfer })
+    await waitFor(() => expect(files.resolvePaths).toHaveBeenCalledWith({ paths: [IMAGE] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Attach files' }))
+    await waitFor(() => expect(files.pickPaths).toHaveBeenCalled())
+  })
+  it('takes no files while the composer is blocked', async () => {
+    sessionContext.mockResolvedValue({ ...context, blocker: 'Claude is not logged in.' })
+    renderPage()
+    await screen.findByText(/Claude is not logged in/)
+    expect(screen.getByRole('button', { name: 'Attach files' })).toHaveProperty('disabled', true)
+    expect(paste(['Files'])).toBe(false)
+    expect(files.pasteFromClipboard).not.toHaveBeenCalled()
   })
 })

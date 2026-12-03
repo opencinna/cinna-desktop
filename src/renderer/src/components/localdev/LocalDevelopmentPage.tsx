@@ -1,9 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { BookOpen, SendHorizontal, Loader2, RefreshCw, FolderSync, KeyRound, MessageSquare, Settings2, TerminalSquare } from 'lucide-react'
+import { BookOpen, SendHorizontal, Loader2, RefreshCw, FolderSync, KeyRound, MessageSquare, Paperclip, Settings2, TerminalSquare } from 'lucide-react'
 import { useAuthStore } from '../../stores/auth.store'
 import { useUIStore } from '../../stores/ui.store'
 import { useLocalDevStore } from '../../stores/localDev.store'
-import { useDevelopmentWorkspace, type DevelopmentAction } from '../../hooks/useDevelopmentWorkspace'
+import { developmentDraftKey, useDevelopmentWorkspace, type DevelopmentAction } from '../../hooks/useDevelopmentWorkspace'
+import { useChatAttachments } from '../../hooks/useChatAttachments'
+import { composerCanPreview, useComposerAttachmentOpen } from '../../hooks/useAttachmentOpen'
+import { attachmentImageRef } from '../../utils/imageDataCache'
+import { insertPastedText, pasteIntent, PASTE_NOTHING_USABLE } from '../../utils/composerPaste'
+import { unwrapIpcError } from '../../utils/ipcError'
+import { AttachmentList } from '../chat/AttachmentBadge'
 import { serverLabel } from '../../utils/agentNavigation'
 import { RuntimeInstallAction } from './RuntimeInstallAction'
 import { RuntimeLoginButton, RuntimeLoginCancel, RuntimeLoginStatus } from './RuntimeLoginAction'
@@ -150,7 +156,14 @@ function DevelopmentSetupNotice({ warning, children }: { warning: boolean; child
     : <section aria-label="Development setup" role="status" className="mt-6 space-y-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-4">{children}</section>
 }
 
-/** Draft notifications stay here: typing must not rerender the workspace and its CLI guides. */
+/**
+ * Draft notifications stay here: typing must not rerender the workspace and its CLI guides.
+ *
+ * Files reach this draft the three ways they reach the chat composer — the
+ * paperclip, a drop on the box, a paste of an image or of copied files — and
+ * through the same draft store, so they are held as paths until Start building
+ * ingests them for the builder (a local agent: the local store).
+ */
 function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend }: {
   profileId: string
   active: boolean
@@ -164,6 +177,13 @@ function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend
   const draft = useLocalDevStore((s) => s.drafts[profileId] ?? '')
   const setDraft = (text: string): void => useLocalDevStore.getState().setDraft(profileId, text)
   const textarea = useRef<HTMLTextAreaElement>(null)
+  const files = useChatAttachments(null, 'local', developmentDraftKey(profileId))
+  const openAttachment = useComposerAttachmentOpen()
+  const [dragDepth, setDragDepth] = useState(0)
+  const canAttach = !busy && !blocked
+  // An upload still resolving its paths would be missing from the send.
+  const canSend = !busy && !blocked && !files.isUploading && !!draft.trim()
+  const send = (): void => { if (canSend) void onSend(draft) }
   // The sidebar button asks again, for a page that is already open and so never remounts.
   const focusRequest = useLocalDevStore((s) => s.composerFocusRequest)
   useEffect(() => {
@@ -179,19 +199,81 @@ function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend
     input.style.height = 'auto'
     input.style.height = `${Math.min(input.scrollHeight, 180)}px`
   }, [draft])
+  const focusInput = (): void => { textarea.current?.focus() }
+  const attachPaths = (paths: string[]): void => { void files.pickFromPaths(paths).finally(focusInput) }
+  const attachClipboard = (): void => {
+    void window.api.files.pasteFromClipboard()
+      .then((result) => {
+        if (!result.success) files.setError(result.error)
+        else if (result.paths.length === 0) files.setError(PASTE_NOTHING_USABLE)
+        else attachPaths(result.paths)
+      })
+      .catch((err: unknown) => files.setError(unwrapIpcError(err)))
+  }
+  const isFileDrag = (event: React.DragEvent): boolean => canAttach && event.dataTransfer.types.includes('Files')
+  const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (!canAttach) return
+    const intent = pasteIntent(Array.from(event.clipboardData?.types ?? []))
+    if (intent === 'text') return
+    event.preventDefault()
+    if (intent === 'files') { attachClipboard(); return }
+    // Text plus a picture of it (an Excel copy) or a file plus its name (a
+    // Finder copy): only main can tell them apart, as in the chat composer.
+    const el = event.currentTarget
+    const raw = event.clipboardData?.getData('text/plain') ?? ''
+    void window.api.files.clipboardHasFileRefs().catch(() => false).then((hasFiles) => {
+      if (!el.isConnected) return
+      if (hasFiles) attachClipboard()
+      else insertPastedText(el, raw)
+    })
+  }
   return (
     <>
-      <form className="mt-6" onSubmit={(event) => { event.preventDefault(); if (!blocked) void onSend(draft) }}>
-        <div className="ambient-grid-surface rounded-2xl border border-[var(--color-border)] bg-[var(--color-bg-input)] overflow-hidden focus-within:border-[var(--color-accent)] transition-colors [--ambient-input-tint:var(--color-border)] focus-within:[--ambient-input-tint:var(--color-accent)]">
+      <form className="mt-6" onSubmit={(event) => { event.preventDefault(); send() }}>
+        <div
+          onDragEnter={(event) => { if (!isFileDrag(event)) return; event.preventDefault(); setDragDepth((d) => d + 1) }}
+          onDragOver={(event) => { if (!isFileDrag(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }}
+          // Leave and drop always settle the counter, even if the box was blocked mid-drag.
+          onDragLeave={(event) => { if (event.dataTransfer.types.includes('Files')) setDragDepth((d) => Math.max(0, d - 1)) }}
+          onDrop={(event) => {
+            if (event.dataTransfer.types.includes('Files')) setDragDepth(0)
+            if (!isFileDrag(event)) return
+            event.preventDefault()
+            // Under the sandbox only webUtils can name a dropped file's path;
+            // a folder comes back empty and is not sent to main.
+            const paths = Array.from(event.dataTransfer.files ?? [])
+              .map((file) => window.api.files.getPathForFile(file))
+              .filter((path): path is string => typeof path === 'string' && path.length > 0)
+            if (paths.length === 0) files.setError('Folders and unresolved files cannot be attached')
+            else attachPaths(paths)
+          }}
+          className={`ambient-grid-surface rounded-2xl border border-[var(--color-border)] bg-[var(--color-bg-input)] overflow-hidden focus-within:border-[var(--color-accent)] transition-colors [--ambient-input-tint:var(--color-border)] focus-within:[--ambient-input-tint:var(--color-accent)]`}>
           <AmbientGrid active={active} inputRef={textarea} />
           <label htmlFor="development-message" className="sr-only">Describe the agent you want to build</label>
           <textarea id="development-message" ref={textarea} value={draft} onChange={(event) => setDraft(event.target.value)} disabled={busy || blocked} rows={4}
             placeholder="Build an agent that…"
             className="block w-full resize-none bg-transparent px-4 py-3 text-sm leading-relaxed text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] outline-none disabled:opacity-60"
-            onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!blocked) void onSend(draft) } }} />
+            onPaste={onPaste}
+            onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() } }} />
+          {/* Below the text, as in the chat composer: a file arriving pushes the
+              button row down, never the line being typed (ux_rules §1). */}
+          {files.attachments.length > 0 && <div className="px-3 pb-2 pt-1 flex flex-wrap items-end gap-1 justify-end">
+            <AttachmentList attachments={files.attachments} variant="input" align="right"
+              onRemove={(id) => { const file = files.attachments.find((a) => a.id === id); if (file) files.remove(file) }}
+              onClick={openAttachment} canClick={composerCanPreview} previewsOnClick thumbnailFor={attachmentImageRef} />
+          </div>}
+          {/* The box is usually focused, so its accent border alone would not show a drag. */}
+          {dragDepth > 0 && <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-[var(--color-accent)]/10 border-2 border-dashed border-[var(--color-accent)] text-[var(--color-accent)] text-xs font-medium">Drop to attach</div>}
         </div>
-        <div className="flex items-center justify-end px-1 pt-2">
-          <button type="submit" disabled={busy || blocked || !draft.trim()} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[var(--color-success)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-80 disabled:opacity-20 disabled:cursor-not-allowed transition-opacity">
+        {/* The attach error sits between the two buttons, one line, so it moves neither (ux_rules §1). */}
+        <div className="flex items-center gap-3 px-1 pt-2">
+          <button type="button" aria-label={files.isUploading ? 'Uploading…' : 'Attach files'} title={files.isUploading ? 'Uploading…' : 'Attach files'} disabled={!canAttach || files.isUploading}
+            onClick={() => { void files.pick().finally(focusInput) }}
+            className="inline-flex shrink-0 items-center justify-center rounded-lg p-1.5 text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+            {files.isUploading ? <Loader2 size={16} className="animate-spin" /> : <Paperclip size={16} />}
+          </button>
+          <div role={files.error ? 'alert' : undefined} title={files.error ?? undefined} className="flex-1 min-w-0 truncate text-right text-[11px] text-[var(--color-danger)]">{files.error}</div>
+          <button type="submit" disabled={!canSend} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[var(--color-success)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-80 disabled:opacity-20 disabled:cursor-not-allowed transition-opacity">
             {sending ? <Loader2 size={16} className="animate-spin" /> : <SendHorizontal size={16} />} {sending ? 'Starting…' : 'Start building'}
           </button>
         </div>
