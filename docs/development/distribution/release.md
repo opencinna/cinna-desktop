@@ -192,10 +192,11 @@ Composer [voice input](../../chat/voice_input/voice_input.md) runs a native prog
 Where the vault steps go in the [release runbook](#release-runbook):
 
 1. **Before `npm version` (step 2), only if the guest changed** since the published one (`git log <last tag>.. -- native/vault/guest scripts/vault/build-guest.*` shows commits): `npx electron-vite build`, `make vault-image RELEASE=1 VERSION=<x.y.z-n>`, `npm run vault:pin-guest -- --app-version <the version step 2 will create>`, paste the printed block into `src/shared/runtimePins.ts`, run `npm test` (the pin test parses it), commit. `npm version` needs the clean tree.
-2. **Before `npm run release:mac` (step 3), always:** `make vault-release`. A dry run first is cheap: `make vault-release DRY_RUN=1`. While the pin is unpublished it removes `resources/vault/VaultHelper.app` and says so: that release ships no vault helper and the app reports Agent Vault unavailable. Packaging accepts a missing helper only with an unpublished pin; a helper that is there must always be the release one.
-3. **After `release:mac` has made the draft, only with a new guest:** run the printed `gh release upload v<version> …` line, so the guest assets ship on the same draft.
-4. **Step 6** checks the guest assets are on the draft (new guest) or that the pinned URLs answer (`curl -sIL <rootfs url> | head -1` → 200).
-5. **Step 9** cleans the vault build leftovers.
+2. **Before publishing, only if the guest or the helper changed** (`git log <last tag>.. -- native/vault scripts/vault`): `make vault-upgrade-smoke` — the last release's vault must open with this checkout's helper and guest (test flavor, unattended; it does not touch the real keychain, see step 7 for that).
+3. **Before `npm run release:mac` (step 3), always:** `make vault-release`. A dry run first is cheap: `make vault-release DRY_RUN=1`. While the pin is unpublished it removes `resources/vault/VaultHelper.app` and says so: that release ships no vault helper and the app reports Agent Vault unavailable. Packaging accepts a missing helper only with an unpublished pin; a helper that is there must always be the release one.
+4. **After `release:mac` has made the draft, only with a new guest:** run the printed `gh release upload v<version> …` line, so the guest assets ship on the same draft.
+5. **Step 6** checks the guest assets are on the draft (new guest) or that the pinned URLs answer (`curl -sIL <rootfs url> | head -1` → 200).
+6. **Step 9** cleans the vault build leftovers.
 
 ### Usage strings: `extendInfo` is a map
 
@@ -472,6 +473,8 @@ The draft is invisible to `electron-updater`, so existing installs won't try to 
 3. Open the in-app logs overlay (`Cmd+\``) → filter for scope `updater`.
 4. Watch for: `checking for update` → `update available: ${version}` → `download X%` → `update downloaded`.
 5. Confirm the relaunch. An install at 0.5.3 or earlier opens the "Update ready" dialog by itself; later ones open nothing when the download finishes and only show the ready badge (sidebar footer, or the top bar with the sidebar hidden), so click it and choose **Restart now** — see [Auto-Update](../auto_update/auto_update.md).
+
+6. **Releases with a vault change (guest or helper):** on the previous installed release, make a vault agent with a file in it, update to the draft, unlock with Touch ID, and confirm the file is there and a turn runs. It is the only end-to-end check of the release helper with the real keychain and Secure Enclave key; `make vault-upgrade-smoke` runs the test flavor only.
 
 If something's wrong, immediately flip back to draft (`--draft=true`) — installed clients that already saw the public release will continue, but new ones won't.
 

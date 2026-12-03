@@ -37,6 +37,8 @@ e2e/playwright-report
 /build/vault-guest/
 /build/vault-dev-electron/
 /build/vault-guest-release/
+# make vault-upgrade-smoke: the previous release's worktree and its downloaded guest.
+/build/vault-upgrade/
 
 # The Agent Vault helper, built by scripts/vault/build-helper.sh, and the guest
 # pins it generates from build/vault-guest/guest.lock.json.

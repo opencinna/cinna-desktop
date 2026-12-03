@@ -10,7 +10,7 @@ PW := npx playwright test -c e2e/playwright.config.ts
 # (CINNA_E2E_LIVE_ENGINE, e2e/fixtures/liveEngine.ts); claude/codex/antigravity use your own login.
 LIVE_ENV = $(if $(LIVE_ENGINE),CINNA_E2E_LIVE_ENGINE=$(LIVE_ENGINE) )
 
-.PHONY: help test test-hub typecheck build speech-helper vault-image vault-helper vault-release vault-clean vault-helper-smoke vault-dev vault-dev-restart vault-move-smoke vault-live vault-switch-live vault-send-now-live vault-provider-error-smoke kit-sync contract contract-next contract-snapshot pin-assets demo-localdev demo-clean dashboard-gallery e2e e2e-only e2e-one e2e-notes-matrix e2e-live e2e-integration e2e-integration-notes e2e-offline e2e-engine e2e-ui e2e-trace e2e-clean e2e-clean-engine bare-mac-image bare-mac bare-mac-clean live-ctl live-help live-flow live-login-verify
+.PHONY: help test test-hub typecheck build speech-helper vault-image vault-helper vault-release vault-clean vault-helper-smoke vault-upgrade-smoke vault-dev vault-dev-restart vault-move-smoke vault-live vault-switch-live vault-send-now-live vault-provider-error-smoke kit-sync contract contract-next contract-snapshot pin-assets demo-localdev demo-clean dashboard-gallery e2e e2e-only e2e-one e2e-notes-matrix e2e-live e2e-integration e2e-integration-notes e2e-offline e2e-engine e2e-ui e2e-trace e2e-clean e2e-clean-engine bare-mac-image bare-mac bare-mac-clean live-ctl live-help live-flow live-login-verify
 
 help: ## List targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -57,6 +57,10 @@ vault-dev-restart: ## Rebuild everything the dev vault runs on, then start it: a
 vault-helper-smoke: ## Drive a test-flavor helper against the real guest image (no prompts, no billing): make vault-helper-smoke [NO_NET=1]
 	FLAVOR=test sh scripts/vault/build-helper.sh
 	node scripts/vault/helper-smoke.mjs $(if $(NO_NET),--no-net,)
+
+vault-upgrade-smoke: ## A vault made by the last release opens in this checkout (test helpers, real guests, no prompts, no billing): make vault-upgrade-smoke [PREV=<tag>] (default the latest tag reachable from HEAD; worktree + its guest cached in build/vault-upgrade/; needs make vault-image)
+	FLAVOR=test sh scripts/vault/build-helper.sh
+	node scripts/vault/upgrade-smoke.mjs $(if $(PREV),--prev $(PREV),)
 
 vault-move-smoke: ## Move to vault… on a real VM with the pinned Claude + adapter, no prompt sent (no billing); needs make vault-helper + vault-image
 	npx vitest run --config scripts/vault/vitest.move-smoke.config.ts --silent=false
