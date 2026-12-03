@@ -161,12 +161,12 @@ function opencodeAsset(target: string, sha256: string, size: number): RuntimePin
   }
 }
 
-const GIT_CLI = '2.56.0'
-/** dugite-native's release tag; its second repackaging of git 2.56.0. */
-const GIT_RELEASE_TAG = 'v2.56.0-2'
+const GIT_CLI = '2.56.1'
+/** dugite-native's release tag; its first packaging of git 2.56.1, the security release (CVE-2026-111760 and five more). */
+const GIT_RELEASE_TAG = 'v2.56.1'
 const GIT_RELEASE = `https://github.com/desktop/dugite-native/releases/download/${GIT_RELEASE_TAG}`
 /** Asset names carry the git version and the short commit dugite-native built from, not the tag. */
-const GIT_ASSET_PREFIX = `dugite-native-v${GIT_CLI}-a44aeca`
+const GIT_ASSET_PREFIX = `dugite-native-v${GIT_CLI}-238326e`
 
 /** One dugite-native tarball: `<plat>` is the release's own platform name. */
 function gitAsset(plat: string, sha256: string, size: number): RuntimePinAsset {
@@ -485,16 +485,16 @@ export const RUNTIME_PINS = {
      * Linux) — that runs from anywhere only with the environment dugite itself
      * sets, which is why it is run through a wrapper script and not by path.
      *
-     * Every row was downloaded from the release and hashed on 2026-11-06, and
+     * Every row was downloaded from the release and hashed on 2026-12-03, and
      * agreed with the digest GitHub publishes for the asset; `size` is the byte
      * count of the same download. **Windows is absent**: the wrapper is a POSIX
      * shell script, and a Windows git ships as its own installer anyway.
      */
     assets: {
-      'darwin-arm64': gitAsset('macOS-arm64', '1110de343de11cc6f469b782b60f36217b9199b5e06875dd65baa26dd60563c7', 63488287),
-      'darwin-x64': gitAsset('macOS-x64', '52cc663281e1ec2f1d76ba781193ca4847e62dbbf767f6c99ec9ec5b978a7659', 67470398),
-      'linux-x64': gitAsset('ubuntu-x64', '1efd8ce0516b670b6b6d0f49ecaf395ceb8cf7fff3f5857259763d97a1238df9', 67467493),
-      'linux-arm64': gitAsset('ubuntu-arm64', 'd5ce120515bf3013a014e6a918aa87ec0f7a6f5f9687c48d50127e637cb9b6c2', 25250010)
+      'darwin-arm64': gitAsset('macOS-arm64', 'a882ec6882416b57d212a22bac845ae27944f96cf73453a864f6a12c17863a79', 63505330),
+      'darwin-x64': gitAsset('macOS-x64', '3fdb0c2f102fe0273d64b5d5fb77315c19f2b4648a154593723cb9ed98f2bc7d', 67474588),
+      'linux-x64': gitAsset('ubuntu-x64', 'e5bc3e8e80b57a5bcd8da18d59b23f5b39533d19019ac1d50b0bd34f051d111d', 67476577),
+      'linux-arm64': gitAsset('ubuntu-arm64', '8626f036e1235f5b209d8331c368d85a9790988fb21a443e5f61662a178abcb6', 25267157)
     } as Readonly<Record<string, RuntimePinAsset>>
   },
   gh: {

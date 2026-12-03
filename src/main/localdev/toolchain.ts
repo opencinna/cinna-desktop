@@ -102,7 +102,7 @@ const UV_PROGRESS_LINE = /^(Resolved|Prepared|Installed|Downloading|Building|Upd
  * uv is *ours* to pin — unlike Mutagen, nothing on the server has an opinion
  * about it — so a single version with a single digest table is the whole story.
  */
-export const PINNED_UV_VERSION = '0.13.7'
+export const PINNED_UV_VERSION = '0.13.12'
 
 /**
  * uv release assets, keyed `${process.platform}-${process.arch}`.
@@ -111,7 +111,7 @@ export const PINNED_UV_VERSION = '0.13.7'
  * and hashing it:
  *
  * ```
- * curl -sL https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-apple-darwin.tar.gz | shasum -a 256
+ * curl -sL https://github.com/astral-sh/uv/releases/download/0.13.12/uv-aarch64-apple-darwin.tar.gz | shasum -a 256
  * ```
  *
  * Each was then cross-checked against the `<asset>.sha256` file Astral publishes
@@ -132,19 +132,19 @@ export const PINNED_UV_VERSION = '0.13.7'
 export const UV_ASSETS: Readonly<Record<string, PinnedAsset>> = {
   'darwin-arm64': {
     file: 'uv-aarch64-apple-darwin.tar.gz',
-    sha256: '81b811b57e4624df7ed3aac148e0359100d9962f3d9dce00aec533dc2e086731'
+    sha256: 'd905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c'
   },
   'darwin-x64': {
     file: 'uv-x86_64-apple-darwin.tar.gz',
-    sha256: '20c47e4c1f630b8abaff8c291fa9b9aa300fef92c4fbff95adf198b55287cda7'
+    sha256: 'ed4e96c5b2c69dc1d3f0866ad5e3b659eeb6bd3e0f2dcf60b7c7d8fa39e77e72'
   },
   'linux-x64': {
     file: 'uv-x86_64-unknown-linux-gnu.tar.gz',
-    sha256: 'c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83'
+    sha256: '0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee'
   },
   'linux-arm64': {
     file: 'uv-aarch64-unknown-linux-gnu.tar.gz',
-    sha256: '71279f8d3c67241e807b9d8db872d1bf541579fb9f08b7d1eb1682196d1e57dc'
+    sha256: '33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc'
   }
 }
 

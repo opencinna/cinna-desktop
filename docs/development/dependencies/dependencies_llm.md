@@ -59,6 +59,15 @@ Antigravity's newest version is found by hand ([Runtime Pins](../runtime_pins/ru
 
 What an update round learned that the next round would otherwise have to rediscover. Newest first. Keep each entry to the fact and the action; move it into the relevant feature doc when it becomes permanent behaviour.
 
+### Security round 2026-12 (from 0.14.1)
+
+A security-only round; runtimes, SDKs and majors wait for the next full round.
+- **Electron 45.2.3 → 45.6.0** (in range): the 45.3.0, 45.3.2 and 45.4.1 upstream Chromium/V8 backports, Chromium 156.0.8078.114, Node 24.23.0. In-range Electron patches carry security fixes nearly every week; take them every release, not only in a round.
+- **Managed git 2.56.0 → 2.56.1** (dugite-native `v2.56.1`, no `-N` suffix this time, so `runtimePins.test.ts` no longer hardcodes `-2`): git's security release for six CVEs, among them recursive-clone RCE (CVE-2026-111760) and an unborn-HEAD path traversal. Installs live in `git-<version>`, so a machine with 2.56.0 installs 2.56.1 in the background and sweeps the old one.
+- **uv 0.13.7 → 0.13.12** for GHSA-vjvj-3m3f-fgmm (low, ZIP payload obfuscation, fixed after 0.13.10). Rows for git and uv were downloaded, hashed, and agreed with GitHub's per-asset `digest` and Astral's `.sha256` files. The **vault guest** still carries uv 0.13.7 and Debian's git (`native/vault/guest/build/inputs.lock`); they move with the next guest image release.
+- Dev-only, in range: `engine.io` 6.6.13 and `socket.io-adapter` 2.5.9 (the tests' socket.io server: GHSA-v775-f652-7rv6 and the nested ws), `tar` 7.5.24 (one advisory; the other ~19 need tar 8, which electron-builder 26 does not accept). `npm update <pkg>` rather than `npm audit fix`, which would also move cross-spawn.
+- **Held:** `cross-spawn` 7.1.2 (critical, Windows-only) sits in both vault adapter closures; moving it changes both adapter tar pins and every vault would need Update dependencies — take it with the next adapter bump. The shipped `ws` under `engine.io-client` stays on `~8.21.0` (no 8.21.x backport; 6.6.8 still pins it).
+
 ### Round 2026-11 (from 0.10.0)
 
 **Billed and manual verification** (newest first)
