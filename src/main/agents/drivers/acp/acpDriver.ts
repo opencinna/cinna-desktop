@@ -3079,6 +3079,17 @@ async function applySetup(
     if (isModel && !offered.value && !fallback) {
       fallback = { requested: option.value, ranOn: ranOnLabel(offeredConfig, offered.current), kind: 'not_offered' }
     }
+    // **An Antigravity tier keeps its thinking level.** A tier's id
+    // (`gemini-4-hydrogen-low`) the login no longer offers is refused by the
+    // server, which then runs its default level — the dearest but one. So the
+    // stale id is not sent, and the session's own model is set to the tier's
+    // level instead, when its thinking-level option offers it. Only for an
+    // undeclared model (a declared one is the user's choice, and the chat
+    // notice asks for another), and only against a non-empty list.
+    if (isModel && !offered.value && offered.offered.length > 0 && launcherId === 'antigravity' && plan.setup.modelDeclared !== true) {
+      await assertTierThinkingLevel(connection, sessionId, option.value, latestConfig, agentId, noteConfig)
+      continue
+    }
     // **After a fallback, only what the session still offers.** A declared
     // effort was chosen for the declared model; the default the turn fell back
     // to may not offer it, and it is the desktop's preference, not a policy.
@@ -3113,6 +3124,46 @@ async function applySetup(
     }
   }
   return fallback
+}
+
+/**
+ * Set the session's thinking-level option (category `thought_level`) to the
+ * level a tier's model id ends in (`-low` / `-medium` / `-high` / `-xhigh`),
+ * when the session offers that level and is not on it. Never a reason to
+ * refuse the turn: a refusal or an option with no such level is logged and the
+ * session keeps its own.
+ */
+async function assertTierThinkingLevel(
+  connection: AcpConnection,
+  sessionId: string,
+  requested: string,
+  config: unknown,
+  agentId: string,
+  onConfig: (configOptions: unknown) => void
+): Promise<void> {
+  const level = /-(low|medium|high|xhigh)$/i.exec(requested.trim())?.[1]?.toLowerCase()
+  const option = Array.isArray(config)
+    ? config.find((o) => o && typeof o === 'object' && (o as { category?: unknown }).category === 'thought_level') as { id?: unknown } | undefined
+    : undefined
+  const configId = typeof option?.id === 'string' ? option.id : null
+  if (!level || !configId || !configValueOffered(config, configId, level)) {
+    logger.info('a tier’s model is not offered and its thinking level cannot be set; running on the session’s own', {
+      agentId, requested, level: level ?? null, configId
+    })
+    return
+  }
+  if (configCurrentValue(config, configId) === level) return
+  try {
+    onConfig((await connection.setSessionConfigOption({ sessionId, configId, value: level }))?.configOptions)
+    logger.info('a tier’s model is not offered; set its thinking level on the session’s own model', { agentId, requested, level })
+  } catch (err) {
+    logger.warn('an ACP session declined a tier’s thinking level; running on the session’s own', {
+      agentId,
+      requested,
+      level,
+      error: err instanceof Error ? err.message : String(err)
+    })
+  }
 }
 
 /**

@@ -1053,6 +1053,47 @@ describe('a turn', () => {
       })
       expect((await opencode.run()).notices).toEqual([])
     })
+
+    it('runs an Antigravity tier whose model is gone at its thinking level on the session’s own model, quietly', async () => {
+      // The 1.4.5 server's real-login shape: one grouped model plus a thinking-level select (2026-12 listing).
+      const hydrogen = (level: string): Record<string, unknown> => ({ configOptions: [
+        { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-hydrogen', options: [{ value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }] },
+        { id: 'thinking_level', category: 'thought_level', type: 'select', currentValue: level,
+          options: ['low', 'medium', 'high', 'xhigh'].map((value) => ({ value, name: value })) }
+      ] })
+      // Mutation: drop the tier branch in `applySetup` and the stale id is sent, refused, and the turn runs at `high`.
+      const tier = world({
+        launcher: 'antigravity',
+        script: { ...SAYS_HELLO, newSession: { response: hydrogen('high') }, setConfigOption: { response: hydrogen('low') } },
+        setup: { configOptions: [{ configId: 'model', value: 'gemini-3.8-flash-low', optional: true }] }
+      })
+      const result = await tier.run()
+      expect(result.error).toBeUndefined()
+      expect(result.notices).toEqual([])
+      expect(tier.fake.received('session/set_config_option').map((entry) => entry.params)).toEqual([
+        expect.objectContaining({ configId: 'thinking_level', value: 'low' })
+      ])
+      // A level the session is already on needs no call; an id with no level sends nothing.
+      for (const [value, current] of [['gemini-3.8-flash-high', 'high'], ['gemini-3-flash', 'high']]) {
+        const quiet = world({
+          launcher: 'antigravity',
+          script: { ...SAYS_HELLO, newSession: { response: hydrogen(current) } },
+          setup: { configOptions: [{ configId: 'model', value, optional: true }] }
+        })
+        expect((await quiet.run()).error).toBeUndefined()
+        expect(quiet.fake.received('session/set_config_option')).toEqual([])
+      }
+      // An offered tier id is still set as the model, as before.
+      const listed = world({
+        launcher: 'antigravity',
+        script: { ...SAYS_HELLO, newSession: { response: hydrogen('high') }, setConfigOption: { response: hydrogen('low') } },
+        setup: { configOptions: [{ configId: 'model', value: 'gemini-4-hydrogen-low', optional: true }] }
+      })
+      await listed.run()
+      expect(listed.fake.received('session/set_config_option').map((entry) => entry.params)).toEqual([
+        expect.objectContaining({ configId: 'model', value: 'gemini-4-hydrogen-low' })
+      ])
+    })
   })
 
   it('reports a stop reason the user needs to know about', async () => {
