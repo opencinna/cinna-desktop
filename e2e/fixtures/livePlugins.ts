@@ -50,7 +50,7 @@ export async function turnOf(cinna: Pick<CinnaApp, 'page'>, prompt: string): Pro
   return cinna.page.evaluate(async (first) => {
     for (const row of await window.api.chat.list()) {
       const chat = await window.api.chat.get(row.id)
-      if (chat?.messages.find((message) => message.role === 'user')?.content !== first) continue
+      if (chat?.messages.find((message) => message.role === 'user')?.content.trim() !== first.trim()) continue
       const assistant = chat.messages.filter((message) => message.role === 'assistant')
       const parts = assistant.flatMap((message) => message.parts ?? [])
       return {
@@ -152,7 +152,7 @@ export async function openTile(cinna: Pick<CinnaApp, 'page'>, section: Locator, 
 
 export interface AskOptions {
   /**
-   * Answer `Allow once` to an ask whose text this accepts (at most four); any
+   * Answer `Allow once` to an ask whose text this accepts (at most `maxAsks`); any
    * other ask ends the wait as a failure. Antigravity's command asks in the
    * agent's own folder are always answered.
    */
@@ -161,6 +161,8 @@ export interface AskOptions {
   settled?: (turn: Turn) => boolean
   /** The agent to ask, by name; default {@link AGENT}. */
   agent?: string
+  /** How many asks may be answered; default 4. Antigravity asks before every git call of a commit command. */
+  maxAsks?: number
 }
 
 /** The agent's composer, a new chat, the prompt sent; then the turn to its end. */
@@ -171,7 +173,8 @@ export async function askAgent(cinna: Pick<CinnaApp, 'page'>, agentPath: string,
   await page.getByRole('button', { name: agent, exact: true }).click()
   await page.getByRole('button', { name: `Start a new chat with ${agent}` }).click()
   const input = page.getByRole('combobox', { name: 'Type a message...', exact: true })
-  await input.fill(prompt)
+  // A slash prompt gets a trailing space: it closes the `/` list, where Enter would insert the row instead of sending.
+  await input.fill(prompt.startsWith('/') ? `${prompt} ` : prompt)
   await input.press('Enter')
   await expect(page.getByRole('combobox', { name: 'Send a follow-up · Esc Esc to stop', exact: true })).toBeVisible({ timeout: 30_000 })
 
@@ -187,7 +190,7 @@ export async function askAgent(cinna: Pick<CinnaApp, 'page'>, agentPath: string,
       const cwd = /"cwd":"([^"]*)"/.exec(text)?.[1] ?? ''
       const inAgent = /^The agent is asking to run a command/.test(text) && [agentPath, realpathSync(agentPath)].includes(cwd)
       const allowed = (askable && inAgent) || (options.allow?.(text) ?? false)
-      if (!allowed || asks.length >= 4) return (outcome = `ask: ${text.slice(0, 500)}`)
+      if (!allowed || asks.length >= (options.maxAsks ?? 4)) return (outcome = `ask: ${text.slice(0, 500)}`)
       asks.push(text.slice(0, 500))
       await ask.getByRole('button', { name: 'Allow once', exact: true }).click()
       return (outcome = 'answered an ask')

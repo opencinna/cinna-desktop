@@ -57,6 +57,8 @@ export interface CinnaApp {
   stubDirectoryPicker(dir: string): Promise<void>
   /** Get past the first-run screen the way a user who has no key yet would. */
   skipOnboarding(): Promise<void>
+  /** The main process's stdout and stderr so far, across every launch of this test, colour codes stripped. */
+  mainLog(): string
 }
 
 export function makeSandbox(realLogin: RealLogin | null = null): Sandbox {
@@ -288,6 +290,9 @@ export const test = base.extend<{ cinna: CinnaApp } & CinnaOptions>({
         await current.electronApp.close()
         current = await launch(sandbox, extraArgs, env, mainRequire)
         capture(current.electronApp)
+      },
+      mainLog() {
+        return mainLog.join('').replace(/\x1b\[[0-9;]*m/g, '')
       },
       async stubDirectoryPicker(dir: string) {
         await current.electronApp.evaluate(({ dialog }, picked) => {

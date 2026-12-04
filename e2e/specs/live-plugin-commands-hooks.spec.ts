@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import { LIVE_ENGINE, liveEngineOptions, requireLiveEngine } from '../fixtures/liveEngine'
-import { AGENT, arrangeAgent, askAgent, coreDirectory, findFiles, liveSession, manifestOf, openAddons, openTile, picker, type DirectoryEntry, type Turn } from '../fixtures/livePlugins'
+import { AGENT, arrangeAgent, askAgent, coreDirectory, findFiles, liveSession, manifestOf, openAddons, openTile, picker, toolText, turnOf, type DirectoryEntry, type Turn } from '../fixtures/livePlugins'
 
 /**
  * @live — **the parts of a marketplace plugin only Claude takes natively —
@@ -37,6 +38,23 @@ import { AGENT, arrangeAgent, askAgent, coreDirectory, findFiles, liveSession, m
  *   `session/prompt` answers `end_turn` at once and nothing is streamed —
  *   which is why Cinna expands a plugin's.)
  *
+ * - **C3 `commit-commands`, Codex and Antigravity.** `/commit-commands:commit`
+ *   (no agent key on these two) goes out as Cinna's expansion — main's
+ *   `a plugin command was sent expanded` line, and on Codex its own rollout
+ *   under `<CODEX_HOME>/sessions` holding the expanded prompt — and the turn
+ *   streams the git calls and commits the witness. Antigravity asks before
+ *   each git call; those in the agent folder are answered.
+ * - **S1, every engine: a plugin command sent while a turn runs.** The hold
+ *   turn streams numbers with no tool (steering is offered only between tool
+ *   calls); once its words are on screen the command is sent from the
+ *   follow-up composer. Claude and Codex take it as a steer (main's `a
+ *   mid-turn message was steered into the turn`); OpenCode and Antigravity
+ *   offer no steering, so it queues and drains as a turn of its own. Cinna
+ *   expands it on OpenCode, Codex (`midTurn: true`) and Antigravity; Claude
+ *   gets it unchanged, and its transcript shows the CLI **ran the steered text
+ *   as its command** (`<command-name>/commit-commands:commit</command-name>`).
+ *   On every engine the witness is committed.
+ *
  * C1 needs the slash text to lead the prompt: Cinna's wire-only task context
  * follows a Claude slash command (`acpDriver.placeTurnContext`). C2's
  * expanded prompt is an ordinary message, the context in front of it.
@@ -52,17 +70,29 @@ import { AGENT, arrangeAgent, askAgent, coreDirectory, findFiles, liveSession, m
  *   new chat asked the same question answers `NONE`.
  *
  * Engine: C1 and H1/H2 `LIVE_ENGINE=claude` (with `CINNA_E2E_CLAUDE_AUTH=api_key`
- * for the .env key); C2 `LIVE_ENGINE=opencode`. Needs `CINNA_E2E_SERVER_URL` /
+ * for the .env key); C2 `LIVE_ENGINE=opencode`; C3 `LIVE_ENGINE=codex` or
+ * `antigravity`; S1 on all four. Needs `CINNA_E2E_SERVER_URL` /
  * `_EMAIL` / `_PASSWORD`.
  *
  * ## Cost
  *
- * C1, C2 and C2b one turn each, H1/H2 two short turns.
+ * C1, C2, C2b and C3 one turn each, H1/H2 two short turns, S1 two turns
+ * (the hold and the command).
+ *
+ * ## Observed
+ *
+ * 2026-12-04, every test passing on each engine: Claude Code (API token),
+ * OpenCode `gpt-5.6-luna`, Codex `gpt-5.6-luna`, Antigravity
+ * `gemini-3.8-flash-low`. Claude and Codex steered S1's command; OpenCode
+ * and Antigravity queued and drained it.
  *
  * ## What it does not prove
  *
- * Commands on Codex or Antigravity (expanded by Cinna as on OpenCode, unit-
- * tested only); hooks there (not delivered); a hook
+ * A command's arguments (`$ARGUMENTS`, `$1`…`$9`, a quoted value) on a real
+ * engine — `commit` takes none; the expansion is unit-tested and the
+ * scripted `plugin-commands` spec checks one through the composer's form; a
+ * steer landing while a tool call runs (it queues instead, unit-tested);
+ * hooks on the other engines (not delivered); a hook
  * event other than SessionStart; declared (non-default) command paths; a
  * plugin's agents or LSP servers; the admin's `plugin_hooks` flag (the local
  * core allows hooks; that switch is unit-tested).
@@ -298,6 +328,187 @@ test('@live C2b the OpenCode command turn streams its git commit into Cinna’s 
   const commits = turn.tools.filter((tool) => /git commit/.test(JSON.stringify(tool.toolInput ?? '') + tool.text))
   console.log(`live-plugin-commands-hooks C2b the commit was made; Cinna's transcript: ${turn.tools.length} tool parts, reply ${JSON.stringify(turn.reply.slice(0, 200))}`)
   expect(commits.length, 'the transcript shows the git commit the agent ran').toBeGreaterThan(0)
+})
+
+/** Codex's own record of the threads run in `agentPath` (rollouts under `<CODEX_HOME>/sessions` whose `session_meta` cwd is it): the lines holding `needle`, by record type. */
+function codexRecordsHolding(agentPath: string, needle: string): string[] {
+  const roots = [agentPath, realpathSync(agentPath)]
+  const sessions = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions')
+  if (!existsSync(sessions)) return []
+  return findFiles(sessions, '.jsonl').flatMap((file) => {
+    const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
+    const meta = lines.find((line) => line.includes('"session_meta"'))
+    let cwd = ''
+    try { cwd = String((JSON.parse(meta ?? '{}') as { payload?: { cwd?: unknown } }).payload?.cwd ?? '') } catch { /* a partial line */ }
+    if (!roots.includes(cwd)) return []
+    return lines.filter((line) => line.includes(needle)).map((line) => {
+      try {
+        const record = JSON.parse(line) as { type?: string; payload?: { type?: string; role?: string } }
+        return [record.type, record.payload?.type, record.payload?.role].filter(Boolean).join('/')
+      } catch {
+        return 'partial'
+      }
+    })
+  })
+}
+
+/** Main's info line for a plugin command sent expanded (`acpDriver`), as `{ command, midTurn }` for each. */
+function expandedInLog(cinna: CinnaApp): Array<{ command: string | null; midTurn: boolean }> {
+  // The logger prints its fields as Node's inspect does, over several lines: `command: '…'`, `midTurn: true`.
+  return cinna.mainLog().split('a plugin command was sent expanded').slice(1).map((rest) => {
+    const fields = rest.slice(0, rest.indexOf('}') + 1)
+    return { command: /command: '([^']*)'/.exec(fields)?.[1] ?? null, midTurn: /midTurn: true/.test(fields) }
+  })
+}
+
+/** How many mid-turn messages main says were steered into a running turn (`acpDriver`). */
+const steeredInLog = (cinna: CinnaApp): number => cinna.mainLog().split('\n').filter((line) => line.includes('a mid-turn message was steered into the turn')).length
+
+/** What Cinna expands `/commit-commands:commit` to: the head and the template's own words. */
+const EXPANDED_HEAD = `The user ran the command /${COMMITS}:${COMMIT_COMMAND}. Follow its instructions:`
+const TEMPLATE_LINE = 'Based on the above changes, create a single git commit.'
+
+test('@live C3 Codex and Antigravity run /commit-commands:commit as Cinna’s expansion, and the turn streams its commit', async ({ cinna }) => {
+  test.skip(LIVE_ENGINE.name !== 'codex' && LIVE_ENGINE.name !== 'antigravity', 'C3 is the Codex and Antigravity pass')
+  test.setTimeout(8 * 60_000)
+  const { config, token, entry } = await directoryPlugin(COMMITS)
+  const agent = await arrangeAgent(cinna, config, token)
+  await addPlugin(cinna, agent, entry)
+  const { witness, head } = arrangeRepo(agent.path)
+  const prompt = `/${COMMITS}:${COMMIT_COMMAND}`
+  const { turn } = await askAgent(cinna, agent.path, prompt, { allow: gitAsk(agent.path), settled: ranATool, maxAsks: 8 })
+
+  await test.step('Cinna sent the command expanded, as the turn’s own prompt', async () => {
+    expect(expandedInLog(cinna)).toEqual([{ command: `${COMMITS}:${COMMIT_COMMAND}`, midTurn: false }])
+    if (LIVE_ENGINE.name === 'codex') {
+      const records = codexRecordsHolding(agent.path, EXPANDED_HEAD)
+      console.log(`live-plugin-commands-hooks C3 Codex records holding the expansion: ${JSON.stringify(records)}`)
+      expect(records.length, 'Codex’s rollout holds the expanded prompt').toBeGreaterThan(0)
+      expect(codexRecordsHolding(agent.path, TEMPLATE_LINE).length).toBeGreaterThan(0)
+    }
+  })
+
+  await test.step('the command committed the witness file, and the commit streamed into the transcript', async () => {
+    expect(turn.errors).toEqual([])
+    const after = committedSince(agent.path, head, witness)
+    console.log(`live-plugin-commands-hooks C3 ${LIVE_ENGINE.label} commits: ${JSON.stringify(after)}`)
+    expect(after.subjects.length, 'HEAD moved on from the baseline').toBeGreaterThan(0)
+    expect(after.subjects, 'the commit message is the model’s own, not the prompt').not.toContain(prompt)
+    expect(after.holdsWitness, `HEAD holds ${witness}`).toBe(true)
+    expect(after.pending, 'nothing of the witness is left uncommitted').toBe('')
+    const commits = turn.tools.filter((tool) => /git commit/.test(toolText(turn, tool)))
+    expect(commits.length, 'the transcript shows the git commit the agent ran').toBeGreaterThan(0)
+  })
+})
+
+/* ---------------------------------------------------------------- S */
+
+/** A turn that streams text for a while and runs no tool, so a message sent meanwhile meets an open steering window. */
+const HOLD = 'Without using any tools, write the numbers from one to six hundred as English words, one per line, and nothing else.'
+const IDLE = 'Type a message...'
+const RUNNING = 'Send a follow-up · Esc Esc to stop'
+
+test('@live S1 a plugin command sent while a turn runs reaches the engine and runs', async ({ cinna }) => {
+  test.setTimeout(10 * 60_000)
+  const { config, token, entry } = await directoryPlugin(COMMITS)
+  const agent = await arrangeAgent(cinna, config, token)
+  await addPlugin(cinna, agent, entry)
+  const { witness, head } = arrangeRepo(agent.path)
+  const command = `/${COMMITS}:${COMMIT_COMMAND}`
+  const page = cinna.page
+  const steersEngine = LIVE_ENGINE.name === 'claude' || LIVE_ENGINE.name === 'codex'
+
+  await page.getByRole('button', { name: 'Agents', exact: true }).click()
+  await page.getByRole('button', { name: AGENT, exact: true }).click()
+  await page.getByRole('button', { name: `Start a new chat with ${AGENT}` }).click()
+  await page.getByRole('combobox', { name: IDLE, exact: true }).fill(HOLD)
+  await page.getByRole('combobox', { name: IDLE, exact: true }).press('Enter')
+  const followUp = page.getByRole('combobox', { name: RUNNING, exact: true })
+  await expect(followUp).toBeVisible({ timeout: 30_000 })
+
+  await test.step('once the turn streams, the command is sent from the composer', async () => {
+    // Read off the screen, not the saved rows, which can trail the stream: `seven` is in the reply, never the prompt.
+    await expect(page.getByText(/\bseven\b/).first(), 'the hold turn streams its first words').toBeVisible({ timeout: 120_000 })
+    await expect(followUp, 'the hold turn is still running when the command is sent').toBeVisible({ timeout: 1000 })
+    // A trailing space closes the `/` list: Enter on an open list inserts its row instead of sending.
+    await followUp.fill(`${command} `)
+    await expect(page.getByRole('listbox', { name: 'Agent commands' })).toHaveCount(0)
+    await followUp.press('Enter')
+    await expect(followUp, 'the composer took the command').toHaveValue('', { timeout: 10_000 })
+  })
+
+  const asks: string[] = []
+  await test.step('the turn and anything queued behind it run to their end; git asks answered', async () => {
+    const chatId = await page.evaluate(async (first) => {
+      for (const row of await window.api.chat.list()) {
+        const chat = await window.api.chat.get(row.id)
+        if (chat?.messages.find((message) => message.role === 'user')?.content === first) return chat.id
+      }
+      return null
+    }, HOLD)
+    expect(chatId).not.toBeNull()
+    const allow = gitAsk(agent.path)
+    const ask = page.locator('div').filter({ has: page.getByText(/^The agent is asking to /) }).filter({ has: page.getByRole('button', { name: 'Allow once', exact: true }) }).last()
+    let outcome = 'running'
+    await expect.poll(async () => {
+      if ((await ask.count()) > 0) {
+        const text = await ask.innerText()
+        const cwd = /"cwd":"([^"]*)"/.exec(text)?.[1] ?? ''
+        const inAgent = /^The agent is asking to run a command/.test(text) && [agent.path, realpathSync(agent.path)].includes(cwd)
+        if (!((LIVE_ENGINE.name === 'antigravity' && inAgent) || allow(text)) || asks.length >= 6) return (outcome = `ask: ${text.slice(0, 500)}`)
+        asks.push(text.slice(0, 300))
+        await ask.getByRole('button', { name: 'Allow once', exact: true }).click()
+        return (outcome = 'answered an ask')
+      }
+      const turn = await turnOf(cinna, HOLD)
+      if (turn && turn.errors.length > 0) return (outcome = `error: ${turn.errors[0]}`)
+      const queue = await page.evaluate((id) => window.api.run.queueList(id as string), chatId)
+      if (!turn || turn.running || queue.items.length > 0) return (outcome = 'running')
+      return (outcome = committedSince(agent.path, head, witness).holdsWitness ? 'done' : 'ended without the commit')
+    }, { message: 'the chat goes idle with the witness committed, or stops on an ask or an error', timeout: 5 * 60_000, intervals: [1000] }).toMatch(/^(done|ended without|ask: |error: )/)
+    console.log(`live-plugin-commands-hooks S1 ${LIVE_ENGINE.label} outcome: ${outcome}; asks ${JSON.stringify(asks)}`)
+    // An ended chat that has not committed may still be writing its last rows; give it a moment before reading.
+    if (outcome !== 'done') await page.waitForTimeout(3000)
+  })
+
+  const turn = (await turnOf(cinna, HOLD)) as Turn
+  const steered = steeredInLog(cinna)
+  const expanded = expandedInLog(cinna)
+  const claudeTexts = LIVE_ENGINE.name === 'claude' ? claudeUserTexts(cinna) : []
+  const after = committedSince(agent.path, head, witness)
+  const observed = {
+    steered,
+    expanded,
+    commit: after,
+    tools: turn.tools.map((tool) => (tool.toolName ?? '') + ' ' + JSON.stringify(tool.toolInput ?? '').slice(0, 120)),
+    claude: claudeTexts.filter((text) => text.includes(COMMITS)).map((text) => text.slice(0, 600))
+  }
+  console.log(`live-plugin-commands-hooks S1 ${LIVE_ENGINE.label} observed: ${JSON.stringify(observed)}`)
+  test.info().annotations.push({ type: 'S1 observed', description: JSON.stringify(observed).slice(0, 3000) })
+
+  await test.step('the command reached the engine as this engine takes it: steered where it steers, its own turn elsewhere', async () => {
+    expect(turn.errors).toEqual([])
+    if (steersEngine) expect(steered, `${LIVE_ENGINE.label} takes a mid-turn message as a steer`).toBe(1)
+    else expect(steered, `${LIVE_ENGINE.label} offers no steering: the command queues and drains as its own turn`).toBe(0)
+    if (LIVE_ENGINE.name === 'claude') {
+      // Sent unchanged, steered: Claude's own transcript shows the CLI took it as its command, not as text.
+      expect(expanded).toEqual([])
+      expect(claudeTexts.some((text) => text.includes(`<command-name>/${COMMITS}:${COMMIT_COMMAND}</command-name>`)), 'the CLI ran the steered text as its command').toBe(true)
+    } else {
+      expect(expanded).toEqual([{ command: `${COMMITS}:${COMMIT_COMMAND}`, midTurn: steersEngine }])
+      if (LIVE_ENGINE.name === 'opencode') {
+        const users = openCodeSession(cinna).users
+        expect(users.some((text) => text.includes(EXPANDED_HEAD) && text.includes(TEMPLATE_LINE)), 'OpenCode’s session holds the expanded prompt').toBe(true)
+        expect(users.some((text) => text.trim() === command), 'never the slash text').toBe(false)
+      }
+      if (LIVE_ENGINE.name === 'codex') expect(codexRecordsHolding(agent.path, EXPANDED_HEAD).length, 'Codex’s rollout holds the expanded prompt').toBeGreaterThan(0)
+    }
+  })
+
+  await test.step('the command ran: the witness is committed', async () => {
+    expect(after.holdsWitness, `HEAD holds ${witness}`).toBe(true)
+    expect(after.pending).toBe('')
+  })
 })
 
 /* ---------------------------------------------------------------- H */
