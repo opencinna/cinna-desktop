@@ -55,6 +55,7 @@ Implementation reference for [Agent Addons](addons.md).
 | `agent_id` | FK `agents.id`, `ON DELETE CASCADE` |
 | `mcp_provider_id` | FK `mcp_providers.id`, `ON DELETE CASCADE` |
 | `created_at` | Attach time. Lists are ordered by it, then by `rowid` |
+| `attached_by` | null for a link the user made, `'plugin'` for one a plugin's sync made; see [Marketplace Plugins](plugins_tech.md) |
 
 The primary key is (`agent_id`, `mcp_provider_id`), with an index on `mcp_provider_id` for the "used by" and fan-out lookups. Keyed by `agents.id` rather than the manifest id, so a stamp re-key has to move the rows (it does). A folder pruned by the scanner takes them with it, while a rescan of an unchanged folder keeps the row and so keeps them.
 
@@ -104,7 +105,7 @@ The four connector channels above throw rather than return outcomes: their failu
   - already `connected`: forget its retry state, skip
   - a connect *this service* started is in flight (`connecting` map): wait for it only if it is a first try
   - a connect someone else started is in flight (`mcpManager.connecting(id)`, e.g. Settings): wait for it if this version has no history yet; never call `connect`, which would cancel it
-  - `connectsUnattended(row)` false (disabled, `connected`, `awaiting-auth`, OAuth with no tokens, bearer with no token), or `needsUser` recorded, or `Date.now() < retryAt`: skip
+  - `connectsUnattended(row)` false (disabled, `connected`, `awaiting-auth`, bearer with no token; an OAuth connector with no tokens is tried once, non-interactively, and ends `needsUser`), or `needsUser` recorded, or `Date.now() < retryAt`: skip
   - otherwise call `mcpManager.connect(mcpRowToConfig(row), { interactive: false })`. On success, delete the record. A result of `disconnected` while `mcpManager.connecting(id)` holds another attempt means the user's own connect replaced this one. That is not a failure either: the record is deleted and the next turn treats it as a first try. Any other result records `{version, failures, retryAt, needsUser: mcpManager.needsUser(id)}`, where `retryAt = now + min(BASE · 2^(failures-1), MAX)`. `version` is re-read from the row *after* the attempt, so a refresh that saved new tokens and then failed does not count as a new version and earn a fresh first try
   - a first try is marked in `tried` *before* it settles, so a turn that starts meanwhile shares it rather than starting a retry
   - waits on `Promise.race(allSettled(first tries), timer(waitMs), abort(signal))`

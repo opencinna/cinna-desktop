@@ -10,7 +10,7 @@ Implementation reference for [Marketplace Plugins on a Local Agent](plugins.md).
 - `src/main/services/pluginTree.ts`: `readPluginTree(dir)` — what a cached folder holds (`skills/`, `commands/`, `agents/`, `hooks/hooks.json`, MCP servers from `.mcp.json` or the manifest's `mcpServers`), `readPluginCommand`, `pluginTitleOf`. Read-only, never follows a link, never throws; a file that is missing or malformed reads as absent
 - `src/main/services/pluginSkills.ts`: `pluginPinsOf`, `disabledOf`, `cachedPlugins(manifest)` (each pin with its cached folder and tree), `pluginSkillRows`, `deliveredSkillRows(agentDir, manifest)` (own + catalog + marketplace + plugin skill rows: **the one input of every skill delivery**), `PLUGIN_SKILL_TEXT`
 - `src/main/services/agentPluginWrappers.ts`: `ensureAgentPluginWrappers(agentId, plugins, {hooksAllowed, reserved})`, `agentPluginWrappersRoot`; state file `.cinna-plugin-wrapper.json`
-- `src/main/services/pluginMcpProviders.ts`: `createPluginMcpProviders(deps).sync(...)` — reconciles an agent's managed connectors, pure over `PluginMcpDeps`
+- `src/main/services/pluginMcpProviders.ts`: `createPluginMcpProviders(deps).sync(...)` — reconciles an agent's managed connectors, pure over `PluginMcpDeps`; `sharedServerKey` / `sharedKeyOfSpec` (is a server shareable, and its key from `serverKeyOfConnector`), `sharedRowFor` (user connector, else shared), `sharedRowsToFold`, `pluginServerRow` (the row a plugin's server is, for status and sync), `planSharedMerge` (the start-up merge's steps); `collectUnreferenced` also removes an unused shared row no pin declares
 - `src/main/services/stdioRuntimes.ts`: `stdioRuntimes` (`available`, `recheck`, `ensureUv`, `blockOf`), `runtimeOfCommand`, `throughManagedUv`, `STDIO_RUNTIME_TEXT`
 - `src/main/mcp/managed.ts`: `pluginManagedBy`, `pluginOfManagedBy`, `snapshotKeyOfManagedBy`, the secret-slot helpers, `resolveManagedLaunch`, `managedLaunchBlock`, `discardPluginWork`, `collectPluginWork`, `pluginProjectEnvDir`, `pluginWorkDir(managedBy, serverName)` (`<userData>/plugin-work/<entry>/<sha>/<server>`)
 - `src/main/mcp/workCopy.ts`: `prepareWorkCopy(providerId, spec)` (called by `mcp/manager.ts` in the connect, after the old process stopped; answers a refusal sentence or null and marks the copy in use), `releaseWorkCopies(providerId)` (on disconnect and after a failed connect), `isWorkInUse`, `workCopyCurrent`, `ensurePluginWorkCopy`, `WorkCopySpec` (carried on `McpProviderConfig.workCopy`). A copy of a whole snapshot from before copies were per server is removed on the first prepare
@@ -28,6 +28,7 @@ Implementation reference for [Marketplace Plugins on a Local Agent](plugins.md).
 - `src/main/services/localAgents/sharingService.ts`: `ensurePinnedInBackground` after a team Get, Update and Use
 - `src/main/auth/reload.ts`: a managed connector is started at app start if `startsUnattended`, or if `launchBlockOf(row)` is non-null so the manager refuses it with the reason; `src/main/hub/core.ts`: `collectGarbage()` at start
 - `src/main/mcp/config.ts`, `src/main/mcp/manager.ts`: `mcpRowToConfig` returns `resolveManagedLaunch(...)`; the manager throws `config.blockedReason` before it starts a server and sends a server's declared headers
+- `src/main/services/marketplacePluginService.ts`: `mergeSharedRemoteConnectors` (first step of `collectGarbage`, synchronous), `pinnedServerKeys` (the `declaredServers` dep and the shared row's keep rule), `needsSignIn` (status `setup: 'oauth'`), `sharedConnectorUse` (who uses a shared or user connector, for Settings)
 - `src/main/services/mcpService.ts`: `upsertManaged` / `assertManagedEdit`, `managedByTitle`, `McpProviderDto.envSlots`
 - `src/main/ipc/addons.ipc.ts`: the plugin channels below
 
@@ -52,9 +53,11 @@ Three nullable columns on `mcp_providers` (`src/main/db/schema.ts`; idempotent `
 
 | Column | Notes |
 |---|---|
-| `managed_by` | `plugin:<entry_uuid>@<archive_sha256>` (lowercase) for a plugin snapshot's server, else null. One row per snapshot. A comment in `migrations/mcp-managed-by.ts` still shows the older `plugin:<entry_uuid>` form; the code writes and reads the `@<sha>` form (`pluginManagedBy`), and a value with no `@` parses with a null sha |
+| `managed_by` | `plugin:<entry_uuid>@<archive_sha256>` (lowercase) for a plugin snapshot's server, else null; `plugins:remote` (`PLUGIN_SHARED_REMOTE`) for the shared remote OAuth connector, one per URL and profile. Otherwise one row per snapshot. A comment in `migrations/mcp-managed-by.ts` still shows the older `plugin:<entry_uuid>` form; the code writes and reads the `@<sha>` form (`pluginManagedBy`), and a value with no `@` parses with a null sha |
 | `env_secret_enc` | the user's values for the slots, one encrypted JSON object (safeStorage), read in main at launch only. Also used, with the same encryption, by a local connector made from a directory entry ([Agent Addons](addons_tech.md)) |
-| `managed_spec` | JSON `ManagedSpec`: `root` (the cached folder), `slots`, declared `headers`, `bearer`, `work` (the working copy's path) |
+| `managed_spec` | JSON `ManagedSpec`: `root` (the cached folder; absent on the shared remote connector), `slots`, declared `headers`, `bearer`, `work` (the working copy's path) |
+
+`agent_mcp_providers.attached_by` (nullable; `'plugin'` when a plugin's sync made the link, null for the user) is what lets a sync let go of its own links and never the user's; `agentMcpRepo.attach(..., 'plugin')` leaves an existing link as it is, and a user `attach` of a plugin-made link sets it to null.
 
 The pins and `disabled` live in the agent's `cinna-agent.json`, not in the database.
 
