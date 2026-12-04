@@ -35,6 +35,9 @@
 | `getSecondary?(item)` | `string \| null \| undefined` | Optional second line below the primary. Falsy values omit the line entirely. |
 | `getMeta?(item)` | `string \| null \| undefined` | Optional right-aligned tag on the primary line. |
 | `secondaryClamp?` | `'truncate' \| 'line-clamp-2'` | Whether the secondary line ellipsises after one row or wraps to two. Defaults to `truncate`. |
+| `getGroup?(item)` | `string \| null` | Group heading drawn before the first item of each run of the same group. Null for none. |
+| `footer?` | `ReactNode` | A static line under the list (key hints). Pass it in every state it applies to, so the popup never resizes for it. |
+| `renderTrailing?` | `(item, { isActive }) => ReactNode` | A small action button at the row's end, beside the row's own button (never inside it), for a second thing the row can do with the mouse. The `/` list uses it to open a plugin command's form. |
 
 ## Theming
 

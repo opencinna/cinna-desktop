@@ -30,6 +30,20 @@
 | `src/renderer/src/components/chat/CliCommandPopup.tsx` | Thin wrapper around the shared [Mention Popups](../mention_popups/mention_popups.md) primitive — binds `CliCommand`, declares the `Terminal` icon, `Agent Commands` header, `w-80` width, and a 2-line-clamped `cmd.description` secondary. Primary label is the invocation string (`cmd.command`, e.g. `/run:status`). |
 | `src/renderer/src/components/chat/ChatInput.tsx` | Adds `/` to `TriggerChar` and to `findTriggerToken`. Invokes `useCliCommands(promptSourceAgent?.id)` alongside the existing prompt extraction; memoises the result array. New `filteredCommands`, `commandPopupOpen`, `selectCommand`, and a `commandGate` in `handleInput`. `activeListLength` and the Enter/Tab branch extended to cover the command popup. ARIA wiring (`aria-expanded`, `aria-controls`, `aria-activedescendant`) extended. |
 
+### Plugin commands
+
+| File | Role |
+|------|------|
+| `src/shared/cliCommands.ts` | `CliCommand.plugin` (`CliCommandPlugin`: `name`, `title`, `argumentHint`, `args`); `commandArgFields` (the form's fields), `composeCommandMessage` (quoting rules), `splitCommandArgs` (quote-aware `$1`…`$9` split, shared with main's expansion), `parseCommandInvocation`, `runAgainForm` |
+| `src/main/services/pluginCommandMenu.ts` | `listPluginCommandEntries` — the entries, merged by `agentService.listCliCommands` after `listFolderCliCommands` when the agent's commands are `catalog` (not the development agent) |
+| `src/main/services/pluginTree.ts` | `readPluginCommand` returns `argumentHint` and `args` besides template and description |
+| `src/renderer/src/components/chat/CliCommandPopup.tsx` | `commandGroupLabel`, group headings via `getGroup`, trailing form button, key-hint footer; `MentionPopup` gained `footer` and `renderTrailing` |
+| `src/renderer/src/components/chat/PluginCommandDialog.tsx` | The form: Insert and Send |
+| `src/renderer/src/stores/pluginCommandRun.store.ts` | Per-chat published plugin commands and the Run again request, from the transcript's link (`MessageBubble.tsx`) to that chat's composer (`ChatInput.tsx`) |
+| `src/renderer/src/hooks/useAddonDirectory.ts` | Addon changes invalidate `['agents','cli-commands',agentId]` |
+
+`ChatInput.tsx` keeps the form's `/token` span (`commandForm`), so Insert and Send replace exactly that token; Run again has no span and goes through `tellAgent` or appends to the draft. Mid-turn sends of these commands: [Marketplace Plugins](../../agents/local_agents/plugins.md).
+
 ## Database Schema
 
 None. CLI commands are fetched fresh from the agent card every time they are requested — nothing new is persisted.

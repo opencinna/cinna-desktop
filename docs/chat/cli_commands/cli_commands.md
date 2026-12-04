@@ -32,6 +32,19 @@ Surfaces the shell commands that a Cinna agent exposes via its `CLI_COMMANDS.yam
 - **CLI commands are dispatched verbatim.** A `/run:<slug>` message is only meaningful in a direct-A2A chat — it streams unmodified to the bound agent, whose backend parses the `/run:*` invocation server-side without an LLM turn. The composer applies no transformation to the wire content. The `/` popup only surfaces for the bound or selected agent, so it does not appear in orchestrated chats (which have no single bound agent).
 - `/` is only recognised as a trigger at the start of input or after whitespace — typing a slash mid-word (e.g. inside a file path) does nothing.
 
+## Plugin Commands in the `/` List
+
+A kit folder agent's pinned [plugins](../../agents/local_agents/plugins.md) bring slash commands of their own. They are listed after the agent's own `/run:` commands, under headings: **This agent**, then **<Title> plugin** per plugin. The header reads **Commands** and a key-hint footer appears only for an agent that has any, decided on the unfiltered list so the headings and footer do not come and go while the user narrows the list by typing.
+
+- **Enter inserts `/<plugin>:<command> `** with the caret after the space, for typing arguments by hand. It does not send.
+- **→, or the row's trailing button, opens a form** (`PluginCommandDialog`): the command's name, plugin and description, and a field per argument. The fields come from the command file: named `args:` give one field each; an `argument-hint` made only of bracketed tokens (`[pr] [priority]`) gives one per token; any other hint gives one free-text field with the hint as placeholder; neither gives no field. **Insert** puts the composed message in the composer to be edited; **Send** sends it on the composer's own path, refusals and queue included. The form never runs anything itself. → on an agent's own command moves the caret as usual.
+- **A value with spaces is double-quoted** in the composed message, so it stays one argument (`$1`) to the engine that splits on quotes; empty trailing values are dropped, empty ones between kept as `""`.
+- **Run again.** A sent user message that starts with a plugin command the chat's agent still offers shows a **Run again** link that opens the same form pre-filled. The composer publishes its commands per chat, so a command the agent no longer has (plugin removed or turned off for the agent) shows no link. When the sent arguments do not fit the command's fields, or re-composing them would not give the same words, the form is one free-text field holding them exactly as sent, so Send repeats what was sent.
+- **Turning a plugin off for the agent, or adding or removing one, refreshes the list at once.**
+- **What the list promises.** An entry is one a send will run on OpenCode, Codex and Antigravity (Cinna expands it) and on Claude (its wrapper plugin). The list is not filtered by Claude's wrapper rules: a pin the wrapper skips (reserved or duplicate name) is still listed.
+
+**Future, not built:** engines report their own commands when a session starts (ACP `available_commands_update`, such as Claude's built-ins). Cinna drops them today; showing them as a third group in the `/` list is a candidate next step.
+
 ## Architecture Overview
 
 ```
