@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowUpCircle, FolderOpen, Loader2, Trash2 } from 'lucide-react'
+import { ArrowUpCircle, FolderOpen, Loader2, Plug, Trash2 } from 'lucide-react'
 import type { McpProviderData } from '../../../../../preload'
 import type { AddonNextStep } from '../../../../../shared/addons/directory'
 import type { PluginDisabledInput, PluginPinStatus, PluginServerStatus } from '../../../../../shared/addons/plugins'
@@ -185,12 +185,13 @@ function PartLine({
     <li className="py-1.5">
       <div className="flex min-h-7 items-center gap-2">
         {glyph}
-        <label htmlFor={id} className="min-w-0 shrink truncate text-[13px] text-[var(--color-text)]">
+        {/* Names the switch without being its label: a click on the name (opening the row, reading it) never turns the part off. */}
+        <span id={`${id}-name`} className="min-w-0 shrink truncate text-[13px] text-[var(--color-text)]">
           {label}
-        </label>
+        </span>
         {detail && <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--color-text-muted)]">{detail}</span>}
         {!detail && <span className="flex-1" />}
-        <SettingsSwitch id={id} checked={checked} disabled={disabled} onToggle={onToggle} title={title} />
+        <SettingsSwitch id={id} checked={checked} disabled={disabled} onToggle={onToggle} title={title} labelledBy={`${id}-name`} />
       </div>
       {children}
     </li>
@@ -241,7 +242,13 @@ function ConnectorPart({
   return (
     <PartLine
       id={id}
-      label={server.name}
+      label={
+        // The connector glyph the picker gives a connector (AddonRow's Plug), so the line reads as an MCP server.
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <Plug size={12} aria-hidden className="shrink-0 text-[var(--color-text-muted)]" />
+          <span className="truncate">{server.name}</span>
+        </span>
+      }
       glyph={health ? <CredentialStatusGlyph health={health} size={12} /> : <span className="w-3 shrink-0" />}
       detail={
         need ? (
@@ -372,21 +379,23 @@ export function PluginRow({
           )}
         </>
       }
+      subline={
+        (summary || fact) && (
+          <div className="-mt-1 px-4 pb-2.5">
+            {summary && (
+              <p data-plugin-summary className="truncate text-[13px] text-[var(--color-text-secondary)]">
+                {summary}
+              </p>
+            )}
+            {fact && (
+              <p data-plugin-fact className="truncate text-[13px] text-[var(--color-text-muted)]" title={fact}>
+                {fact}
+              </p>
+            )}
+          </div>
+        )
+      }
     >
-      {(summary || fact) && (
-        <div className="-mt-1 px-4 pb-2.5">
-          {summary && (
-            <p data-plugin-summary className="truncate text-[13px] text-[var(--color-text-secondary)]">
-              {summary}
-            </p>
-          )}
-          {fact && (
-            <p data-plugin-fact className="truncate text-[13px] text-[var(--color-text-muted)]" title={fact}>
-              {fact}
-            </p>
-          )}
-        </div>
-      )}
       <AnimatedCollapse open={expanded}>
         <div data-plugin-parts className="space-y-2 border-t border-[var(--color-border)] px-4 py-2.5">
           {plugin.skills.length > 0 && (

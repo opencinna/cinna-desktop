@@ -187,6 +187,29 @@ describe('AgentAddonsTab — plugins', () => {
     expect(parts.getByText('/balance')).toBeTruthy()
   })
 
+  it('the summary line is part of the header: a click on it opens the row', async () => {
+    renderTab()
+    const plugin = await row()
+    const summary = plugin.querySelector('[data-plugin-summary]') as HTMLElement
+    expect(summary).toBeTruthy()
+    fireEvent.click(summary)
+    expect(within(plugin).getByRole('button', { expanded: true })).toBeTruthy()
+  })
+
+  it('a click on a part’s name turns nothing off: only its switch does', async () => {
+    renderTab()
+    const plugin = await row()
+    fireEvent.click(within(plugin).getByRole('button', { expanded: false }))
+    const parts = within(plugin.querySelector('[data-plugin-parts]') as HTMLElement)
+    // The name still names the switch for assistive tech.
+    const sw = await parts.findByRole('switch', { name: 'ledger' })
+    fireEvent.click(parts.getByText('ledger', { exact: true }))
+    fireEvent.click(parts.getByText('ledger-howto', { exact: true }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(setPluginDisabled).not.toHaveBeenCalled()
+    expect(sw.getAttribute('aria-checked')).toBe('true')
+  })
+
   it('turns a part back on by dropping it from the list it is in', async () => {
     plugins = [pin({ skills: [{ name: 'ledger-howto', disabled: true, delivered: false }, { name: 'other', disabled: true, delivered: false }] })]
     renderTab()

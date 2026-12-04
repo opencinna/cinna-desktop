@@ -214,13 +214,16 @@ export function SettingsSwitch({
   checked,
   disabled = false,
   onToggle,
-  title
+  title,
+  labelledBy
 }: {
   id: string
   checked: boolean
   disabled?: boolean
   onToggle: () => void
   title?: string
+  /** The id of the text that names the switch, when that text is not a `<label>` (so clicking it toggles nothing). */
+  labelledBy?: string
 }): React.JSX.Element {
   return (
     <button
@@ -228,6 +231,7 @@ export function SettingsSwitch({
       type="button"
       role="switch"
       aria-checked={checked}
+      {...(labelledBy ? { 'aria-labelledby': labelledBy } : {})}
       disabled={disabled}
       onClick={onToggle}
       title={title}

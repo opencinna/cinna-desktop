@@ -43,6 +43,7 @@ export function AddonRow({
   actions,
   expandable,
   dataAttributes,
+  subline,
   children
 }: {
   kind: AddonKind
@@ -57,6 +58,8 @@ export function AddonRow({
   actions?: React.ReactNode
   expandable?: { expanded: boolean; onToggle: () => void }
   dataAttributes?: Record<string, string>
+  /** Text under the title line that belongs to it (a plugin's "1 connector · 10 commands"): inside the header, so its hover and its click are the title line's. */
+  subline?: React.ReactNode
   children?: React.ReactNode
 }): React.JSX.Element {
   const line = (
@@ -83,35 +86,36 @@ export function AddonRow({
       {...dataAttributes}
     >
       <div
-        className={`flex min-h-12 items-center gap-2 px-4 py-2.5${
-          expandable ? ' cursor-pointer transition-colors hover:bg-[var(--color-bg-hover)]' : ''
-        }`}
+        className={expandable ? 'cursor-pointer transition-colors hover:bg-[var(--color-bg-hover)]' : undefined}
         onClick={expandable?.onToggle}
       >
-        {expandable ? (
-          // No onClick of its own: its click (and Enter / Space) bubbles to the header.
-          <button
-            type="button"
-            aria-expanded={expandable.expanded}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
-          >
-            {line}
-          </button>
-        ) : (
-          <div className="flex min-w-0 flex-1 items-center gap-2">{line}</div>
-        )}
-        {actions && (
-          <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-            {actions}
-          </div>
-        )}
-        {expandable && (
-          <ChevronDown
-            size={14}
-            aria-hidden
-            className={`shrink-0 text-[var(--color-text-muted)] transition-transform duration-200 ${expandable.expanded ? 'rotate-180' : ''}`}
-          />
-        )}
+        <div className="flex min-h-12 items-center gap-2 px-4 py-2.5">
+          {expandable ? (
+            // No onClick of its own: its click (and Enter / Space) bubbles to the header.
+            <button
+              type="button"
+              aria-expanded={expandable.expanded}
+              className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
+            >
+              {line}
+            </button>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center gap-2">{line}</div>
+          )}
+          {actions && (
+            <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+              {actions}
+            </div>
+          )}
+          {expandable && (
+            <ChevronDown
+              size={14}
+              aria-hidden
+              className={`shrink-0 text-[var(--color-text-muted)] transition-transform duration-200 ${expandable.expanded ? 'rotate-180' : ''}`}
+            />
+          )}
+        </div>
+        {subline}
       </div>
       {children}
     </div>
