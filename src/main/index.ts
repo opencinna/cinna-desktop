@@ -58,6 +58,7 @@ import {
   registerHtmlPreviewScheme
 } from './host/desktop/htmlPreview'
 import { clearPastedFilesAtStart } from './host/desktop/clipboard'
+import { installEditContextMenu } from './host/desktop/editContextMenu'
 import { failedUrlScheme, isRendererLoadFailure } from './host/desktop/rendererFailure'
 import { mentionPathsFromArgv, pathMentionIntentService } from './host/desktop/pathMentionIntentService'
 import { BACKGROUND_WINDOW, focusMainWindow, installWindowCreator, installWindowResolver } from './window/focus'
@@ -332,6 +333,8 @@ function createWindow(): void {
       ? process.env['ELECTRON_RENDERER_URL']
       : pathToFileURL(join(__dirname, '../renderer/index.html')).href
   guardPreviewFrames(mainWindow, appUrl)
+  // Right-click in any text field: Cut / Copy / Paste / Select All.
+  installEditContextMenu(mainWindow)
 
   mainWindow.on('ready-to-show', () => {
     if (isMaximized) mainWindow!.maximize()
