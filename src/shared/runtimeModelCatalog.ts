@@ -89,7 +89,12 @@ export interface OfferedModelValue {
 }
 
 /** Words that name no model family: `default` is whatever the CLI picks, `claude` is in every id. */
-const NOT_A_FAMILY = new Set(['claude', 'default', 'latest', 'context'])
+/**
+ * Words two models can share without being the same line: a vendor prefix
+ * (`gemini-4-pro-low` is not `gemini-4-hydrogen`) or an Antigravity thinking
+ * level (`gemini-4-pro-low` is not `gemini-4-hydrogen-low`).
+ */
+const NOT_A_FAMILY = new Set(['claude', 'gemini', 'default', 'latest', 'context', 'low', 'medium', 'high', 'xhigh'])
 
 /** A model value's context tier (`opus[1m]` → `1m`), or null for the standard one. */
 function contextHintOf(value: string): string | null {

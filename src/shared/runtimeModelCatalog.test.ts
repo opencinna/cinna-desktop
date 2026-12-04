@@ -42,6 +42,17 @@ describe('isModelOffered', () => {
     expect(isModelOffered({ engine: 'claude', models: [], source: 'unavailable', updatedAt: null }, 'opus')).toBeNull()
   })
 
+  it('matches an Antigravity id to its own line only, never by the vendor word or the thinking level', () => {
+    // Mutation: drop `gemini` / the levels from NOT_A_FAMILY and a retired Gemini 4 model reads as offered.
+    const grouped = [{ value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', description: '' }]
+    expect(matchOfferedModel(grouped, 'gemini-4-hydrogen-low')).toBe('gemini-4-hydrogen')
+    expect(matchOfferedModel(grouped, 'gemini-4-flash')).toBeNull()
+    expect(matchOfferedModel(grouped, 'gemini-3.8-flash-low')).toBeNull()
+    const flat = ['low', 'high'].map((level) => ({ value: `gemini-4-hydrogen-${level}`, name: `Gemini 4 Hydrogen (${level})`, description: '' }))
+    expect(matchOfferedModel(flat, 'gemini-4-pro-low')).toBeNull()
+    expect(matchOfferedModel(flat, 'gemini-4-hydrogen-high')).toBe('gemini-4-hydrogen-high')
+  })
+
   it('never matches `default` by family', () => {
     expect(matchOfferedModel([{ value: 'default', name: 'Default', description: 'Opus 5.5' }], 'opus')).toBeNull()
   })
