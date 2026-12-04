@@ -7,8 +7,8 @@ Implementation reference for [Marketplace Plugins on a Local Agent](plugins.md).
 ### Main process
 - `src/main/services/marketplacePluginService.ts`: `marketplacePluginService` (the verbs, below), `componentsOf` (core's `components` → `AddonComponents`), `PLUGIN_TYPES` (`claude`, `codex`), `pluginDiscoverPath`, `pluginArchivePath`, `MARKETPLACE_PLUGIN_SENTENCES` (one sentence per refusal code), `PLUGIN_STATUS_TEXT`
 - `src/main/services/marketplacePluginCache.ts`: `marketplacePluginCache` (built on `pinnedSkillCache.ts`, like `marketplaceSkillCache.ts`), `verifyPluginTree`, `archiveDigests`, `pluginSnapshotKeyOf`, `PLUGIN_TREE_MODIFIED_SENTENCE`, the marker file `.cinna-marketplace-plugin.json`
-- `src/main/services/pluginTree.ts`: `readPluginTree(dir)` — what a cached folder holds (`skills/`, `commands/`, `agents/`, `hooks/hooks.json`, MCP servers from `.mcp.json` or the manifest's `mcpServers`), `readPluginCommand`, `pluginTitleOf`. Read-only, never follows a link, never throws; a file that is missing or malformed reads as absent
-- `src/main/services/pluginSkills.ts`: `pluginPinsOf`, `disabledOf`, `cachedPlugins(manifest)` (each pin with its cached folder and tree), `pluginSkillRows`, `deliveredSkillRows(agentDir, manifest)` (own + catalog + marketplace + plugin skill rows: **the one input of every skill delivery**), `PLUGIN_SKILL_TEXT`
+- `src/main/services/pluginTree.ts`: `readPluginAgents(dir)` (name + frontmatter description, for the estimate), `readPluginTree(dir)` — what a cached folder holds (`skills/`, `commands/`, `agents/`, `hooks/hooks.json`, MCP servers from `.mcp.json` or the manifest's `mcpServers`), `readPluginCommand`, `pluginTitleOf`. Read-only, never follows a link, never throws; a file that is missing or malformed reads as absent
+- `src/main/services/pluginSkills.ts`: `pluginPinsOf`, `disabledOf`, `cachedPlugins(manifest, off?)` (each pin with its cached folder and tree, less the pins named in `off` — the one choke point of every delivery; `status` and the server sync read every pin and handle `off` themselves), `pluginSkillRows`, `deliveredSkillRows(agentDir, manifest)` (own + catalog + marketplace + plugin skill rows: **the one input of every skill delivery**), `PLUGIN_SKILL_TEXT`
 - `src/main/services/agentPluginWrappers.ts`: `ensureAgentPluginWrappers(agentId, plugins, {hooksAllowed, reserved})`, `agentPluginWrappersRoot`; state file `.cinna-plugin-wrapper.json`
 - `src/main/services/pluginMcpProviders.ts`: `createPluginMcpProviders(deps).sync(...)` — reconciles an agent's managed connectors, pure over `PluginMcpDeps`; `sharedServerKey` / `sharedKeyOfSpec` (is a server shareable, and its key from `serverKeyOfConnector`), `sharedRowFor` (user connector, else shared), `sharedRowsToFold`, `pluginServerRow` (the row a plugin's server is, for status and sync), `planSharedMerge` (the start-up merge's steps); `collectUnreferenced` also removes an unused shared row no pin declares
 - `src/main/services/stdioRuntimes.ts`: `stdioRuntimes` (`available`, `recheck`, `ensureUv`, `blockOf`), `runtimeOfCommand`, `throughManagedUv`, `STDIO_RUNTIME_TEXT`
@@ -33,12 +33,12 @@ Implementation reference for [Marketplace Plugins on a Local Agent](plugins.md).
 - `src/main/ipc/addons.ipc.ts`: the plugin channels below
 
 ### Shared
-- `src/shared/addons/plugins.ts`: `PluginPinStatus`, `PluginServerStatus`, `PluginSkillStatus`, `PluginRefusal`, the input and result types
-- `src/shared/addons/engineSupport.ts`: `engineSupports`, `enabledParts`, `compatibilityOf`, `engineDetails`, `ADDON_ENGINES`, `ENGINE_LABELS`
+- `src/shared/addons/plugins.ts`: `PluginPinStatus` (with `off?: true`), `PluginServerStatus`, `PluginSkillStatus`, `PluginRefusal`, the input and result types
+- `src/shared/addons/engineSupport.ts`: `listsUpFront(engine, 'commands' | 'agents')` (commands only Claude, agents the engines that take them), `engineSupports`, `enabledParts`, `compatibilityOf`, `engineDetails`, `ADDON_ENGINES`, `ENGINE_LABELS`
 - `src/shared/kit/manifest.ts`: `MarketplacePluginPin`, `MarketplacePluginDisabled`
 
 ### Preload
-- `src/preload/index.ts`: `addons.pluginStatus`, `.setPluginDisabled`, `.updatePlugin`, `.revealPlugin`, `.recheckRuntimes`
+- `src/preload/index.ts`: `addons.pluginStatus`, `.setPluginDisabled`, `.setAgentOff`, `.contextEstimate`, `.updatePlugin`, `.revealPlugin`, `.recheckRuntimes`
 
 ### Renderer
 - `src/renderer/src/components/agents/local/PluginRow.tsx`: `PluginRow`, `pluginSummary`, `pluginIssues`, `PLUGIN_ROW_TEXT`, the nested connector line with its in-place setup form
@@ -59,7 +59,7 @@ Three nullable columns on `mcp_providers` (`src/main/db/schema.ts`; idempotent `
 
 `agent_mcp_providers.attached_by` (nullable; `'plugin'` when a plugin's sync made the link, null for the user) is what lets a sync let go of its own links and never the user's; `agentMcpRepo.attach(..., 'plugin')` leaves an existing link as it is, and a user `attach` of a plugin-made link sets it to null.
 
-The pins and `disabled` live in the agent's `cinna-agent.json`, not in the database.
+The pins and `disabled` live in the agent's `cinna-agent.json`, not in the database. A plugin turned off for an agent is the exception in the other direction: it is a row of `agent_addon_off` (`plugin:<pin name>`, [Agent Addons](addons_tech.md#database-schema)), never in the manifest.
 
 ## IPC Channels
 
@@ -70,6 +70,7 @@ All activation-gated, scoped with `getSettingsScopeUserId()`, answered as **data
 | `addons:add` / `addons:remove` | with a `core-marketplace-plugin` ref | The pin's verbs go through the directory ([Agent Addons](addons_tech.md)) |
 | `addons:plugin-status` | `({agentId}) → PluginStatusResult` | Every pin as its row shows it: against its marketplace (one batch lookup; a failed lookup is `unknown`, never an error), on this computer, against the agent's engine, part by part |
 | `addons:set-plugin-disabled` | `({agentId, name, disabled}) → PluginActionResult` | Each key given replaces the pin's own; an empty `disabled` is dropped from the pin |
+| `addons:set-agent-off` / `addons:context-estimate` | with a `plugin:<name>` key | The per-agent switch and the estimate; see [Agent Addons](addons_tech.md#ipc-channels). The result carries `starting` |
 | `addons:update-plugin` | `({agentId, name}) → PluginActionResult` | |
 | `addons:reveal-plugin` | `({agentId, name}) → PluginRevealResult` | Shows the cached folder through the host; refused when the agent has no such pin or the snapshot is not validly on this computer |
 | `addons:recheck-runtimes` | `() → {ok, node, docker}` | Re-reads the login shell's PATH, then probes again |
@@ -84,6 +85,9 @@ Refusal codes (`PluginRefusal`): the marketplace skills' (`no_account`, `not_fou
 - `update(userId, agentId, name)`: the pin keeps its name; already current is a no-op unless the cached copy fails `verifyPluginTree`, then it is discarded (`marketplacePluginCache.discard`, with the snapshot's working copy) and downloaded again
 - `remove(userId, agentId, name)`: drops the pin; `syncServers` releases its connectors and deletes a row nothing references; the cache stays for `collectGarbage`
 - `setDisabled(userId, agentId, name, disabled)`: rewrites the pin's `disabled`; connectors follow at once (`syncServers`); skills, commands and hooks reach the engine at the next session
+- `setAgentOff(userId, agentId, name, off)`: inside the agent's chain; checks the pin exists (`not_found` otherwise), writes `agent_addon_off`, then `syncServers`, which treats the off plugin as if every server were off on the pin. If the sync throws, the key and the links are put back and the error rethrown (a switch never says other than what is delivered). No access check and no manifest write, so it works on a team agent shared to use only. Answers the connectors turning it on started (`readyToStart` → `connectAfterAdd`). `add` and `remove` clear the key
+- `contextInputs(userId, agentId)`: per pin, the `EstimateInput` for `shared/addons/contextEstimate.ts`: its enabled connectors with their tools when connected, its delivered skills' names and descriptions (as the engine would be handed them, so also for an off plugin), commands and agents only when `listsUpFront`; `null` for a plugin not on this computer. Never throws
+- `status` also reads `pluginsOffFor`: an off plugin gets `off: true`, no delivered skills, no hooks on, and its server connectors are not folded into its row (a connector still attached that the user did not let go of shows as its own card)
 - `ensurePinned(userId, agentId)`: downloads every pin not in the cache, installs the managed uv when a server is Python, then reconciles. **Never throws.** `ensurePinnedInBackground` is the same, never awaited
 - `status(userId, agentId)`: builds the `PluginPinStatus` list; a copy changed on disk reads `failed` with `PLUGIN_TREE_MODIFIED_SENTENCE`; hooks are `hooksBlockedByPolicy` when on and forbidden, else `hooksReason` names the engine
 - `reveal(userId, agentId, name)`
@@ -101,6 +105,7 @@ Walks the folder (a link or any non-file is a fail), compares the file set with 
 ### `pluginMcpProviders.sync`
 - One row per `(entry, sha, server)`; an enabled, unblocked server of each cached pin gets its row attached to the agent. A server off, or named by the `block` callback, is detached and its row left
 - A row is built from the tree: `${CLAUDE_PLUGIN_ROOT}` (and Codex's `${PLUGIN_ROOT}`) already the cached folder, a Python command through `throughManagedUv`, the plugin's env literals, the `ManagedSpec`
+- An agent's off plugin is passed as `off: true` with every server in `disabled`; when its snapshot cannot be read it still lets go of its links, and a plugin-made link to a shared remote connector is only disconnected (`holdShared`), never deleted. `declaredServers` returns unknown when an off pin without a readable cache could declare a shared connector (`agentAddonOffRepo.pluginNamesAnyAgent`, matched by pin name across agents)
 - A row is deleted only when `agentsUsing` is empty and `referenced()` — every `entry/sha` some agent pins — does not name its snapshot; when the pins cannot all be read (`null`) nothing is deleted
 - A new snapshot's row copies the values of the same server of another snapshot of the plugin
 
@@ -120,7 +125,7 @@ Walks the folder (a link or any non-file is a fail), compares the file set with 
 Builds `<userData>/cinna-plugins/agents/<key>-plugins/<plugin name>/` as `.claude-plugin/plugin.json` plus a symlink per top-level entry of the cached folder, except `.mcp.json`, `skills`, `.claude-plugin`, `.codex-plugin` and, when hooks are off or forbidden, `hooks`. Rebuilt only when the link set changes (`.cinna-plugin-wrapper.json`); wrappers of plugins no longer pinned are removed; a plugin's name that would collide with the agent's skills plugin is skipped (`reserved`). Never throws: a wrapper that cannot be written is a session without it, logged.
 
 ### OpenCode commands and Cinna's expansion
-`engineConfigSource.pluginCommands(cachedPlugins(manifest))` reads each `commands/*.md` (`readPluginCommand`: body = template, frontmatter `description`) and emits `<plugin>:<command>`; `configGenerator` writes `command["<agent key>/<plugin>:<command>"] = {template, description?, agent: <key>}`, skipping a name already present. It is the legacy `command` key, which OpenCode 2.0.27 normalises to `commands`. The commands are part of the config bytes, so a change restarts the warm process like a skill-set change does.
+`engineConfigSource.pluginCommands(cachedPlugins(manifest, pluginsOff))` reads each `commands/*.md` (`readPluginCommand`: body = template, frontmatter `description`) and emits `<plugin>:<command>`; `configGenerator` writes `command["<agent key>/<plugin>:<command>"] = {template, description?, agent: <key>}`, skipping a name already present. It is the legacy `command` key, which OpenCode 2.0.27 normalises to `commands`. The commands are part of the config bytes, so a change restarts the warm process like a skill-set change does.
 
 The same set is what Cinna expands. `kitAgentCommandTemplates` answers `{agentKey, commands}` for a kit folder agent only (null for synthetic and AI-function runtimes, the chat conductor, the development agent, a custom launcher or a bare agent), gated by `kitAgentPluginCommands` exactly as the config is. `expandPluginCommandInput` acts only on opencode, codex and antigravity, only when `isSlashCommand` holds, and only when the leading token's name (minus `<agent key>/` on OpenCode alone) is one of the commands; otherwise the input is returned as it was. A throw while reading the commands is logged and the text goes as typed. `refusePrompt` is asked of the typed text first, then of the final wire text. `expandPluginCommand` takes `$ARGUMENTS` as the whole argument string and `$1`…`$9` as its words, appends `ARGUMENTS: <args>` to a template with no placeholder, leaves `@file` references alone, and turns each `` !`cmd` `` into a marker preceded once by `SHELL_LEAD_IN`.
 

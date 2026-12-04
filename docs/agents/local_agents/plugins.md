@@ -13,6 +13,7 @@ A kit agent can add a **plugin** from a plugin marketplace connected to Cinna's 
 - **Part** — one thing a plugin carries: skills, MCP servers, commands, agents, hooks, language servers. Each engine takes some parts and leaves others (the matrix below)
 - **Wrapper plugin** — Claude's share of a pinned plugin: a folder of Cinna's own that links to the plugin's commands, agents and hooks (below)
 - **Managed connector** — an `mcp_providers` row a plugin snapshot owns for one of its MCP servers ([MCP Connections](../../mcp/connections/connections.md#managed-connectors))
+- **Off for this agent** — the whole plugin switched off on this computer for one agent (`agent_addon_off`, key `plugin:<pin name>`), not in the manifest. Different from a part's switch (the pin's `disabled`, shared with everyone who has the agent): it is local, temporary and works on a team agent shared to use only. See [Agent Addons](addons.md#switching-an-addon-off-for-one-agent)
 - **Compatibility** — `compatible`, `partly_compatible` ("Skills and connectors only on Codex") or `incompatible` ("Not for Codex"), judged by one shared matrix against the agent's engine
 
 ## User Stories / Flows
@@ -33,6 +34,7 @@ A kit agent can add a **plugin** from a plugin marketplace connected to Cinna's 
 - **Update available** — the marketplace has a newer snapshot. Nothing changes until the user asks
 - **The cached copy was changed on disk — Update to restore it** — the files no longer match what was unpacked. The plugin is not delivered and its servers are not started until Update downloads it again
 - **Blocked by your admin** — against hooks and local servers when the account's policy forbids them ([Agent Addons](addons.md#the-admins-policy))
+- **Off for this agent** — a muted badge and a muted title line, with the plugin's switch off. Nothing of it is delivered and it needs no attention: it adds nothing to the tab badge's problems, and its parts' switches wait until it is on again
 - **Hooks run on Claude only, not on *engine*** — a muted fact of the engine, not a problem: partly compatible is healthy and does not count toward the tab's badge
 
 ## Business Rules
@@ -69,6 +71,14 @@ A kit agent can add a **plugin** from a plugin marketplace connected to Cinna's 
 - **Remove takes the pin and its connectors away; the cached files stay until the next app start**, which sweeps every snapshot no registered agent pins. Never right after a Remove, so a session still reading the folder is not pulled from under
 - **Missing plugins arrive on their own.** A plugin pinned on a computer that does not have it (a team Get or Update, or a manifest from elsewhere) is fetched in the background when a session is built for the agent (once per pin set per app session) and after a team Get, Update or Use. A session never waits for it: it goes without the plugin and the next gets it. Unlike the skill pins, plugins are **not** swept when a profile becomes ready, so a plugin that failed to download for a lapsed sign-in is retried by the next session built after the sign-in, not by the sign-in itself
 
+### Turned off for one agent
+
+- **Off is delivered as not pinned, and kept as pinned.** The plugin's skills, commands, agents and hooks are left out of every delivery (the Claude wrapper included) and its connectors are released from the agent as when each is turned off on the pin. The row, the cached copy, Update and Remove stay, and the switch is offered on a team agent shared to use only too, since it writes nothing to the manifest
+- **When it takes effect.** The connectors follow at once: live sessions re-list their tools. Skills, commands and hooks are handed to the engine when a session is built, so they go with the next session, as the per-part switches do. Turned back on, the connectors that need nothing more start at once
+- **A plugin's own connectors have no switch of their own here.** They go with the plugin, and a request to switch one alone is refused. A connector the user attached themselves is separate: the plugin does not own it, and it shows as its own card when the plugin is off
+- **Removing the plugin, or adding it again, clears the switch**, so a plugin added again starts on, and one pinned again after being removed outside Cinna does not come back off
+- **The row shows what it costs.** The plugin's estimated size in the model's context sits on its title line (skill names and descriptions, its connected connectors' tool definitions, and commands and agents only on an engine that lists them up front), counted whether the plugin is on or off; see [Agent Addons](addons.md#switching-an-addon-off-for-one-agent)
+
 ### Managed MCP servers
 
 - **One connector per snapshot, shared by the agents on it.** Two agents pinning the same snapshot share a row; agents on different snapshots have a row each, so one agent's Update never re-points or disconnects the other's server. The row is deleted only when no agent uses it and no pin anywhere references its snapshot
@@ -91,7 +101,7 @@ Add (picker) ──► addons:add (core-marketplace-plugin ref) ──► market
                       ├─► pin written through the manifest guard (marketplace_plugins[])
                       └─► syncServers ──► managed mcp_providers (managed_by plugin:<entry>@<sha>, or the one per-URL connector for a plain remote OAuth server) ─► attached to the agent
 
-a session is built for the agent
+a session is built for the agent   (cachedPlugins leaves out the plugins turned off for it: agent_addon_off)
   ├─ skills            ──► deliveredSkillRows (own + catalog + marketplace + plugin) ─► Claude plugin / OpenCode skills.paths / prompt
   ├─ Claude            ──► agentPluginWrappers (commands · agents · hooks · LSP) ─► session `plugins[]`
   ├─ OpenCode          ──► generated config `command` (<agent key>/<plugin>:<command>)
