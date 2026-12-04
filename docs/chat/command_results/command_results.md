@@ -4,6 +4,8 @@
 
 Renders the synchronous output of a platform slash-command (`/files`, `/agent-status`, `/session-recover`, `/rebuild-env`, future `/run:<name>` variants, …) as a terminal-style block inline in the conversation. The command result IS the assistant turn for that user message — the LLM/agent stream did not run — so it persists like an answer and shows up in chat previews, but renders distinctly enough that the user can tell they're looking at platform output, not an LLM voice.
 
+The user's own side of a `/` message is separate: a sent `/<plugin>:<command>` or `/run:<slug>` renders in the user bubble as a command card, described in [CLI Commands](../cli_commands/cli_commands.md). This doc covers only what comes back.
+
 ## Core Concepts
 
 - **Command result** — A2A TextPart with `metadata['cinna.content_kind'] = 'command_result'`. Produced by the Cinna platform's slash-command executor, not the LLM. One event per `SendStreamingMessage` call: `status.state = "completed"`, `status.final = true`. The stream ends with this event — no assistant/tool/done frames follow.

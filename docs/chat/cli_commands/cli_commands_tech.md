@@ -42,11 +42,28 @@
 | `src/renderer/src/stores/pluginCommandRun.store.ts` | Per-chat published plugin commands and the Run again request, from the transcript's link (`MessageBubble.tsx`) to that chat's composer (`ChatInput.tsx`) |
 | `src/renderer/src/hooks/useAddonDirectory.ts` | Addon changes invalidate `['agents','cli-commands',agentId]` |
 
+### Sent command card
+
+| File | Role |
+|------|------|
+| `src/shared/cliCommands.ts` | `sentCommandFor(text, commands)` — the offered command whose invocation the trimmed text opens (followed by whitespace or the end); `sanitizeSentCommand(raw, content)` — main's check of the renderer's command: every field the right type and under its cap (strings 300, hint 500, at most 9 args of 100), `command` starts with `/` and opens `content`; anything else is `null`, never an error |
+| `src/shared/ipcPayloads.ts` | `RunSendPayload.command?: CliCommand \| null`, used by `run:start` and `run:send`; never reaches the engine |
+| `src/main/db/sentCommands.ts` | In-memory registry between the IPC boundary and the saved row: `rememberCommandOf(payload)` (sanitizes, remembers, returns the payload without `command`), `rememberSentCommand`, `takeSentCommand`, `forgetSentCommand`. Keyed by chat and trimmed text, oldest first, 16 per chat and 64 chats |
+| `src/main/services/runQueueService.ts`, `src/main/services/runExecutionService.ts` | `submit` and `start` call `rememberCommandOf` past their refusals; a refused turn, a queued item taken back, removed or edited, and a batch (several queued texts joined into one row) call `forgetSentCommand` |
+| `src/main/db/messages.ts` | `messageRepo.saveUser` calls `takeSentCommand(chatId, content)` and writes the result to `messages.command` |
+| `src/renderer/src/components/chat/SentCommandCard.tsx` | `SentCommandCard`, `resolveSentCommand(content, stored, offered)` (stored command if it still opens the text, else the offered one, else null), `sentCommandRows(content, command)` (rows from `runAgainForm`, or one `Arguments` row) |
+| `src/renderer/src/components/chat/MessageBubble.tsx` | Takes `command` from the message row; renders the card in place of `UserMessageContent` when `resolveSentCommand` finds one |
+| `src/renderer/src/stores/pluginCommandRun.store.ts` | `usePublishedCommands` — the chat's published commands, `/run:` ones included (the card needs them for old messages); Run again still reads the plugin ones |
+
+The registry exists because a user row is saved on several paths (a started turn, a queued message sent later by the drain, a mid-turn steer saved with the turn, a late message saved on its own), and threading the command through each would touch all of them. It is in memory only, as the queue is: a message cannot outlive the app between submit and save. The entry is taken by text, so two identical messages in a row each get theirs in order; an entry left behind by a send that ended without a row would otherwise give its command to the next identical message, which is why every refusal path forgets it.
+
+`ChatInput.tsx:enterCommand` is the Enter branch of the `/` list: it compares the token under the caret with `command.command`, requires no fields (`commandArgFields`) and an otherwise empty composer (no text, `pastes`, `pathRefs`, `pendingAttachments`, `pendingNotes`), and sends through `handleSendRef` (or, when the text had to be set first, the send-once effect via `tellAgentPendingRef`). Otherwise it calls `selectCommand`.
+
 `ChatInput.tsx` keeps the form's `/token` span (`commandForm`), so Insert and Send replace exactly that token; Run again has no span and goes through `tellAgent` or appends to the draft. Mid-turn sends of these commands: [Marketplace Plugins](../../agents/local_agents/plugins.md).
 
 ## Database Schema
 
-None. CLI commands are fetched fresh from the agent card every time they are requested — nothing new is persisted.
+CLI commands are fetched fresh from the agent card every time they are requested; the list itself is not persisted. The one stored piece is on a sent message: `messages.command`, a nullable JSON text column holding the `CliCommand` the user row was sent with (schema in `src/main/db/schema.ts`, added by `migrateMessages` in `src/main/db/migrations/messages.ts`, null for every older row and for any row sent without a matching `/` entry). It is display metadata only; the engine receives the message text.
 
 ## IPC Channels
 
