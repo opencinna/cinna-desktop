@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { BookOpen, SendHorizontal, Loader2, RefreshCw, FolderSync, KeyRound, MessageSquare, Paperclip, Settings2, TerminalSquare } from 'lucide-react'
+import { BookOpen, SendHorizontal, Loader2, RefreshCw, FolderSync, KeyRound, MessageSquare, Settings2, TerminalSquare } from 'lucide-react'
 import { useAuthStore } from '../../stores/auth.store'
 import { useUIStore } from '../../stores/ui.store'
 import { useLocalDevStore } from '../../stores/localDev.store'
@@ -10,6 +10,7 @@ import { attachmentImageRef } from '../../utils/imageDataCache'
 import { insertPastedText, pasteIntent, PASTE_NOTHING_USABLE } from '../../utils/composerPaste'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { AttachmentList } from '../chat/AttachmentBadge'
+import { ComposerPlusMenu } from '../chat/ComposerPlusMenu'
 import { serverLabel } from '../../utils/agentNavigation'
 import { RuntimeInstallAction } from './RuntimeInstallAction'
 import { RuntimeLoginButton, RuntimeLoginCancel, RuntimeLoginStatus } from './RuntimeLoginAction'
@@ -160,7 +161,7 @@ function DevelopmentSetupNotice({ warning, children }: { warning: boolean; child
  * Draft notifications stay here: typing must not rerender the workspace and its CLI guides.
  *
  * Files reach this draft the three ways they reach the chat composer — the
- * paperclip, a drop on the box, a paste of an image or of copied files — and
+ * [+] menu's Attach files, a drop on the box, a paste of an image or of copied files — and
  * through the same draft store, so they are held as paths until Start building
  * ingests them for the builder (a local agent: the local store).
  */
@@ -267,11 +268,10 @@ function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend
         </div>
         {/* The attach error sits between the two buttons, one line, so it moves neither (ux_rules §1). */}
         <div className="flex items-center gap-3 px-1 pt-2">
-          <button type="button" aria-label={files.isUploading ? 'Uploading…' : 'Attach files'} title={files.isUploading ? 'Uploading…' : 'Attach files'} disabled={!canAttach || files.isUploading}
-            onClick={() => { void files.pick().finally(focusInput) }}
-            className="inline-flex shrink-0 items-center justify-center rounded-lg p-1.5 text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
-            {files.isUploading ? <Loader2 size={16} className="animate-spin" /> : <Paperclip size={16} />}
-          </button>
+          {/* The chat composer's [+], holding only Attach files for now. */}
+          <ComposerPlusMenu canAttachFiles uploading={files.isUploading} disabled={!canAttach}
+            onAttachFiles={() => { void files.pick().finally(focusInput) }}
+            hasCapabilities={false} onOpenCapabilityPicker={() => {}} />
           <div role={files.error ? 'alert' : undefined} title={files.error ?? undefined} className="flex-1 min-w-0 truncate text-right text-[11px] text-[var(--color-danger)]">{files.error}</div>
           <button type="submit" disabled={!canSend} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[var(--color-success)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-80 disabled:opacity-20 disabled:cursor-not-allowed transition-opacity">
             {sending ? <Loader2 size={16} className="animate-spin" /> : <SendHorizontal size={16} />} {sending ? 'Starting…' : 'Start building'}

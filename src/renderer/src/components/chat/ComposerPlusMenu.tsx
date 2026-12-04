@@ -67,6 +67,11 @@ interface ComposerPlusMenuProps {
   actions?: PlusActions
   /** Tints the [+] button border to the active chat-mode color, if any. */
   activeModeColor?: { border: string } | null
+  /**
+   * The button stays where it is but cannot open (the build page while its
+   * setup blocks or its first send runs), rather than leaving the row.
+   */
+  disabled?: boolean
 }
 
 type View = 'root' | 'modes' | 'actions'
@@ -87,7 +92,8 @@ export function ComposerPlusMenu({
   coordinateToggle,
   autonomousRun,
   actions,
-  activeModeColor
+  activeModeColor,
+  disabled = false
 }: ComposerPlusMenuProps): React.JSX.Element | null {
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<View>('root')
@@ -115,6 +121,11 @@ export function ComposerPlusMenu({
     }
   }, [open])
 
+  // Disabled while open: close, so no row acts on a state that no longer allows it.
+  useEffect(() => {
+    if (disabled) setOpen(false)
+  }, [disabled])
+
   // Always reopen on the root view.
   useEffect(() => {
     if (!open) setView('root')
@@ -136,13 +147,15 @@ export function ComposerPlusMenu({
       <button
         ref={triggerRef}
         type="button"
+        disabled={disabled}
         onClick={() => setOpen((v) => !v)}
         title="Add to chat"
         aria-label="Add to chat"
         aria-haspopup="menu"
         aria-expanded={open}
         className="relative p-1.5 rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)]
-          hover:bg-[var(--color-bg-hover)] border transition-colors"
+          hover:bg-[var(--color-bg-hover)] border transition-colors
+          disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[var(--color-text-muted)]"
         style={{ borderColor: activeModeColor ? activeModeColor.border : 'var(--color-border)' }}
       >
         <Plus size={16} style={activeModeColor ? { color: activeModeColor.border } : undefined} />
