@@ -787,7 +787,10 @@ describe('a plugin’s remote OAuth server: one shared connector, a sign-in step
     // Not even the start-up sweep deletes it while the pin declares the server.
     marketplacePluginService.collectGarbage()
     expect(tables.rows.map((row) => row.id)).toEqual([id])
-    expect(await marketplacePluginService.setDisabled(USER, AGENT_ID, 'carbone', { mcpServers: [] })).toMatchObject({ ok: true })
+    connectAfterAdd.mockClear()
+    // Turned back on, it starts at once: turning it off disconnected it, and nothing else would before a turn.
+    expect(await marketplacePluginService.setDisabled(USER, AGENT_ID, 'carbone', { mcpServers: [] })).toMatchObject({ ok: true, starting: [id] })
+    expect(connectAfterAdd).toHaveBeenCalledWith(USER, AGENT_ID, [id])
     expect(tables.rows.map((row) => row.id)).toEqual([id])
     expect(tables.rows[0].authTokensEncrypted).toEqual(Buffer.from('t'))
     expect(tables.links).toEqual([{ agentId: AGENT_ID, id }])

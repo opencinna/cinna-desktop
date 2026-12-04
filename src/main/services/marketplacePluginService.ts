@@ -986,7 +986,10 @@ export const marketplacePluginService = {
       if (!written.ok) return written
       settle(kit.rootId, agentId)
       const outcomes = await syncServers(userId, agentId, kit.dir)
-      return { ok: true as const, name, archiveSha256: sha, next: nextOf(outcomes, entryUuid) }
+      // A server turned back on starts now, as after an Add: turning it off disconnected it, and
+      // nothing else would until the agent's next turn (one already up or connecting is left alone).
+      const starting = await agentMcpService.connectAfterAdd(userId, agentId, readyToStart(outcomes, entryUuid))
+      return { ok: true as const, name, archiveSha256: sha, next: nextOf(outcomes, entryUuid), ...(starting.length > 0 ? { starting } : {}) }
     }))
   },
 

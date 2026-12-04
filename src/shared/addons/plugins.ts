@@ -73,8 +73,9 @@ export type PluginRefused = { ok: false; code: PluginRefusal; message: string }
 export type PluginActionResult =
   /**
    * `next`: the step a managed connector still needs (`env`: settings values
-   * to fill in). `starting` (an add only): the connectors whose first connect
-   * the add started — the picker reads "Starting…" until they are up.
+   * to fill in). `starting` (an add, or a server turned back on): the
+   * connectors whose connect it started — the picker reads "Starting…" until
+   * they are up.
    */
   | { ok: true; name: string; archiveSha256: string; next: AddonNextStep | null; starting?: string[] }
   | PluginRefused
