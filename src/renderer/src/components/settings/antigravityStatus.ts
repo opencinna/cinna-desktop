@@ -23,7 +23,7 @@ export const antigravityToolCell = (binary: EngineBinaryState | undefined, confi
 export const ANTIGRAVITY_SERVER_DEFAULT_MODEL = ANTIGRAVITY_TIER_MODEL.complex
 
 /**
- * `gemini-3.8-flash-high` → `Gemini 3.8 Flash (high)`: a Gemini id with a
+ * `gemini-4-hydrogen-high` → `Gemini 4 Hydrogen (high)`: a Gemini id with a
  * thinking level, as a person would say it. Anything else stays its id.
  */
 export function antigravityModelName(id: string): string {
@@ -36,7 +36,7 @@ export function antigravityModelName(id: string): string {
 /**
  * The model an Antigravity agent actually runs, named for the panel: a model
  * set on the agent wins and is shown as set (main's `runtimeService.resolve`
- * applies it over any tier); otherwise the tier's Flash level, or the server's
+ * applies it over any tier); otherwise the tier's thinking level, or the server's
  * default when no tier is chosen.
  */
 export function antigravityRunModelLabel(declaredModel: string | null, complexity: WorkComplexity | null): string {
@@ -44,7 +44,7 @@ export function antigravityRunModelLabel(declaredModel: string | null, complexit
   return antigravityModelName(antigravityModelForComplexity(complexity) ?? ANTIGRAVITY_SERVER_DEFAULT_MODEL)
 }
 
-/** The tier select's empty option: `Default (Flash high)`, the server default's family and level. */
+/** The tier select's empty option: `Default (Hydrogen high)`, the server default's family and level. */
 export function antigravityDefaultOptionLabel(): string {
   const match = /^gemini-[\d.]+-([a-z]+)-(low|medium|high)$/.exec(ANTIGRAVITY_SERVER_DEFAULT_MODEL)
   if (!match) return 'Default'

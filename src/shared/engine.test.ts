@@ -110,12 +110,12 @@ describe('Codex engine selection', () => {
 })
 
 describe('antigravityModelForComplexity', () => {
-  it('maps each tier to a Gemini 3.8 Flash thinking level, never Pro, and no tier to the server default', () => {
-    expect(antigravityModelForComplexity('simple')).toBe('gemini-3.8-flash-low')
-    expect(antigravityModelForComplexity('medium')).toBe('gemini-3.8-flash-medium')
-    expect(antigravityModelForComplexity('complex')).toBe('gemini-3.8-flash-high')
+  it('maps each tier to the login model’s thinking level (never xhigh), and no tier to the server default', () => {
+    expect(antigravityModelForComplexity('simple')).toBe('gemini-4-hydrogen-low')
+    expect(antigravityModelForComplexity('medium')).toBe('gemini-4-hydrogen-medium')
+    expect(antigravityModelForComplexity('complex')).toBe('gemini-4-hydrogen-high')
     expect(antigravityModelForComplexity(null)).toBeNull()
-    for (const tier of ['simple', 'medium', 'complex'] as const) expect(antigravityModelForComplexity(tier)).not.toMatch(/pro/i)
+    for (const tier of ['simple', 'medium', 'complex'] as const) expect(antigravityModelForComplexity(tier)).not.toMatch(/pro|xhigh/i)
   })
 })
 

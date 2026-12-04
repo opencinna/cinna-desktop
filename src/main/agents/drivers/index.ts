@@ -1072,7 +1072,7 @@ const acpLaunchers: Partial<Record<AcpLauncherId, AcpLauncher>> = {
       const approval = desktopStateService.read(agent.path, agent.kind).antigravityApproval ?? 'ask'
       const resolved = runtimeService.resolve(agent.runtime, providerService.listMerged())
       return {
-        // The declared model, else the work complexity's Flash level, else the
+        // The declared model, else the work complexity's thinking level, else the
         // server's own default — `runtimeService` is the one place that decides.
         model: resolved.modelId,
         modelDeclared: resolved.modelSource === 'declared',

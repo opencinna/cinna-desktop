@@ -311,17 +311,25 @@ export function claudeModelForComplexity(complexity: WorkComplexity | null): str
 }
 
 /**
- * The Antigravity model a work complexity names: Gemini 3.8 Flash at the
- * matching thinking level — never a Pro model, which a tier must not spend
- * on the user's behalf. `complex` is the server's own default
- * (`gemini-3.8-flash-high`). Null (no tier) is null: the server's default
- * then stands, unset, as Codex's does. A model named on the agent wins over
- * this, as it does for every engine.
+ * The Antigravity model a work complexity names: the login's model at the
+ * matching thinking level (`-low` / `-medium` / `-high`, never `-xhigh`).
+ * `complex` is the server's own default (`gemini-4-hydrogen-high`). Null (no
+ * tier) is null: the server's default then stands, unset, as Codex's does. A
+ * model named on the agent wins over this, as it does for every engine.
+ *
+ * **Checked against the last real-login listing.** Google retires models
+ * under a login without a server update (3.6 Flash in 2026-10, 3.8 Flash by
+ * 2026-12, when the login offered Gemini 4 Hydrogen alone);
+ * `antigravityLoginModels.test.ts` fails when an id here is not in
+ * `contracts/snapshots/antigravity-login-models.json`, which
+ * `make antigravity-models` rewrites (promptless, nothing billed). A tier whose
+ * id a session no longer offers still runs at its thinking level on the
+ * session's own model (`acpDriver.ts` `applySetup`).
  */
 export const ANTIGRAVITY_TIER_MODEL: Readonly<Record<WorkComplexity, string>> = Object.freeze({
-  simple: 'gemini-3.8-flash-low',
-  medium: 'gemini-3.8-flash-medium',
-  complex: 'gemini-3.8-flash-high'
+  simple: 'gemini-4-hydrogen-low',
+  medium: 'gemini-4-hydrogen-medium',
+  complex: 'gemini-4-hydrogen-high'
 })
 
 export function antigravityModelForComplexity(complexity: WorkComplexity | null): string | null {

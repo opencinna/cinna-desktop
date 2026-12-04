@@ -1960,7 +1960,7 @@ export function RuntimePanel({
     /**
      * **The CLI runtimes convert by their own names**, on OpenCode's terms: a
      * tier becomes the model it runs on today (Claude's alias, Antigravity's
-     * Flash level, Codex's default model at the tier's effort), and a model
+     * thinking level, Codex's default model at the tier's effort), and a model
      * goes back to the tier it belongs to. A target the tool no longer lists
      * becomes the tool's default, and the line says so; a model no tier
      * describes is dropped for Default, and the line says that too.

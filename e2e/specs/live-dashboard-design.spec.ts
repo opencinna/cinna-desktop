@@ -34,7 +34,7 @@ import { withRunsOn } from '../fixtures/runsOn'
  * `antigravity`, `opencode` (unset: `opencode`). Each at a medium effort:
  * Claude `sonnet` with `effort: medium` on the developer's login; Codex its
  * configured model with `complexity: medium` (reasoning effort medium);
- * Antigravity `gemini-3.8-flash-medium` (the effort is in the model id);
+ * Antigravity `gemini-4-hydrogen-medium` (the effort is in the model id);
  * OpenCode `gpt-5.6-luna` on `.env`'s key — the desktop sets no effort on
  * OpenCode, so it runs at its default. Every permission ask is answered Allow
  * once and recorded.
@@ -69,8 +69,8 @@ function designEngine(entry: string): DesignEngine {
     return { entry, engine: liveEngineFor('codex', ''), runtime: { engine: 'codex', credential: null, modelId: null, complexity: 'medium' }, effort: 'medium (complexity medium; the CLI’s configured model)' }
   }
   if (entry === 'antigravity') {
-    const engine = liveEngineFor('antigravity', 'gemini-3.8-flash-medium')
-    return { entry, engine, runtime: engine.runtime, effort: 'medium (gemini-3.8-flash-medium)' }
+    const engine = liveEngineFor('antigravity', 'gemini-4-hydrogen-medium')
+    return { entry, engine, runtime: engine.runtime, effort: 'medium (gemini-4-hydrogen-medium)' }
   }
   if (entry === 'opencode') return { entry, engine: liveEngineFor('opencode', ''), runtime: null, effort: 'none set (OpenCode default)' }
   throw new Error(`CINNA_E2E_LIVE_DESIGN_ENGINES: unknown entry "${entry}" (claude, codex, antigravity, opencode)`)

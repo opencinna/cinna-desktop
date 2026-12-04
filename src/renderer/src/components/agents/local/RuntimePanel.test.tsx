@@ -274,9 +274,9 @@ const CODEX_CATALOG = {
 const AGY_CATALOG = {
   engine: 'antigravity', source: 'session', updatedAt: Date.now(),
   models: [
-    { id: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash (High)' },
-    { id: 'gemini-3.8-flash-medium', name: 'Gemini 3.8 Flash (Medium)' },
-    { id: 'gemini-3.8-flash-low', name: 'Gemini 3.8 Flash (Low)' }
+    { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+    { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' }
   ]
 }
 
@@ -2208,10 +2208,10 @@ describe('Antigravity runtime', () => {
     models = undefined
     providers = []
     cliCatalogs.antigravity = AGY_CATALOG
-    render(<RuntimePanel agent={agent({ engine: 'antigravity', model: 'gemini-3.8-flash-high' })} />)
+    render(<RuntimePanel agent={agent({ engine: 'antigravity', model: 'gemini-4-hydrogen-high' })} />)
     expect((screen.getByLabelText('Runs on') as HTMLSelectElement).value).toBe('engine:antigravity')
     expect(screen.getByText(/^Antigravity \S+ managed$/)).toBeTruthy()
-    expect(screen.getByText('Antigravity uses your Google login, on Gemini 3.8 Flash (High).')).toBeTruthy()
+    expect(screen.getByText('Antigravity uses your Google login, on Gemini 4 Hydrogen (High).')).toBeTruthy()
     // No effort: Antigravity offers none, so no second select.
     expect(screen.queryByLabelText('Effort')).toBeNull()
     expect(screen.queryByRole('button', { name: 'About Antigravity’s terms' })).toBeNull()
@@ -2248,19 +2248,19 @@ describe('Antigravity runtime', () => {
     antigravityBinary = READY
     antigravityAuth = { state: 'logged_in' }
     const view = render(<RuntimePanel agent={agent({ engine: 'antigravity', complexity: 'simple' })} />)
-    expect(screen.getByText('Antigravity uses your Google login, on Gemini 3.8 Flash (low).')).toBeTruthy()
+    expect(screen.getByText('Antigravity uses your Google login, on Gemini 4 Hydrogen (low).')).toBeTruthy()
     view.unmount()
     render(<RuntimePanel agent={agent({ engine: 'antigravity' })} />)
-    expect(screen.getByText('Antigravity uses your Google login, on Gemini 3.8 Flash (high).')).toBeTruthy()
+    expect(screen.getByText('Antigravity uses your Google login, on Gemini 4 Hydrogen (high).')).toBeTruthy()
     // The empty tier option names what it runs, like Codex's "Default (medium effort)".
-    expect(screen.getByRole('option', { name: 'Default (Flash high)' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Default (Hydrogen high)' })).toBeTruthy()
   })
 
   it('names the tier’s model on the chat-page badge, and an explicit model over the tier', () => {
     antigravityBinary = READY
     antigravityAuth = { state: 'logged_in' }
     const view = render(<RuntimePanel agent={agent({ engine: 'antigravity', complexity: 'medium' })} compact />)
-    expect(screen.getByText('Gemini 3.8 Flash (medium)')).toBeTruthy()
+    expect(screen.getByText('Gemini 4 Hydrogen (medium)')).toBeTruthy()
     expect(screen.queryByText('Default model')).toBeNull()
     view.unmount()
     render(<RuntimePanel agent={agent({ engine: 'antigravity', model: 'gemini-3-pro', complexity: 'medium' })} compact />)
@@ -2282,7 +2282,7 @@ describe('Antigravity runtime', () => {
     render(<RuntimePanel agent={agent(null)} />)
     expect(screen.getByRole('option', { name: 'Default runtime (Antigravity)' })).toBeTruthy()
     expect((screen.getByLabelText('Runs on') as HTMLSelectElement).value).toBe('')
-    expect(screen.getByText('Antigravity uses your Google login, on Gemini 3.8 Flash (high).')).toBeTruthy()
+    expect(screen.getByText('Antigravity uses your Google login, on Gemini 4 Hydrogen (high).')).toBeTruthy()
   })
 })
 
@@ -2477,10 +2477,10 @@ describe('Advanced on the CLI runtimes', () => {
     cliCatalogs.antigravity = AGY_CATALOG
     render(<RuntimePanel agent={agent({ engine: 'antigravity', complexity: 'medium' })} />)
     fireEvent.click(screen.getByRole('checkbox', { name: /Advanced/ }))
-    expect(runtimeSaved()).toEqual({ credential: null, modelId: 'gemini-3.8-flash-medium', complexity: null })
+    expect(runtimeSaved()).toEqual({ credential: null, modelId: 'gemini-4-hydrogen-medium', complexity: null })
     cleanup()
     save.mockClear()
-    render(<RuntimePanel agent={agent({ engine: 'antigravity', model: 'gemini-3.8-flash-low' })} />)
+    render(<RuntimePanel agent={agent({ engine: 'antigravity', model: 'gemini-4-hydrogen-low' })} />)
     fireEvent.click(screen.getByRole('checkbox', { name: /Advanced/ }))
     expect(runtimeSaved()).toEqual({ credential: null, modelId: null, complexity: 'simple' })
   })
@@ -2632,7 +2632,7 @@ describe('a model written on an agent that names no engine', () => {
     cliCatalogs.antigravity = AGY_CATALOG
     render(<RuntimePanel agent={agent({ complexity: 'medium' })} />)
     fireEvent.click(screen.getByRole('checkbox', { name: /Advanced/ }))
-    expect(written()).toMatchObject({ engine: 'antigravity', modelId: 'gemini-3.8-flash-medium' })
+    expect(written()).toMatchObject({ engine: 'antigravity', modelId: 'gemini-4-hydrogen-medium' })
   })
 
   it('pins the engine when a model is picked in the Advanced view, and keeps one the file names', () => {

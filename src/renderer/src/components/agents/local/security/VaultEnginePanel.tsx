@@ -114,7 +114,7 @@ const TIER_NEEDS_SESSION_LIST: Record<CliEngine, boolean> = { claude: false, cod
 
 /**
  * What a tier pins when Advanced is ticked, as the host panel converts it:
- * Claude's alias, Antigravity's Flash level, Codex's default model at the
+ * Claude's alias, Antigravity's thinking level, Codex's default model at the
  * tier's effort (only an effort that model lists). Null: nothing honest to pin.
  */
 const TIER_PIN: Record<CliEngine, (tier: WorkComplexity, catalog: RuntimeModelCatalog | undefined) => { model: string; effort: string | null } | null> = {

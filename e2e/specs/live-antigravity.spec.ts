@@ -36,8 +36,8 @@ import { RUNTIME_PINS } from '../../src/shared/runtimePins'
  *   (`~/.cache/cinna-runtimes/antigravity-<pin>/`, filled by
  *   `scripts/install-runtime.mjs`, or the installed app's runtimes folder), set
  *   as the Antigravity Path; the test skips when neither exists.
- * - **A model that is not Flash.** The agent names `gemini-3.8-flash-low`
- *   (`ANTIGRAVITY_LIVE_MODEL`).
+ * - **A model that is not the server's default.** The agent names
+ *   `gemini-4-hydrogen-low` (`ANTIGRAVITY_LIVE_MODEL`).
  *
  * ## Turns
  *

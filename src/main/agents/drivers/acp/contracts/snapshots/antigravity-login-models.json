@@ -1,0 +1,43 @@
+{
+  "note": "Models the developer's own Antigravity login (oauth) offered on a promptless session/new. Written by `make antigravity-models`; checked by antigravityLoginModels.test.ts.",
+  "server": "1.4.5",
+  "listedOn": "2026-12-04",
+  "defaultModel": "gemini-4-hydrogen-high",
+  "models": [
+    {
+      "id": "gemini-4-hydrogen-high",
+      "name": "Gemini 4 Hydrogen (High)"
+    },
+    {
+      "id": "gemini-4-hydrogen-low",
+      "name": "Gemini 4 Hydrogen (Low)"
+    },
+    {
+      "id": "gemini-4-hydrogen-medium",
+      "name": "Gemini 4 Hydrogen (Medium)"
+    },
+    {
+      "id": "gemini-4-hydrogen-xhigh",
+      "name": "Gemini 4 Hydrogen (XHigh)"
+    }
+  ],
+  "grouped": [
+    {
+      "id": "model",
+      "currentValue": "gemini-4-hydrogen",
+      "values": [
+        "gemini-4-hydrogen"
+      ]
+    },
+    {
+      "id": "thinking_level",
+      "currentValue": "high",
+      "values": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    }
+  ]
+}

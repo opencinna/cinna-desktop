@@ -351,7 +351,7 @@ export const runtimeService = {
         // A declared model wins over a tier, matching `resolveRuntimeModel`'s
         // own precedence, so the two paths cannot disagree about which of the
         // pair the user meant.
-        // Antigravity's tiers are Flash thinking levels; Codex has no tier
+        // Antigravity's tiers are thinking levels of the login's model; Codex has no tier
         // table (its effort carries the tier), so no model is its default.
         modelId: model !== '' ? model
           : engine === 'claude' ? claudeModelForComplexity(complexity)

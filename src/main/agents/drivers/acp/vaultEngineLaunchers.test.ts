@@ -201,7 +201,7 @@ describe('model, effort and work complexity from the vault (the host launchersâ€
       if (!('spec' in result)) throw new Error(JSON.stringify(result))
       return result.setup
     }
-    expect(await setupOf({ complexity: 'simple' })).toEqual({ modeId: 'default', configOptions: [{ configId: 'model', value: 'gemini-3.8-flash-low', optional: true }] })
+    expect(await setupOf({ complexity: 'simple' })).toEqual({ modeId: 'default', configOptions: [{ configId: 'model', value: 'gemini-4-hydrogen-low', optional: true }] })
     expect(await setupOf({ model: 'gemini-3.8-pro', complexity: 'simple' })).toEqual({ modeId: 'default', configOptions: [{ configId: 'model', value: 'gemini-3.8-pro', optional: true }] })
     expect(await setupOf({})).toEqual({ modeId: 'default' })
   })

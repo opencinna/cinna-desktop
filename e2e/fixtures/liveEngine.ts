@@ -50,8 +50,9 @@ import { withRunsOn } from './runsOn'
  *   on an ask nobody answers. An override names a model alias (`haiku`).
  * - Codex: `gpt-5.6-luna`, the cheapest slug in the pinned CLI's catalog
  *   (contract snapshot `codex-0.167.0.json`), as T2.3c uses.
- * - Antigravity: `gemini-3.8-flash-low` (`ANTIGRAVITY_LIVE_MODEL`); the logins this was
- *   run on no longer offer `gemini-3.6-*`. Its server is the pinned copy the
+ * - Antigravity: `gemini-4-hydrogen-low` (`ANTIGRAVITY_LIVE_MODEL`), the lowest
+ *   thinking level of the only model the login lists since 2026-12 (Flash is
+ *   gone; `contracts/snapshots/antigravity-login-models.json`). Its server is the pinned copy the
  *   developer already has (`CINNA_E2E_ANTIGRAVITY_PATH`, else the installed
  *   app's `runtimes/antigravity-<pin>/agy_acp_server.par`, else
  *   `~/.cache/cinna-runtimes/antigravity-<pin>/`), its login the keychain item
@@ -80,8 +81,13 @@ export interface LiveEngine {
 /** The cheapest model in the pinned Codex CLI's catalog (contract snapshot `codex-0.167.0.json`). */
 export const CODEX_LIVE_MODEL = 'gpt-5.6-luna'
 
-/** Gemini Flash, the cheapest model the Antigravity login lists (3.6 is refused since 2026-10). */
-export const ANTIGRAVITY_LIVE_MODEL = 'gemini-3.8-flash-low'
+/**
+ * The cheapest model the Antigravity login lists: Gemini 4 Hydrogen at its
+ * lowest thinking level, the login's only model since 2026-12 (3.6 Flash was
+ * refused from 2026-10, 3.8 Flash by 2026-12). `antigravityLoginModels.test.ts`
+ * fails when this is not in the last listing (`make antigravity-models`).
+ */
+export const ANTIGRAVITY_LIVE_MODEL = 'gemini-4-hydrogen-low'
 
 const RAW = (process.env.CINNA_E2E_LIVE_ENGINE ?? '').trim() || 'opencode'
 if (RAW !== 'opencode' && RAW !== 'claude' && RAW !== 'codex' && RAW !== 'antigravity') {

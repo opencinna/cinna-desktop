@@ -132,7 +132,7 @@ export function createVaultAntigravityLauncher(deps: VaultLauncherDeps): AcpLaun
       // Only the key method is offered inside; anything else is Google's sign-in.
       if (auth.method !== 'api_key') return { error: VAULT_ANTIGRAVITY_SIGNED_OUT }
       const cwd = deps.agentCwd?.(info.vaultId) ?? VAULT_AGENT_CWD
-      // The vault's model, else its complexity's Flash level (the host's mapping); none: the server's default.
+      // The vault's model, else its complexity's thinking level (the host's mapping); none: the server's default.
       const model = launch.model ?? antigravityModelForComplexity(launch.complexity)
       return {
         spec: {

@@ -988,10 +988,10 @@ describe('Antigravity runtime', () => {
     // Mutation: leave Antigravity out of the own-login branch and it falls into
     // the OpenCode credential ladder, reporting a missing key it never uses.
     expect(runtimeService.resolve({ engine: 'antigravity', complexity: 'simple' }, [])).toMatchObject({
-      launcher: 'antigravity', credentialId: null, modelId: 'gemini-3.8-flash-low', modelSource: 'tier', reason: null
+      launcher: 'antigravity', credentialId: null, modelId: 'gemini-4-hydrogen-low', modelSource: 'tier', reason: null
     })
-    expect(runtimeService.resolve({ engine: 'antigravity', complexity: 'medium' }, []).modelId).toBe('gemini-3.8-flash-medium')
-    expect(runtimeService.resolve({ engine: 'antigravity', complexity: 'complex' }, []).modelId).toBe('gemini-3.8-flash-high')
+    expect(runtimeService.resolve({ engine: 'antigravity', complexity: 'medium' }, []).modelId).toBe('gemini-4-hydrogen-medium')
+    expect(runtimeService.resolve({ engine: 'antigravity', complexity: 'complex' }, []).modelId).toBe('gemini-4-hydrogen-high')
     // An explicit model wins over the tier.
     expect(runtimeService.resolve({ engine: 'antigravity', model: 'gemini-3.6-flash-low', complexity: 'complex' }, []))
       .toMatchObject({ modelId: 'gemini-3.6-flash-low', modelSource: 'declared' })
