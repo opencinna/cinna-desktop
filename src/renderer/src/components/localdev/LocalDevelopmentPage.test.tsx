@@ -6,6 +6,7 @@ import { useLocalDevStore } from '../../stores/localDev.store'
 import { useUIStore } from '../../stores/ui.store'
 import { useChatStore } from '../../stores/chat.store'
 import { useComposerDraftStore } from '../../stores/composerDraft.store'
+import { useLiveDictationStore } from '../chat/voice/liveDictation.store'
 import type { DevelopmentContext } from '../../../../shared/developmentSession'
 import { LocalDevelopmentPage } from './LocalDevelopmentPage'
 import { LocalDevStatusButton } from './LocalDevStatusButton'
@@ -53,6 +54,17 @@ vi.mock('react-markdown', async (importOriginal) => {
     return original.default(props)
   } }
 })
+// The voice button, reduced to the props the composer gives it; the real one
+// is the chat composer's own and has its own tests.
+type VoiceProps = { onText: (text: string) => void; onSend: () => boolean | void; disabled?: boolean; dictation?: { draftKey: string } }
+const voice = vi.hoisted(() => ({ props: null as VoiceProps | null, shown: true }))
+vi.mock('../chat/voice/VoiceInputButton', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../chat/voice/VoiceInputButton')>()),
+  VoiceInputButton: (props: VoiceProps) => {
+    voice.props = props
+    return voice.shown ? <button type="button" aria-label="Audio input" disabled={props.disabled} /> : null
+  }
+}))
 const ready = { phase: 'ready', workspacePath: '/accounts/alice', cliVersion: '1.2', cinnaBinPath: '/bin/cinna', protocol: 'json' } as const
 const context = {
   profileId: 'alice', accountName: 'Alice', serverUrl: 'https://cinna.example', workspacePath: ready.workspacePath,
@@ -90,6 +102,9 @@ beforeEach(() => {
   useLocalDevStore.setState({ state: ready, subscribed: true, drafts: {}, pageMode: 'chat' })
   useChatStore.setState({ sendError: null })
   useUIStore.setState({ activeView: 'local-development' })
+  useLiveDictationStore.setState({ live: {} })
+  voice.props = null
+  voice.shown = true
 })
 
 describe('Local Development entry', () => {
@@ -476,5 +491,65 @@ describe('files on the build page, as in the chat composer', () => {
     expect(screen.getByRole('button', { name: 'Add to chat' })).toHaveProperty('disabled', true)
     expect(paste(['Files'])).toBe(false)
     expect(files.pasteFromClipboard).not.toHaveBeenCalled()
+  })
+})
+
+describe('voice input on the build page, as in the chat composer', () => {
+  const startBuilding = (): HTMLElement => screen.getByRole('button', { name: 'Start building' })
+  const controls = () => ({ freeze: vi.fn(), cancel: vi.fn(), send: vi.fn(), discard: vi.fn() })
+  it('puts the mic left of Start building, and leaves it out where chat would', async () => {
+    const first = renderPage()
+    await screen.findByRole('textbox')
+    const mic = screen.getByRole('button', { name: 'Audio input' })
+    expect(mic.compareDocumentPosition(startBuilding()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(mic).toHaveProperty('disabled', false)
+    first.unmount()
+    voice.shown = false
+    renderPage()
+    await screen.findByRole('textbox')
+    expect(screen.queryByRole('button', { name: 'Audio input' })).toBeNull()
+  })
+  it('keeps the mic in place but disabled while the composer is blocked', async () => {
+    sessionContext.mockResolvedValue({ ...context, blocker: 'Claude is not logged in.' })
+    renderPage()
+    await screen.findByText(/Claude is not logged in/)
+    expect(screen.getByRole('button', { name: 'Audio input' })).toHaveProperty('disabled', true)
+  })
+  it('appends a transcript to the draft, even one that lands after the page closed', async () => {
+    const page = renderPage()
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Build an agent that' } })
+    act(() => voice.props!.onText('reads my mail'))
+    expect(screen.getByRole('textbox')).toHaveProperty('value', 'Build an agent that reads my mail')
+    const late = voice.props!
+    page.unmount()
+    act(() => late.onText('daily'))
+    expect(useLocalDevStore.getState().drafts.alice).toBe('Build an agent that reads my mail daily')
+  })
+  it('shows live words, and Start building, Enter and Esc go through the dictation', async () => {
+    renderPage()
+    const input = await screen.findByRole('textbox')
+    expect(startBuilding()).toHaveProperty('disabled', true)
+    const live = controls()
+    act(() => useLiveDictationStore.getState().set(voice.props!.dictation!.draftKey, { span: { origin: 0, at: 0, replace: null }, partial: 'build a mail agent', finishing: false, controls: live }))
+    await waitFor(() => expect(input).toHaveProperty('value', 'build a mail agent'))
+    expect(input.hasAttribute('data-dictating')).toBe(true)
+    fireEvent.click(startBuilding())
+    expect(live.send).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(live.send).toHaveBeenCalledTimes(2)
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(live.cancel).toHaveBeenCalledTimes(1)
+    expect(prepareSession).not.toHaveBeenCalled()
+  })
+  it('sends from the headphones as Start building would, and declines an empty draft', async () => {
+    renderPage()
+    await screen.findByRole('textbox')
+    let sent: boolean | void = true
+    act(() => { sent = voice.props!.onSend() })
+    expect(sent).toBe(false)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Build a research agent' } })
+    act(() => { sent = voice.props!.onSend() })
+    expect(sent).toBe(true)
+    await waitFor(() => expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ agentIds: ['builder'] })))
   })
 })

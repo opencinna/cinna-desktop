@@ -37,6 +37,9 @@ A microphone button in the chat composer, left of Send, turns what the user says
 5. **The caret follows** the end of the dictated text. If the user clicks or arrows elsewhere, it stays where they put it (counted from the end when it sits after the dictation, since text grows only there) and a user selection is kept whole.
 6. **Silence** ends in silence: a dictation in which nothing was heard stops without a toast. Only a recording under a quarter of a second gets "Nothing was recorded."
 
+### On the build page
+The Agents Development build page's composer has the same mic, left of **Start building**, shown under the same condition as in chat (speech available and Audio input on), with the same live dictation, keys and headphone double click. Differences: Start building is always visible (chat's Send replaces the mic only when there is something to send), so the mic never changes the row; and while the page is blocked or starting, the mic stays in place, greyed, and starts nothing, though a recording already running can still be stopped. If the relay offer is open when the page stops taking text, Continue keeps what was confirmed instead of starting a new recording. See [Build sessions](../../agents/local_dev/build_sessions.md).
+
 ### From the headphones (EarPods, AirPods)
 Off until the user turns on Settings → Features → Voice and Audio → **Enable media controls** (below Audio input, and shown only while Audio input is on). With it off, Cinna never registers the headphone button, so other apps keep it.
 

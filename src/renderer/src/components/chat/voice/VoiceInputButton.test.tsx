@@ -198,6 +198,16 @@ describe('VoiceInputButton', () => {
       expect(recorder.continueOnRelay).not.toHaveBeenCalled()
     })
 
+    it('Continue keeps the text instead when the composer stopped taking text while the dialog was open', async () => {
+      const { view, props } = await mountComposer('')
+      act(() => { recorder.options?.dictation?.onSessionStart() })
+      failWithOffer()
+      view.rerender(createElement(VoiceInputButton, { ...props, disabled: true }))
+      fireEvent.click(screen.getByRole('button', { name: /Continue/ }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(recorder.continueOnRelay).not.toHaveBeenCalled()
+    })
+
     it('Escape is Keep', async () => {
       await mountComposer('')
       act(() => { recorder.options?.dictation?.onSessionStart() })
@@ -285,6 +295,24 @@ describe('VoiceInputButton', () => {
     status.mockResolvedValue(supported)
     render(createElement(VoiceInputButton, { onText: vi.fn(), onError: vi.fn(), onSend: vi.fn() }), { wrapper })
     fireEvent.click(await screen.findByRole('button', { name: 'Audio input' }))
+    expect(recorder.toggle).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts nothing while disabled, from a click or the headphones, but still stops a running recording', async () => {
+    status.mockResolvedValue(supported)
+    const props = { onText: vi.fn(), onError: vi.fn(), onSend: vi.fn(), disabled: true }
+    const { rerender } = render(createElement(VoiceInputButton, props), { wrapper })
+    const button = await screen.findByRole('button', { name: 'Audio input' })
+    expect(button).toHaveProperty('disabled', true)
+    fireEvent.click(button)
+    act(() => media.handlers!.toggle())
+    expect(recorder.toggle).not.toHaveBeenCalled()
+    expect(props.onError).not.toHaveBeenCalled()
+    recorder.state = 'recording'
+    rerender(createElement(VoiceInputButton, { ...props }))
+    const stop = screen.getByRole('button', { name: 'Stop recording' })
+    expect(stop).toHaveProperty('disabled', false)
+    fireEvent.click(stop)
     expect(recorder.toggle).toHaveBeenCalledTimes(1)
   })
 

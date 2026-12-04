@@ -85,10 +85,7 @@ import { createLogger } from '../../stores/logger.store'
 import { useRunQueue } from '../../hooks/useRunQueue'
 import { VoiceInputButton, useVoiceInputShown } from './voice/VoiceInputButton'
 import { DictationMirror } from './voice/DictationMirror'
-import { dictatedText, dictationGoal, displayTyped, editOntoGoal } from './voice/dictationSpan'
-import { useTypedText } from './voice/useTypedText'
-import { useLiveDictation, useLiveDictationStore } from './voice/liveDictation.store'
-import { useVoiceErrorToast } from './voice/useVoiceErrorToast'
+import { useComposerDictation } from './voice/useComposerDictation'
 import { cloudHasContent } from '../../utils/minimalView'
 import { matchesMentionQuery } from '../../utils/mentionMatch'
 
@@ -531,93 +528,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     // Gone with the composer, unless another one has registered since.
     return () => clearAttachTarget(chatId, target)
   }, [chatId, draftKey, attachScope, setAttachTarget, clearAttachTarget])
-  // Dictated text joins the draft after a space, and the cursor goes to its end.
-  // Writes the draft store, so a transcription that finishes after this
-  // composer unmounted still lands in its draft. One from a chat the user has
-  // since left must not move the caret in the chat they are in now.
-  const liveDraftKey = useRef(draftKey)
-  liveDraftKey.current = draftKey
-  const appendDictation = useCallback((text: string) => {
-    setInput((current) => (current && !/\s$/.test(current) ? `${current} ${text}` : `${current}${text}`))
-    const textarea = textareaRef.current
-    if (!textarea || liveDraftKey.current !== draftKey) return
-    textarea.focus()
-    requestAnimationFrame(() => textarea.setSelectionRange(textarea.value.length, textarea.value.length))
-  }, [setInput, draftKey])
-  const showVoiceError = useVoiceErrorToast()
-  // A live dictation shows its partial at its span; only confirmed text is in
-  // the draft. Typing, a paste or a drop ends it keeping what is shown, Esc
-  // keeps only the confirmed text, Enter stops and sends once the words land.
-  // The words are typed out toward what the engine reports, a revision
-  // backspaced and retyped (useTypedText); the draft already holds the
-  // confirmed part. What is typed beyond the confirmed text is drawn lighter.
-  const liveDictation = useLiveDictation(draftKey)
+  // Voice input: the transcript joins the draft; a live dictation shows its
+  // words at their span until they settle (see useComposerDictation).
+  const {
+    appendDictation, showVoiceError, liveDictation, dictationView, textValue, dictationTarget,
+    freezeDictation, handleDictationSelect, endDictationOnEdit, handleDictationKey
+  } = useComposerDictation({ draftKey, input, setInput, textareaRef })
   const liveDictationRef = useRef(liveDictation)
   liveDictationRef.current = liveDictation
-  const dictationConfirmed = liveDictation ? dictatedText(input, liveDictation.span) : ''
-  const dictationTargetText = liveDictation ? dictationGoal(dictationConfirmed, liveDictation.partial) : ''
-  const typedDictation = useTypedText(dictationTargetText, liveDictation !== null)
-  const dictationView = useMemo(() => {
-    if (!liveDictation) return null
-    const shown = displayTyped(input, liveDictation.span, typedDictation)
-    const confirmedShown = Math.min(typedDictation.length, dictationConfirmed.length)
-    return { value: shown.value, start: shown.start, partialStart: shown.start + confirmedShown, partialEnd: shown.end, caret: shown.end }
-  }, [liveDictation, input, typedDictation, dictationConfirmed])
-  const textValue = dictationView?.value ?? input
-  const dictationTarget = useMemo(() => ({ draftKey, setDraft: setInput }), [draftKey, setInput])
-  const freezeDictation = useCallback(() => {
-    useLiveDictationStore.getState().live[draftKey]?.controls.freeze()
-  }, [draftKey])
-  // The caret follows the dictation's end unless the user put it elsewhere;
-  // there it keeps its place, counted from the end when it sits after the
-  // dictation, since the text grows only at the dictation.
-  // A user selection is kept whole: each end as an offset from the start
-  // when before the dictation, from the end when after it.
-  type Mark = { offset: number; fromEnd: boolean }
-  const dictationCaret = useRef<{ follow: boolean; start: Mark; end: Mark } | null>(null)
-  const appliedCaret = useRef<{ start: number; end: number } | null>(null)
-  useLayoutEffect(() => {
-    const el = textareaRef.current
-    if (!dictationView || !liveDictation || !el) {
-      dictationCaret.current = null
-      appliedCaret.current = null
-      return
-    }
-    if (document.activeElement !== el) return
-    const caret = (dictationCaret.current ??= { follow: true, start: { offset: 0, fromEnd: false }, end: { offset: 0, fromEnd: false } })
-    const replace = liveDictation.span.replace
-    let start: number
-    let end: number
-    if (caret.follow && replace && dictationView.partialEnd === dictationView.partialStart) {
-      // The selection it will replace stays selected until the first words.
-      start = replace.from
-      end = replace.to
-    } else if (caret.follow) {
-      start = end = dictationView.caret
-    } else {
-      const at = (mark: Mark): number => Math.max(0, Math.min(mark.fromEnd ? el.value.length - mark.offset : mark.offset, el.value.length))
-      start = at(caret.start)
-      end = at(caret.end)
-    }
-    appliedCaret.current = { start, end }
-    if (el.selectionStart !== start || el.selectionEnd !== end) el.setSelectionRange(start, end)
-  }, [dictationView, liveDictation])
-  const handleDictationSelect = (e: React.SyntheticEvent<HTMLTextAreaElement>): void => {
-    if (!dictationView) return
-    const el = e.currentTarget
-    const { selectionStart: start, selectionEnd: end } = el
-    const applied = appliedCaret.current
-    if (applied && applied.start === start && applied.end === end) return
-    if (start === end && end === dictationView.caret) {
-      dictationCaret.current = { follow: true, start: { offset: 0, fromEnd: false }, end: { offset: 0, fromEnd: false } }
-      return
-    }
-    const mark = (pos: number): Mark => pos >= dictationView.partialEnd && pos > dictationView.partialStart
-      ? { offset: el.value.length - pos, fromEnd: true }
-      : { offset: pos, fromEnd: false }
-    dictationCaret.current = { follow: false, start: mark(start), end: mark(end) }
-    appliedCaret.current = { start, end }
-  }
   // The send. Who answers is main's decision, from `chats.router`; the composer
   // only says which agent the user addressed.
   const composer = useChatComposer(chatId)
@@ -2159,18 +2077,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     if (vaultTouchAgentId) touchVault(vaultTouchAgentId)
-    if (liveDictation && !e.nativeEvent.isComposing) {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        liveDictation.controls.cancel()
-        return
-      }
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault()
-        liveDictation.controls.send()
-        return
-      }
-    }
+    if (handleDictationKey(e)) return
     const mod = e.metaKey || e.ctrlKey
     const key = e.key.toLowerCase()
     if (mod && e.shiftKey && !e.altKey && key === 'v') plainPasteAtRef.current = Date.now()
@@ -2600,27 +2507,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           data-chat-composer={chatId ?? 'new'}
           value={textValue}
           onChange={(e) => {
-            // A keystroke ends a live dictation keeping its words, plus the
-            // key. The event's value holds only what was typed out so far, so
-            // the key is moved onto the whole text (words still typing out,
-            // confirmed ones above all, would be lost otherwise).
-            if (liveDictation && dictationView) {
-              const el = e.target
-              const full = displayTyped(input, liveDictation.span, dictationTargetText)
-              const moved = editOntoGoal(
-                { value: dictationView.value, start: dictationView.start, end: dictationView.partialEnd },
-                el.value,
-                el.selectionEnd,
-                full,
-                typedDictation,
-                dictationTargetText
-              )
-              liveDictation.controls.freeze()
-              if (moved && moved.value !== el.value) {
-                el.value = moved.value
-                el.setSelectionRange(moved.caret, moved.caret)
-              }
-            } else if (liveDictation) liveDictation.controls.freeze()
+            // A keystroke ends a live dictation keeping its words, plus the key.
+            endDictationOnEdit(e)
             handleInput(e)
           }}
           onSelect={handleDictationSelect}

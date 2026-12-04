@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BookOpen, SendHorizontal, Loader2, RefreshCw, FolderSync, KeyRound, MessageSquare, Settings2, TerminalSquare } from 'lucide-react'
 import { useAuthStore } from '../../stores/auth.store'
 import { useUIStore } from '../../stores/ui.store'
@@ -11,6 +11,10 @@ import { insertPastedText, pasteIntent, PASTE_NOTHING_USABLE } from '../../utils
 import { unwrapIpcError } from '../../utils/ipcError'
 import { AttachmentList } from '../chat/AttachmentBadge'
 import { ComposerPlusMenu } from '../chat/ComposerPlusMenu'
+import { StableLabel } from '../chat/ComposerNoticePanel'
+import { VoiceInputButton } from '../chat/voice/VoiceInputButton'
+import { DictationMirror } from '../chat/voice/DictationMirror'
+import { useComposerDictation } from '../chat/voice/useComposerDictation'
 import { serverLabel } from '../../utils/agentNavigation'
 import { RuntimeInstallAction } from './RuntimeInstallAction'
 import { RuntimeLoginButton, RuntimeLoginCancel, RuntimeLoginStatus } from './RuntimeLoginAction'
@@ -164,6 +168,10 @@ function DevelopmentSetupNotice({ warning, children }: { warning: boolean; child
  * [+] menu's Attach files, a drop on the box, a paste of an image or of copied files — and
  * through the same draft store, so they are held as paths until Start building
  * ingests them for the builder (a local agent: the local store).
+ *
+ * Voice input is the chat composer's too: the mic left of Start building,
+ * shown where it is shown in chat, with the same live dictation, keys and
+ * headphone double click (see useComposerDictation).
  */
 function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend }: {
   profileId: string
@@ -177,14 +185,36 @@ function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend
 }): React.JSX.Element {
   const draft = useLocalDevStore((s) => s.drafts[profileId] ?? '')
   const setDraft = (text: string): void => useLocalDevStore.getState().setDraft(profileId, text)
+  // Through the store, so a transcription that lands after the page closed still reaches the draft.
+  const updateDraft = useCallback((update: (current: string) => string): void => {
+    const store = useLocalDevStore.getState()
+    store.setDraft(profileId, update(store.drafts[profileId] ?? ''))
+  }, [profileId])
   const textarea = useRef<HTMLTextAreaElement>(null)
-  const files = useChatAttachments(null, 'local', developmentDraftKey(profileId))
+  const draftKey = developmentDraftKey(profileId)
+  const files = useChatAttachments(null, 'local', draftKey)
+  const {
+    appendDictation, showVoiceError, liveDictation, dictationView, textValue, dictationTarget,
+    freezeDictation, handleDictationSelect, endDictationOnEdit, handleDictationKey
+  } = useComposerDictation({ draftKey, input: draft, setInput: updateDraft, textareaRef: textarea })
   const openAttachment = useComposerAttachmentOpen()
   const [dragDepth, setDragDepth] = useState(0)
   const canAttach = !busy && !blocked
   // An upload still resolving its paths would be missing from the send.
-  const canSend = !busy && !blocked && !files.isUploading && !!draft.trim()
-  const send = (): void => { if (canSend) void onSend(draft) }
+  // Live dictated words count, as in chat: Start building stops the dictation and sends once they land.
+  const canSend = !busy && !blocked && !files.isUploading && !!textValue.trim()
+  const send = (): void => {
+    if (!canSend) return
+    if (liveDictation) liveDictation.controls.send()
+    else void onSend(draft)
+  }
+  // The headphone double click, and the send after a dictation's words land: what Start building would do.
+  const sendFromHeadphones = (): boolean => {
+    if (!canSend) return false
+    textarea.current?.focus()
+    void onSend(draft)
+    return true
+  }
   // The sidebar button asks again, for a page that is already open and so never remounts.
   const focusRequest = useLocalDevStore((s) => s.composerFocusRequest)
   useEffect(() => {
@@ -199,7 +229,7 @@ function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend
     if (!input) return
     input.style.height = 'auto'
     input.style.height = `${Math.min(input.scrollHeight, 180)}px`
-  }, [draft])
+  }, [textValue])
   const focusInput = (): void => { textarea.current?.focus() }
   const attachPaths = (paths: string[]): void => { void files.pickFromPaths(paths).finally(focusInput) }
   const attachClipboard = (): void => {
@@ -214,6 +244,8 @@ function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend
   const isFileDrag = (event: React.DragEvent): boolean => canAttach && event.dataTransfer.types.includes('Files')
   const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>): void => {
     if (!canAttach) return
+    // A paste ends a live dictation; the draft then holds what was shown.
+    freezeDictation()
     const intent = pasteIntent(Array.from(event.clipboardData?.types ?? []))
     if (intent === 'text') return
     event.preventDefault()
@@ -245,17 +277,26 @@ function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend
             const paths = Array.from(event.dataTransfer.files ?? [])
               .map((file) => window.api.files.getPathForFile(file))
               .filter((path): path is string => typeof path === 'string' && path.length > 0)
+            freezeDictation()
             if (paths.length === 0) files.setError('Folders and unresolved files cannot be attached')
             else attachPaths(paths)
           }}
           className={`ambient-grid-surface rounded-2xl border border-[var(--color-border)] bg-[var(--color-bg-input)] overflow-hidden focus-within:border-[var(--color-accent)] transition-colors [--ambient-input-tint:var(--color-border)] focus-within:[--ambient-input-tint:var(--color-accent)]`}>
           <AmbientGrid active={active} inputRef={textarea} />
           <label htmlFor="development-message" className="sr-only">Describe the agent you want to build</label>
-          <textarea id="development-message" ref={textarea} value={draft} onChange={(event) => setDraft(event.target.value)} disabled={busy || blocked} rows={4}
+          <textarea id="development-message" ref={textarea} value={textValue}
+            onChange={(event) => { endDictationOnEdit(event); setDraft(event.target.value) }}
+            onSelect={handleDictationSelect}
+            disabled={busy || blocked} rows={4}
             placeholder="Build an agent that…"
-            className="block w-full resize-none bg-transparent px-4 py-3 text-sm leading-relaxed text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] outline-none disabled:opacity-60"
+            data-dictating={dictationView ? '' : undefined}
+            className={`block w-full resize-none bg-transparent px-4 pt-3 pb-3 text-sm leading-relaxed placeholder:text-[var(--color-text-muted)] outline-none disabled:opacity-60 ${dictationView ? 'text-transparent caret-[var(--color-text)]' : 'text-[var(--color-text)]'}`}
             onPaste={onPaste}
-            onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() } }} />
+            onKeyDown={(event) => {
+              if (handleDictationKey(event)) return
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() }
+            }} />
+          {dictationView && <DictationMirror textareaRef={textarea} value={dictationView.value} partialStart={dictationView.partialStart} partialEnd={dictationView.partialEnd} />}
           {/* Below the text, as in the chat composer: a file arriving pushes the
               button row down, never the line being typed (ux_rules §1). */}
           {files.attachments.length > 0 && <div className="px-3 pb-2 pt-1 flex flex-wrap items-end gap-1 justify-end">
@@ -273,12 +314,21 @@ function DevelopmentComposer({ profileId, active, busy, sending, blocked, onSend
             onAttachFiles={() => { void files.pick().finally(focusInput) }}
             hasCapabilities={false} onOpenCapabilityPicker={() => {}} />
           <div role={files.error ? 'alert' : undefined} title={files.error ?? undefined} className="flex-1 min-w-0 truncate text-right text-[11px] text-[var(--color-danger)]">{files.error}</div>
-          <button type="submit" disabled={!canSend} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[var(--color-success)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-80 disabled:opacity-20 disabled:cursor-not-allowed transition-opacity">
-            {sending ? <Loader2 size={16} className="animate-spin" /> : <SendHorizontal size={16} />} {sending ? 'Starting…' : 'Start building'}
-          </button>
+          {/* Mic and Start building sit together as chat's mic and Send do. As in
+              chat the mic is shown only where voice input is available and not
+              hidden, keyed by the draft so a profile switch discards a recording. */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <VoiceInputButton key={draftKey} onText={appendDictation} onError={showVoiceError} onSend={sendFromHeadphones}
+              composerRef={textarea} dictation={dictationTarget} disabled={!canAttach} />
+            {/* A fixed-width label: "Starting…" must not slide the mic beside it (ux_rules §1). */}
+            <button type="submit" disabled={!canSend} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[var(--color-success)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-80 disabled:opacity-20 disabled:cursor-not-allowed transition-opacity">
+              {sending ? <Loader2 size={16} className="animate-spin" /> : <SendHorizontal size={16} />}
+              <StableLabel label="Start building" pending={sending} pendingLabel="Starting…" />
+            </button>
+          </div>
         </div>
       </form>
-      <div className="mt-6 flex flex-wrap gap-2">{EXAMPLES.map((example) => <button key={example.title} type="button" disabled={busy || blocked} className={actionClass} onClick={() => { setDraft(example.text); textarea.current?.focus() }}>{example.title}</button>)}</div>
+      <div className="mt-6 flex flex-wrap gap-2">{EXAMPLES.map((example) => <button key={example.title} type="button" disabled={busy || blocked} className={actionClass} onClick={() => { liveDictation?.controls.cancel(); setDraft(example.text); textarea.current?.focus() }}>{example.title}</button>)}</div>
     </>
   )
 }

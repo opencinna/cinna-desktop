@@ -80,9 +80,16 @@ export function VoiceInputButton({
   onSend,
   composerRef,
   dictation,
-  controllerChatId
+  controllerChatId,
+  disabled = false
 }: {
   onText: (text: string) => void
+  /**
+   * The composer cannot take text now (the build page while it is blocked or
+   * starting its send): the mic keeps its place but starts no recording. One
+   * already running can still be stopped.
+   */
+  disabled?: boolean
   /** Live dictation's target; without it, the text arrives whole after stop through `onText`. */
   dictation?: DictationTarget
   /**
@@ -102,7 +109,7 @@ export function VoiceInputButton({
   const status = useSpeechStatus()
   const shown = useVoiceInputShown()
   if (!shown) return null
-  return <VoiceInputControl blocked={speechBlocked(status)} relayServerName={status.cloud.relay.serverName} onText={onText} onError={onError} onSend={onSend} composerRef={composerRef} dictation={dictation} controllerChatId={controllerChatId} />
+  return <VoiceInputControl blocked={speechBlocked(status)} relayServerName={status.cloud.relay.serverName} onText={onText} onError={onError} onSend={onSend} composerRef={composerRef} dictation={dictation} controllerChatId={controllerChatId} disabled={disabled} />
 }
 
 function VoiceInputControl({
@@ -113,9 +120,11 @@ function VoiceInputControl({
   onSend,
   composerRef,
   dictation,
-  controllerChatId
+  controllerChatId,
+  disabled
 }: {
   blocked: boolean
+  disabled: boolean
   /** The Cinna server's name, for the cloud mark's note while the relay transcribes. */
   relayServerName?: string
   onText: (text: string) => void
@@ -270,10 +279,13 @@ function VoiceInputControl({
   const continueAfterOffer = useCallback(() => {
     if (!offer) return
     setOffer(null)
+    // The composer stopped taking text while the question was open: Continue
+    // would start a recording, so it keeps what was confirmed instead.
+    if (disabled) return
     resumeSpan.current = offer.span
     relayName.current = offer.serverName
     continueOnRelay({ replay: offer.replay, replaySeconds: offer.replaySeconds, stopped: offer.stopped })
-  }, [offer, continueOnRelay])
+  }, [offer, disabled, continueOnRelay])
   useEffect(() => {
     const now = state === 'transcribing'
     if (finishing.current === now || !span.current) return
@@ -289,9 +301,10 @@ function VoiceInputControl({
     // The offer dialog is a question: no dictation starts under it (Continue
     // would have to drop its replay), so the headphone button waits for the answer.
     if (offerOpen.current) return
+    if (disabled && state === 'idle') return
     if (blocked && state === 'idle') onError(SPEECH_BLOCKED_HINT)
     else toggle()
-  }, [blocked, state, onError, toggle])
+  }, [blocked, disabled, state, onError, toggle])
 
   // Idle: send the draft. Recording: stop, and send once transcribed.
   // Transcribing: send once transcribed.
@@ -489,7 +502,7 @@ function VoiceInputControl({
         data-voice-recording={recording || undefined}
         title={title}
         aria-describedby={showCloud ? cloudNoteId : undefined}
-        disabled={transcribing}
+        disabled={transcribing || (disabled && state === 'idle')}
         onClick={() => {
           mediaToggle.current?.promote()
           activate()
@@ -498,7 +511,7 @@ function VoiceInputControl({
           event.preventDefault()
           setMenu({ x: event.clientX, y: event.clientY })
         }}
-        className={recording ? RECORDING : transcribing ? TRANSCRIBING : blocked ? BLOCKED : IDLE}
+        className={recording ? RECORDING : transcribing ? TRANSCRIBING : blocked || disabled ? BLOCKED : IDLE}
       >
         {transcribing ? <Loader2 size={16} className="animate-spin" /> : <Mic size={16} className={recording ? 'motion-safe:animate-pulse' : undefined} />}
         {/* Inside the button's padding, in its very corner: the box keeps its size
