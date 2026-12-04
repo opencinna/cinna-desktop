@@ -254,14 +254,15 @@ export function addonPluginStatusKey(agentId: string): readonly unknown[] {
  * `data`, as main answers it. Read again each time the tab mounts and when
  * the window regains focus, so a marketplace that moved on shows Update.
  */
-export function useAddonPluginStatus(agentId: string | null, options: { enabled?: boolean } = {}) {
+export function useAddonPluginStatus(agentId: string | null, options: { enabled?: boolean; passive?: boolean } = {}) {
   return useQuery<PluginStatusResult>({
     queryKey: addonPluginStatusKey(agentId ?? ''),
     queryFn: () => window.api.addons.pluginStatus(agentId as string),
     enabled: !!agentId && options.enabled !== false,
     staleTime: 60_000,
-    refetchOnMount: 'always',
-    refetchOnWindowFocus: 'always',
+    // `passive` (the agent chip's menu): the cached answer while it is fresh, no marketplace lookup per opening.
+    refetchOnMount: options.passive ? true : 'always',
+    refetchOnWindowFocus: options.passive ? false : 'always',
     retry: false
   })
 }
@@ -290,6 +291,83 @@ export function useRecheckRuntimes() {
   return useMutation<RecheckRuntimesResult, Error, void>({
     mutationFn: () => window.api.addons.recheckRuntimes(),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ADDONS_KEY })
+  })
+}
+
+type AgentAddonOffResult = import('../../../shared/addons/agentOff').AgentAddonOffResult
+type SetAgentAddonOffResult = import('../../../shared/addons/agentOff').SetAgentAddonOffResult
+type AddonContextEstimateResult = import('../../../shared/addons/agentOff').AddonContextEstimateResult
+
+// Module-level selects: an inline one is a new function every render, so its Set or Map is made
+// again each time and the query reports a changed result each render — a re-render loop.
+const offKeySet = (result: AgentAddonOffResult): ReadonlySet<string> => new Set(result.off)
+const estimateByKey = (result: AddonContextEstimateResult): ReadonlyMap<string, import('../../../shared/addons/agentOff').AddonContextEstimate> =>
+  new Map(result.items.map((item) => [item.key, item]))
+
+/** The addons an agent turned off on this computer; under {@link ADDONS_KEY}. */
+export function agentAddonOffKey(agentId: string): readonly unknown[] {
+  return [...ADDONS_KEY, 'agent-off', agentId]
+}
+
+/**
+ * The keys (`plugin:<name>`, `mcp:<id>`) of the addons the agent turned off on
+ * this computer (`addons:agent-off`). Empty for an agent that is not a folder
+ * agent. `local-agent:mcp-list` still lists an off connector: the caller
+ * subtracts this set where only what is on counts (the composer's locked set).
+ */
+export function useAgentAddonOff(agentId: string | null, options: { enabled?: boolean } = {}) {
+  return useQuery<AgentAddonOffResult, Error, ReadonlySet<string>>({
+    queryKey: agentAddonOffKey(agentId ?? ''),
+    queryFn: () => window.api.addons.agentOff(agentId as string),
+    enabled: !!agentId && options.enabled !== false,
+    select: offKeySet,
+    staleTime: 30_000
+  })
+}
+
+/**
+ * Turn one of an agent's addons off on this computer, or back on. The re-reads
+ * (the agent's connectors, the plugin status, the switches, the estimate) run
+ * at hook level, so they happen even when the menu or row that asked is gone.
+ */
+export function useSetAgentAddonOff() {
+  const queryClient = useQueryClient()
+  return useMutation<SetAgentAddonOffResult, Error, { agentId: string; key: string; off: boolean }>({
+    mutationFn: ({ agentId, key, off }) => window.api.addons.setAgentOff(agentId, key, off),
+    // The switches are read again before the mutation settles (a local read), so a switch that held the
+    // asked value never flicks back for a moment; the rest (the plugin status may ask the marketplace) follow.
+    onSettled: async (_result, _error, { agentId }) => {
+      void queryClient.invalidateQueries({ queryKey: addonPluginStatusKey(agentId) })
+      void queryClient.invalidateQueries({ queryKey: addonContextEstimateKey(agentId) })
+      void queryClient.invalidateQueries({ queryKey: ['agent-mcp', agentId] })
+      void queryClient.invalidateQueries({ queryKey: ['mcp-providers'] })
+      // Settings → MCP's "Used by" reads which agents a connector is on for.
+      void queryClient.invalidateQueries({ queryKey: ['mcp-agents-using'] })
+      await queryClient.invalidateQueries({ queryKey: agentAddonOffKey(agentId) })
+    }
+  })
+}
+
+/** Every agent's context estimate, by prefix: read again when a connector's status or tools move. */
+export const ADDON_CONTEXT_ESTIMATE_KEY = [...ADDONS_KEY, 'context-estimate'] as const
+
+export function addonContextEstimateKey(agentId: string): readonly unknown[] {
+  return [...ADDON_CONTEXT_ESTIMATE_KEY, agentId]
+}
+
+/**
+ * How much of the model's context each of the agent's plugins and attached
+ * connectors takes up front (`addons:context-estimate`), by switch key. Read
+ * again with the MCP status broadcast (`useMcpProviders`), since a connector
+ * that comes up brings its tools.
+ */
+export function useAddonContextEstimate(agentId: string | null, options: { enabled?: boolean } = {}) {
+  return useQuery<AddonContextEstimateResult, Error, ReadonlyMap<string, import('../../../shared/addons/agentOff').AddonContextEstimate>>({
+    queryKey: addonContextEstimateKey(agentId ?? ''),
+    queryFn: () => window.api.addons.contextEstimate(agentId as string),
+    enabled: !!agentId && options.enabled !== false,
+    select: estimateByKey,
+    staleTime: 30_000
   })
 }
 

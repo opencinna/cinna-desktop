@@ -180,7 +180,7 @@ describe('the agent chip menu', () => {
     await mount({ router: 'human', attached: [FOLDER, REMOTE] })
     const menu = openMenuOn('Planner')
     expect(within(menu).getAllByRole('menuitem').map((el) => el.textContent)).toEqual([
-      'Set as Coordinator', 'Go to Agent', 'Open Agent Folder', 'Open Uploads'
+      'Set as Coordinator', 'Go to Agent', 'Addons', 'Open Agent Folder', 'Open Uploads'
     ])
     expect(item(menu, 'Set as Coordinator').disabled).toBe(false)
   })
@@ -374,7 +374,7 @@ describe('the agent chip menu', () => {
     // At the pointer, as a right-click would open it.
     expect(menu.style.left).toBe('140px')
     expect(within(menu).getAllByRole('menuitem').map((el) => el.textContent)).toEqual([
-      'Address Next Message', 'Set as Coordinator', 'Go to Agent', 'Open Agent Folder', 'Open Uploads'
+      'Address Next Message', 'Set as Coordinator', 'Go to Agent', 'Addons', 'Open Agent Folder', 'Open Uploads'
     ])
     fireEvent.keyDown(document, { key: 'Escape' })
     fireEvent.click(screen.getByRole('button', { name: 'Remove agent Coder' }), { clientX: 40, clientY: 40, detail: 1 })

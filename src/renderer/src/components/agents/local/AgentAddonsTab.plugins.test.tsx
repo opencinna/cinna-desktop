@@ -63,6 +63,9 @@ const detachMcpProvider = vi.fn(async () => ({ success: true }))
 const mcpRequirements = vi.fn(async () => ({ ok: true, items: requirements }))
 const upsert = vi.fn()
 const directory = vi.fn()
+let offKeys: string[] = []
+let estimates: unknown[] = []
+const setAgentOff = vi.fn(async (..._args: unknown[]) => ({ ok: true }))
 
 window.api = {} as never
 const { AgentAddonsTab, useAddonsBadge } = await import('./AgentAddonsTab')
@@ -85,10 +88,15 @@ beforeEach(() => {
   attached = ['p-ledger', 'jira']
   plugins = [pin()]
   requirements = []
+  offKeys = []
+  estimates = []
   useAuthStore.setState({ currentUser: null })
   directory.mockResolvedValue({ ok: true, entries: [], sources: [], policy: { externalDirectories: false, customMcp: false, pluginHooks: true, stdioMcp: true } })
   window.api = {
-    addons: { directory, search: vi.fn(), add: vi.fn(), remove: removeAddon, pluginStatus, setPluginDisabled, updatePlugin, recheckRuntimes: vi.fn(), mcpRequirements, revealPlugin, removeRequirement },
+    addons: {
+      directory, search: vi.fn(), add: vi.fn(), remove: removeAddon, pluginStatus, setPluginDisabled, updatePlugin, recheckRuntimes: vi.fn(), mcpRequirements, revealPlugin, removeRequirement,
+      agentOff: async () => ({ ok: true, off: offKeys }), contextEstimate: async () => ({ ok: true, items: estimates }), setAgentOff
+    },
     engine: { defaultRuntime: async () => ({ engine: 'claude' }) },
     system: { openExternal: vi.fn() },
     logger: { log: vi.fn() },
@@ -537,3 +545,179 @@ describe('AgentAddonsTab — manifest connectors', () => {
     await waitFor(() => expect(seen[seen.length - 1]).toMatchObject({ count: 3, problems: 2 }))
   })
 })
+
+describe('AgentAddonsTab — per-agent switches', () => {
+  it('turns a plugin off for this agent from its row’s switch, with no confirm', async () => {
+    renderTab()
+    const plugin = await row()
+    const toggle = within(plugin).getByRole('switch', { name: 'Use ledger-tools in this agent’s sessions' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(setAgentOff).toHaveBeenCalledWith('folder:a', 'plugin:ledger-tools', true))
+    expect(setPluginDisabled).not.toHaveBeenCalled()
+  })
+
+  it('reads an off plugin muted, badges it on its title line in place of its glyph, disables its parts, and does not count its problems', async () => {
+    plugins = [pin({ off: true })]
+    offKeys = ['plugin:ledger-tools']
+    renderTab()
+    const plugin = await row()
+    await waitFor(() => expect(within(plugin).getByRole('switch', { name: 'Use ledger-tools in this agent’s sessions' }).getAttribute('aria-checked')).toBe('false'))
+    // The summary line is the same as when on: toggling never grows or shrinks the row.
+    expect(plugin.querySelector('[data-plugin-summary]')?.textContent).toBe('1 skill · 1 hook event · 1 connector · 1 command')
+    const title = within(plugin).getByRole('button', { name: /ledger-tools/, expanded: false })
+    expect(within(title).getByText('Off for this agent')).toBeTruthy()
+    expect(title.querySelector('[role="img"]')).toBeNull()
+    expect(plugin.querySelector('[data-addon-muted]')).toBeTruthy()
+    fireEvent.click(within(plugin).getByRole('button', { name: /ledger-tools/, expanded: false }))
+    const parts = plugin.querySelector('[data-plugin-parts]') as HTMLElement
+    for (const part of within(parts).getAllByRole('switch')) expect((part as HTMLButtonElement).disabled).toBe(true)
+    // Turned back on in place.
+    fireEvent.click(within(plugin).getByRole('switch', { name: 'Use ledger-tools in this agent’s sessions' }))
+    await waitFor(() => expect(setAgentOff).toHaveBeenCalledWith('folder:a', 'plugin:ledger-tools', false))
+
+    const seen: Array<ReturnType<typeof useAddonsBadge>> = []
+    function Probe(): null {
+      seen.push(useAddonsBadge('folder:a', []))
+      return null
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(createElement(QueryClientProvider, { client }, createElement(Probe)))
+    // The plugin's connector needs settings, but the plugin is off: nothing needs attention.
+    await waitFor(() => expect(seen[seen.length - 1]).toMatchObject({ count: 2, problems: 0 }))
+  })
+
+  it('gives a connector this agent’s switch, keeps Settings → MCP’s own, and offers Turn on while it is off on this computer', async () => {
+    providers = [MANAGED, { ...OWN, enabled: false, status: 'disconnected' }]
+    offKeys = ['mcp:jira']
+    renderTab()
+    const card = await waitFor(() => {
+      const found = document.querySelector('[data-mcp-row="jira"]')
+      if (!found) throw new Error('no card yet')
+      return found as HTMLElement
+    })
+    const toggle = await within(card).findByRole('switch', { name: 'Use Atlassian in this agent’s sessions' })
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
+    expect(card.querySelector('[data-addon-muted]')).toBeTruthy()
+    // Off for the agent: the badge, as on a plugin row, and no status glyph.
+    const title = within(card).getByRole('button', { name: /Atlassian/, expanded: false })
+    expect(within(title).getByText('Off for this agent')).toBeTruthy()
+    expect(title.querySelector('[role="img"]')).toBeNull()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(setAgentOff).toHaveBeenCalledWith('folder:a', 'mcp:jira', false))
+    // Turned on on this computer from an icon left of the switch; it keeps its slot until the pointer leaves.
+    upsert.mockImplementationOnce(async (input: Record<string, unknown>) => {
+      providers = [MANAGED, { ...OWN, enabled: true, status: 'connected' }]
+      return { success: true, id: input.id }
+    })
+    const turnOn = within(card).getByRole('button', { name: 'Turn on Atlassian on this computer' })
+    expect(turnOn.getAttribute('title')).toBe('Turn on Atlassian on this computer')
+    expect(turnOn.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(turnOn, { detail: 1 })
+    await waitFor(() => expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ id: 'jira', enabled: true })))
+    await waitFor(() => expect(within(card).queryByRole('button', { name: 'Turn on Atlassian on this computer' })).toBeNull())
+    const placeholder = card.querySelector('[data-turn-on-placeholder]') as HTMLElement
+    expect(placeholder).toBeTruthy()
+    fireEvent.mouseLeave(placeholder.parentElement as HTMLElement)
+    expect(card.querySelector('[data-turn-on-placeholder]')).toBeNull()
+    providers = [MANAGED, { ...OWN, enabled: false, status: 'disconnected' }]
+
+    const seen: Array<ReturnType<typeof useAddonsBadge>> = []
+    function Probe(): null {
+      seen.push(useAddonsBadge('folder:a', []))
+      return null
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(createElement(QueryClientProvider, { client }, createElement(Probe)))
+    // Switched off on this computer is a problem, but not of a connector the agent has turned off.
+    await waitFor(() => expect(seen[seen.length - 1]).toMatchObject({ count: 2, problems: 1 }))
+  })
+
+  it('holds the asked value on the plugin and connector switches while the change runs, and puts it back on a refusal', async () => {
+    let finish: (value: unknown) => void = () => undefined
+    setAgentOff.mockImplementation(() => new Promise((resolve) => { finish = resolve }) as never)
+    renderTab()
+    const plugin = await row()
+    const pluginSwitch = within(plugin).getByRole('switch', { name: 'Use ledger-tools in this agent’s sessions' })
+    fireEvent.click(pluginSwitch)
+    await waitFor(() => expect(pluginSwitch.getAttribute('aria-checked')).toBe('false'))
+    expect(within(plugin).getByText('Off for this agent')).toBeTruthy()
+    finish({ ok: false, code: 'write_failed', message: 'The disk is full.' })
+    await waitFor(() => expect(pluginSwitch.getAttribute('aria-checked')).toBe('true'))
+    expect(within(plugin).getByText('The disk is full.')).toBeTruthy()
+
+    const card = document.querySelector('[data-mcp-row="jira"]') as HTMLElement
+    const connectorSwitch = within(card).getByRole('switch', { name: 'Use Atlassian in this agent’s sessions' })
+    fireEvent.click(connectorSwitch)
+    await waitFor(() => expect(connectorSwitch.getAttribute('aria-checked')).toBe('false'))
+    finish({ ok: false, code: 'write_failed', message: 'The disk is full.' })
+    await waitFor(() => expect(connectorSwitch.getAttribute('aria-checked')).toBe('true'))
+    expect(within(card).getByRole('alert').textContent).toBe('The disk is full.')
+    setAgentOff.mockImplementation(async () => ({ ok: true }))
+  })
+
+  async function turnOnConnector(detail: number): Promise<HTMLElement> {
+    providers = [MANAGED, { ...OWN, enabled: false, status: 'disconnected' }]
+    offKeys = ['mcp:jira']
+    renderTab()
+    const card = await waitFor(() => {
+      const found = document.querySelector('[data-mcp-row="jira"]')
+      if (!found) throw new Error('no card yet')
+      return found as HTMLElement
+    })
+    const turnOnName = 'Turn on Atlassian on this computer'
+    upsert.mockImplementationOnce(async (input: Record<string, unknown>) => {
+      providers = [MANAGED, { ...OWN, enabled: true, status: 'connected' }]
+      return { success: true, id: input.id }
+    })
+    fireEvent.click(await within(card).findByRole('button', { name: turnOnName }), { detail })
+    await waitFor(() => expect(within(card).queryByRole('button', { name: turnOnName })).toBeNull())
+    providers = [MANAGED, { ...OWN, enabled: false, status: 'disconnected' }]
+    return card
+  }
+
+  it('turned on from the keyboard, the Turn on slot is not held: there is no pointer to protect', async () => {
+    const card = await turnOnConnector(0)
+    expect(card.querySelector('[data-turn-on-placeholder]')).toBeNull()
+  })
+
+  it('turned on with a click, the Turn on slot is let go once focus leaves the actions', async () => {
+    const card = await turnOnConnector(1)
+    const placeholder = card.querySelector('[data-turn-on-placeholder]') as HTMLElement
+    expect(placeholder).toBeTruthy()
+    fireEvent.blur(placeholder.parentElement as HTMLElement, { relatedTarget: document.body })
+    expect(card.querySelector('[data-turn-on-placeholder]')).toBeNull()
+  })
+
+  it('a connector flipped meanwhile does not put a plugin switch back while its own change runs', async () => {
+    const finishers: Array<(value: unknown) => void> = []
+    setAgentOff.mockImplementation(() => new Promise((resolve) => { finishers.push(resolve) }) as never)
+    renderTab()
+    const plugin = await row()
+    const pluginSwitch = within(plugin).getByRole('switch', { name: 'Use ledger-tools in this agent’s sessions' })
+    fireEvent.click(pluginSwitch)
+    await waitFor(() => expect(pluginSwitch.getAttribute('aria-checked')).toBe('false'))
+    const card = document.querySelector('[data-mcp-row="jira"]') as HTMLElement
+    const connectorSwitch = within(card).getByRole('switch', { name: 'Use Atlassian in this agent’s sessions' })
+    fireEvent.click(connectorSwitch)
+    await waitFor(() => expect(setAgentOff).toHaveBeenCalledWith('folder:a', 'mcp:jira', true))
+    expect(pluginSwitch.getAttribute('aria-checked')).toBe('false')
+    for (const finish of finishers) finish({ ok: true })
+    setAgentOff.mockImplementation(async () => ({ ok: true }))
+  })
+
+  it('shows the size estimate on the title line, its breakdown the tooltip, and nothing when unknown', async () => {
+    estimates = [
+      { key: 'plugin:ledger-tools', tokens: 2400, parts: { tools: 1900, skills: 300, commands: 200, agents: 0 }, notConnected: [] },
+      { key: 'mcp:jira', tokens: null, parts: { tools: null, skills: 0, commands: 0, agents: 0 }, notConnected: ['Atlassian'] }
+    ]
+    renderTab()
+    const plugin = await row()
+    const size = await waitFor(() => plugin.querySelector('[data-addon-estimate]') as HTMLElement)
+    expect(size.textContent).toBe('≈ 2.4k tokens')
+    expect(size.getAttribute('title')).toBe('About 2,400 tokens in front of the model in every session: tool definitions 1,900 · skill descriptions 300 · commands 200. Skill bodies load only when used.')
+    const card = document.querySelector('[data-mcp-row="jira"]') as HTMLElement
+    expect(card.querySelector('[data-addon-estimate]')).toBeNull()
+  })
+})
+

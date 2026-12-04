@@ -15,11 +15,18 @@ type ActiveMcpChipsProps = {
    */
   baselineIds: string[]
   /**
-   * The bound folder agent's own MCP addons. Drawn after the baseline and
-   * locked too — they come with the agent, and are changed on its page.
+   * The bound (or selected) folder agent's own MCP addons that are **on** for
+   * it (attached, less the ones turned off for the agent). Not drawn while
+   * they are fine: they come with the agent, and its chip's menu lists them
+   * (Addons). One whose connect **failed** (`error`) is drawn, locked, with
+   * its red dot — a compact view shows only problems (ux_rules rule 13), and
+   * a broken connector must not vanish. An on-demand row for one of them
+   * is not drawn as its own chip — its `×` would remove a chip for a
+   * connector that stays. An on-demand row for a connector the agent has
+   * turned off is not in this list, so it is drawn as the user's engagement.
    */
   agentAddonIds?: string[]
-  /** The bound agent's name, for the addon chips' tooltip. */
+  /** The agent's name, for a failed addon chip's tooltip. */
   agentName?: string
 } & (
   | { chatId: string; pendingIds?: never; onRemovePending?: never }
@@ -40,7 +47,8 @@ type ActiveMcpChipsProps = {
  *
  * A server present in both sets is drawn once, locked — detaching the
  * on-demand row wouldn't remove it from the chat, so offering an `×` would
- * lie.
+ * lie. The agent's own addons that are on are not drawn at all (see
+ * `agentAddonIds`).
  */
 export function ActiveMcpChips(props: ActiveMcpChipsProps): React.JSX.Element | null {
   const { data: mcps } = useMcpProviders()
@@ -66,6 +74,8 @@ export function ActiveMcpChips(props: ActiveMcpChipsProps): React.JSX.Element | 
     }> = []
     for (const id of [...props.baselineIds, ...(props.agentAddonIds ?? []), ...onDemandIds]) {
       if (seen.has(id)) continue
+      // The agent's own addon, on: it comes with the agent and is listed in its chip's menu — drawn only once its connect failed.
+      if (!baseline.has(id) && addons.has(id) && byId.get(id)?.status !== 'error') continue
       seen.add(id)
       const mcp = byId.get(id)
       // Unknown id — a provider deleted from settings while still referenced

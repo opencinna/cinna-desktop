@@ -21,6 +21,8 @@ export function MenuSwitchItem({
   checked,
   onToggle,
   description,
+  icon,
+  status,
   disabled = false,
   className = CONTEXT_MENU_ITEM
 }: {
@@ -29,11 +31,21 @@ export function MenuSwitchItem({
   onToggle: () => void
   /** A second, muted line under the label: what "on" means, when the label alone cannot say it. */
   description?: ReactNode
+  /** A leading glyph, as the menu's other items carry (an addon's kind). Decorative. */
+  icon?: ReactNode
+  /**
+   * A status glyph before the switch (a connector that is not connected), and
+   * its sentence, read as part of the row's description: the row is named by
+   * its label alone, so a glyph inside it would not be heard.
+   */
+  status?: { glyph: ReactNode; label: string }
   disabled?: boolean
   /** The row's classes; defaults to the shared menu row with a keyboard focus mark. */
   className?: string
 }): React.JSX.Element {
   const descriptionId = useId()
+  const statusId = useId()
+  const describedBy = [description ? descriptionId : null, status ? statusId : null].filter(Boolean).join(' ')
   return (
     <button
       type="button"
@@ -41,11 +53,12 @@ export function MenuSwitchItem({
       aria-checked={checked}
       // Named by the label alone; the description is read as a description.
       aria-label={label}
-      aria-describedby={description ? descriptionId : undefined}
+      aria-describedby={describedBy || undefined}
       disabled={disabled}
       className={className}
       onClick={onToggle}
     >
+      {icon}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate">{label}</span>
         {description && (
@@ -54,6 +67,12 @@ export function MenuSwitchItem({
           </span>
         )}
       </span>
+      {status && (
+        <>
+          <span aria-hidden className="inline-flex shrink-0">{status.glyph}</span>
+          <span id={statusId} className="sr-only">{status.label}</span>
+        </>
+      )}
       <SwitchTrack checked={checked} size="sm" />
     </button>
   )

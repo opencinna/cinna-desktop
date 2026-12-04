@@ -35,8 +35,11 @@ import { SkillRow, needsAttention, type CatalogRowActions, type CatalogVerb, typ
 import { PluginRow, pluginHasProblem, pluginNeedsAttention, type PluginRowActions } from './PluginRow'
 import type { PluginPinStatus } from '../../../../../shared/addons/plugins'
 import {
+  useAddonContextEstimate,
   useAddonMcpRequirements,
   useAddonPluginStatus,
+  useAgentAddonOff,
+  useSetAgentAddonOff,
   useRemoveAddon,
   useRemoveRequirement,
   useRevealPlugin,
@@ -45,6 +48,8 @@ import {
 } from '../../../hooks/useAddonDirectory'
 import type { AddonMcpRequirement, AddonRef } from '../../../../../shared/addons/directory'
 import { RequirementRow, type RequirementRowActions } from './RequirementRow'
+import { mcpOffKey, pluginOffKey } from '../../../../../shared/addons/agentOff'
+import { estimateDisplay } from '../../../../../shared/addons/contextEstimate'
 
 /** One row of the Addons tab's single list. */
 export type AddonListItem =
@@ -102,10 +107,20 @@ export function addonListItems(
   return [...connectors, ...skillRows, ...pluginRows, ...requirementRows]
 }
 
-/** Whether a row counts toward the tab badge's problems: a connector sessions run without, a skill with an issue, a plugin with a problem. */
-function isProblem(item: AddonListItem, providers: readonly McpProviderData[] | undefined): boolean {
+/**
+ * Whether a connector row is turned off for the agent (`agent_addon_off`): it
+ * runs in none of its sessions, so its problems need no attention. A plugin
+ * row carries its own `off`.
+ */
+export function connectorOff(item: AddonListItem, off: ReadonlySet<string> | undefined): boolean {
+  return item.kind === 'mcp' && !!off?.has(mcpOffKey(item.provider.id))
+}
+
+/** Whether a row counts toward the tab badge's problems: a connector sessions run without, a skill with an issue, a plugin with a problem — never one turned off for the agent. */
+function isProblem(item: AddonListItem, providers: readonly McpProviderData[] | undefined, off: ReadonlySet<string> | undefined): boolean {
   if (item.kind === 'requirement') return true
   if (item.kind === 'plugin') return pluginHasProblem(item.plugin, providers)
+  if (connectorOff(item, off)) return false
   return item.kind === 'mcp' ? mcpProblem(item.provider) !== null : needsAttention(item.skill)
 }
 
@@ -131,10 +146,11 @@ export function useAddonsBadge(
   // Only a kit agent pins plugins; the tab reads the same query.
   const { data: pluginStatus } = useAddonPluginStatus(agentId, { enabled: agentSkills !== undefined })
   const { data: requirements } = useAddonMcpRequirements(agentSkills !== undefined ? agentId : null)
+  const { data: off } = useAgentAddonOff(agentId)
   const items = addonListItems(ids, providers, agentSkills, pluginsOf(pluginStatus), requirements?.items)
   return {
     count: items.length,
-    problems: items.filter((item) => isProblem(item, providers)).length,
+    problems: items.filter((item) => isProblem(item, providers, off)).length,
     skills: items.filter((item) => item.kind === 'skill').length
   }
 }
@@ -165,6 +181,7 @@ export const ADDON_FILTER_THRESHOLD = 8
 const KIND_ORDER: AddonKind[] = ['skill', 'plugin', 'mcp']
 
 const PLUGIN_TEXT = {
+  switchFailed: 'The change could not be saved.',
   updateFailed: 'The plugin could not be updated.',
   removeFailed: 'The plugin could not be removed.',
   partsFailed: 'The change could not be saved.',
@@ -227,7 +244,27 @@ export function AgentAddonsTab({
   const setPluginDisabled = useSetPluginDisabled()
   const updatePlugin = useUpdatePlugin()
   const removeAddon = useRemoveAddon()
-  const [pluginBusy, setPluginBusy] = useState<{ name: string; verb: 'update' | 'remove' | 'parts' } | null>(null)
+  const [pluginBusy, setPluginBusy] = useState<{ name: string; verb: 'update' | 'remove' | 'parts' | 'off' } | null>(null)
+  // The per-agent switches (a plugin, a connector the user attached): owned here so a switch in flight
+  // outlives the row's re-render; no confirm on this tab, the switch turns back in place.
+  const agentOff = useAgentAddonOff(agent.id)
+  const offKeys = agentOff.data
+  const setAgentOff = useSetAgentAddonOff()
+  const estimates = useAddonContextEstimate(agent.id)
+  const estimateOf = (key: string): { label: string; tooltip: string | null } | null => estimateDisplay(estimates.data?.get(key))
+  // `off`: what was asked, which the switch holds while it runs; a refusal puts it back with the error.
+  const [connectorSwitch, setConnectorSwitch] = useState<{ id: string; error: string | null; pending: boolean; off: boolean } | null>(null)
+  const switchConnector = (id: string, off: boolean): void => {
+    if (connectorSwitch?.pending) return
+    setConnectorSwitch({ id, error: null, pending: true, off })
+    setAgentOff
+      .mutateAsync({ agentId: agent.id, key: mcpOffKey(id), off })
+      .then((result) => setConnectorSwitch(result.ok ? null : { id, error: result.message || PLUGIN_TEXT.switchFailed, pending: false, off }))
+      .catch((err) => setConnectorSwitch({ id, error: unwrapIpcError(err, PLUGIN_TEXT.switchFailed), pending: false, off }))
+  }
+  // What was asked of each plugin's switch while its change runs, per key: another switch's change in
+  // flight (the shared mutation) never reverts it.
+  const [heldPluginOff, setHeldPluginOff] = useState<Record<string, boolean>>({})
   const [pluginError, setPluginError] = useState<{ name: string; message: string } | null>(null)
   const [confirmingPlugin, setConfirmingPlugin] = useState<string | null>(null)
   const revealPlugin = useRevealPlugin()
@@ -238,7 +275,7 @@ export function AgentAddonsTab({
   const [confirmingRequirement, setConfirmingRequirement] = useState<string | null>(null)
   const runPluginVerb = (
     name: string,
-    verb: 'update' | 'remove' | 'parts',
+    verb: 'update' | 'remove' | 'parts' | 'off',
     run: () => Promise<{ ok: true } | { ok: false; message: string }>,
     fallback: string
   ): void => {
@@ -407,8 +444,12 @@ export function AgentAddonsTab({
   const pluginActionsFor = (plugin: PluginPinStatus): PluginRowActions => {
     const ref = { source: PLUGIN_REF_SOURCE, id: plugin.entryUuid }
     const busy = pluginBusy?.name === plugin.name ? pluginBusy.verb : null
+    const key = pluginOffKey(plugin.name)
+    // The switch holds what was asked while it runs, then reads the agent's switches (ahead of the plugin status).
+    const agentOff = key in heldPluginOff ? heldPluginOff[key] : offKeys ? offKeys.has(key) : undefined
     return {
       readOnly,
+      ...(agentOff !== undefined ? { agentOff } : {}),
       busy,
       locked: pluginBusy !== null && busy === null,
       error: pluginError?.name === plugin.name ? pluginError.message : null,
@@ -428,6 +469,25 @@ export function AgentAddonsTab({
           'parts',
           () => setPluginDisabled.mutateAsync({ agentId: agent.id, name: plugin.name, disabled }),
           PLUGIN_TEXT.partsFailed
+        ),
+      onSetOff: (off) =>
+        runPluginVerb(
+          plugin.name,
+          'off',
+          async () => {
+            const offKey = pluginOffKey(plugin.name)
+            setHeldPluginOff((held) => ({ ...held, [offKey]: off }))
+            try {
+              const result = await setAgentOff.mutateAsync({ agentId: agent.id, key: offKey, off })
+              return result.ok ? { ok: true as const } : { ok: false as const, message: result.message }
+            } finally {
+              setHeldPluginOff((held) => {
+                const { [offKey]: _settled, ...rest } = held
+                return rest
+              })
+            }
+          },
+          PLUGIN_TEXT.switchFailed
         ),
       onReveal: () => {
         setPluginError(null)
@@ -479,6 +539,8 @@ export function AgentAddonsTab({
   const items = addonListItems(ids, providers, agent.skills, pluginsOf(pluginStatus.data), requirements.data?.items)
   const attention = (item: AddonListItem): boolean => {
     if (item.kind === 'requirement') return true
+    // Turned off for the agent: nothing of it runs, so it does not need attention.
+    if (connectorOff(item, offKeys)) return false
     if (item.kind === 'mcp') return mcpProblem(item.provider) !== null
     if (item.kind === 'plugin') return pluginNeedsAttention(item.plugin, providers)
     const skill = item.skill
@@ -585,12 +647,24 @@ export function AgentAddonsTab({
                 {item.kind === 'skill' ? (
                   skillRow(item.skill)
                 ) : item.kind === 'plugin' ? (
-                  <PluginRow plugin={item.plugin} providers={providers} actions={pluginActionsFor(item.plugin)} />
+                  <PluginRow
+                    plugin={item.plugin}
+                    providers={providers}
+                    actions={pluginActionsFor(item.plugin)}
+                    estimate={estimateOf(pluginOffKey(item.plugin.name))}
+                  />
                 ) : item.kind === 'requirement' ? (
                   <RequirementRow requirement={item.requirement} actions={requirementActionsFor(item.requirement)} />
                 ) : (
                   <MCPProviderCard
                     provider={item.provider}
+                    agentSwitch={{
+                      on: connectorSwitch?.id === item.provider.id && connectorSwitch.pending ? !connectorSwitch.off : !connectorOff(item, offKeys),
+                      pending: connectorSwitch?.id === item.provider.id && connectorSwitch.pending,
+                      error: connectorSwitch?.id === item.provider.id ? connectorSwitch.error : null,
+                      onToggle: () => switchConnector(item.provider.id, !connectorOff(item, offKeys)),
+                      estimate: estimateOf(mcpOffKey(item.provider.id))
+                    }}
                     detach={{
                       pending: detach.isPending && detach.variables?.mcpProviderId === item.provider.id,
                       error: detachError?.id === item.provider.id ? detachError.message : null,

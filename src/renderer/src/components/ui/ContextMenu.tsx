@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { MENU_ITEM, MENU_SURFACE } from '../agents/local/OpenInMenu'
 import { unwrapIpcError } from '../../utils/ipcError'
@@ -8,8 +8,22 @@ export const CONTEXT_MENU_ITEM = `${MENU_ITEM} focus-visible:bg-[var(--color-bg-
 /** The menu surface, narrower than `OpenInMenu`'s. */
 export const CONTEXT_MENU_SURFACE = MENU_SURFACE.replace('w-56', 'w-44')
 
+/**
+ * The menu tree a {@link ContextMenu} heads: each cascading submenu
+ * (`ContextSubmenu`) registers its surface, so a press, a key or a focus move
+ * inside one is not "outside" the menu, and only a press outside the whole
+ * tree closes it.
+ */
+export interface ContextMenuTree {
+  /** Add a submenu's surface to the tree; answers its removal. */
+  register(element: HTMLElement): () => void
+}
+
+export const ContextMenuTreeContext = createContext<ContextMenuTree | null>(null)
+
 /** Every kind of menu row takes focus and arrow-key moves: plain, radio and checkbox items. */
-const ENABLED_ITEMS = ['menuitem', 'menuitemradio', 'menuitemcheckbox'].map((role) => `[role="${role}"]:not(:disabled)`).join(',')
+export const ENABLED_MENU_ITEMS = ['menuitem', 'menuitemradio', 'menuitemcheckbox'].map((role) => `[role="${role}"]:not(:disabled)`).join(',')
+const ENABLED_ITEMS = ENABLED_MENU_ITEMS
 
 interface ContextMenuProps {
   /** The pointer, where the menu opens; clamped to the viewport. */
@@ -48,6 +62,16 @@ export function ContextMenu({
   x, y, anchor, label, error, align = 'left', className = CONTEXT_MENU_SURFACE, onClose, children
 }: ContextMenuProps): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
+  // The submenus open under this menu: part of it for an outside press and for Escape.
+  const submenus = useRef(new Set<HTMLElement>())
+  const tree = useMemo<ContextMenuTree>(() => ({
+    register: (element) => {
+      submenus.current.add(element)
+      return () => { submenus.current.delete(element) }
+    }
+  }), [])
+  const inTree = (target: Node | null): boolean =>
+    !!target && (!!ref.current?.contains(target) || [...submenus.current].some((element) => element.contains(target)))
   const [position, setPosition] = useState<{ left: number; top?: number; bottom?: number }>({ left: x, top: y })
   useLayoutEffect(() => {
     const menu = ref.current
@@ -91,12 +115,13 @@ export function ContextMenu({
 
   useLayoutEffect(() => {
     const outside = (event: PointerEvent): void => {
-      if (!ref.current?.contains(event.target as Node)) onClose()
+      if (!inTree(event.target as Node)) onClose()
     }
     // Escape is the menu's alone: a dialog under it (a window listener) must
-    // not close as well.
+    // not close as well. An Escape inside a submenu closes that submenu only (its own handler).
     const escape = (event: globalThis.KeyboardEvent): void => {
       if (event.key === 'Escape') {
+        if ([...submenus.current].some((element) => element.contains(event.target as Node))) return
         event.preventDefault()
         event.stopPropagation()
         onClose()
@@ -152,21 +177,23 @@ export function ContextMenu({
   const errorLine = <p role="alert" className="break-words px-2 py-1.5 text-xs text-[var(--color-danger)]">{error}</p>
 
   return createPortal(
-    <div
-      ref={ref}
-      role="menu"
-      aria-label={label}
-      onKeyDown={onKeyDown}
-      onContextMenu={(event) => event.preventDefault()}
-      style={{ position: 'fixed', ...position }}
-      className={className}
-    >
-      {/* Pinned to the bottom, the menu grows upward: the error goes above the
-          items so the one just clicked stays under the pointer. */}
-      {error && position.bottom !== undefined && errorLine}
-      {children}
-      {error && position.bottom === undefined && errorLine}
-    </div>,
+    <ContextMenuTreeContext.Provider value={tree}>
+      <div
+        ref={ref}
+        role="menu"
+        aria-label={label}
+        onKeyDown={onKeyDown}
+        onContextMenu={(event) => event.preventDefault()}
+        style={{ position: 'fixed', ...position }}
+        className={className}
+      >
+        {/* Pinned to the bottom, the menu grows upward: the error goes above the
+            items so the one just clicked stays under the pointer. */}
+        {error && position.bottom !== undefined && errorLine}
+        {children}
+        {error && position.bottom === undefined && errorLine}
+      </div>
+    </ContextMenuTreeContext.Provider>,
     document.body
   )
 }

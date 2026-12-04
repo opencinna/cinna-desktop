@@ -1,15 +1,15 @@
 import { useState } from 'react'
-import { Trash2, ChevronDown, Wrench, Shield, Unlink } from 'lucide-react'
+import { Trash2, ChevronDown, Wrench, Shield, Unlink, Power } from 'lucide-react'
 import { useUpsertMcpProvider, useDeleteMcpProvider, useConnectMcp, useDisconnectMcp } from '../../hooks/useMcp'
 import { AnimatedCollapse } from '../ui/AnimatedCollapse'
 import { switchThumbClass, switchTrackClass } from '../ui/SwitchTrack'
 import { mcpHealth } from './mcpPresentation'
 import { DeleteMcpProviderDialog } from './DeleteMcpProviderDialog'
 import { formatEnvVars, parseEnvVars } from '../../utils/envVars'
-import { AddonRow } from '../agents/local/AddonRow'
+import { AddonRow, agentSwitchName } from '../agents/local/AddonRow'
 import { EnvSlotFields } from '../agents/local/AddonPickerDetail'
 import { CredentialStatusGlyph } from './CredentialRow'
-import { SettingsBadge, SettingsButton, SettingsIconButton } from './SettingsLayout'
+import { SettingsBadge, SettingsButton, SettingsIconButton, SettingsSwitch } from './SettingsLayout'
 import { STDIO_RUNTIME_TEXT } from '../../../../shared/stdioRuntimeText'
 import { useAddonPolicy } from '../../hooks/useAddonDirectory'
 
@@ -74,10 +74,30 @@ interface MCPProviderCardProps {
    * `pending` while it runs, and a refusal is the card's last line (rule 6).
    */
   detach?: { onDetach: () => void; pending?: boolean; error?: string | null }
+  /**
+   * With `detach`, on an agent's Addons tab: the card's switch is this
+   * **agent's** (the connector stays attached; off, no session of the agent
+   * is offered it), not the connector's own, which stays in Settings → MCP.
+   * While the connector is switched off on this computer the card keeps its
+   * warning glyph and offers **Turn on**, which flips the connector's own
+   * switch, so the user is never stuck. `off`: the title line reads muted.
+   * `estimate`: what it puts in front of the model, on the title line. A
+   * failed switch is the card's last line (rule 6).
+   */
+  agentSwitch?: {
+    on: boolean
+    pending?: boolean
+    onToggle: () => void
+    error?: string | null
+    estimate?: { label: string; tooltip: string | null } | null
+  }
 }
 
-export function MCPProviderCard({ provider, detach }: MCPProviderCardProps): React.JSX.Element {
+export function MCPProviderCard({ provider, detach, agentSwitch }: MCPProviderCardProps): React.JSX.Element {
   const [expanded, setExpanded] = useState(false)
+  // The agent tab's "Turn on on this computer" icon, clicked: its slot keeps its width until the
+  // pointer leaves the actions, so the row's expand toggle never slides under the pointer (rule 1).
+  const [turnOnHeld, setTurnOnHeld] = useState(false)
   const [name, setName] = useState(provider.name)
   const [transportType, setTransportType] = useState(provider.transportType)
   const [command, setCommand] = useState(provider.command ?? '')
@@ -374,6 +394,8 @@ export function MCPProviderCard({ provider, detach }: MCPProviderCardProps): Rea
   // edit form (ux_rules rule 13). Settings → MCP keeps its own header.
   if (detach) {
     const detachLabel = `Detach ${provider.name} from this agent`
+    const switchNameId = `mcp-${provider.id}-agent-switch-name`
+    const turnOnLabel = `Turn on ${provider.name} on this computer`
     return (
       <AddonRow
         kind="mcp"
@@ -382,9 +404,53 @@ export function MCPProviderCard({ provider, detach }: MCPProviderCardProps): Rea
         status={statusGlyph}
         dataAttributes={{ 'data-mcp-row': provider.id }}
         expandable={{ expanded, onToggle: () => setExpanded(!expanded) }}
+        estimate={agentSwitch?.estimate}
+        muted={agentSwitch ? !agentSwitch.on : false}
         actions={
-          <>
-            {toggle}
+          <div
+            className="flex items-center gap-1.5"
+            onMouseLeave={() => setTurnOnHeld(false)}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setTurnOnHeld(false)
+            }}
+          >
+            {agentSwitch ? (
+              <>
+                {/* Switched off on this computer: the glyph says so, and this turns it back on there. */}
+                {!provider.enabled ? (
+                  <SettingsIconButton
+                    onClick={(event) => {
+                      // A keyboard press has no pointer to protect: the slot is not held for it.
+                      setTurnOnHeld(event.detail !== 0)
+                      handleToggle()
+                    }}
+                    disabled={upsert.isPending || isDirty}
+                    title={turnOnLabel}
+                    aria-label={turnOnLabel}
+                  >
+                    <Power size={14} />
+                  </SettingsIconButton>
+                ) : (
+                  turnOnHeld && (
+                    // Turned on: an inert copy of the icon keeps the slot until the pointer leaves.
+                    <span aria-hidden data-turn-on-placeholder className="invisible flex">
+                      <SettingsIconButton onClick={() => undefined} disabled title="" aria-label="">
+                        <Power size={14} />
+                      </SettingsIconButton>
+                    </span>
+                  )
+                )}
+                <span id={switchNameId} className="sr-only">{agentSwitchName(provider.name)}</span>
+                <SettingsSwitch
+                  id={`mcp-${provider.id}-agent-switch`}
+                  checked={agentSwitch.on}
+                  disabled={agentSwitch.pending}
+                  onToggle={agentSwitch.onToggle}
+                  title={agentSwitch.on ? `Turn ${provider.name} off for this agent` : `Turn ${provider.name} on for this agent`}
+                  labelledBy={switchNameId}
+                />
+              </>
+            ) : toggle}
             <SettingsIconButton
               danger
               onClick={() => setConfirmingDetach(true)}
@@ -394,7 +460,7 @@ export function MCPProviderCard({ provider, detach }: MCPProviderCardProps): Rea
             >
               <Unlink size={14} />
             </SettingsIconButton>
-          </>
+          </div>
         }
       >
         {form}
@@ -416,6 +482,11 @@ export function MCPProviderCard({ provider, detach }: MCPProviderCardProps): Rea
         {detach.error && (
           <p role="alert" className="border-t border-[var(--color-border)] px-4 py-2 text-[13px] text-[var(--color-danger)]">
             {detach.error}
+          </p>
+        )}
+        {agentSwitch?.error && (
+          <p role="alert" className="border-t border-[var(--color-border)] px-4 py-2 text-[13px] text-[var(--color-danger)]">
+            {agentSwitch.error}
           </p>
         )}
       </AddonRow>

@@ -435,7 +435,7 @@ export function SettingsIconButton({
   danger = false,
   children
 }: {
-  onClick: () => void
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void
   disabled?: boolean
   title: string
   'aria-label': string

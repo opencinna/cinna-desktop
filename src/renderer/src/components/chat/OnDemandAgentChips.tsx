@@ -131,7 +131,8 @@ export function OnDemandAgentChips(
             menu={{
               agent: a,
               address: props.addressing && !addressed ? () => props.addressing?.onAddress(a.id) : undefined,
-              setCoordinator: coordinatorAction(a)
+              setCoordinator: coordinatorAction(a),
+              ...(props.chatId ? { chat: { chatId: props.chatId } } : {})
             }}
           />
         )

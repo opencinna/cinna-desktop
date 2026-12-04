@@ -35,6 +35,8 @@ import { composerModeGroup } from '../../utils/composerModes'
 import { MentionPopup } from './MentionPopup'
 import { useChatComposer } from '../../hooks/useChatComposer'
 import { ActiveMcpChips } from './ActiveMcpChips'
+import { useAgentAddonOff } from '../../hooks/useAddonDirectory'
+import { mcpOffKey } from '../../../../shared/addons/agentOff'
 import { CANNOT_CONDUCT_REASON, OnDemandAgentChips, type ChipCoordinatorMenu } from './OnDemandAgentChips'
 import { ACCENT_CHIP, AgentChip, AgentChipMenuHost } from './AgentChip'
 import { useAgentColor } from '../../utils/agentColors'
@@ -1090,12 +1092,19 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     if (chatId) return (chatBaselineLinks ?? []).map((l) => l.mcpProviderId)
     return baselineMcpIds ?? []
   }, [chatId, chatBaselineLinks, baselineMcpIds])
-  // The folder agent's own MCP addons — the bound one in a chat, the selected
-  // one on the new-chat screen: they come with the agent into every session,
-  // so they are locked here like the mode's baseline from the first keystroke.
+  // The folder agent's own MCP addons that are on — the bound one in a chat,
+  // the selected one on the new-chat screen: they come with the agent into
+  // every session, so the `[+]` picker shows them locked like the mode's
+  // baseline from the first keystroke, and the chip strip leaves them out
+  // (the agent chip's menu lists them). One the agent turned off is not here:
+  // the user may engage it for this chat like any other connector.
   const addonAgent = chatId ? boundAgent : (selectedAgent ?? null)
   const { data: agentAddonData } = useAgentMcpProviders(addonAgent?.id ?? null)
-  const agentAddonIds = useMemo(() => (addonAgent ? (agentAddonData ?? []) : []), [addonAgent, agentAddonData])
+  const { data: agentAddonOff } = useAgentAddonOff(addonAgent?.id ?? null)
+  const agentAddonIds = useMemo(
+    () => (addonAgent ? (agentAddonData ?? []).filter((id) => !agentAddonOff?.has(mcpOffKey(id))) : []),
+    [addonAgent, agentAddonData, agentAddonOff]
+  )
   const lockedMcpIds = useMemo(
     () => [...new Set([...baselineIds, ...agentAddonIds])],
     [baselineIds, agentAddonIds]
@@ -2720,6 +2729,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                 // A hidden runtime conductor has no page, no folder and no role to hand over.
                 menu={boundAgent.conductor ? undefined : {
                   agent: boundAgent,
+                  chat: { chatId },
                   setCoordinator: chatRouting.router === 'coordinator' || !chipCoordinatorMenu ? undefined : {
                     disabledReason: !canConduct(boundAgent) ? CANNOT_CONDUCT_REASON : chipCoordinatorMenu.blockedReason,
                     onSet: () => chipCoordinatorMenu.onSet(boundAgent.id)

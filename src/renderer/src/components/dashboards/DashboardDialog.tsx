@@ -45,7 +45,11 @@ export function DashboardDialog({
   )
 }
 
-/** A destructive confirm: the object named, what survives first (ux rule 5). */
+/**
+ * A confirm: the object named, what survives first (ux rule 5). Destructive by
+ * default; `tone: 'neutral'` for a step that is undone in place (turning an
+ * addon off), whose button is the plain primary one.
+ */
 export function ConfirmDialog({
   title,
   body,
@@ -54,8 +58,10 @@ export function ConfirmDialog({
   pending,
   error,
   onConfirm,
-  onClose
+  onClose,
+  tone = 'danger'
 }: {
+  tone?: 'danger' | 'neutral'
   title: string
   body: ReactNode
   confirmLabel: string
@@ -74,7 +80,7 @@ export function ConfirmDialog({
         <button ref={cancelRef} type="button" disabled={pending} onClick={onClose} className="px-3 py-1.5 text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] disabled:opacity-50">
           Cancel
         </button>
-        <button type="button" disabled={pending} onClick={onConfirm} className={DIALOG_DANGER}>
+        <button type="button" disabled={pending} onClick={onConfirm} className={tone === 'danger' ? DIALOG_DANGER : DIALOG_PRIMARY}>
           {pending ? pendingLabel : confirmLabel}
         </button>
       </div>

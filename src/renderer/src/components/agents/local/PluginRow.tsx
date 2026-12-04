@@ -10,7 +10,7 @@ import { CredentialStatusGlyph } from '../../settings/CredentialRow'
 import type { CredentialHealth } from '../../settings/credentialPresentation'
 import { mcpHealth } from '../../settings/mcpPresentation'
 import { SettingsBadge, SettingsButton, SettingsIconButton, SettingsSwitch } from '../../settings/SettingsLayout'
-import { AddonRow } from './AddonRow'
+import { AddonRow, agentSwitchName } from './AddonRow'
 import { EMPTY_SETUP_DRAFT, SetupStep, type SetupDraft } from './AddonPickerDetail'
 import { ADDONS_KEY } from '../../../hooks/useAddonDirectory'
 
@@ -110,6 +110,8 @@ export function pluginFact(plugin: PluginPinStatus): string | null {
  * something to fix, and does not count.
  */
 export function pluginHasProblem(plugin: PluginPinStatus, providers?: readonly McpProviderData[]): boolean {
+  // Turned off for the agent: nothing of it runs, so nothing of it needs attention.
+  if (plugin.off) return false
   return (
     plugin.availability === 'unavailable' ||
     plugin.cache === 'failed' ||
@@ -119,6 +121,7 @@ export function pluginHasProblem(plugin: PluginPinStatus, providers?: readonly M
 
 /** Whether the row goes to the top of the list: a problem, or an Update waiting. */
 export function pluginNeedsAttention(plugin: PluginPinStatus, providers?: readonly McpProviderData[]): boolean {
+  if (plugin.off) return false
   return plugin.availability === 'update_available' || pluginHasProblem(plugin, providers)
 }
 
@@ -134,7 +137,7 @@ function pluginHealth(issues: readonly PluginIssue[], plugin: PluginPinStatus): 
 export interface PluginRowActions {
   /** Update and Remove are not the user's: the agent is shared with them to use only, or its access is not read yet. */
   readOnly: boolean
-  busy: 'update' | 'remove' | 'parts' | null
+  busy: 'update' | 'remove' | 'parts' | 'off' | null
   /** Another row's verb is running. */
   locked: boolean
   error: string | null
@@ -147,6 +150,19 @@ export interface PluginRowActions {
   onSetDisabled: (disabled: PluginDisabledInput) => void
   /** Show the plugin's copy on this computer in the file manager; a refusal is the row's {@link error}. */
   onReveal: () => void
+  /**
+   * Turn the plugin off for this agent on this computer, or back on
+   * (`addons:set-agent-off`; works on a team agent shared to use only too,
+   * so it is offered whatever `readOnly` says). Absent: no switch.
+   */
+  onSetOff?: (off: boolean) => void
+  /**
+   * Whether it is off for the agent as the tab knows it: the agent's switches
+   * (read before the plugin status catches up), or the value {@link onSetOff}
+   * asked for while it runs, so the switch holds it; a refusal puts it back.
+   * Absent: `plugin.off`.
+   */
+  agentOff?: boolean
 }
 
 /** A nested connector's in-place form: open or not, and what is typed in it — kept by the row, above its collapse. */
@@ -316,12 +332,15 @@ function ConnectorPart({
 export function PluginRow({
   plugin,
   providers,
-  actions
+  actions,
+  estimate
 }: {
   plugin: PluginPinStatus
   /** Settings → MCP's connectors, for each managed connector's live state. */
   providers: readonly McpProviderData[] | undefined
   actions: PluginRowActions
+  /** What it puts in front of the model up front, on the title line; nothing when unknown. */
+  estimate?: { label: string; tooltip: string | null } | null
 }): React.JSX.Element {
   const [expanded, setExpanded] = useState(false)
   const [setups, setSetups] = useState<Record<string, ConnectorSetup>>({})
@@ -332,7 +351,10 @@ export function PluginRow({
   const fact = pluginFact(plugin)
   const summary = pluginSummary(plugin)
   const update = plugin.availability === 'update_available'
-  const partsLocked = actions.busy !== null || actions.locked || actions.readOnly
+  const off = actions.agentOff ?? plugin.off === true
+  // Off for the agent, its parts' switches wait: turning one would change nothing it runs.
+  const partsLocked = actions.busy !== null || actions.locked || actions.readOnly || off
+  const switchNameId = `plugin-${plugin.name}-agent-switch-name`
   const offSkills = plugin.skills.filter((skill) => skill.disabled).map((skill) => skill.name)
   const offServers = plugin.mcpServers.filter((server) => server.disabled).map((server) => server.name)
   const toggled = (list: string[], name: string): string[] => (list.includes(name) ? list.filter((item) => item !== name) : [...list, name])
@@ -349,6 +371,8 @@ export function PluginRow({
       }
       status={<CredentialStatusGlyph health={pluginHealth(issues, plugin)} />}
       expandable={{ expanded, onToggle: () => setExpanded((open) => !open) }}
+      estimate={estimate}
+      muted={off}
       actions={
         <>
           {!actions.readOnly && update && (
@@ -377,9 +401,23 @@ export function PluginRow({
               <Trash2 size={14} />
             </SettingsIconButton>
           )}
+          {actions.onSetOff && (
+            <>
+              <span id={switchNameId} className="sr-only">{agentSwitchName(title)}</span>
+              <SettingsSwitch
+                id={`plugin-${plugin.name}-agent-switch`}
+                checked={!off}
+                disabled={actions.busy !== null || actions.locked}
+                onToggle={() => actions.onSetOff?.(!off)}
+                title={off ? `Turn ${title} on for this agent` : `Turn ${title} off for this agent`}
+                labelledBy={switchNameId}
+              />
+            </>
+          )}
         </>
       }
       subline={
+        // Off for the agent is the title line's badge, not this line: toggling never grows or shrinks the row.
         (summary || fact) && (
           <div className="-mt-1 px-4 pb-2.5">
             {summary && (
