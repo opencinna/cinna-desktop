@@ -60,9 +60,9 @@ Give a signed-in Cinna user one place to describe an agent and start building it
 
 | Complexity | Claude model alias | Codex reasoning effort | Antigravity model | OpenCode |
 |---|---|---|---|---|
-| Simple | haiku | low | `gemini-3.8-flash-low` | Resolve Simple against the chosen credential's catalogue |
-| Medium | sonnet | medium | `gemini-3.8-flash-medium` | Resolve Medium against that catalogue |
-| Complex | opus | high | `gemini-3.8-flash-high` | Resolve Complex against that catalogue |
+| Simple | haiku | low | `gemini-4-hydrogen-low` | Resolve Simple against the chosen credential's catalogue |
+| Medium | sonnet | medium | `gemini-4-hydrogen-medium` | Resolve Medium against that catalogue |
+| Complex | opus | high | `gemini-4-hydrogen-high` | Resolve Complex against that catalogue |
 
 Codex keeps its CLI default model, and a Codex build session has network access in its otherwise unchanged sandbox, so `cinna` reaches Cinna Core without a permission ask (otherwise every call failed `Operation not permitted`). Antigravity never runs a Pro model for a tier. Claude/Codex retain their CLI authentication and the existing runtime approval mechanisms; selecting a build engine downloads nothing and never logs in on a guess: selecting Claude, Codex or Antigravity when its binary is on disk asks the login again and starts it only on a definite *logged out*, which is what the user is about to need. Opening the page starts nothing.
 

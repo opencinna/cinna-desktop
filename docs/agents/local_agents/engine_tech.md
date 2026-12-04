@@ -301,7 +301,7 @@ Exact model and effort selection for Claude Code, Codex and Antigravity; the use
 Gathered by driving the real tools; versions will move, the shape is the point.
 - Claude Code 2.1.296 listed `default`, `opus`, `fable`, `sonnet`, `haiku` and pinned ids. Effort levels differ per model: `claude-haiku-4-5` none; `opus-4-6` and `sonnet-4-6` no `xhigh`.
 - Codex 0.162.1 listed `gpt-6-luna`, `gpt-5.6-terra` (which adds an `ultra` effort) and `gpt-5.6-luna`.
-- Antigravity 1.3.0 offered three Gemini 3.8 Flash levels; a week earlier it offered eleven. Catalogues shrink, which is why a stale-model warning exists.
+- Antigravity 1.3.0 offered three Gemini 3.8 Flash levels; a week earlier it offered eleven; by 2026-12 the login listed only Gemini 4 Hydrogen. Catalogues shrink, which is why a stale-model warning exists.
 - Walking the models does not modify `~/.claude/settings.json` or `~/.codex/config.toml`. Measured cost on Claude Code: about 0.7 s a set, 13 models in 9 s.
 
 ## Configuration
