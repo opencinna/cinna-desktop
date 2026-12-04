@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
+import { mkdirSync } from 'node:fs'
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import { linkSandboxAccount } from '../fixtures/jobRemoteService'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
@@ -64,7 +65,8 @@ function ledgerPlugin(): Buffer {
   return pluginArchive(PLUGIN, {
     '.claude-plugin/plugin.json': JSON.stringify({ name: PLUGIN, displayName: TITLE, version: '1.0.0', description: 'Ledger lookups.' }),
     'commands/balance.md': '---\ndescription: Look up a balance\nargument-hint: [account] [period]\n---\nBalance of the $1 account over $2 end\n',
-    'commands/transfer.md': '---\ndescription: Move money\nargs: source, target\n---\nMove money from $1 to $2 end\n'
+    'commands/transfer.md': '---\ndescription: Move money\nargs: source, target\n---\nMove money from $1 to $2 end\n',
+    'commands/ping.md': '---\ndescription: Check the ledger is up\n---\nReply that the ledger is up\n'
   })
 }
 
@@ -76,7 +78,7 @@ async function fakeCore(archive: Buffer) {
     description: 'Ledger lookups for the books.', version: '1.0.0', plugin_type: 'claude', supported: true, unsupported_reason: null,
     commit_hash: 'abc123', archive_sha256: sha256(archive), archive_size: archive.length, snapshot_status: 'ready', snapshot_reason: null,
     runs_code: false,
-    components: { skills: [], commands: ['balance', 'transfer'], agents: [], hooks: null, mcp_servers: [], lsp_servers: [] }
+    components: { skills: [], commands: ['balance', 'ping', 'transfer'], agents: [], hooks: null, mcp_servers: [], lsp_servers: [] }
   }
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
@@ -109,6 +111,15 @@ async function fakeCore(archive: Buffer) {
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
   host = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   return { id, host, async close(): Promise<void> { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())) } }
+}
+
+/** Card screenshots for a UX review, only when asked for: `CINNA_E2E_SHOTS_DIR=<dir>`. */
+const SHOTS = process.env.CINNA_E2E_SHOTS_DIR
+const cards = (cinna: CinnaApp) => cinna.page.getByTestId('sent-command-card')
+async function shot(cinna: CinnaApp, name: string): Promise<void> {
+  if (!SHOTS) return
+  mkdirSync(SHOTS, { recursive: true })
+  await cinna.page.screenshot({ path: `${SHOTS}/plugin-commands-${name}.png`, animations: 'disabled' })
 }
 
 const composer = (cinna: CinnaApp) => cinna.page.getByRole('combobox', { name: 'Type a message...', exact: true })
@@ -153,11 +164,12 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
       await composer(cinna).fill('/')
       const list = popup(cinna)
       await expect(list).toBeVisible()
-      await expect(list.getByRole('option')).toHaveCount(3)
+      await expect(list.getByRole('option')).toHaveCount(4)
       // The agent's own /run: command first, then the plugin's, sorted by name.
       await expect(list.getByRole('option').nth(0)).toContainText('/run:status')
       await expect(list.getByRole('option').nth(1)).toContainText(`/${PLUGIN}:balance`)
-      await expect(list.getByRole('option').nth(2)).toContainText(`/${PLUGIN}:transfer`)
+      await expect(list.getByRole('option').nth(2)).toContainText(`/${PLUGIN}:ping`)
+      await expect(list.getByRole('option').nth(3)).toContainText(`/${PLUGIN}:transfer`)
       await expect(list).toContainText('This agent')
       await expect(list).toContainText(`${TITLE} plugin`)
       await expect(list).toContainText('Look up a balance')
@@ -193,7 +205,7 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
 
     await test.step('the row’s button opens the form with the fields from args:', async () => {
       await composer(cinna).fill('/')
-      await expect(popup(cinna).getByRole('option')).toHaveCount(3)
+      await expect(popup(cinna).getByRole('option')).toHaveCount(4)
       await cinna.page.getByRole('button', { name: `Fill in arguments for /${PLUGIN}:transfer`, exact: true }).click()
       const dialog = form(cinna, `/${PLUGIN}:transfer`)
       await expect(dialog).toBeVisible()
@@ -213,7 +225,7 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
       await dialog.getByLabel('Target').fill('savings')
       await dialog.getByRole('button', { name: 'Send', exact: true }).click()
       await expect(dialog).toHaveCount(0)
-      await expect(cinna.page.getByText(`/${PLUGIN}:transfer "petty cash" savings`, { exact: true })).toBeVisible()
+      await expect(cards(cinna).filter({ hasText: `/${PLUGIN}:transfer` })).toHaveCount(1)
       await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(1)
       // Expanded by Cinna: the quoted value is one argument, and the slash text is not what the engine saw.
       expect(fake.calls[0].text).toContain('Move money from petty cash to savings end')
@@ -234,6 +246,73 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
       await expect(dialog).toHaveCount(0)
     })
 
+    await test.step('the sent command is a card: sub-line, a row per field, and the description on keyboard focus of (i)', async () => {
+      const card = cards(cinna).filter({ hasText: `/${PLUGIN}:transfer` })
+      await expect(card).toHaveCount(1)
+      await expect(card).toContainText(`${TITLE} plugin`)
+      await expect(card.locator('dt')).toHaveText(['Source', 'Target'])
+      await expect(card.locator('dd')).toHaveText(['petty cash', 'savings'])
+      await expect(card.getByRole('button', { name: 'Run again', exact: true })).toBeVisible()
+      await shot(cinna, '1-card-with-rows')
+      const about = card.getByRole('button', { name: `About /${PLUGIN}:transfer`, exact: true })
+      await about.focus()
+      await expect(cinna.page.getByLabel(`About /${PLUGIN}:transfer`).filter({ hasText: 'Move money' })).toBeVisible()
+      await shot(cinna, '2-card-about-open')
+      await cinna.page.keyboard.press('Tab')
+    })
+
+    await test.step('arguments that do not fit the fields are one Arguments row, as sent', async () => {
+      await composer(cinna).fill(`/${PLUGIN}:transfer one two three`)
+      await composer(cinna).press('Enter')
+      await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(2)
+      fake.calls[1].release('Three.')
+      await expect(cinna.page.getByText('Three.', { exact: true })).toBeVisible({ timeout: 60_000 })
+      const card = cards(cinna).filter({ hasText: 'one two three' })
+      await expect(card).toHaveCount(1)
+      await expect(card.locator('dt')).toHaveText(['Arguments'])
+      await expect(card.locator('dd')).toHaveText(['one two three'])
+      await shot(cinna, '3-card-raw-arguments')
+      await card.getByRole('button', { name: 'Run again', exact: true }).click()
+      const dialog = form(cinna, `/${PLUGIN}:transfer`)
+      await expect(dialog).toBeVisible()
+      await expect(dialog.getByLabel('Arguments')).toHaveValue('one two three')
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await expect(dialog).toHaveCount(0)
+    })
+
+    await test.step('Enter on the exact name of a command with no arguments sends at once; with arguments it inserts', async () => {
+      await composer(cinna).fill(`/${PLUGIN}:ping`)
+      await expect(popup(cinna).getByRole('option')).toHaveCount(1)
+      await composer(cinna).press('Enter')
+      await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(3)
+      await expect(cinna.page.getByRole('combobox', { name: /^Send a follow-up/ })).toHaveValue('')
+      fake.calls[2].release('Up.')
+      await expect(cinna.page.getByText('Up.', { exact: true })).toBeVisible({ timeout: 60_000 })
+      const card = cards(cinna).filter({ hasText: `/${PLUGIN}:ping` })
+      await expect(card).toHaveCount(1)
+      await expect(card).toContainText(`${TITLE} plugin`)
+      await expect(card.locator('dt')).toHaveCount(0)
+      await shot(cinna, '4-card-plain')
+      await composer(cinna).fill(`/${PLUGIN}:transfer`)
+      await expect(popup(cinna).getByRole('option')).toHaveCount(1)
+      await composer(cinna).press('Enter')
+      await expect(composer(cinna)).toHaveValue(`/${PLUGIN}:transfer `)
+      expect(fake.calls).toHaveLength(3)
+      await composer(cinna).fill('')
+    })
+
+    await test.step('the agent’s own /run: command is a card under "This agent"', async () => {
+      await composer(cinna).fill('/run:status')
+      await expect(popup(cinna).getByRole('option')).toHaveCount(1)
+      await composer(cinna).press('Enter')
+      const card = cards(cinna).filter({ hasText: '/run:status' })
+      await expect(card).toHaveCount(1)
+      await expect(card).toContainText('This agent')
+      await expect(card).not.toContainText('plugin')
+      await expect(card.getByRole('button', { name: 'Run again', exact: true })).toHaveCount(0)
+      await shot(cinna, '5-card-run-command')
+    })
+
     await test.step('turned off for this agent, the commands leave the / list and Run again goes', async () => {
       await cinna.page.getByRole('button', { name: 'Agents', exact: true }).click()
       await cinna.page.getByRole('button', { name: AGENT, exact: true }).click()
@@ -250,6 +329,9 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
       await expect(popup(cinna).getByRole('option')).toContainText('/run:status')
       await expect(popup(cinna)).not.toContainText(PLUGIN)
       await expect(cinna.page.getByRole('button', { name: 'Run again', exact: true })).toHaveCount(0)
+      await expect(cards(cinna).filter({ hasText: `${TITLE} plugin` })).toHaveCount(3)
+      await expect(cards(cinna).filter({ hasText: `/${PLUGIN}:transfer` }).first().locator('dd').first()).toHaveText('petty cash')
+      await shot(cinna, '6-cards-after-plugin-off')
     })
     expect(fake.unexpected).toEqual([])
   } finally {

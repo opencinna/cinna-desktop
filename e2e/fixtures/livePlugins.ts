@@ -173,7 +173,8 @@ export async function askAgent(cinna: Pick<CinnaApp, 'page'>, agentPath: string,
   await page.getByRole('button', { name: agent, exact: true }).click()
   await page.getByRole('button', { name: `Start a new chat with ${agent}` }).click()
   const input = page.getByRole('combobox', { name: 'Type a message...', exact: true })
-  // A slash prompt gets a trailing space: it closes the `/` list, where Enter would insert the row instead of sending.
+  // A slash prompt gets a trailing space: it closes the `/` list. With the list open, Enter sends only a
+  // command typed out exactly that takes no arguments; one that takes them would be inserted, not sent.
   await input.fill(prompt.startsWith('/') ? `${prompt} ` : prompt)
   await input.press('Enter')
   await expect(page.getByRole('combobox', { name: 'Send a follow-up · Esc Esc to stop', exact: true })).toBeVisible({ timeout: 30_000 })
