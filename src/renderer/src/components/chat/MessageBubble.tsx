@@ -1,5 +1,5 @@
 import { memo, useContext, useMemo, useState } from 'react'
-import { Info, Bot, ArrowRight, X, ClipboardList, ChevronDown } from 'lucide-react'
+import { Info, Bot, ArrowRight, X, ClipboardList } from 'lucide-react'
 import Markdown from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import { MetaPopup } from './MetaPopup'
@@ -66,7 +66,7 @@ import { attachmentImageRef } from '../../utils/imageDataCache'
 import { stripCinnaAttachTags } from '../../../../shared/cinnaAttach'
 import { pasteLabel, pasteSizeLabel, splitPastes } from '../../../../shared/pastedText'
 import { PastedTextPreviewModal } from './PastedTextPreviewModal'
-import { useBubbleClamp } from './useBubbleClamp'
+import { BubbleClampBox } from './BubbleClampBox'
 
 /**
  * A sent paste, one compact row inside the user bubble. Opens the preview
@@ -118,50 +118,25 @@ function UserMessageContent({
   }, [content])
   const readable = segments ? segments.map((segment) => segment.text).join('\n\n') : markdown
   const [preview, setPreview] = useState<string | null>(null)
-  const clamp = useBubbleClamp()
   return (
     <>
-      <div ref={clamp.boxRef} className="relative" style={clamp.boxStyle} onTransitionEnd={clamp.onTransitionEnd}>
-        <div ref={clamp.contentRef} data-message-markdown={readable} className={animate ? 'anim-user-bubble-content' : ''}>
-          {segments ? (
-            <div className="flex flex-col items-start gap-1.5">
-              {segments.map((segment, i) =>
-                segment.kind === 'paste' ? (
-                  <PasteCard key={i} text={segment.text} onOpen={() => setPreview(segment.text)} />
-                ) : (
-                  <div key={i} className="self-stretch">
-                    <MarkdownContent content={segment.text} highlight breaks />
-                  </div>
-                )
-              )}
-            </div>
-          ) : (
-            <MarkdownContent content={markdown} highlight breaks />
-          )}
-        </div>
-        {clamp.overflowing && !clamp.expanded && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[var(--color-user-bubble)] to-transparent"
-          />
+      <BubbleClampBox contentProps={{ 'data-message-markdown': readable, className: animate ? 'anim-user-bubble-content' : '' }}>
+        {segments ? (
+          <div className="flex flex-col items-start gap-1.5">
+            {segments.map((segment, i) =>
+              segment.kind === 'paste' ? (
+                <PasteCard key={i} text={segment.text} onOpen={() => setPreview(segment.text)} />
+              ) : (
+                <div key={i} className="self-stretch">
+                  <MarkdownContent content={segment.text} highlight breaks />
+                </div>
+              )
+            )}
+          </div>
+        ) : (
+          <MarkdownContent content={markdown} highlight breaks />
         )}
-      </div>
-      {clamp.overflowing && (
-        <button
-          type="button"
-          onClick={clamp.toggle}
-          aria-expanded={clamp.expanded}
-          className="mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium
-            text-[var(--color-accent)] hover:underline"
-        >
-          <ChevronDown
-            size={12}
-            aria-hidden="true"
-            className={`transition-transform duration-150 ${clamp.expanded ? 'rotate-180' : ''}`}
-          />
-          {clamp.expanded ? 'Show less' : 'Show more'}
-        </button>
-      )}
+      </BubbleClampBox>
       {preview !== null && <PastedTextPreviewModal text={preview} onClose={() => setPreview(null)} />}
     </>
   )

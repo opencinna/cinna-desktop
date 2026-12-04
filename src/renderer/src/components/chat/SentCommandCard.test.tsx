@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { CliCommand } from '../../../../shared/cliCommands'
-import { SentCommandCard, resolveSentCommand, sentCommandRows } from './SentCommandCard'
+import { SentCommandCard, resolveSentCommand, sentCommandBody } from './SentCommandCard'
 
 /** A sent `/` command as its card: invocation, where it comes from, its arguments, Run again. */
 
@@ -13,7 +13,19 @@ const SEARCH: CliCommand = {
   slug: 'notion:search', name: 'search', description: '', command: '/notion:search',
   plugin: { name: 'notion', title: 'Notion', argumentHint: 'query terms', args: [] }
 }
+const SEND: CliCommand = {
+  slug: 'slack:send', name: 'send', description: '', command: '/slack:send',
+  plugin: { name: 'slack', title: 'Slack', argumentHint: null, args: ['message'] }
+}
+const ASK: CliCommand = {
+  slug: 'team:ask', name: 'ask', description: '', command: '/team:ask',
+  plugin: { name: 'team', title: 'Team', argumentHint: '[question]', args: [] }
+}
 const CHECK: CliCommand = { slug: 'check', name: 'check', description: 'Check invoices.', command: '/run:check' }
+
+function textOf(card: HTMLElement): string | null {
+  return within(card).queryByTestId('sent-command-text')?.textContent ?? null
+}
 
 function rowsOf(card: HTMLElement): string[][] {
   const terms = within(card).queryAllByRole('term')
@@ -31,23 +43,41 @@ describe('SentCommandCard', () => {
     expect(card.getAttribute('data-message-markdown')).toBe('/notion:tasks:build https://notion.so/x "" ann')
   })
 
-  it('drops empty trailing fields, and shows no rows for no arguments', () => {
-    expect(sentCommandRows('/notion:tasks:build https://notion.so/x', BUILD)).toEqual([{ label: 'Task url', value: 'https://notion.so/x' }])
-    expect(sentCommandRows('/notion:tasks:build', BUILD)).toEqual([])
+  it('drops empty trailing fields, and shows no body for no arguments', () => {
+    expect(sentCommandBody('/notion:tasks:build https://notion.so/x', BUILD)).toEqual({ kind: 'rows', rows: [{ label: 'Task url', value: 'https://notion.so/x' }] })
+    expect(sentCommandBody('/notion:tasks:build', BUILD)).toEqual({ kind: 'none' })
     render(<SentCommandCard content="/run:check" command={CHECK} />)
-    expect(within(screen.getByTestId('sent-command-card')).queryAllByRole('term')).toEqual([])
+    const card = screen.getByTestId('sent-command-card')
+    expect(within(card).queryAllByRole('term')).toEqual([])
+    expect(textOf(card)).toBeNull()
   })
 
-  it('holds arguments that do not fit the fields exactly as sent, in one Arguments row', () => {
-    expect(sentCommandRows('/notion:tasks:build a b c d', BUILD)).toEqual([{ label: 'Arguments', value: 'a b c d' }])
-    expect(sentCommandRows('/notion:search  Q1 "road map" ', SEARCH)).toEqual([{ label: 'Arguments', value: 'Q1 "road map"' }])
+  it('shows a one-argument command’s value as text alone, no label, its line breaks kept', () => {
+    expect(sentCommandBody('/slack:send hello', SEND)).toEqual({ kind: 'text', value: 'hello' })
+    expect(sentCommandBody('/team:ask why is the build red', ASK)).toEqual({ kind: 'text', value: 'why is the build red' })
+    render(<SentCommandCard content={'/notion:search ship it\nthen tell #release'} command={SEARCH} />)
+    const card = screen.getByTestId('sent-command-card')
+    expect(textOf(card)).toBe('ship it\nthen tell #release')
+    expect(within(card).queryAllByRole('term')).toEqual([])
+    expect(within(card).queryByText('Arguments')).toBeNull()
+    expect(within(card).getByTestId('sent-command-text').className).toMatch(/\bwhitespace-pre-wrap\b/)
   })
 
-  it('reads an agent’s own /run: command as This agent, its arguments raw', () => {
+  it('holds arguments that do not fit the fields exactly as sent, as text alone', () => {
+    expect(sentCommandBody('/notion:tasks:build a b c d', BUILD)).toEqual({ kind: 'text', value: 'a b c d' })
+    expect(sentCommandBody('/notion:search  Q1 "road map" ', SEARCH)).toEqual({ kind: 'text', value: 'Q1 "road map"' })
+    render(<SentCommandCard content="/notion:tasks:build a b c d" command={BUILD} />)
+    const card = screen.getByTestId('sent-command-card')
+    expect(textOf(card)).toBe('a b c d')
+    expect(within(card).queryAllByRole('term')).toEqual([])
+  })
+
+  it('reads an agent’s own /run: command as This agent, its arguments raw as text', () => {
     render(<SentCommandCard content="/run:check --since 2026-01" command={CHECK} />)
     const card = screen.getByTestId('sent-command-card')
     expect(within(card).getByText('This agent')).toBeTruthy()
-    expect(rowsOf(card)).toEqual([['Arguments', '--since 2026-01']])
+    expect(textOf(card)).toBe('--since 2026-01')
+    expect(rowsOf(card)).toEqual([])
     expect(within(card).queryByRole('button', { name: 'Run again' })).toBeNull()
   })
 

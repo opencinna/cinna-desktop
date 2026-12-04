@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom'
 import { Info, RotateCcw, Terminal } from 'lucide-react'
 import { runAgainForm, sentCommandFor, type CliCommand } from '../../../../shared/cliCommands'
 import { useHoverPopover } from '../ui/useHoverPopover'
+import { BubbleClampBox } from './BubbleClampBox'
 import { NoticeButton } from './ComposerNoticePanel'
 import { metaPopoverClass } from './SessionActivityBadges'
 
@@ -27,27 +28,36 @@ export function resolveSentCommand(
 }
 
 /**
- * The argument rows a sent command shows. A plugin command's come from the
- * form Run again would open (`runAgainForm`): a row per field up to the last
- * filled one, or one "Arguments" row holding the arguments exactly as sent
- * when they do not fit the fields. The agent's own `/run:` commands take
- * their arguments as one string. No arguments, no rows.
+ * The body of a sent command's card: nothing for no arguments; the value
+ * alone as text when the command takes one argument (one field — a single
+ * `args:` entry, a single hint token or a free-text hint), when its arguments
+ * do not fit the fields (held exactly as sent), and for the agent's own
+ * `/run:` commands (one string); else a labeled row per field up to the last
+ * filled one, from the form Run again would open (`runAgainForm`).
  */
-export function sentCommandRows(content: string, command: CliCommand): SentCommandRow[] {
+export type SentCommandBody =
+  | { kind: 'none' }
+  | { kind: 'text'; value: string }
+  | { kind: 'rows'; rows: SentCommandRow[] }
+
+export function sentCommandBody(content: string, command: CliCommand): SentCommandBody {
   const args = content.trim().slice(command.command.length).trim()
-  if (args === '') return []
-  if (!command.plugin) return [{ label: 'Arguments', value: args }]
+  if (args === '') return { kind: 'none' }
+  if (!command.plugin) return { kind: 'text', value: args }
   const { fields, values } = runAgainForm(command.plugin, args)
+  if (fields.length === 1) return { kind: 'text', value: values[0] ?? args }
   let last = -1
   values.forEach((value, i) => {
     if (value.trim() !== '') last = i
   })
-  return fields.slice(0, last + 1).map((field, i) => ({ label: field.label, value: values[i] ?? '' }))
+  if (last < 0) return { kind: 'none' }
+  return { kind: 'rows', rows: fields.slice(0, last + 1).map((field, i) => ({ label: field.label, value: values[i] ?? '' })) }
 }
 
 /**
  * A sent `/` command in its user bubble: the invocation with what it is (its
- * plugin, or the agent's own), the arguments it was sent with, and Run again
+ * plugin, or the agent's own), the arguments it was sent with (`sentCommandBody`;
+ * a long single value clamps like the bubble does), and Run again
  * while the composer still offers it. The bubble's Copy text takes the
  * message verbatim (`data-message-markdown`), and the card's text is
  * selectable like any message.
@@ -62,7 +72,7 @@ export function SentCommandCard({
   /** Present only for a plugin command the chat's composer still offers. */
   onRunAgain?: () => void
 }): React.JSX.Element {
-  const rows = sentCommandRows(content, command)
+  const body = sentCommandBody(content, command)
   const description = command.description.trim()
   return (
     <div data-testid="sent-command-card" data-message-markdown={content} className="flex min-w-0 flex-col select-text">
@@ -84,9 +94,21 @@ export function SentCommandCard({
       <div className="text-[11px] text-[var(--color-text-muted)]">
         {command.plugin ? `${command.plugin.title} plugin` : 'This agent'}
       </div>
-      {rows.length > 0 && (
+      {body.kind === 'text' && (
+        <div className="mt-1.5">
+          <BubbleClampBox
+            contentProps={{
+              'data-testid': 'sent-command-text',
+              className: 'whitespace-pre-wrap break-words text-xs text-[var(--color-text)]'
+            }}
+          >
+            {body.value}
+          </BubbleClampBox>
+        </div>
+      )}
+      {body.kind === 'rows' && (
         <dl className="m-0 mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
-          {rows.map((row, i) => (
+          {body.rows.map((row, i) => (
             <div key={i} className="contents">
               <dt className="text-[var(--color-text-muted)]">{row.label}</dt>
               <dd className="m-0 min-w-0 whitespace-pre-wrap break-words text-[var(--color-text)]">{row.value}</dd>
