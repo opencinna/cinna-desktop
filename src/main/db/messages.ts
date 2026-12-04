@@ -8,6 +8,7 @@ import { vaultTranscripts, type ChatTranscript } from '../vault/transcriptStore'
 import type { MessagePart, NoticeTone } from '../../shared/messageParts'
 import type { MessageAttachment } from '../../shared/attachments'
 import type { MessageTelemetry } from '../../shared/sessionTelemetry'
+import { takeSentCommand } from './sentCommands'
 
 export type { MessagePart }
 
@@ -108,7 +109,7 @@ function vaultRow(chat: ChatTranscript, values: Partial<MessageRow> & Pick<Messa
   return {
     chatId: chat.chatId,
     toolCallId: null, toolName: null, toolInput: null, toolCalls: null, toolError: null, toolProvider: null,
-    toolAgentId: null, parts: null, attachments: null, addressedAgentId: null, sourceAgentId: null, telemetry: null,
+    toolAgentId: null, parts: null, attachments: null, addressedAgentId: null, sourceAgentId: null, telemetry: null, command: null,
     sortOrder: chat.nextSortOrder(),
     createdAt: new Date(),
     ...values
@@ -131,7 +132,8 @@ function insertMessage(values: Omit<MessageRow, 'sortOrder' | 'createdAt'> & Par
 /** Every nullable column null: the base of a row {@link insertMessage} writes. */
 const NO_COLUMNS = {
   toolCallId: null, toolName: null, toolInput: null, toolCalls: null, toolError: null, toolProvider: null,
-  toolAgentId: null, parts: null, attachments: null, addressedAgentId: null, sourceAgentId: null, telemetry: null
+  toolAgentId: null, parts: null, attachments: null, addressedAgentId: null, sourceAgentId: null, telemetry: null,
+  command: null
 } as const
 
 /** The rows of `chatId` a read helper filters, or null to query SQLite. */
@@ -167,7 +169,9 @@ const rawMessageRepo = {
       role: 'user',
       content: msg.content,
       addressedAgentId: msg.addressedAgentId ?? null,
-      attachments: msg.attachments && msg.attachments.length > 0 ? msg.attachments : null
+      attachments: msg.attachments && msg.attachments.length > 0 ? msg.attachments : null,
+      // The command the composer sent this text with, remembered at the IPC boundary (see `sentCommands`).
+      command: takeSentCommand(msg.chatId, msg.content)
     })
     return id
   },

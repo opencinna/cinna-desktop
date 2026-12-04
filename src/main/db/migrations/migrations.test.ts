@@ -1190,3 +1190,20 @@ describe('task_chats backfill', () => {
     raw.close()
   })
 })
+
+describe('sent command', () => {
+  it('adds the per-message command column, on a fresh install and an existing one', () => {
+    const raw = freshDatabase()
+    expect(columnNames(raw, 'messages')).toContain('command')
+
+    // An install from before: no column yet, and a message row is kept.
+    raw.exec(`ALTER TABLE messages DROP COLUMN command;
+      INSERT INTO chats (id,user_id,title,created_at,updated_at) VALUES ('c1','__default__','Chat',1,1);
+      INSERT INTO messages (id,chat_id,role,content,sort_order,created_at) VALUES ('m1','c1','user','/run:check',0,1);`)
+    expect(columnNames(raw, 'messages')).not.toContain('command')
+    runAllMigrations(adaptDatabase(raw))
+    runAllMigrations(adaptDatabase(raw))
+    expect(raw.prepare("SELECT content, command FROM messages WHERE id = 'm1'").get()).toEqual({ content: '/run:check', command: null })
+    raw.close()
+  })
+})

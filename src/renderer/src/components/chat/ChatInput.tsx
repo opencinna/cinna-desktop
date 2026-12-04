@@ -22,7 +22,7 @@ import { NoteMentionPopup } from './NoteMentionPopup'
 import { useAgents, useAttachAgentToChat, useChatOnDemandAgents } from '../../hooks/useAgents'
 import { useHasAttachDestination } from '../../hooks/useAttachDestination'
 import { useCliCommands, type CliCommand } from '../../hooks/useCliCommands'
-import { parseCommandInvocation, runAgainForm, type CliCommandPlugin, type CommandArgField } from '../../../../shared/cliCommands'
+import { commandArgFields, parseCommandInvocation, runAgainForm, sentCommandFor, type CliCommandPlugin, type CommandArgField } from '../../../../shared/cliCommands'
 import { usePluginCommandRunStore } from '../../stores/pluginCommandRun.store'
 import { useMcpProviders, useAddOnDemandMcp, useChatMcpProviders, useAgentMcpProviders } from '../../hooks/useMcp'
 import { useCapabilityPicker } from '../../hooks/useCapabilityPicker'
@@ -121,7 +121,9 @@ interface ChatInputProps {
   onNewChat?: (
     message: string,
     attachments?: ComposerAttachment[],
-    noteIds?: string[]
+    noteIds?: string[],
+    /** The `/` entry the message opens with, for its command card (see `sentCommandFor`). */
+    command?: CliCommand | null
   ) => void | boolean | Promise<void | boolean>
   /**
    * Chat-mode sub-menu for the `[+]` button. Omitted when mode selection
@@ -1746,6 +1748,36 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     [replaceTriggerToken, observeHint]
   )
 
+  /**
+   * Enter on a `/` list entry. A command typed out exactly, that takes no
+   * arguments, alone in the composer, is sent at once on the composer's own
+   * path (refusals and the queue apply) — there is nothing left to type.
+   * Anything else is inserted as a click or Tab would.
+   */
+  const enterCommand = useCallback(
+    (command: CliCommand | undefined) => {
+      if (!command) return
+      const token = /^\S*/.exec(input.slice(triggerStart))?.[0] ?? ''
+      const takesNone = command.plugin ? commandArgFields(command.plugin).length === 0 : true
+      const alone = (input.slice(0, triggerStart) + input.slice(triggerStart + token.length)).trim() === '' &&
+        pastes.length === 0 && pathRefs.length === 0 && pendingAttachments.length === 0 && pendingNotes.length === 0
+      if (token !== command.command || !takesNone || !alone) {
+        selectCommand(command)
+        return
+      }
+      closeTrigger()
+      observeHint('command-picked')
+      // Unchanged text: the send-once effect keys on `input` and would never fire.
+      if (input === command.command) {
+        void handleSendRef.current()
+        return
+      }
+      tellAgentPendingRef.current = command.command
+      setInput(command.command)
+    },
+    [input, triggerStart, pastes, pathRefs, pendingAttachments, pendingNotes, selectCommand, closeTrigger, observeHint, setInput]
+  )
+
   const openCommandForm = useCallback(
     (command: CliCommand) => {
       if (!command.plugin) return
@@ -2016,6 +2048,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     // Reference chips name their paths in the text itself; nothing is attached.
     // Paste chips go before it all as blocks: material first, instruction after.
     const outgoing = withPastes(withPathRefs(trimmed, pathRefs), pastes)
+    // The `/` entry this message opens with, for its command card: one the composer offers now.
+    const sentCommand = sentCommandFor(outgoing, commands)
     // A restored draft can render before destination queries finish. Keep its
     // files, and validate on send instead of deleting them during loading.
     if (pendingAttachments.length > 0 && !targetSupportsAttachments) {
@@ -2042,7 +2076,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       pasteGenRef.current += 1
       const noteIds = pendingNotes.map((n) => n.id)
       try {
-        const sent = await onNewChat(outgoing, attachmentsToSend, noteIds.length > 0 ? noteIds : undefined)
+        // The command goes only when there is one: a caller that takes no command sees the call it always did.
+        const sent = await onNewChat(outgoing, attachmentsToSend, noteIds.length > 0 ? noteIds : undefined, ...(sentCommand ? [sentCommand] : []))
         if (sent !== false) clearComposer()
       } catch (error) {
         setSendError(unwrapIpcError(error, 'Could not start new chat'))
@@ -2089,7 +2124,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         noteAttachments.length > 0
           ? [...(persistedAttachments ?? []), ...noteAttachments]
           : persistedAttachments
-      const dispatched = await composer.submit(outgoing, mergedAttachments)
+      const dispatched = await composer.submit(outgoing, mergedAttachments, sentCommand)
       // Consume submitted values from the source draft, even after navigation.
       if (dispatched) {
         clearComposer()
@@ -2123,7 +2158,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     observeHint,
     editingId,
     saveQueuedEdit,
-    clearEditTooLate
+    clearEditTooLate,
+    commands
   ])
   const handleSendRef = useRef(handleSend)
   handleSendRef.current = handleSend
@@ -2262,7 +2298,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
             selectAgent(filteredAgents[triggerIndex])
           }
         } else if (promptPopupOpen) selectPrompt(filteredPrompts[triggerIndex])
-        else if (commandPopupOpen) selectCommand(filteredCommands[triggerIndex])
+        else if (commandPopupOpen) {
+          if (e.key === 'Enter') enterCommand(filteredCommands[triggerIndex])
+          else selectCommand(filteredCommands[triggerIndex])
+        }
         else if (notePopupOpen) selectNote(filteredNotes[triggerIndex])
         return
       }

@@ -8,6 +8,7 @@ import type {
 } from '../../../shared/messageParts'
 import type { InputRequest, InputResumeMode, RunEvent } from '../../../shared/runEvents'
 import type { MessageAttachment } from '../../../shared/attachments'
+import type { CliCommand } from '../../../shared/cliCommands'
 import { continuingPartIndex, mergedToolInput } from '../../../shared/partMerge'
 
 export type { ContentKind, ToolStream }
@@ -187,6 +188,9 @@ export interface PendingUserMessage {
   // its file badges immediately — without this the badges only appear once the
   // persisted row refetches, lagging the bubble itself.
   attachments?: MessageAttachment[]
+  // The `/` command it was sent with: the optimistic bubble is already its
+  // command card, so the persisted row does not swap plain text for a card.
+  command?: CliCommand | null
 }
 
 interface ChatStore {

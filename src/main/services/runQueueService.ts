@@ -4,6 +4,7 @@ import { activeRunsByChat } from './runExecutionState'
 import { taskRunnersByChat } from './taskRunnerState'
 import { handingOffChats } from './taskOperationState'
 import { installTaskRunnerHooks } from './taskRunnerBridge'
+import { forgetSentCommand, rememberCommandOf } from '../db/sentCommands'
 import { taskHandoffRepo } from '../db/taskHandoffs'
 import { settleRefusedStart } from './interruptedTurnService'
 import { chatOwnerFor, ownerOfVisible, visibleChat } from '../auth/chatScope'
@@ -165,6 +166,8 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
     const attachments: MessageAttachment[] = items.flatMap((item) => item.attachments ?? [])
     // The latest dashboard context among them: what the user saw last.
     const dashboardContext = [...items].reverse().find((item) => item.dashboardContext)?.dashboardContext
+    // A batch joins texts, so none of them is the row's text any more.
+    if (items.length > 1) for (const item of items) forgetSentCommand(queue.chatId, item.content)
     const payload: RunSendPayload = {
       chatId: queue.chatId,
       content: items.map((item) => item.content).filter((content) => content.trim()).join('\n\n'),
@@ -338,6 +341,9 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
       const attachments = payload.attachments?.length ? payload.attachments : undefined
       if (!payload.content.trim() && !attachments) throw new Error('Type a message to send while the turn runs.')
 
+      // Remembered once, here: a steer saves the row with the turn, a queued
+      // message's row is saved by the drain (which carries no command).
+      payload = rememberCommandOf(payload)
       const target = runExecutionService.answererOf(chat, payload)
       const forRunningTurn = target.kind === 'agent' && !!active?.agentId && target.agentId === active.agentId
       const aheadOfIt = !!queues.get(key)?.items.length || !!queues.get(key)?.flushing
@@ -395,6 +401,7 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
       const queue = queues.get(key)
       if (!queue) return []
       queues.delete(key)
+      for (const item of queue.items) forgetSentCommand(chatId, item.content)
       if (queue.items.length) announce(key)
       return queue.items.map((item) => (item.attachments?.length ? { content: item.content, attachments: item.attachments } : { content: item.content }))
     },
@@ -404,7 +411,8 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
       const queue = queues.get(key)
       const index = queue?.items.findIndex((item) => item.id === id) ?? -1
       if (!queue || index < 0) return false
-      queue.items.splice(index, 1)
+      const [removed] = queue.items.splice(index, 1)
+      forgetSentCommand(chatId, removed.content)
       if (!queue.items.length) queue.sendNowRequested = false
       forget(key, queue)
       announce(key)
@@ -448,6 +456,7 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
       const item = queues.get(key)?.items.find((entry) => entry.id === id)
       if (!content.trim() && !(item && hasFiles(item))) throw new Error('A queued message cannot be empty.')
       if (!item) return false
+      forgetSentCommand(chatId, item.content)
       item.content = content
       announce(key)
       return true

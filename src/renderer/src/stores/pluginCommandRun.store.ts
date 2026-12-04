@@ -5,13 +5,15 @@ const NONE: readonly CliCommand[] = []
 
 /**
  * Run again on a sent plugin command: the transcript asks, the chat's composer
- * answers. The composer publishes the plugin commands its agent has now
- * (`publish`), so a user bubble links only a command that would still run; a
- * click files a request (`open`) that the composer of that chat takes and
- * turns into its command form, pre-filled.
+ * answers. The composer publishes the commands its agent has now (`publish`:
+ * plugin and the agent's own `/run:`), so a sent message from before its
+ * command was stored still reads as a command card, and a user bubble offers
+ * Run again only for a plugin command that would still run; a click files a
+ * request (`open`) that the composer of that chat takes and turns into its
+ * command form, pre-filled.
  */
 interface PluginCommandRunState {
-  /** The plugin commands each open chat's composer offers, by chat id. */
+  /** The commands each open chat's composer offers (plugin and `/run:`), by chat id. */
   commandsByChat: Record<string, readonly CliCommand[]>
   /** A Run again waiting for its chat's composer; `seq` makes a repeat click a new request. */
   request: { chatId: string; text: string; seq: number } | null
@@ -26,10 +28,9 @@ export const usePluginCommandRunStore = create<PluginCommandRunState>((set, get)
   commandsByChat: {},
   request: null,
   publish: (chatId, commands) => {
-    const plugin = commands.filter((c) => !!c.plugin)
     const current = get().commandsByChat[chatId]
-    if ((current ?? NONE).length === 0 && plugin.length === 0) return
-    set((s) => ({ commandsByChat: { ...s.commandsByChat, [chatId]: plugin } }))
+    if ((current ?? NONE).length === 0 && commands.length === 0) return
+    set((s) => ({ commandsByChat: { ...s.commandsByChat, [chatId]: commands } }))
   },
   unpublish: (chatId) => {
     if (!(chatId in get().commandsByChat)) return
@@ -45,7 +46,7 @@ export const usePluginCommandRunStore = create<PluginCommandRunState>((set, get)
   }
 }))
 
-/** The plugin commands a chat's composer offers now; empty when none or not mounted. */
-export function usePublishedPluginCommands(chatId: string | null): readonly CliCommand[] {
+/** The commands a chat's composer offers now (plugin and `/run:`); empty when none or not mounted. */
+export function usePublishedCommands(chatId: string | null): readonly CliCommand[] {
   return usePluginCommandRunStore((s) => (chatId ? s.commandsByChat[chatId] ?? NONE : NONE))
 }

@@ -198,3 +198,53 @@ export function runAgainForm(plugin: CliCommandPlugin, args: string): { fields: 
   // reading) sees the string, not its words, so a re-quoted value would send something else.
   return composeCommandMessage('', fields, values).trim() === args ? { fields, values } : asSent()
 }
+
+/** Whether `text` (trimmed) is `command` followed by whitespace or nothing. */
+function invokes(text: string, command: string): boolean {
+  return command !== '' && text.startsWith(command) && (text.length === command.length || /\s/.test(text[command.length]))
+}
+
+/**
+ * The command a message the composer sends starts with: the one of `commands`
+ * (plugin or the agent's own `/run:`) whose invocation the trimmed text opens
+ * with, followed by whitespace or the end — else null. What a sent user
+ * message carries for its command card.
+ */
+export function sentCommandFor(text: string, commands: readonly CliCommand[]): CliCommand | null {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('/')) return null
+  return commands.find((candidate) => invokes(trimmed, candidate.command)) ?? null
+}
+
+const SENT_STRING_MAX = 300
+const SENT_HINT_MAX = 500
+const SENT_ARGS_MAX = 9
+const SENT_ARG_MAX = 100
+
+function capped(value: unknown, max: number, allowEmpty = false): value is string {
+  return typeof value === 'string' && value.length <= max && (allowEmpty || value.trim() !== '')
+}
+
+/**
+ * A sent command as main takes it from the renderer: the {@link CliCommand}
+ * shape with every field of the right type and within its cap, and `content`
+ * (trimmed) opening with its invocation. Anything else is null — dropped, never
+ * an error: the message is sent either way, only without its card metadata.
+ */
+export function sanitizeSentCommand(raw: unknown, content: string): CliCommand | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const c = raw as Record<string, unknown>
+  if (!capped(c.slug, SENT_STRING_MAX) || !capped(c.name, SENT_STRING_MAX) || !capped(c.command, SENT_STRING_MAX)) return null
+  if (!capped(c.description, SENT_STRING_MAX, true)) return null
+  if (!c.command.startsWith('/')) return null
+  if (typeof content !== 'string' || !invokes(content.trim(), c.command)) return null
+  const out: CliCommand = { slug: c.slug, name: c.name, description: c.description, command: c.command }
+  if (c.plugin === undefined || c.plugin === null) return out
+  if (typeof c.plugin !== 'object' || Array.isArray(c.plugin)) return null
+  const p = c.plugin as Record<string, unknown>
+  if (!capped(p.name, SENT_STRING_MAX) || !capped(p.title, SENT_STRING_MAX)) return null
+  if (p.argumentHint !== null && !capped(p.argumentHint, SENT_HINT_MAX, true)) return null
+  if (!Array.isArray(p.args) || p.args.length > SENT_ARGS_MAX || !p.args.every((arg) => capped(arg, SENT_ARG_MAX))) return null
+  out.plugin = { name: p.name, title: p.title, argumentHint: p.argumentHint as string | null, args: [...(p.args as string[])] }
+  return out
+}

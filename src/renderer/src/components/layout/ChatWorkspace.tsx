@@ -30,6 +30,7 @@ import { ChatModeGlyph } from '../chat/ChatModeGlyph'
 import { CinnaLogoDraw } from '../ui/CinnaLogoDraw'
 import { useBrandThemeStore } from '../../stores/brandTheme.store'
 import type { ComposerAttachment } from '../../../../shared/attachments'
+import type { CliCommand } from '../../../../shared/cliCommands'
 import { useComposerDraftField, useComposerDraftKey } from '../../hooks/useComposerDraft'
 import { useComposerDraftStore } from '../../stores/composerDraft.store'
 import { requestMinimalView, useMinimalView } from '../../hooks/useMinimalView'
@@ -425,7 +426,8 @@ export function ChatWorkspace({
     async (
       message: string,
       attachments?: ComposerAttachment[],
-      noteIds?: string[]
+      noteIds?: string[],
+      command?: CliCommand | null
     ) => {
       // A chat an agent answers — `direct` with an agent, or `human` — needs no
       // local model at all. Only a coordinated chat, or a plain chat with the
@@ -445,6 +447,7 @@ export function ChatWorkspace({
         onDemandMcpIds: pendingMcpIds,
         attachments,
         noteIds,
+        ...(command ? { command } : {}),
         // A request: main stores it only if the agent still qualifies.
         ...(guidedInvite ? { guidedBuild: true } : {})
       })

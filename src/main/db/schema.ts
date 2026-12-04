@@ -7,6 +7,7 @@ import { sqliteTable, text, integer, blob, primaryKey, real } from 'drizzle-orm/
 import type { MessagePart } from '../../shared/messageParts'
 import type { RemoteAgentMetadata } from '../../shared/agentMetadata'
 import type { MessageAttachment } from '../../shared/attachments'
+import type { CliCommand } from '../../shared/cliCommands'
 import type { JobDepDescriptor, JobSyncManifest } from '../../shared/sync'
 import type { ChatRouter } from '../../shared/chatRouting'
 import type { ChatOrigin } from '../../shared/chatOrigin'
@@ -657,6 +658,8 @@ export const messages = sqliteTable('messages', {
   sourceAgentId: text('source_agent_id'),
   /** What the runtime reported an assistant turn used (ACP agents); on the turn's last row. */
   telemetry: text('telemetry', { mode: 'json' }).$type<MessageTelemetry>(),
+  /** The `/` command a user message was sent with (the composer's own entry); drives its command card. */
+  command: text('command', { mode: 'json' }).$type<CliCommand>(),
   sortOrder: integer('sort_order').notNull(),
   createdAt: integer('created_at', { mode: 'timestamp' })
     .notNull()

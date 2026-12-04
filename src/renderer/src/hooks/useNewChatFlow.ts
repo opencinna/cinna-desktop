@@ -14,6 +14,7 @@ import type {
   PendingAttachment
 } from '../../../shared/attachments'
 import { deriveTitleFromMessage } from '../../../shared/chatTitle'
+import type { CliCommand } from '../../../shared/cliCommands'
 import { newChatRouter, routingOf, type ChatRouter, type DefaultMultiAgentRouting } from '../../../shared/chatRouting'
 import { pickDefaultModelId } from '../../../shared/modelDefaults'
 import { unwrapIpcError } from '../utils/ipcError'
@@ -79,6 +80,8 @@ export interface NewChatOptions {
    * that agent still qualifies; Start building's chat never asks.
    */
   guidedBuild?: boolean
+  /** The `/` entry the first message opens with, for its command card (the composer's own send only). */
+  command?: CliCommand | null
 }
 
 export function resolveModel(
@@ -344,7 +347,8 @@ export function useNewChatFlow(): {
         })
         startRun(chat.id, message, {
           attachments: [...resolved, ...noteAttachments],
-          target
+          target,
+          ...(opts.command ? { command: opts.command } : {})
         })
         return true
       } catch (err) {

@@ -15,6 +15,7 @@ import type { MessageAttachment } from '../../../shared/attachments'
 import type { RunEvent } from '../../../shared/runEvents'
 import type { RunTarget } from '../../../shared/chatRouting'
 import type { DashboardContext } from '../../../shared/dashboards'
+import type { CliCommand } from '../../../shared/cliCommands'
 
 export interface StartRunOptions {
   attachments?: MessageAttachment[]
@@ -26,6 +27,8 @@ export interface StartRunOptions {
   target?: RunTarget
   /** From the dashboard panel's composer only (README D7); wire-only, main caps and never persists it. */
   dashboardContext?: DashboardContext | null
+  /** The `/` entry the message opens with, for its command card; main checks it and keeps it on the user row. */
+  command?: CliCommand | null
 }
 
 /** Apply the shared event vocabulary to the selected chat's projection. */
@@ -153,21 +156,22 @@ export function useChatStream(): {
     // Measured at send time either way: a bubble shown later must still retire
     // on this message's own row, not on one that landed in between.
     const baselineUserCount = cached?.messages?.filter((m) => m.role === 'user').length ?? 0
-    const pending = running ? null : { content, baselineUserCount, attachments: opts?.attachments }
+    const pending = running ? null : { content, baselineUserCount, attachments: opts?.attachments, ...(opts?.command ? { command: opts.command } : {}) }
     if (state.activeChatId === chatId) {
       state.noteSent()
       if (pending) state.setPendingUserMessage(pending)
     }
     void window.api.run.start({ chatId, content, attachments: opts?.attachments,
       addressedAgentId: opts?.target?.kind === 'agent' ? opts.target.agentId : null,
-      ...(opts?.dashboardContext ? { dashboardContext: opts.dashboardContext } : {})
+      ...(opts?.dashboardContext ? { dashboardContext: opts.dashboardContext } : {}),
+      ...(opts?.command ? { command: opts.command } : {})
     }).then((result) => {
       const current = useChatStore.getState()
       if (result.kind === 'started') {
         // This view believed a turn was running, and it had already ended: the
         // message started a turn of its own. Show it the way an idle send does.
         if (!pending && current.activeChatId === chatId && !current.pendingUserMessage) {
-          current.setPendingUserMessage({ content, baselineUserCount, attachments: opts?.attachments })
+          current.setPendingUserMessage({ content, baselineUserCount, attachments: opts?.attachments, ...(opts?.command ? { command: opts.command } : {}) })
         }
         return
       }

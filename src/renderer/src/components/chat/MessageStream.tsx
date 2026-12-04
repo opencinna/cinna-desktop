@@ -1541,6 +1541,7 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
                   addressedAgentName={addressedAgentName}
                   addressedAgentId={addressedAgentId}
                   attachments={msg.role === 'user' ? msg.attachments ?? null : null}
+                  command={msg.role === 'user' ? msg.command ?? null : null}
                 />
               </MessageIdContext.Provider>
             </FileRefContext.Provider>
@@ -1644,6 +1645,7 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
                   role="user"
                   content={pendingUserMessage.content}
                   attachments={pendingUserMessage.attachments ?? null}
+                  command={pendingUserMessage.command ?? null}
                   addressedAgentName={null}
                   addressedAgentId={null}
                   animate

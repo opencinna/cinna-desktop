@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { commandArgFields, composeCommandMessage, type CliCommandPlugin } from './cliCommands'
+import { commandArgFields, composeCommandMessage, sanitizeSentCommand, sentCommandFor, type CliCommand, type CliCommandPlugin } from './cliCommands'
 
 const plugin = (over: Partial<CliCommandPlugin>): CliCommandPlugin => ({ name: 'p', title: 'P', argumentHint: null, args: [], ...over })
 
@@ -84,5 +84,64 @@ describe('parseCommandInvocation and runAgainForm', () => {
   })
   it('leaves a value with a backslash and no space unquoted', () => {
     expect(composeCommandMessage('/p:x', commandArgFields(plugin({ args: ['path'] })), ['C:\\dir'])).toBe('/p:x C:\\dir')
+  })
+})
+
+describe('sentCommandFor', () => {
+  const search: CliCommand = { slug: 'notion:search', name: 'search', description: 'Find', command: '/notion:search', plugin: plugin({ name: 'notion', title: 'Notion' }) }
+  const tasks: CliCommand = { slug: 'notion:tasks', name: 'tasks', description: '', command: '/notion:tasks', plugin: plugin({ name: 'notion', title: 'Notion' }) }
+  const build: CliCommand = { slug: 'notion:tasks:build', name: 'build', description: '', command: '/notion:tasks:build', plugin: plugin({ name: 'notion', title: 'Notion' }) }
+  const check: CliCommand = { slug: 'check', name: 'Check', description: 'Run checks', command: '/run:check' }
+  const all = [search, tasks, build, check]
+  it('finds the command the text opens with, followed by whitespace or the end', () => {
+    expect(sentCommandFor('/notion:search Q1 plan', all)).toBe(search)
+    expect(sentCommandFor('  /notion:search\n', all)).toBe(search)
+    expect(sentCommandFor('/notion:tasks:build x', all)).toBe(build)
+    expect(sentCommandFor('/notion:tasks', all)).toBe(tasks)
+    expect(sentCommandFor('/run:check', all)).toBe(check)
+  })
+  it('is null for a longer token, text before it, or an unknown command', () => {
+    expect(sentCommandFor('/notion:searching', all)).toBeNull()
+    expect(sentCommandFor('please /notion:search', all)).toBeNull()
+    expect(sentCommandFor('/notion:find x', all)).toBeNull()
+    expect(sentCommandFor('/notion:search', [])).toBeNull()
+  })
+})
+
+describe('sanitizeSentCommand', () => {
+  const good = {
+    slug: 'notion:search', name: 'search', description: 'Find pages', command: '/notion:search',
+    plugin: { name: 'notion', title: 'Notion', argumentHint: '[query]', args: ['query'] }
+  }
+  it('keeps a well-formed command the content opens with, and only its known fields', () => {
+    expect(sanitizeSentCommand({ ...good, extra: 'x', plugin: { ...good.plugin, extra: 1 } }, ' /notion:search Q1 ')).toEqual(good)
+    expect(sanitizeSentCommand({ slug: 'check', name: 'Check', description: '', command: '/run:check' }, '/run:check')).toEqual({ slug: 'check', name: 'Check', description: '', command: '/run:check' })
+    expect(sanitizeSentCommand({ ...good, plugin: { ...good.plugin, argumentHint: null, args: [] } }, '/notion:search')?.plugin?.argumentHint).toBeNull()
+  })
+  it('drops wrong types', () => {
+    expect(sanitizeSentCommand(null, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand('x', '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand([good], '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, slug: 1 }, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, description: undefined }, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, command: 'notion:search' }, 'notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, plugin: 'notion' }, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, plugin: { ...good.plugin, args: 'query' } }, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, plugin: { ...good.plugin, args: [1] } }, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, plugin: { ...good.plugin, argumentHint: 3 } }, '/notion:search')).toBeNull()
+  })
+  it('drops a command the content does not open with', () => {
+    expect(sanitizeSentCommand(good, 'please /notion:search')).toBeNull()
+    expect(sanitizeSentCommand(good, '/notion:searching')).toBeNull()
+    expect(sanitizeSentCommand(good, '/notion:find x')).toBeNull()
+  })
+  it('drops an oversized field', () => {
+    const long = 'x'.repeat(301)
+    expect(sanitizeSentCommand({ ...good, name: long }, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, description: long }, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, plugin: { ...good.plugin, argumentHint: 'h'.repeat(501) } }, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, plugin: { ...good.plugin, args: Array(10).fill('a') } }, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, plugin: { ...good.plugin, args: ['a'.repeat(101)] } }, '/notion:search')).toBeNull()
+    expect(sanitizeSentCommand({ ...good, plugin: { ...good.plugin, args: Array(9).fill('a') } }, '/notion:search')).not.toBeNull()
   })
 })

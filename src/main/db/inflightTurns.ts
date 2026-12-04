@@ -151,7 +151,7 @@ function vaultErrorRow(vault: ChatTranscript, sortOrder: number, content: string
   vault.insert({
     id: nanoid(), chatId: vault.chatId, role: 'error', content, sortOrder, createdAt,
     toolCallId: null, toolName: null, toolInput: null, toolCalls: null, toolError: null, toolProvider: null,
-    toolAgentId: null, parts: null, attachments: null, addressedAgentId: null, sourceAgentId: null, telemetry: null
+    toolAgentId: null, parts: null, attachments: null, addressedAgentId: null, sourceAgentId: null, telemetry: null, command: null
   })
 }
 
@@ -342,7 +342,7 @@ export const inflightTurnRepo = {
         id, chatId: input.chatId, role: 'assistant', content: input.content, parts: input.parts, sourceAgentId: input.agentId,
         sortOrder: vault.nextSortOrder(), createdAt: new Date(),
         toolCallId: null, toolName: null, toolInput: null, toolCalls: null, toolError: null, toolProvider: null,
-        toolAgentId: null, attachments: null, addressedAgentId: null, telemetry: null
+        toolAgentId: null, attachments: null, addressedAgentId: null, telemetry: null, command: null
       }, { ephemeral: true })
       if (input.markerId) inflightTurnRepo.setDraft(input.markerId, id)
       return id
@@ -390,7 +390,7 @@ function replaceVaultTurnRows(vault: ChatTranscript, input: ReplaceTurnRows): st
       vault.insert({
         id, chatId: input.chatId, role: 'error', content: errorContent(row), sortOrder, createdAt: now,
         toolCallId: null, toolName: null, toolInput: null, toolCalls: null, toolError: null, toolProvider: null,
-        toolAgentId: null, parts: null, attachments: null, addressedAgentId: null, sourceAgentId: null, telemetry: null
+        toolAgentId: null, parts: null, attachments: null, addressedAgentId: null, sourceAgentId: null, telemetry: null, command: null
       })
       return id
     }
@@ -399,7 +399,7 @@ function replaceVaultTurnRows(vault: ChatTranscript, input: ReplaceTurnRows): st
       id, chatId: input.chatId, role: row.role, content: row.content, parts: row.role === 'assistant' ? row.parts : null,
       sourceAgentId: input.agentId, sortOrder, createdAt: now,
       toolCallId: null, toolName: null, toolInput: null, toolCalls: null, toolError: null, toolProvider: null,
-      toolAgentId: null, attachments: null, addressedAgentId: null, telemetry: null
+      toolAgentId: null, attachments: null, addressedAgentId: null, telemetry: null, command: null
     })
     return id
   })

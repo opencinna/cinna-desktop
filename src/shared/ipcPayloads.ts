@@ -8,6 +8,7 @@
 
 import type { MessageAttachment } from './attachments'
 import type { DashboardContext } from './dashboards'
+import type { CliCommand } from './cliCommands'
 
 /**
  * One user message for run:start or the generic run:send port interface.
@@ -37,6 +38,13 @@ export interface RunSendPayload {
    * `<dashboard_context>` section when it changed, and never persists it.
    */
   dashboardContext?: DashboardContext | null
+  /**
+   * The `/` entry the composer offered that this message opens with (plugin or
+   * the agent's own `/run:`), for the sent message's command card. Main checks
+   * it (`sanitizeSentCommand`) and keeps it for the user row only; it never
+   * reaches the engine.
+   */
+  command?: CliCommand | null
 }
 
 /**

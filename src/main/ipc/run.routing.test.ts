@@ -185,6 +185,7 @@ vi.mock('../services/localAgents/localAgentService', () => ({
 }))
 
 const { registerRunHandlers } = await import('./run.ipc')
+const { takeSentCommand, clearSentCommands } = await import('../db/sentCommands')
 const { runExecutionService } = await import('../services/runExecutionService')
 
 function fakePort() {
@@ -305,12 +306,46 @@ describe('run:send — an agent in a vault', () => {
     expect(reportRunCompletion).toHaveBeenCalledWith('chat-1', 'failed', reason)
   })
 
+  it('does not leave a refused message\'s command for a later identical one', async () => {
+    chatRow = { id: 'chat-1', router: 'direct', agentId: 'a-vault' }
+    await send({ chatId: 'chat-1', content: '/notion:search Q1', command: {
+      slug: 'notion:search', name: 'search', description: 'Find pages', command: '/notion:search',
+      plugin: { name: 'notion', title: 'Notion', argumentHint: '[query]', args: [] }
+    } })
+    expect(prepareAgentSend).not.toHaveBeenCalled()
+    expect(takeSentCommand('chat-1', '/notion:search Q1')).toBeNull()
+  })
+
   it('lets the same agent answer in a chat of its own vault', async () => {
     chatRow = { id: 'chat-1', router: 'direct', agentId: 'a-vault' }
     chatVault = 'v-1'
     await send({ chatId: 'chat-1', content: 'hello' })
     expect(prepareAgentSend).toHaveBeenCalled()
     expect(routedTo()).toBe('a-vault')
+  })
+})
+
+describe('run:send — the command a message was sent with', () => {
+  const SEARCH = {
+    slug: 'notion:search', name: 'search', description: 'Find pages', command: '/notion:search',
+    plugin: { name: 'notion', title: 'Notion', argumentHint: '[query]', args: [] }
+  }
+  beforeEach(() => clearSentCommands())
+
+  it('is remembered for the user row, sanitized, and goes no further than the boundary', async () => {
+    const start = vi.spyOn(runExecutionService, 'start')
+    await send({ chatId: 'chat-1', content: '/notion:search Q1', command: { ...SEARCH, extra: 'x' } })
+    expect(prepareAgentSend).toHaveBeenCalledWith(expect.objectContaining({ userContent: '/notion:search Q1' }))
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(prepareAgentSend.mock.calls[0][0]).not.toHaveProperty('command')
+    start.mockRestore()
+    expect(takeSentCommand('chat-1', '/notion:search Q1')).toEqual(SEARCH)
+  })
+
+  it('is dropped, and the message still sent, when it does not match the text', async () => {
+    await send({ chatId: 'chat-1', content: 'please /notion:search Q1', command: SEARCH })
+    expect(prepareAgentSend).toHaveBeenCalled()
+    expect(takeSentCommand('chat-1', 'please /notion:search Q1')).toBeNull()
   })
 })
 

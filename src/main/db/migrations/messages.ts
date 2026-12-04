@@ -63,4 +63,9 @@ export function migrateMessages(sqlite: Database.Database): void {
   if (!hasColumn(sqlite, 'messages', 'telemetry')) {
     sqlite.exec(`ALTER TABLE messages ADD COLUMN telemetry TEXT`)
   }
+
+  // The `/` command a user message was sent with (its command card).
+  if (!hasColumn(sqlite, 'messages', 'command')) {
+    sqlite.exec(`ALTER TABLE messages ADD COLUMN command TEXT`)
+  }
 }

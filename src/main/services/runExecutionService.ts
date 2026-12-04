@@ -10,6 +10,7 @@ import { taskRepo } from '../db/tasks'
 import { taskInputRequestRepo } from '../db/taskInputRequests'
 import { syncRepo } from '../db/sync'
 import { messageRepo } from '../db/messages'
+import { forgetSentCommand, rememberCommandOf } from '../db/sentCommands'
 import { executorInputs } from './executorInputs'
 import { chatRepo } from '../db/chats'
 import { ownerOfVisible, visibleChat } from '../auth/chatScope'
@@ -328,6 +329,9 @@ export const runExecutionService = {
         throw new Error('This runner does not own the task conversation on this device.')
       }
     }
+    // Past every refusal above: what is remembered here becomes a user row or
+    // is forgotten again by the turn's own refusals.
+    payload = rememberCommandOf(payload)
     const runId = nanoid()
     const live = liveRunHub.begin(ownerOfVisible(scope.profileUserId, chat), payload.chatId, runId,
       chatRepo.listMessageIds(payload.chatId))
@@ -639,6 +643,7 @@ async function runAgentTurnBody(port: StreamPort, input: AgentTurnInput): Promis
     messageRepo.saveError({ chatId, short: err })
     input.finish({ state: 'failed', text: '', error: { message: err } })
     port.close()
+    forgetSentCommand(chatId, userContent)
     input.refusal(chatId, err)
     return
   }
@@ -653,6 +658,7 @@ async function runAgentTurnBody(port: StreamPort, input: AgentTurnInput): Promis
     port.postMessage({ type: 'error', error: err })
     input.finish({ state: 'failed', text: '', error: { message: err } })
     port.close()
+    forgetSentCommand(chatId, userContent)
     input.refusal(chatId, err)
     return
   }

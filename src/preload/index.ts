@@ -425,6 +425,8 @@ export interface MessageData {
   attachments?: MessageAttachment[] | null
   /** What the runtime reported an assistant turn used (ACP agents); on the turn's last row. */
   telemetry?: MessageTelemetry | null
+  /** The `/` command a user message was sent with (its command card); null for any other. */
+  command?: CliCommand | null
   sortOrder: number
   createdAt: Date
 }

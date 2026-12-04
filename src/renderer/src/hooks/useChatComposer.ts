@@ -4,6 +4,7 @@ import { useChatStream } from './useChatStream'
 import { useChatStore } from '../stores/chat.store'
 import { routingOf, type RunTarget } from '../../../shared/chatRouting'
 import type { MessageAttachment } from '../../../shared/attachments'
+import type { CliCommand } from '../../../shared/cliCommands'
 import { ComposerSendExtrasContext } from '../components/chat/composerSendContext'
 
 type CachedChat = Awaited<ReturnType<typeof window.api.chat.get>>
@@ -25,7 +26,7 @@ type OnDemandAgents = Awaited<ReturnType<typeof window.api.chat.listOnDemandAgen
  * answer is the one that runs.
  */
 export function useChatComposer(chatId: string | null): {
-  submit: (input: string, attachments?: MessageAttachment[]) => Promise<boolean>
+  submit: (input: string, attachments?: MessageAttachment[], command?: CliCommand | null) => Promise<boolean>
 } {
   const queryClient = useQueryClient()
   const { startRun } = useChatStream()
@@ -34,7 +35,7 @@ export function useChatComposer(chatId: string | null): {
   const extras = useContext(ComposerSendExtrasContext)
 
   const submit = useCallback(
-    async (input: string, attachments?: MessageAttachment[]): Promise<boolean> => {
+    async (input: string, attachments?: MessageAttachment[], command?: CliCommand | null): Promise<boolean> => {
       const trimmed = input.trim()
       if ((!trimmed && !attachments?.length) || !chatId) return false
       const chat = queryClient.getQueryData<CachedChat>(['chat', chatId])
@@ -44,7 +45,8 @@ export function useChatComposer(chatId: string | null): {
       startRun(chatId, trimmed, {
         attachments,
         target: answererFor(queryClient, chat, chatId, addressedAgentByChat[chatId]),
-        ...(dashboardContext ? { dashboardContext } : {})
+        ...(dashboardContext ? { dashboardContext } : {}),
+        ...(command ? { command } : {})
       })
       return true
     },

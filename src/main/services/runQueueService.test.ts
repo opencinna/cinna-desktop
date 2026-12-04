@@ -18,6 +18,7 @@ vi.mock('../logger/logger', () => ({
 const { createRunQueueService } = await import('./runQueueService')
 const { activeRunsByChat } = await import('./runExecutionState')
 const { taskRunnersByChat } = await import('./taskRunnerState')
+const { takeSentCommand, clearSentCommands } = await import('../db/sentCommands')
 
 const CHAT = 'chat-1'
 const SCOPE = { profileUserId: 'user-1', settingsUserId: 'settings-1' }
@@ -97,6 +98,38 @@ beforeEach(() => {
     const run = fakeRun(`started-${runs.length}`)
     activeRunsByChat.set(sent.chatId, run.handle)
     return run.handle
+  })
+})
+
+const CHECK = { slug: 'check', name: 'Check', description: 'Run checks', command: '/run:check' }
+
+describe('a queued message\'s command', () => {
+  beforeEach(() => clearSentCommands())
+
+  it('is remembered once for a queued message and forgotten when it is removed, taken back or edited', async () => {
+    const service = createRunQueueService()
+    running()
+    const queued = await service.submit(SCOPE, payload('/run:check', { command: CHECK }), options) as { queuedId: string }
+    // Nothing past the boundary sees it.
+    expect(options).toHaveBeenCalledTimes(0)
+    expect(service.remove(SCOPE, CHAT, queued.queuedId)).toBe(true)
+    expect(takeSentCommand(CHAT, '/run:check')).toBeNull()
+
+    const second = await service.submit(SCOPE, payload('/run:check', { command: CHECK }), options) as { queuedId: string }
+    expect(service.take(SCOPE, CHAT)).toEqual([{ content: '/run:check' }])
+    expect(takeSentCommand(CHAT, '/run:check')).toBeNull()
+    expect(second.queuedId).toBeTruthy()
+
+    const third = await service.submit(SCOPE, payload('/run:check', { command: CHECK }), options) as { queuedId: string }
+    expect(service.edit(SCOPE, CHAT, third.queuedId, 'something else')).toBe(true)
+    expect(takeSentCommand(CHAT, '/run:check')).toBeNull()
+  })
+
+  it('stays remembered for the row the drain saves', async () => {
+    const service = createRunQueueService()
+    running()
+    await service.submit(SCOPE, payload('/run:check', { command: CHECK }), options)
+    expect(takeSentCommand(CHAT, '/run:check')).toEqual(CHECK)
   })
 })
 

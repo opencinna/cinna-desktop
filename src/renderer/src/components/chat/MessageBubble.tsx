@@ -1,11 +1,12 @@
 import { memo, useContext, useMemo, useState } from 'react'
-import { Info, Bot, ArrowRight, X, ClipboardList, ChevronDown, RotateCcw } from 'lucide-react'
+import { Info, Bot, ArrowRight, X, ClipboardList, ChevronDown } from 'lucide-react'
 import Markdown from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import { MetaPopup } from './MetaPopup'
 import { CommandMessageContext, CommandScopeContext, FileRefContext, MessageIdContext, TranscriptChatIdContext, type CommandMessage } from './fileRefs'
-import { parseCommandInvocation } from '../../../../shared/cliCommands'
-import { usePluginCommandRunStore, usePublishedPluginCommands } from '../../stores/pluginCommandRun.store'
+import { parseCommandInvocation, type CliCommand } from '../../../../shared/cliCommands'
+import { usePluginCommandRunStore, usePublishedCommands } from '../../stores/pluginCommandRun.store'
+import { SentCommandCard, resolveSentCommand } from './SentCommandCard'
 import { chatMessageComponents, chatRemarkPlugins, chatUrlTransform } from './chatMarkdown'
 import { ComponentRefScopeContext } from '../dashboards/ComponentCard'
 import { repairNestedFences } from '../../utils/nestedFences'
@@ -187,6 +188,8 @@ interface MessageBubbleProps {
   addressedAgentId?: string | null
   /** File attachments to render under the bubble (user turn). */
   attachments?: AttachmentBadgeData[] | null
+  /** The `/` command a user message was sent with, as stored on its row (its command card). */
+  command?: CliCommand | null
 }
 
 export function MessageBubble({
@@ -200,7 +203,8 @@ export function MessageBubble({
   agentId,
   addressedAgentName,
   addressedAgentId,
-  attachments
+  attachments,
+  command
 }: MessageBubbleProps): React.JSX.Element {
   const isUser = role === 'user'
   const [showMeta, setShowMeta] = useState(false)
@@ -255,9 +259,14 @@ export function MessageBubble({
     () => (messageAgentId && messageAgentId !== inheritedComponentScope.agentId ? { ...inheritedComponentScope, agentId: messageAgentId } : inheritedComponentScope),
     [inheritedComponentScope, messageAgentId]
   )
-  // Run again: a sent plugin command the chat's composer still offers.
+  // A sent command's card: the command stored with the message, else (an older message) one the
+  // chat's composer offers now. Run again: a sent plugin command the composer still offers.
   const transcriptChatId = useContext(TranscriptChatIdContext)
-  const publishedCommands = usePublishedPluginCommands(isUser && messageId ? transcriptChatId : null)
+  const publishedCommands = usePublishedCommands(isUser && messageId ? transcriptChatId : null)
+  const sentCommand = useMemo(
+    () => (isUser ? resolveSentCommand(content, command, publishedCommands) : null),
+    [isUser, content, command, publishedCommands]
+  )
   const runAgain = useMemo(
     () => (publishedCommands.length > 0 ? parseCommandInvocation(content, publishedCommands) : null),
     [publishedCommands, content]
@@ -278,32 +287,31 @@ export function MessageBubble({
             data-message-id={messageId ?? undefined}
             className={`rounded-xl px-3 py-2 text-sm leading-relaxed markdown-body bg-[var(--color-user-bubble)] [--table-under:var(--color-user-bubble)] text-[var(--color-text)] ${animate ? 'anim-user-bubble-pop' : ''}`}
           >
-            <FileRefContext.Provider value={fileRefs}>
-              <ComponentRefScopeContext.Provider value={componentScope}>
-                <UserMessageContent content={content} markdown={markdown} animate={animate} />
-              </ComponentRefScopeContext.Provider>
-            </FileRefContext.Provider>
-            {(addressedAgentName || runAgain) && (
+            {sentCommand ? (
+              <SentCommandCard
+                content={content}
+                command={sentCommand}
+                onRunAgain={runAgain && transcriptChatId
+                  ? () => usePluginCommandRunStore.getState().open(transcriptChatId, content)
+                  : undefined}
+              />
+            ) : (
+              <FileRefContext.Provider value={fileRefs}>
+                <ComponentRefScopeContext.Provider value={componentScope}>
+                  <UserMessageContent content={content} markdown={markdown} animate={animate} />
+                </ComponentRefScopeContext.Provider>
+              </FileRefContext.Provider>
+            )}
+            {addressedAgentName && (
               <div className="mt-0.5 flex items-center justify-end gap-2">
-                {runAgain && transcriptChatId && (
-                  <button
-                    type="button"
-                    onClick={() => usePluginCommandRunStore.getState().open(transcriptChatId, content)}
-                    title={`Open ${runAgain.command.command} with these arguments`}
-                    className="inline-flex items-center gap-0.5 rounded text-[9px] font-medium text-[var(--color-text-muted)] opacity-70 transition-opacity hover:opacity-100 hover:text-[var(--color-text)]"
-                  >
-                    <RotateCcw size={8} />
-                    <span>Run again</span>
-                  </button>
-                )}
-                {addressedAgentName && <span
+                <span
                   className="inline-flex items-center gap-0.5 text-[9px] font-medium opacity-70"
                   style={{ color: addressedColor?.border ?? 'var(--color-text-muted)' }}
                 >
                   <ArrowRight size={8} />
                   <Bot size={9} />
                   <span>{addressedAgentName}</span>
-                </span>}
+                </span>
               </div>
             )}
           </div>

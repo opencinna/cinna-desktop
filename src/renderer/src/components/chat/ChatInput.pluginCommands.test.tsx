@@ -22,6 +22,10 @@ const COMMANDS: CliCommand[] = [
   {
     slug: 'notion:tasks:build', name: 'tasks:build', description: 'Build a task from a Notion page URL', command: '/notion:tasks:build',
     plugin: { name: 'notion', title: 'Notion', argumentHint: null, args: ['task_url'] }
+  },
+  {
+    slug: 'notion:sync', name: 'sync', description: 'Sync the workspace.', command: '/notion:sync',
+    plugin: { name: 'notion', title: 'Notion', argumentHint: null, args: [] }
   }
 ]
 
@@ -149,8 +153,8 @@ describe('plugin commands in the `/` list', () => {
     const { usePluginCommandRunStore } = await import('../../stores/pluginCommandRun.store')
     mount()
     await settle()
-    // The composer published what it offers: only the plugin commands.
-    await waitFor(() => expect(usePluginCommandRunStore.getState().commandsByChat['chat-1']?.map((c) => c.slug)).toEqual(['notion:search', 'notion:tasks:build']))
+    // The composer published what it offers: the agent's own commands and its plugins'.
+    await waitFor(() => expect(usePluginCommandRunStore.getState().commandsByChat['chat-1']?.map((c) => c.slug)).toEqual(['check', 'notion:search', 'notion:tasks:build', 'notion:sync']))
     act(() => usePluginCommandRunStore.getState().open('chat-1', '/notion:tasks:build https://notion.so/y'))
     const dialog = await screen.findByRole('dialog', { name: '/notion:tasks:build' })
     expect((within(dialog).getByLabelText('Task url') as HTMLInputElement).value).toBe('https://notion.so/y')
@@ -227,5 +231,94 @@ describe('plugin commands in the `/` list', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Insert' }))
     await settle()
     expect(box().value).toBe('/notion:search x ')
+  })
+})
+
+/** The payload of the one `run.start` call so far. */
+function startPayload(): { content: string; command?: CliCommand | null } {
+  expect(runStart).toHaveBeenCalledTimes(1)
+  return runStart.mock.calls[0][0] as { content: string; command?: CliCommand | null }
+}
+
+describe('Enter on a command typed out exactly', () => {
+  it('sends a plugin command that takes no arguments at once, with its command', async () => {
+    await openSlash('/notion:sync')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(runStart).toHaveBeenCalledTimes(1))
+    expect(startPayload()).toMatchObject({ content: '/notion:sync', command: { slug: 'notion:sync', plugin: { title: 'Notion' } } })
+  })
+
+  it('sends an agent’s own /run: command at once', async () => {
+    await openSlash('/run:check')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(runStart).toHaveBeenCalledTimes(1))
+    expect(startPayload()).toMatchObject({ content: '/run:check', command: { slug: 'check', command: '/run:check' } })
+  })
+
+  it('inserts, and sends nothing, when a note is attached: Enter would send it along', async () => {
+    await openSlash('/notion:sync')
+    await act(async () => {
+      const store = useComposerDraftStore.getState()
+      for (const key of Object.keys(store.drafts)) store.update(key, () => ({ notes: [{ id: 'n1', title: 'A note' }] }))
+    })
+    await settle()
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await settle()
+    expect(box().value).toBe('/notion:sync ')
+    expect(runStart).not.toHaveBeenCalled()
+  })
+
+  it('inserts a command that takes arguments, with a space for them', async () => {
+    await openSlash('/notion:search')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await settle()
+    expect(box().value).toBe('/notion:search ')
+    expect(runStart).not.toHaveBeenCalled()
+  })
+
+  it('inserts on a partial token, on Tab, and with other text in the composer', async () => {
+    await openSlash('/notion:syn')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await settle()
+    expect(box().value).toBe('/notion:sync ')
+
+    await waitFor(() => {
+      fireEvent.change(box(), { target: { value: '/notion:sync' } })
+      expect(screen.getByRole('listbox', { name: 'Agent commands' })).toBeTruthy()
+    })
+    fireEvent.keyDown(box(), { key: 'Tab' })
+    await settle()
+    expect(box().value).toBe('/notion:sync ')
+
+    await waitFor(() => {
+      fireEvent.change(box(), { target: { value: 'please /notion:sync' } })
+      expect(screen.getByRole('listbox', { name: 'Agent commands' })).toBeTruthy()
+    })
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await settle()
+    expect(box().value).toBe('please /notion:sync ')
+    expect(runStart).not.toHaveBeenCalled()
+  })
+})
+
+describe('the command a send carries', () => {
+  it('is the offered command the message opens with', async () => {
+    mount()
+    await settle()
+    fireEvent.change(box(), { target: { value: '/notion:search Q1 roadmap' } })
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(runStart).toHaveBeenCalledTimes(1))
+    expect(startPayload()).toMatchObject({ content: '/notion:search Q1 roadmap', command: { slug: 'notion:search' } })
+  })
+
+  it('is absent for a message that does not open with one', async () => {
+    mount()
+    await settle()
+    fireEvent.change(box(), { target: { value: 'please /notion:search Q1' } })
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(runStart).toHaveBeenCalledTimes(1))
+    expect(startPayload().command).toBeUndefined()
   })
 })
