@@ -35,8 +35,17 @@ if (!existsSync(server)) {
 }
 
 const cwd = mkdtempSync(join(tmpdir(), 'cinna-agy-models-'))
-const child = spawn(server, process.platform === 'linux' ? ['--uid='] : [], { cwd, stdio: ['pipe', 'pipe', 'ignore'] })
+const child = spawn(server, process.platform === 'linux' ? ['--uid='] : [], { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
 const waiting = new Map()
+// The server's log, kept only to explain a failure.
+let stderr = ''
+child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000) })
+// A server that dies or never starts fails every pending request at once, not after its timeout.
+let gone = null
+const failAll = (error) => { gone = error; for (const [, settle] of waiting) settle({ error: { message: error } }); waiting.clear() }
+child.on('error', (err) => failAll(`could not start the server: ${err.message}`))
+child.on('exit', (code, signal) => failAll(`the server exited (${signal ?? code})`))
+child.stdin.on('error', () => {}) // EPIPE after an early exit; the exit handler says why
 let buffer = ''
 child.stdout.on('data', (chunk) => {
   buffer += chunk
@@ -54,6 +63,7 @@ child.stdout.on('data', (chunk) => {
 })
 let nextId = 1
 function request(method, params, ms = 120_000) {
+  if (gone) return Promise.resolve({ error: { message: gone } })
   const id = nextId++
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
   return new Promise((resolve, reject) => {
@@ -65,7 +75,7 @@ function request(method, params, ms = 120_000) {
 try {
   await request('initialize', { protocolVersion: 1, clientInfo: { name: 'cinna-model-listing', version: '1' }, clientCapabilities: {} })
   const created = await request('session/new', { cwd, mcpServers: [] })
-  if (created.error) throw new Error(`session/new failed (logged out?): ${JSON.stringify(created.error)}`)
+  if (created.error) throw new Error(`session/new failed (logged out?): ${JSON.stringify(created.error)}\n${stderr.slice(-1500)}`)
   const result = created.result ?? {}
   // The flat per-variant ids live in the superseded `models` field; `configOptions`
   // groups them into one `model` value plus a `thinking_level` select.
@@ -92,3 +102,5 @@ try {
   child.kill()
   rmSync(cwd, { recursive: true, force: true })
 }
+// Nothing the server left behind may hold the process open.
+process.exit(0)
