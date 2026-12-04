@@ -12,12 +12,14 @@ const upserted = (_userId: string, input: { id?: string }) => ({
   created: !input.id,
   row: { id: input.id ?? 'new', userId: 'u', name: 'n', transportType: 'streamable-http', enabled: false, authType: 'oauth' }
 })
-const repo = vi.hoisted(() => ({ upsert: vi.fn(), getOwned: vi.fn((): unknown => undefined), list: vi.fn((): unknown[] => []), delete: vi.fn() }))
+const repo = vi.hoisted(() => ({ upsert: vi.fn(), getOwned: vi.fn((): unknown => undefined), list: vi.fn((): unknown[] => []), delete: vi.fn(), absorb: vi.fn((..._args: unknown[]) => true) }))
 vi.mock('../db/mcpProviders', () => ({ mcpProviderRepo: repo }))
 vi.mock('../db/chatModes', () => ({ chatModeRepo: { stripMcpProviderId: vi.fn() } }))
-const manager = vi.hoisted(() => ({ connecting: vi.fn((_id: string): Promise<unknown> | undefined => undefined) }))
+const manager = vi.hoisted(() => ({ connecting: vi.fn((_id: string): Promise<unknown> | undefined => undefined), needsUser: vi.fn((_id: string) => false) }))
+const sharedUse = vi.hoisted(() => vi.fn((_userId: string, _row: unknown) => ({ titles: ['Notion', 'Notion Tasks'], agents: ['Alpha', 'Beta'] })))
+vi.mock('./marketplacePluginService', () => ({ marketplacePluginService: { sharedConnectorUse: sharedUse } }))
 vi.mock('../mcp/manager', () => ({
-  mcpManager: { getConnection: () => undefined, connecting: manager.connecting, connect: vi.fn(), disconnect: vi.fn(async () => undefined), needsUser: () => false }
+  mcpManager: { getConnection: () => undefined, connecting: manager.connecting, connect: vi.fn(), disconnect: vi.fn(async () => undefined), needsUser: manager.needsUser }
 }))
 vi.mock('../mcp/config', () => ({ mcpRowToConfig: (row: unknown) => row }))
 vi.mock('../security/keystore', () => ({ encryptApiKey: async (value: string) => Buffer.from(value), decryptApiKey: async (value: Buffer) => value.toString('utf8') }))
@@ -116,6 +118,33 @@ describe('mcpService and a plugin’s provider', () => {
     manager.connecting.mockImplementation((id: string) => (id === 'm1' ? new Promise(() => {}) : undefined))
     expect((await mcpService.list('u'))[0]).toMatchObject({ status: 'disconnected', connecting: true })
     manager.connecting.mockReset()
+  })
+
+  it('says when its last connect ended because the server needs a sign-in', async () => {
+    repo.list.mockReturnValue([managed])
+    expect((await mcpService.list('u'))[0].needsUser).toBeUndefined()
+    manager.needsUser.mockImplementation((id: string) => id === 'm1')
+    expect((await mcpService.list('u'))[0].needsUser).toBe(true)
+    manager.needsUser.mockReset().mockReturnValue(false)
+  })
+
+  it('names the plugins and agents that share the plugins’ shared remote connector', async () => {
+    const shared = { ...managed, id: 's1', name: 'notion', transportType: 'streamable-http', command: null, args: null, env: null, url: 'https://mcp.notion.com/mcp', managedBy: 'plugins:remote', managedSpec: { slots: [] } }
+    repo.list.mockReturnValue([shared])
+    expect((await mcpService.list('u'))[0]).toMatchObject({ managedBy: 'plugins:remote', managedByTitles: ['Notion', 'Notion Tasks'], managedByAgents: ['Alpha', 'Beta'] })
+    expect(sharedUse).toHaveBeenCalledWith('u', shared)
+    // A snapshot's connector names its one plugin, with no agents.
+    repo.list.mockReturnValue([managed])
+    expect((await mcpService.list('u'))[0]).not.toHaveProperty('managedByAgents')
+  })
+
+  it('names the plugins and agents on a user’s own remote connector that a plugin attached, and nothing when none did', async () => {
+    const mine = { ...managed, id: 'u1', name: 'Notion', transportType: 'streamable-http', command: null, args: null, env: null, url: 'https://mcp.notion.com/mcp', managedBy: null, managedSpec: null }
+    repo.list.mockReturnValue([mine])
+    expect((await mcpService.list('u'))[0]).toMatchObject({ usedByTitles: ['Notion', 'Notion Tasks'], usedByAgents: ['Alpha', 'Beta'] })
+    expect((await mcpService.list('u'))[0]).not.toHaveProperty('managedBy')
+    sharedUse.mockReturnValueOnce({ titles: [], agents: [] })
+    expect((await mcpService.list('u'))[0]).not.toHaveProperty('usedByAgents')
   })
 
   it('shows the renderer the names to fill in and whether each has a value — never a value', async () => {
@@ -282,5 +311,46 @@ describe('mcpService.upsert and the admin’s policy on where a new connector co
     repo.getOwned.mockImplementation(() => ({ id: 'r1', transportType: 'streamable-http', managedBy: null, registryRef: null, env: null, envSecretEncrypted: null }))
     const err = await mcpService.upsert('u', { id: 'r1', name: 'R', transportType: 'stdio', command: 'node' }).catch((e: unknown) => e)
     expect(managedRefusalOf(err)).toEqual({ ok: false, code: 'policy', message: STDIO_MCP_REFUSED })
+  })
+})
+
+describe('mcpService and the plugins’ shared connector of the same server', () => {
+  const NOTION = 'https://mcp.notion.com/mcp'
+  const shared = { id: 'shared', userId: 'u', name: 'notion', transportType: 'streamable-http', url: NOTION, authType: 'oauth', enabled: true,
+    managedBy: 'plugins:remote', managedSpec: { slots: [] }, authTokensEncrypted: Buffer.from('t'), createdAt: new Date(1) }
+  const mine = { id: 'mine', userId: 'u', name: 'Notion', transportType: 'streamable-http', url: NOTION, authType: 'oauth', enabled: true,
+    managedBy: null, registryRef: null, authTokensEncrypted: null, createdAt: new Date(2) }
+
+  beforeEach(() => {
+    repo.absorb.mockClear()
+    repo.list.mockReturnValue([shared, mine])
+    repo.getOwned.mockReturnValue({ ...mine, authTokensEncrypted: Buffer.from('t') })
+    repo.upsert.mockImplementation(() => ({ id: 'mine', created: true, row: mine }))
+  })
+
+  it('folds it into a connector the user adds from the directory, before the first connect', async () => {
+    const connect = vi.mocked((await import('../mcp/manager')).mcpManager.connect)
+    connect.mockClear()
+    connect.mockResolvedValue({ status: 'connected', tools: [] } as never)
+    await mcpService.createFromDirectory('u', { name: 'Notion', transportType: 'streamable-http', url: NOTION, authType: 'oauth', registryRef: REF, connect: true })
+    expect(repo.absorb).toHaveBeenCalledWith('u', 'shared', 'mine')
+    expect(repo.absorb.mock.invocationCallOrder[0]).toBeLessThan(connect.mock.invocationCallOrder[0])
+    // Connected with the row as it is after the fold (its sign-in moved in).
+    expect((connect.mock.calls[0][0] as { authTokensEncrypted?: Buffer }).authTokensEncrypted).toEqual(Buffer.from('t'))
+  })
+
+  it('folds it into a custom connector the user adds by hand, or points at the server', async () => {
+    await mcpService.upsert('u', { name: 'Notion', transportType: 'streamable-http', url: NOTION, authType: 'oauth' })
+    expect(repo.absorb).toHaveBeenCalledWith('u', 'shared', 'mine')
+    repo.absorb.mockClear()
+    // An edit that changes nothing about the server folds nothing.
+    repo.getOwned.mockReturnValue(mine)
+    repo.upsert.mockImplementation(() => ({ id: 'mine', created: false, row: mine }))
+    await mcpService.upsert('u', { id: 'mine', name: 'Notion 2', transportType: 'streamable-http', url: NOTION, authType: 'oauth' })
+    expect(repo.absorb).not.toHaveBeenCalled()
+    // An edit that points it at the server does.
+    repo.getOwned.mockReturnValue({ ...mine, url: 'https://old.example/mcp' })
+    await mcpService.upsert('u', { id: 'mine', name: 'Notion', transportType: 'streamable-http', url: NOTION, authType: 'oauth' })
+    expect(repo.absorb).toHaveBeenCalledWith('u', 'shared', 'mine')
   })
 })

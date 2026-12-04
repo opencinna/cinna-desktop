@@ -51,6 +51,13 @@ it('starts a plugin’s connector only when it can run unattended (an agent has 
   await new Promise((done) => setTimeout(done, 0))
   expect(state.connect.mock.calls.map(([config]) => (config as { id: string }).id).sort()).toEqual(['mcp', 'ready'])
 })
+it('never opens a browser at launch for a plugin’s connector; the user’s own connect as before', async () => {
+  mcpRows.rows = [{ id: 'mcp', enabled: true }, { id: 'ready', enabled: true, managedBy: 'plugins:remote' }]
+  await reloadUserProviders(() => true)
+  await vi.waitFor(() => expect(state.connect).toHaveBeenCalledTimes(2))
+  const options = Object.fromEntries(state.connect.mock.calls.map(([config, opts]) => [(config as { id: string }).id, opts]))
+  expect(options).toEqual({ mcp: undefined, ready: { interactive: false } })
+})
 it('starts a connector made from a directory entry once its settings are filled in, with or without an agent (Settings → MCP registry connectors serve chats)', async () => {
   const ref = { source: 'core-mcp-directory', id: 'x' }
   mcpRows.rows = [

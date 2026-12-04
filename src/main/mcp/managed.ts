@@ -4,10 +4,14 @@
  * unified addons D5). The parts of their lifecycle every caller shares, kept
  * beside the row→config mapping so a launch always resolves them the same way:
  *
- * * **One row per snapshot.** Two agents pinning the same snapshot share a
- *   row; agents on different snapshots have one each, so neither re-points
- *   the other's server. A row is deleted only once no pin references its
- *   snapshot (`pluginMcpProviders.ts`).
+ * * **One row per snapshot, except a plain remote OAuth server.** Two agents
+ *   pinning the same snapshot share a row; agents on different snapshots have
+ *   one each, so neither re-points the other's server. A row is deleted only
+ *   once no pin references its snapshot (`pluginMcpProviders.ts`). A remote
+ *   OAuth server with no headers, bearer token or `${VAR}` is not a
+ *   snapshot's: it is one connector per URL (the user's own, else the shared
+ *   `plugins:remote` one, {@link PLUGIN_SHARED_REMOTE}), used by every plugin,
+ *   snapshot and agent that declares it.
  * * **The user's values are secret.** The names the plugin's `.mcp.json`
  *   leaves to the user — its `${VAR}` placeholders, `ManagedSpec.slots` — are
  *   stored encrypted (`env_secret_enc`, safeStorage, like a bearer token) and
@@ -64,10 +68,23 @@ import { isWorkInUse, type WorkCopySpec } from './workCopy'
 
 export const PLUGIN_MANAGER_PREFIX = 'plugin:'
 
+/**
+ * The `managed_by` of the one connector every plugin's remote OAuth server
+ * with the same URL shares (no headers, no bearer token, no `${VAR}`):
+ * one sign-in for every plugin, every snapshot and every agent that uses
+ * it (`pluginMcpProviders.ts`). Not a snapshot's: deleted once no agent uses it.
+ */
+export const PLUGIN_SHARED_REMOTE = 'plugins:remote'
+
+/** Whether a `managed_by` value is the plugins' shared remote connector ({@link PLUGIN_SHARED_REMOTE}). */
+export function isSharedRemote(managedBy: string | null | undefined): boolean {
+  return managedBy === PLUGIN_SHARED_REMOTE
+}
+
 /** What a managed row carries beside its command (the `managed_spec` column). */
 export interface ManagedSpec {
-  /** The cached plugin folder the server runs from (`${CLAUDE_PLUGIN_ROOT}`). */
-  root: string
+  /** The cached plugin folder the server runs from (`${CLAUDE_PLUGIN_ROOT}`); none on the plugins' shared remote connector. */
+  root?: string
   /** The names the user gives a value for — the plugin's `${VAR}` placeholders — stored encrypted. */
   slots: string[]
   /** An HTTP server's declared headers, `${VAR}` unresolved; an `Authorization: Bearer ${X}` is the bearer token instead. */

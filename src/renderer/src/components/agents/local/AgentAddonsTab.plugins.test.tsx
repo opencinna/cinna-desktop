@@ -116,6 +116,62 @@ describe('AgentAddonsTab — plugins', () => {
     expect(document.querySelector('[data-mcp-row="p-ledger"]')).toBeNull()
   })
 
+  it('draws the user’s own connector a plugin uses for its server inside the plugin’s row, not again as a connector', async () => {
+    const notion = { id: 'my-notion', name: 'My Notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', enabled: true, hasAuth: true, authType: 'oauth', status: 'connected', tools: [] }
+    providers = [notion, OWN]
+    attached = ['my-notion', 'jira']
+    plugins = [pin({ mcpServers: [{ name: 'notion', transport: 'http', disabled: false, mcpProviderId: 'my-notion' }] })]
+    renderTab()
+    await row()
+    await screen.findByRole('button', { name: 'Detach Atlassian from this agent' })
+    expect(screen.queryByRole('button', { name: 'Detach My Notion from this agent' })).toBeNull()
+  })
+
+  it('offers the sign-in of a nested remote connector that asked for one, in place', async () => {
+    const notion = { id: 'p-notion', name: 'notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', enabled: true, hasAuth: false, authType: 'oauth',
+      status: 'error', needsUser: true, tools: [], managedBy: 'plugins:remote' }
+    providers = [notion, OWN]
+    attached = ['p-notion', 'jira']
+    plugins = [pin({ mcpServers: [{ name: 'notion', transport: 'http', disabled: false, mcpProviderId: 'p-notion', setup: 'oauth' }] })]
+    const connect = vi.fn(async () => ({ success: true, status: 'awaiting-auth', tools: [] }))
+    ;(window.api as unknown as { mcp: Record<string, unknown> }).mcp.connect = connect
+    renderTab()
+    const plugin = await row()
+    fireEvent.click(within(plugin).getByRole('button', { expanded: false }))
+    fireEvent.click(within(plugin).getByRole('button', { name: 'Set up notion' }))
+    expect(await within(plugin).findByText('Sign in to notion to finish.')).toBeTruthy()
+    fireEvent.click(within(plugin).getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(connect).toHaveBeenCalledWith('p-notion'))
+    // The step can be closed again.
+    fireEvent.click(within(plugin).getByRole('button', { name: 'Not now' }))
+    expect(within(plugin).queryByText('Sign in to notion to finish.')).toBeNull()
+  })
+
+  it('closes the turn-on step with Not now', async () => {
+    const notion = { id: 'p-notion', name: 'notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', enabled: false, hasAuth: false, authType: 'oauth',
+      status: 'disconnected', tools: [], managedBy: 'plugins:remote' }
+    providers = [notion, OWN]
+    attached = ['p-notion', 'jira']
+    plugins = [pin({ mcpServers: [{ name: 'notion', transport: 'http', disabled: false, mcpProviderId: 'p-notion', setup: 'enable' }] })]
+    renderTab()
+    const plugin = await row()
+    fireEvent.click(within(plugin).getByRole('button', { expanded: false }))
+    fireEvent.click(within(plugin).getByRole('button', { name: 'Set up notion' }))
+    expect(await within(plugin).findByText(/is turned off on this computer/)).toBeTruthy()
+    fireEvent.click(within(plugin).getByRole('button', { name: 'Not now' }))
+    expect(within(plugin).queryByText(/is turned off on this computer/)).toBeNull()
+  })
+
+  it('keeps the user’s own connector as a row of its own when the plugin’s server using it is off', async () => {
+    const notion = { id: 'my-notion', name: 'My Notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', enabled: true, hasAuth: true, authType: 'oauth', status: 'connected', tools: [] }
+    providers = [notion, OWN]
+    attached = ['my-notion', 'jira']
+    plugins = [pin({ mcpServers: [{ name: 'notion', transport: 'http', disabled: true, mcpProviderId: 'my-notion' }] })]
+    renderTab()
+    await row()
+    expect(await screen.findByRole('button', { name: 'Detach My Notion from this agent' })).toBeTruthy()
+  })
+
   it('expands to its parts, each switch writing the pin’s disabled', async () => {
     renderTab()
     const plugin = await row()

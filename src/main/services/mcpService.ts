@@ -11,12 +11,14 @@ import {
   directorySlotStates,
   encryptManagedSecrets,
   isDirectorySecretRow,
+  isSharedRemote,
   managedSecrets,
   managedSlotStates,
   missingManagedEnv
 } from '../mcp/managed'
 import { addonPolicies } from './addonDirectory/policy'
 import { pluginTitleOf } from './pluginTree'
+import { sharedRowsToFold } from './pluginMcpProviders'
 import { basename } from 'node:path'
 import { createLogger } from '../logger/logger'
 
@@ -45,8 +47,22 @@ export interface McpProviderDto {
   connecting?: boolean
   /** A pinned plugin owns it (`plugin:<entry_uuid>@<sha>`): only its env values, credentials and on/off are editable. */
   managedBy?: string
-  /** What the plugin that owns it calls itself (its cached manifest's `displayName`, else `name`, else its folder's name). */
+  /**
+   * What the plugin that owns it calls itself (its cached manifest's
+   * `displayName`, else `name`, else its folder's name); for the plugins'
+   * shared remote connector, see `managedByTitles`.
+   */
   managedByTitle?: string
+  /** The plugins' shared remote connector (`managedBy` `plugins:remote`): the titles of the plugins on the agents that use it (empty when none can be read). */
+  managedByTitles?: string[]
+  /** The plugins' shared remote connector (`managedBy` `plugins:remote`): the names of the agents that use it. */
+  managedByAgents?: string[]
+  /** The user's own connector that plugins attached to agents (a plugin uses it for its server): those plugins' titles. */
+  usedByTitles?: string[]
+  /** The same: the names of the agents whose plugin attached it. */
+  usedByAgents?: string[]
+  /** Its last connect ended because the server needs the user to sign in (a non-interactive connect); absent otherwise. */
+  needsUser?: boolean
   /**
    * The settings the user fills in, and whether each has a value — never the
    * value: a managed provider's, and a local connector's made from a
@@ -89,6 +105,9 @@ async function toDto(row: McpProviderRow): Promise<McpProviderDto> {
   // The keystore first: the connection state below is read after it, as it is now.
   const env = row.managedBy ? managedEnvView(row) : isDirectorySecretRow(row) ? await directoryEnvView(row) : ((row.env as Record<string, string> | null) ?? undefined)
   const envSlots = row.managedBy ? await managedSlotStates(row) : isDirectorySecretRow(row) ? await directorySlotStates(row) : undefined
+  const shared = isSharedRemote(row.managedBy) ? await sharedUseOf(row) : null
+  // The user's own remote connector that a plugin attached: named where it is listed.
+  const used = !row.managedBy && row.transportType !== 'stdio' ? await sharedUseOf(row) : null
   const conn = mcpManager.getConnection(row.id)
   return {
     id: row.id,
@@ -107,8 +126,46 @@ async function toDto(row: McpProviderRow): Promise<McpProviderDto> {
     tools: conn?.tools ?? [],
     error: conn?.error,
     ...(mcpManager.connecting(row.id) ? { connecting: true } : {}),
-    ...(row.managedBy ? { managedBy: row.managedBy, managedByTitle: managedTitleOf(row), envSlots } : {}),
+    ...(mcpManager.needsUser(row.id) ? { needsUser: true } : {}),
+    ...(row.managedBy && !shared ? { managedBy: row.managedBy, managedByTitle: managedTitleOf(row), envSlots } : {}),
+    ...(shared
+      ? { managedBy: row.managedBy!, managedByTitles: shared.titles, managedByAgents: shared.agents, envSlots }
+      : {}),
+    ...(used && used.agents.length > 0 ? { usedByTitles: used.titles, usedByAgents: used.agents } : {}),
     ...(isDirectorySecretRow(row) ? { envSlots } : {})
+  }
+}
+
+/** Who uses the plugins' shared remote connector (`marketplacePluginService`, loaded on use: it sits above this service). */
+async function sharedUseOf(row: McpProviderRow): Promise<{ titles: string[]; agents: string[] }> {
+  try {
+    const { marketplacePluginService } = await import('./marketplacePluginService')
+    return marketplacePluginService.sharedConnectorUse(row.userId, row)
+  } catch (err) {
+    logger.warn('the users of a shared plugin connector could not be read', { providerId: row.id, error: String(err) })
+    return { titles: [], agents: [] }
+  }
+}
+
+/**
+ * The user's own remote OAuth connector, just made or re-pointed: the plugins'
+ * shared connector for the same server folds into it at once (`absorb`: the
+ * agents' links move to it, and the shared one's sign-in when it has none),
+ * so no agent holds two connectors for one server and nobody signs in twice.
+ * Answers the row as it is now. Never throws.
+ */
+function foldSharedInto(userId: string, row: McpProviderRow): McpProviderRow {
+  try {
+    const folds = sharedRowsToFold(mcpProviderRepo.list(userId), row)
+    for (const fold of folds) {
+      if (!mcpProviderRepo.absorb(userId, fold.from, fold.into)) continue
+      logger.info('plugins’ shared connector folded into the user’s own', { providerId: fold.from, into: fold.into })
+      void mcpManager.disconnect(fold.from).catch(() => undefined)
+    }
+    return folds.length > 0 ? (mcpProviderRepo.getOwned(userId, row.id) ?? row) : row
+  } catch (err) {
+    logger.warn('the plugins’ shared connector could not be folded into the user’s own', { providerId: row.id, error: String(err) })
+    return row
   }
 }
 
@@ -319,6 +376,11 @@ async function upsertManaged(userId: string, existing: McpProviderRow, input: Up
   return { id, row: await toDto(row) }
 }
 
+/** Whether an edit moved the connector to another server or auth kind (what can make it the user's one for a server). */
+function serverOrAuthChanged(before: McpProviderRow, after: McpProviderRow): boolean {
+  return before.url !== after.url || before.transportType !== after.transportType || before.authType !== after.authType
+}
+
 /** The sentence an edit is refused with when its connector changed while the edit's values were encrypted. */
 const CHANGED_WHILE_SAVING = 'The connector changed while it was being saved. Try again.'
 
@@ -351,7 +413,7 @@ export const mcpService = {
     if (existing) assertUnchanged(existing, mcpProviderRepo.getOwned(userId, existing.id))
     assertCreateAllowed(userId, input, registryRef, existing)
 
-    const { id, created, row } = mcpProviderRepo.upsert(userId, {
+    const { id, created, row: written } = mcpProviderRepo.upsert(userId, {
       id: input.id,
       name: input.name,
       transportType: input.transportType,
@@ -365,6 +427,8 @@ export const mcpService = {
       bearerTokenEncrypted,
       ...(registryRef ? { registryRef } : {})
     })
+    // A new connector, or one whose server changed: a shared plugin connector of that server folds into it first.
+    const row = created || (existing && serverOrAuthChanged(existing, written)) ? foldSharedInto(userId, written) : written
 
     logger.info(created ? 'mcp created' : 'mcp updated', {
       providerId: id,
@@ -402,7 +466,7 @@ export const mcpService = {
       connect: boolean
     }
   ): Promise<{ id: string; status: string; needsUser: boolean; error?: string }> {
-    const { id, row } = mcpProviderRepo.upsert(userId, {
+    const { id, row: written } = mcpProviderRepo.upsert(userId, {
       name: input.name,
       ...(input.transportType === 'stdio'
         ? { transportType: 'stdio' as const, command: input.command, args: input.args, env: Object.keys(input.env).length > 0 ? input.env : null, authType: 'oauth' as const }
@@ -410,6 +474,7 @@ export const mcpService = {
       enabled: true,
       registryRef: input.registryRef
     })
+    const row = foldSharedInto(userId, written)
     logger.info('mcp created from directory', { providerId: id, source: input.registryRef.source, authType: row.authType })
     if (!input.connect) return { id, status: 'disconnected', needsUser: false }
     try {

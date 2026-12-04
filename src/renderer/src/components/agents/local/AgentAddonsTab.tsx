@@ -68,7 +68,8 @@ export const PLUGIN_REF_SOURCE = 'core-marketplace-plugin'
  * cascades, and the provider list may simply not have caught up), a kit
  * agent's skills and its pinned plugins, and the connectors its manifest
  * names (`mcp_servers[]`) that this computer does not meet yet. A connector a
- * plugin manages is drawn inside its plugin's row, never as a row of its own;
+ * plugin manages — or the user's own that a plugin uses for its server — is
+ * drawn inside its plugin's row, never as a row of its own;
  * a manifest connector that is met is the connector's own row, and one whose
  * connector is attached already is that row too (never listed twice). The tab
  * and its badge count the same list.
@@ -80,9 +81,11 @@ export function addonListItems(
   plugins: readonly PluginPinStatus[] = [],
   requirements: readonly AddonMcpRequirement[] = []
 ): AddonListItem[] {
+  // A connector of the user's own that one of the agent's plugins uses for its server is drawn inside that plugin's row.
+  const pluginServerIds = new Set(plugins.flatMap((plugin) => plugin.mcpServers.flatMap((server) => (server.mcpProviderId && !server.disabled ? [server.mcpProviderId] : []))))
   const connectors: AddonListItem[] = (ids ?? []).flatMap((id) => {
     const provider = providers?.find((p) => p.id === id)
-    return provider && !provider.managedBy ? [{ kind: 'mcp' as const, key: `mcp:${id}`, title: provider.name, provider }] : []
+    return provider && !provider.managedBy && !pluginServerIds.has(id) ? [{ kind: 'mcp' as const, key: `mcp:${id}`, title: provider.name, provider }] : []
   })
   const pluginRows: AddonListItem[] = plugins.map((plugin) => ({ kind: 'plugin' as const, key: `plugin:${plugin.name}`, title: plugin.title || plugin.name, plugin }))
   // An own skill and a pin may share a name (an error the row shows), and so may two pins.
@@ -92,7 +95,7 @@ export function addonListItems(
     title: skill.source !== 'authored' && skill.title ? skill.title : skill.name,
     skill
   }))
-  const shownIds = new Set(connectors.map((item) => (item.kind === 'mcp' ? item.provider.id : '')))
+  const shownIds = new Set([...connectors.map((item) => (item.kind === 'mcp' ? item.provider.id : '')), ...pluginServerIds])
   const requirementRows: AddonListItem[] = requirements
     .filter((requirement) => requirement.state !== 'ready' && !(requirement.mcpProviderId && shownIds.has(requirement.mcpProviderId)))
     .map((requirement) => ({ kind: 'requirement' as const, key: `requirement:${requirement.name}`, title: requirement.name, requirement }))

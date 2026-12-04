@@ -73,7 +73,8 @@ export async function reloadUserProviders(current: () => boolean = () => true): 
           const blocked = await marketplacePluginService.launchBlockOf(provider, config)
           if (!current()) return undefined
           if (!runs && blocked === null) return undefined
-          return mcpManager.connect(config)
+          // Never a browser at launch: a plugin's OAuth server that needs a sign-in reads so on its row instead.
+          return mcpManager.connect(config, { interactive: false })
         })
         .catch((err) => logger.error(`Failed to init MCP ${provider.name}`, err))
       continue

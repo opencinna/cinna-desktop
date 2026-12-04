@@ -75,6 +75,35 @@ it('says From a plugin when main does not name the plugin, and keeps Delete on t
   expect(screen.queryByText('From a plugin')).toBeNull()
 })
 
+it('marks the plugins’ shared remote connector: one plugin by title, several by count, the tooltip naming the agents', () => {
+  const base = { id: 'p1', name: 'notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', enabled: true, hasAuth: true,
+    authType: 'oauth', status: 'connected', tools: [], managedBy: 'plugins:remote' }
+  const { unmount } = render(<MCPProviderCard provider={{ ...base, managedByTitles: ['Notion'], managedByAgents: ['Alpha', 'Beta'] }} />)
+  expect(screen.getByText('From Notion').closest('[title]')?.getAttribute('title')).toBe(
+    'One sign-in shared by the plugins on Alpha and Beta. Removed when the last of those plugins is removed.'
+  )
+  expect(screen.queryByRole('button', { name: 'Delete MCP notion' })).toBeNull()
+  unmount()
+  const many = render(<MCPProviderCard provider={{ ...base, managedByTitles: ['Notion', 'Notion Tasks'], managedByAgents: ['Alpha', 'Beta', 'Gamma'] }} />)
+  expect(screen.getByText('From 2 plugins').closest('[title]')?.getAttribute('title')).toBe(
+    'Plugins: Notion and Notion Tasks. One sign-in shared by the plugins on Alpha, Beta and Gamma. Removed when the last of those plugins is removed.'
+  )
+  many.unmount()
+  render(<MCPProviderCard provider={{ ...base, managedByTitles: [], managedByAgents: [] }} />)
+  expect(screen.getByText('From a plugin').closest('[title]')?.getAttribute('title')).toBe('One sign-in shared by your agents’ plugins.')
+})
+
+it('marks a user’s own connector that plugins use, and keeps its Delete', () => {
+  const base = { id: 'p1', name: 'notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', enabled: true, hasAuth: true,
+    authType: 'oauth', status: 'connected', tools: [] }
+  const { unmount } = render(<MCPProviderCard provider={{ ...base, usedByTitles: ['Notion'], usedByAgents: ['Alpha'] }} />)
+  expect(screen.getByText('Used by Notion').closest('[title]')?.getAttribute('title')).toBe('One sign-in shared by the plugins on Alpha.')
+  expect(screen.getByRole('button', { name: 'Delete MCP notion' })).toBeTruthy()
+  unmount()
+  render(<MCPProviderCard provider={{ ...base, usedByTitles: ['Notion', 'Tasks'], usedByAgents: ['Alpha', 'Beta'] }} />)
+  expect(screen.getByText('Used by 2 plugins')).toBeTruthy()
+})
+
 it('asks one password field per stored setting, never showing a value, and sends every name (blank keeps)', () => {
   upsertMutate.mockClear()
   render(<MCPProviderCard provider={{ id: 'p2', name: 'ledger', transportType: 'stdio', command: 'node', args: ['s.mjs'],

@@ -303,6 +303,22 @@ describe('AddonPicker — plugins', () => {
     expect(view.queryByText('Ready in the next chat')).toBeNull()
   })
 
+  it('asks for the sign-in when the remote server its add started needs one, and Connect signs in', async () => {
+    add.mockResolvedValue({ ok: true, next: null, starting: ['p-notion'] })
+    providers = [{ id: 'p-notion', name: 'notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', enabled: true, hasAuth: false, authType: 'oauth',
+      status: 'error', error: 'MCP authorization needs the user. Connect it in Settings.', needsUser: true, tools: [], managedBy: 'plugins:remote' }]
+    const connect = vi.fn(async () => ({ success: true, status: 'awaiting-auth', tools: [] }))
+    ;(window.api as unknown as { mcp: Record<string, unknown> }).mcp.connect = connect
+    mount()
+    const view = await openPlugin()
+    fireEvent.click(view.getByRole('button', { name: 'Add — runs code on this computer' }))
+    expect(await view.findByText(/Sign in to ledger-tools to finish\./)).toBeTruthy()
+    expect(detail().querySelector('[data-addon-setup="oauth"]')).not.toBeNull()
+    expect(view.queryByText('It did not connect.')).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(connect).toHaveBeenCalledWith('p-notion'))
+  })
+
   it('says in place that Check again still finds no Node.js', async () => {
     answer = { ...answer, entries: [plugin({ state: 'blocked', stateReason: 'Needs Node.js — install it from nodejs.org' })] }
     recheckRuntimes.mockResolvedValue({ ok: true, node: false, docker: false })

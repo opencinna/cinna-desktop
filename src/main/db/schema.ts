@@ -298,7 +298,13 @@ export const agentMcpProviders = sqliteTable(
       .references(() => mcpProviders.id, { onDelete: 'cascade' }),
     createdAt: integer('created_at', { mode: 'timestamp' })
       .notNull()
-      .$defaultFn(() => new Date())
+      .$defaultFn(() => new Date()),
+    /**
+     * Who attached it: null for the user (the directory, the picker), `'plugin'`
+     * for a plugin's sync. A plugin's sync lets go only of what a plugin
+     * attached; the user attaching a plugin-attached connector claims it.
+     */
+    attachedBy: text('attached_by').$type<'plugin'>()
   },
   (table) => [primaryKey({ columns: [table.agentId, table.mcpProviderId] })]
 )

@@ -24,15 +24,38 @@ export const agentMcpRepo = {
       .map((r) => r.id)
   },
 
-  /** Idempotent: attaching twice keeps the first attachment time. */
-  attach(agentId: string, mcpProviderId: string): boolean {
-    return (
-      getDb()
+  /**
+   * Idempotent: attaching twice keeps the first attachment time. `by`
+   * `'plugin'`: a plugin's sync attached it (a link that exists stays as it
+   * is). The user attaching (no `by`) a link a plugin made claims it — no
+   * plugin's sync lets go of it then. Answers whether a link was made.
+   */
+  attach(agentId: string, mcpProviderId: string, by?: 'plugin'): boolean {
+    const db = getDb()
+    if (
+      db
         .insert(agentMcpProviders)
-        .values({ agentId, mcpProviderId })
+        .values({ agentId, mcpProviderId, attachedBy: by ?? null })
         .onConflictDoNothing()
         .run().changes > 0
-    )
+    ) return true
+    if (!by) {
+      db.update(agentMcpProviders)
+        .set({ attachedBy: null })
+        .where(and(eq(agentMcpProviders.agentId, agentId), eq(agentMcpProviders.mcpProviderId, mcpProviderId)))
+        .run()
+    }
+    return false
+  },
+
+  /** Who made the link: `'plugin'` for a plugin's sync, null for the user (or no link). */
+  attachedBy(agentId: string, mcpProviderId: string): 'plugin' | null {
+    const row = getDb()
+      .select({ by: agentMcpProviders.attachedBy })
+      .from(agentMcpProviders)
+      .where(and(eq(agentMcpProviders.agentId, agentId), eq(agentMcpProviders.mcpProviderId, mcpProviderId)))
+      .get()
+    return row?.by === 'plugin' ? 'plugin' : null
   },
 
   detach(agentId: string, mcpProviderId: string): boolean {

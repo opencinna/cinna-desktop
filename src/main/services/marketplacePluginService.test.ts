@@ -28,9 +28,10 @@ const MARKETPLACE = '8d2f4a6b-1c3e-4a5b-9c7d-0e1f2a3b4c5d'
 const host = vi.hoisted(() => ({ userData: '', signedIn: true }))
 const cinnaFetch = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<unknown>>())
 const cinnaFetchBytes = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<unknown>>())
-const located = vi.hoisted(() => ({ dir: '' }))
+const located = vi.hoisted(() => ({ dir: '', others: [] as string[] }))
 const remote = vi.hoisted(() => ({ ownRepo: false, originUrl: null as string | null, cinnaServer: null as string | null }))
-const tables = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[], links: [] as { agentId: string; id: string }[], next: 1 }))
+const tables = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[], links: [] as { agentId: string; id: string }[], byPlugin: new Set<string>(), next: 1 }))
+const connections = vi.hoisted(() => ({ needsUser: new Set<string>(), status: {} as Record<string, string> }))
 const path = vi.hoisted(() => ({ found: {} as Record<string, string | null> }))
 const ensureUv = vi.hoisted(() => vi.fn(async () => ({ uvBin: '/ud/uv', uvxBin: '/ud/uvx', env: {} })))
 
@@ -56,7 +57,7 @@ vi.mock('./localAgents/localAgentService', () => ({
 }))
 // The agent index the pins are read through (garbage collection, a row's "is any pin still on it").
 vi.mock('./localAgents/scannerService', () => ({
-  scannerService: { markAllRootsDirty: () => {}, scanRootCached: () => ({ agents: located.dir ? [{ path: located.dir, skills: [] }] : [] }) }
+  scannerService: { markAllRootsDirty: () => {}, scanRootCached: () => ({ agents: located.dir ? [located.dir, ...located.others].map((path) => ({ path, skills: [] })) : [] }) }
 }))
 vi.mock('./serviceCredentials/service', () => ({ serviceCredentialService: { autoAttachSkills: async () => [], detachUnusedAutoAttachments: async () => [] } }))
 vi.mock('../db/agents', () => ({ agentRepo: { listFolder: () => [] } }))
@@ -64,7 +65,11 @@ vi.mock('../db/agentRoots', () => ({ agentRootRepo: { list: () => [{ id: 'root-1
 vi.mock('./localAgents/gitService', () => ({ gitService: { readShareRemote: async () => ({ ...remote, refusal: null }) } }))
 vi.mock('./localAgents/defaultEngineService', () => ({ defaultEngineService: { current: () => 'claude' } }))
 vi.mock('./conductorBridge', () => ({ conductorBridge: { refreshAgent: () => {} } }))
-vi.mock('../mcp/manager', () => ({ mcpManager: { disconnect: async () => undefined } }))
+vi.mock('../mcp/manager', () => ({ mcpManager: {
+  disconnect: async () => undefined,
+  needsUser: (id: string) => connections.needsUser.has(id),
+  getConnection: (id: string) => (connections.status[id] ? { status: connections.status[id] } : undefined)
+} }))
 // What an Add starts at once: every connector it is handed, as if none were up yet.
 const connectAfterAdd = vi.hoisted(() => vi.fn((_user: string, _agent: string, ids: readonly string[]) => [...ids]))
 vi.mock('./agentMcpService', () => ({ agentMcpService: { connectAfterAdd } }))
@@ -87,16 +92,39 @@ vi.mock('../db/mcpProviders', () => ({
     delete: (_userId: string, id: string) => {
       tables.rows = tables.rows.filter((row) => row.id !== id)
       return true
+    },
+    setManaged: (_userId: string, id: string, managedBy: string, managedSpec: unknown) => {
+      const row = tables.rows.find((candidate) => candidate.id === id)
+      if (!row) return false
+      Object.assign(row, { managedBy, managedSpec })
+      return true
+    },
+    absorb: (_userId: string, from: string, to: string) => {
+      const source = tables.rows.find((row) => row.id === from)
+      const target = tables.rows.find((row) => row.id === to)
+      if (!source || !target) return false
+      for (const link of tables.links.filter((l) => l.id === from)) {
+        if (tables.links.some((l) => l.agentId === link.agentId && l.id === to)) continue
+        tables.links.push({ agentId: link.agentId, id: to })
+        tables.byPlugin.add(`${link.agentId}|${to}`)
+      }
+      tables.links = tables.links.filter((l) => l.id !== from)
+      if (!target.authTokensEncrypted && source.authTokensEncrypted) target.authTokensEncrypted = source.authTokensEncrypted
+      tables.rows = tables.rows.filter((row) => row.id !== from)
+      return true
     }
   }
 }))
 vi.mock('../db/agentMcp', () => ({
   agentMcpRepo: {
     listProviderIds: (_user: string, agentId: string) => tables.links.filter((l) => l.agentId === agentId).map((l) => l.id),
-    attach: (agentId: string, id: string) => {
+    attach: (agentId: string, id: string, by?: 'plugin') => {
       tables.links.push({ agentId, id })
+      if (by) tables.byPlugin.add(`${agentId}|${id}`)
       return true
     },
+    attachedBy: (agentId: string, id: string) => (tables.byPlugin.has(`${agentId}|${id}`) ? 'plugin' : null),
+    agentsUsing: (_user: string, id: string) => tables.links.filter((l) => l.id === id).map((l) => ({ id: l.agentId, name: l.agentId })),
     detach: (agentId: string, id: string) => {
       tables.links = tables.links.filter((l) => !(l.agentId === agentId && l.id === id))
       return true
@@ -208,10 +236,14 @@ beforeEach(() => {
   mkdirSync(agentDir, { recursive: true })
   writeManifest()
   located.dir = agentDir
+  located.others = []
   remote.ownRepo = false
   remote.originUrl = null
   tables.rows = []
   tables.links = []
+  tables.byPlugin.clear()
+  connections.needsUser.clear()
+  connections.status = {}
   path.found = { node: '/usr/local/bin/node', npx: '/usr/local/bin/npx' }
   cinnaFetch.mockReset()
   cinnaFetchBytes.mockReset()
@@ -705,5 +737,155 @@ describe('managed connectors over time', () => {
     // Not attached to any agent.
     tables.links = []
     expect(await marketplacePluginService.startsUnattended(row())).toBe(false)
+  })
+})
+
+describe('a plugin’s remote OAuth server: one shared connector, a sign-in step', () => {
+  const NOTION_JSON = JSON.stringify({ mcpServers: { notion: { type: 'http', url: 'https://mcp.notion.com/mcp' } } })
+  const notionTgz = (version = '1.0.0'): Buffer => pluginTgz(version, [], 'carbone', NOTION_JSON)
+
+  it('adds it as the shared connector and starts it at once; once the server asks for a sign-in, the step is oauth', async () => {
+    const archive = notionTgz()
+    serve([entry(archive)], [archive])
+    const result = await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    expect(tables.rows).toHaveLength(1)
+    const id = tables.rows[0].id as string
+    expect(tables.rows[0]).toMatchObject({ managedBy: 'plugins:remote', url: 'https://mcp.notion.com/mcp', authType: 'oauth', managedSpec: { slots: [] } })
+    expect(result).toEqual({ ok: true, name: 'carbone', archiveSha256: sha256Of(archive), next: null, starting: [id] })
+    const serverOf = async () => {
+      const status = await marketplacePluginService.status(USER, AGENT_ID)
+      return status.ok ? status.plugins[0].mcpServers[0] : null
+    }
+    // Not asked yet: nothing to set up (it may need no auth at all).
+    expect(await serverOf()).toEqual({ name: 'notion', transport: 'http', disabled: false, mcpProviderId: id })
+    connections.needsUser.add(id)
+    expect(await serverOf()).toMatchObject({ mcpProviderId: id, setup: 'oauth' })
+    connections.needsUser.clear()
+    connections.status[id] = 'awaiting-auth'
+    expect(await serverOf()).toMatchObject({ setup: 'oauth' })
+    // Signed in: nothing more to do.
+    tables.rows[0].authTokensEncrypted = Buffer.from('t')
+    expect(await serverOf()).not.toHaveProperty('setup')
+  })
+
+  it('turning the server off keeps the shared connector and its sign-in, turning it on finds the same row, and removing the plugin deletes it', async () => {
+    const archive = notionTgz()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    const id = tables.rows[0].id as string
+    tables.rows[0].authTokensEncrypted = Buffer.from('t')
+    const serverOf = async () => {
+      const status = await marketplacePluginService.status(USER, AGENT_ID)
+      return status.ok ? status.plugins[0].mcpServers[0] : null
+    }
+    expect(await marketplacePluginService.setDisabled(USER, AGENT_ID, 'carbone', { mcpServers: ['notion'] })).toMatchObject({ ok: true })
+    expect(tables.rows.map((row) => row.id)).toEqual([id])
+    expect(tables.rows[0].authTokensEncrypted).toEqual(Buffer.from('t'))
+    expect(tables.links).toEqual([])
+    // A server that is off names no connector (a user's own one stays its own row in the tab).
+    expect(await serverOf()).not.toHaveProperty('mcpProviderId')
+    // Not even the start-up sweep deletes it while the pin declares the server.
+    marketplacePluginService.collectGarbage()
+    expect(tables.rows.map((row) => row.id)).toEqual([id])
+    expect(await marketplacePluginService.setDisabled(USER, AGENT_ID, 'carbone', { mcpServers: [] })).toMatchObject({ ok: true })
+    expect(tables.rows.map((row) => row.id)).toEqual([id])
+    expect(tables.rows[0].authTokensEncrypted).toEqual(Buffer.from('t'))
+    expect(tables.links).toEqual([{ agentId: AGENT_ID, id }])
+    expect(await marketplacePluginService.remove(USER, AGENT_ID, 'carbone')).toMatchObject({ ok: true })
+    expect(tables.rows).toEqual([])
+  })
+
+  it('another pin whose snapshot is not on this computer does not keep an unused shared connector forever', async () => {
+    const archive = notionTgz()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    expect(tables.rows).toHaveLength(1)
+    // Another agent pins a plugin whose download never happened (offline, withdrawn): nothing of it is cached.
+    const other = mkdtempSync(join(root, 'other-agent-'))
+    writeFileSync(join(other, 'cinna-agent.json'), JSON.stringify({ id: 'other', slug: 'other', name: 'Other', marketplace_plugins: [pinOf(archive, { entry_uuid: '9f9f9f9f-1111-4222-8333-444455556666', name: 'other', archive_sha256: 'f'.repeat(64) })] }))
+    located.others = [other]
+    expect(await marketplacePluginService.remove(USER, AGENT_ID, 'carbone')).toMatchObject({ ok: true })
+    expect(tables.rows).toEqual([])
+  })
+
+  it('an Update keeps the shared connector and its sign-in', async () => {
+    const old = notionTgz()
+    serve([entry(old)], [old])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    const id = tables.rows[0].id
+    tables.rows[0].authTokensEncrypted = Buffer.from('t')
+    const latest = notionTgz('2.0.0')
+    serve([entry(latest, { version: '2.0.0' })], [latest])
+    expect(await marketplacePluginService.update(USER, AGENT_ID, 'carbone')).toMatchObject({ ok: true })
+    expect(tables.rows.map((row) => row.id)).toEqual([id])
+    expect(tables.rows[0].authTokensEncrypted).toEqual(Buffer.from('t'))
+    expect(tables.links).toEqual([{ agentId: AGENT_ID, id }])
+  })
+
+  it('names the plugins and agents that share the connector, for its card', async () => {
+    const archive = notionTgz()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    expect(marketplacePluginService.sharedConnectorUse(USER, tables.rows[0] as never)).toEqual({ titles: ['carbone'], agents: [AGENT_ID] })
+  })
+
+  it('names the plugins on a user’s own connector for the server only where a plugin attached it', async () => {
+    const archive = notionTgz()
+    serve([entry(archive)], [archive])
+    tables.rows.push({ id: 'mine', userId: USER, name: 'Notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', authType: 'oauth', managedBy: null, createdAt: new Date(1) })
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    const mine = tables.rows.find((row) => row.id === 'mine') as never
+    expect(marketplacePluginService.sharedConnectorUse(USER, mine)).toEqual({ titles: ['carbone'], agents: [AGENT_ID] })
+    // The user attached it by hand: not the plugins' to name.
+    tables.byPlugin.delete(`${AGENT_ID}|mine`)
+    expect(marketplacePluginService.sharedConnectorUse(USER, mine)).toEqual({ titles: [], agents: [] })
+  })
+
+  it('a disabled server names no connector in status, even the user’s own one that stays attached', async () => {
+    const archive = notionTgz()
+    serve([entry(archive)], [archive])
+    tables.rows.push({ id: 'mine', userId: USER, name: 'Notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', authType: 'oauth', managedBy: null, createdAt: new Date(1) })
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    const serverOf = async () => {
+      const status = await marketplacePluginService.status(USER, AGENT_ID)
+      return status.ok ? status.plugins[0].mcpServers[0] : null
+    }
+    expect(await serverOf()).toMatchObject({ mcpProviderId: 'mine' })
+    tables.byPlugin.delete(`${AGENT_ID}|mine`)
+    await marketplacePluginService.setDisabled(USER, AGENT_ID, 'carbone', { mcpServers: ['notion'] })
+    expect(tables.links).toEqual([{ agentId: AGENT_ID, id: 'mine' }])
+    expect(await serverOf()).toMatchObject({ name: 'notion', disabled: true })
+    expect(await serverOf()).not.toHaveProperty('mcpProviderId')
+  })
+
+  it('folds the per-snapshot connectors made before into one at start, keeping a sign-in; a second start changes nothing', () => {
+    const legacy = (id: string, sha: string, tokens: string | null, createdAt: number) => ({
+      id, userId: USER, name: 'notion', transportType: 'streamable-http', command: null, args: null, url: 'https://mcp.notion.com/mcp', env: null,
+      enabled: true, authType: 'oauth', managedBy: `plugin:${ENTRY}@${sha}`, managedSpec: { root: `/cache/${sha}`, slots: [] },
+      authTokensEncrypted: tokens ? Buffer.from(tokens) : null, createdAt: new Date(createdAt)
+    })
+    tables.rows = [legacy('v1', '1'.repeat(64), 'signed-in', 1), legacy('v2', '2'.repeat(64), null, 2)]
+    tables.links = [{ agentId: 'folder:a', id: 'v1' }, { agentId: 'folder:b', id: 'v2' }]
+    marketplacePluginService.collectGarbage()
+    expect(tables.rows).toHaveLength(1)
+    expect(tables.rows[0]).toMatchObject({ id: 'v1', managedBy: 'plugins:remote', managedSpec: { slots: [] }, authTokensEncrypted: Buffer.from('signed-in') })
+    expect(tables.links).toEqual([{ agentId: 'folder:a', id: 'v1' }, { agentId: 'folder:b', id: 'v1' }])
+    expect(tables.byPlugin.has('folder:b|v1')).toBe(true)
+    const before = JSON.stringify(tables)
+    marketplacePluginService.collectGarbage()
+    expect(JSON.stringify(tables)).toBe(before)
+  })
+
+  it('folds them into a connector the user added for the server, moving the sign-in when it has none', () => {
+    tables.rows = [
+      { id: 'mine', userId: USER, name: 'My Notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', authType: 'oauth', managedBy: null, authTokensEncrypted: null, createdAt: new Date(5) },
+      { id: 'v1', userId: USER, name: 'notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', authType: 'oauth', managedBy: `plugin:${ENTRY}@${'1'.repeat(64)}`,
+        managedSpec: { root: '/c', slots: [] }, authTokensEncrypted: Buffer.from('signed-in'), createdAt: new Date(1) }
+    ]
+    tables.links = [{ agentId: 'folder:a', id: 'v1' }]
+    marketplacePluginService.collectGarbage()
+    expect(tables.rows.map((row) => [row.id, row.managedBy])).toEqual([['mine', null]])
+    expect(tables.rows[0].authTokensEncrypted).toEqual(Buffer.from('signed-in'))
+    expect(tables.links).toEqual([{ agentId: 'folder:a', id: 'mine' }])
   })
 })

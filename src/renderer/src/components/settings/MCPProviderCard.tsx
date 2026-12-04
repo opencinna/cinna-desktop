@@ -13,9 +13,23 @@ import { SettingsBadge, SettingsButton, SettingsIconButton } from './SettingsLay
 import { STDIO_RUNTIME_TEXT } from '../../../../shared/stdioRuntimeText'
 import { useAddonPolicy } from '../../hooks/useAddonDirectory'
 
+/** "A", "A and B", "A, B and C". */
+function listOf(items: readonly string[]): string {
+  return items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+}
+
 export const MCP_CARD_TEXT = {
   fromPlugin: (title: string | undefined) => (title ? `From ${title}` : 'From a plugin'),
-  fromPluginTitle: 'A plugin on an agent added it; it goes when the plugin is removed from the agent’s Addons tab'
+  fromPluginTitle: 'A plugin on an agent added it; it goes when the plugin is removed from the agent’s Addons tab',
+  /** The plugins' shared remote connector: one title, else how many. */
+  fromPlugins: (titles: readonly string[]) => (titles.length === 1 ? `From ${titles[0]}` : titles.length > 1 ? `From ${titles.length} plugins` : 'From a plugin'),
+  /** The user's own connector that plugins use. */
+  usedByPlugins: (titles: readonly string[]) => (titles.length === 1 ? `Used by ${titles[0]}` : titles.length > 1 ? `Used by ${titles.length} plugins` : 'Used by a plugin'),
+  /** The tooltip: the plugins named when there are several, then the agents they are on. */
+  sharedTitle: (titles: readonly string[], agents: readonly string[], removal: boolean): string =>
+    (titles.length > 1 ? `Plugins: ${listOf(titles)}. ` : '') +
+    (agents.length > 0 ? `One sign-in shared by the plugins on ${listOf(agents)}.` : 'One sign-in shared by your agents’ plugins.') +
+    (removal && agents.length > 0 ? ' Removed when the last of those plugins is removed.' : '')
 } as const
 
 interface MCPProviderCardProps {
@@ -35,8 +49,15 @@ interface MCPProviderCardProps {
     error?: string
     /** A plugin owns it: only its settings values, sign-in and on/off are editable. */
     managedBy?: string
-    /** The owning plugin's title, when main sends it; the badge says "From a plugin" otherwise. */
+    /** The owning plugin's title (the sharing plugins' titles, joined), when main sends it; the badge says "From a plugin" otherwise. */
     managedByTitle?: string
+    /** The plugins' shared remote connector: the agents that use it, named in the badge's tooltip. */
+    managedByAgents?: string[]
+    /** The shared connector: the plugins that use it (the badge names one, counts several). */
+    managedByTitles?: string[]
+    /** The user's own connector that plugins use: their titles and the agents' names. */
+    usedByTitles?: string[]
+    usedByAgents?: string[]
     /**
      * Its settings whose values main keeps to itself (a plugin's connector, or
      * a local one made from a directory entry), with whether each has one: the
@@ -424,7 +445,16 @@ export function MCPProviderCard({ provider, detach }: MCPProviderCardProps): Rea
         >
           <span className="min-w-0 truncate font-medium text-[14px]">{provider.name}</span>
           {managed && (
-            <SettingsBadge title={MCP_CARD_TEXT.fromPluginTitle}>{MCP_CARD_TEXT.fromPlugin(provider.managedByTitle)}</SettingsBadge>
+            <SettingsBadge
+              title={provider.managedByAgents ? MCP_CARD_TEXT.sharedTitle(provider.managedByTitles ?? [], provider.managedByAgents, true) : MCP_CARD_TEXT.fromPluginTitle}
+            >
+              {provider.managedByAgents ? MCP_CARD_TEXT.fromPlugins(provider.managedByTitles ?? []) : MCP_CARD_TEXT.fromPlugin(provider.managedByTitle)}
+            </SettingsBadge>
+          )}
+          {!managed && provider.usedByAgents && (
+            <SettingsBadge title={MCP_CARD_TEXT.sharedTitle(provider.usedByTitles ?? [], provider.usedByAgents, false)}>
+              {MCP_CARD_TEXT.usedByPlugins(provider.usedByTitles ?? [])}
+            </SettingsBadge>
           )}
           {statusGlyph}
         </button>

@@ -225,8 +225,8 @@ function ConnectorPart({
   }
   const on = !server.disabled
   const step = on && !server.blocked ? server.setup : undefined
-  // A step the form can take here: values, a key, or Turn on. A sign-in or a connect is Settings → MCP's.
-  const formStep = step === 'env' || step === 'bearer' || step === 'enable' ? step : undefined
+  // A step the form can take here: values, a key, a sign-in, or Turn on. A connect is Settings → MCP's.
+  const formStep = step === 'env' || step === 'bearer' || step === 'enable' || step === 'oauth' ? step : undefined
   const need = server.blocked ?? (step ? PLUGIN_ROW_TEXT.need[step] : null)
   const health: CredentialHealth | null = !on
     ? null

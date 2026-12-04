@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { addonPluginStatusKey } from './useAddonDirectory'
 import { createLogger } from '../stores/logger.store'
 
 const onDemandLog = createLogger('on-demand-mcp')
@@ -16,6 +17,8 @@ export function useMcpProviders() {
   useEffect(() => {
     return window.api.mcp.onStatusChanged(() => {
       queryClient.invalidateQueries({ queryKey: ['mcp-providers'] })
+      // A plugin row reads its connector's sign-in step from the plugin status: every agent's, by prefix.
+      queryClient.invalidateQueries({ queryKey: addonPluginStatusKey('').slice(0, -1) })
     })
   }, [queryClient])
 

@@ -573,8 +573,18 @@ export interface McpProviderData {
   connecting?: boolean
   /** A pinned plugin owns it (`plugin:<entry_uuid>@<sha>`): only its env values, sign-in and on/off can change. */
   managedBy?: string
-  /** The owning plugin’s title (its cached manifest’s display name), for the “From <plugin>” badge. */
+  /** The owning plugin’s title (its cached manifest’s display name), for the “From <plugin>” badge; for the plugins’ shared remote connector, see `managedByTitles`. */
   managedByTitle?: string
+  /** The plugins’ shared remote connector: the titles of the plugins that use it. */
+  managedByTitles?: string[]
+  /** The plugins’ shared remote connector (one sign-in for every plugin with that server): the names of the agents that use it. */
+  managedByAgents?: string[]
+  /** The user’s own connector that plugins use for their server (attached by a plugin sync): those plugins’ titles. */
+  usedByTitles?: string[]
+  /** The same: the names of the agents whose plugin attached it. */
+  usedByAgents?: string[]
+  /** Its last connect ended because the server needs the user to sign in; absent otherwise. */
+  needsUser?: boolean
   /** A managed connector’s or a local directory connector’s (`registry_ref`) settings and whether each has a value (never the value); `env` lists the same names as `''`. */
   envSlots?: Array<{ name: string; hasValue: boolean }>
 }

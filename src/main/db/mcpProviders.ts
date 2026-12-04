@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { getDb } from './client'
-import { mcpProviders } from './schema'
+import { agentMcpProviders, mcpProviders } from './schema'
 
 export type McpProviderRow = typeof mcpProviders.$inferSelect
 
@@ -165,6 +165,50 @@ export const mcpProviderRepo = {
       .where(and(eq(mcpProviders.id, id), eq(mcpProviders.userId, userId)))
       .run()
     return result.changes > 0
+  },
+
+  /**
+   * Make `id` the connector `managedBy` owns, with `managedSpec` (a plugin's
+   * legacy per-snapshot connector becoming the plugins' shared remote one).
+   * The connection settings, credentials and revision stay as they are.
+   */
+  setManaged(userId: string, id: string, managedBy: string, managedSpec: import('../mcp/managed').ManagedSpec | null): boolean {
+    return getDb().update(mcpProviders).set({ managedBy, managedSpec })
+      .where(and(eq(mcpProviders.id, id), eq(mcpProviders.userId, userId))).run().changes > 0
+  },
+
+  /**
+   * Fold connector `fromId` into `toId`, in one transaction: every agent link
+   * of `fromId` moves to `toId` as a plugin's (`attached_by 'plugin'`; a link
+   * `toId` already has stays as it is), its OAuth sign-in (tokens, client,
+   * discovery) moves when `toId` holds no tokens and `fromId` does, and
+   * `fromId` is deleted. Answers false (nothing changed) when either row is
+   * not this scope's.
+   */
+  absorb(userId: string, fromId: string, toId: string): boolean {
+    if (fromId === toId) return false
+    return getDb().transaction((tx) => {
+      const owned = (id: string) => tx.select().from(mcpProviders).where(and(eq(mcpProviders.id, id), eq(mcpProviders.userId, userId))).get()
+      const from = owned(fromId)
+      const to = owned(toId)
+      if (!from || !to) return false
+      const links = tx.select().from(agentMcpProviders).where(eq(agentMcpProviders.mcpProviderId, fromId)).all()
+      for (const link of links) {
+        tx.insert(agentMcpProviders)
+          .values({ agentId: link.agentId, mcpProviderId: toId, createdAt: link.createdAt, attachedBy: 'plugin' })
+          .onConflictDoNothing()
+          .run()
+      }
+      if (!to.authTokensEncrypted && from.authTokensEncrypted) {
+        tx.update(mcpProviders)
+          .set({ authTokensEncrypted: from.authTokensEncrypted, clientInfo: from.clientInfo, oauthDiscoveryState: from.oauthDiscoveryState })
+          .where(eq(mcpProviders.id, toId))
+          .run()
+      }
+      tx.delete(agentMcpProviders).where(eq(agentMcpProviders.mcpProviderId, fromId)).run()
+      tx.delete(mcpProviders).where(eq(mcpProviders.id, fromId)).run()
+      return true
+    })
   },
 
   /** Captured configuration ownership is checked atomically with every OAuth write. */

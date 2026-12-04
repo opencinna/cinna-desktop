@@ -61,10 +61,14 @@ function ownedProvider(ownerId: string, mcpProviderId: string): McpProviderRow {
 }
 
 /**
- * Whether this connector can come up with nobody at the keyboard: a local
- * process, a static token, or OAuth tokens already on file. A connection the
- * user is in the middle of authorizing (`awaiting-auth`) or that is already up
- * is left alone — `mcpManager.connect` replaces whatever is there.
+ * Whether this connector may be tried with nobody at the keyboard: a local
+ * process, a static token, or a remote OAuth server — with tokens on file, or
+ * without: a non-interactive connect never opens a browser, a server with no
+ * auth comes up, and one that needs a sign-in ends `needsUser`, which the
+ * picker and the plugin's row turn into a Connect step and `tried` keeps from
+ * being tried again until the connector changes. A connection the user is in
+ * the middle of authorizing (`awaiting-auth`) or that is already up is left
+ * alone — `mcpManager.connect` replaces whatever is there.
  */
 function connectsUnattended(row: McpProviderRow, missingEnv: readonly string[]): boolean {
   if (!row.enabled) return false
@@ -75,7 +79,7 @@ function connectsUnattended(row: McpProviderRow, missingEnv: readonly string[]):
   if (row.transportType === 'stdio') return true
   // A plugin's server whose declared headers are its whole auth needs no token of the user's.
   if (row.authType === 'bearer') return !!row.bearerTokenEncrypted || managedHeadersOnly(row)
-  return !!row.authTokensEncrypted
+  return true
 }
 
 function sameBytes(a: Buffer | null | undefined, b: Buffer | null | undefined): boolean {

@@ -58,8 +58,9 @@ import {
   type MarketplacePluginRef
 } from './marketplacePluginCache'
 import { cachedPlugins, disabledOf, pluginPinsOf, pluginSkillRows } from './pluginSkills'
-import { createPluginMcpProviders, type PluginMcpProviders, type ServerOutcome } from './pluginMcpProviders'
-import { readPluginTree, type PluginMcpServerSpec } from './pluginTree'
+import { createPluginMcpProviders, planSharedMerge, pluginServerRow, sharedKeyOfSpec, SHARED_REMOTE_SPEC, type PluginMcpProviders, type ServerOutcome } from './pluginMcpProviders'
+import { pluginTitleOf, readPluginTree, type PluginMcpServerSpec } from './pluginTree'
+import { serverKeyOfConnector } from './addonDirectory/serverIdentity'
 import { runtimeOfCommand, stdioRuntimes, STDIO_RUNTIME_TEXT } from './stdioRuntimes'
 import { addonPolicies } from './addonDirectory/policy'
 import { agentSkillRows } from '../kit/skills'
@@ -69,7 +70,18 @@ import { mcpProviderRepo, type McpProviderRow } from '../db/mcpProviders'
 import { agentMcpRepo } from '../db/agentMcp'
 import { agentMcpService } from './agentMcpService'
 import { mcpManager } from '../mcp/manager'
-import { collectPluginWork, discardPluginWork, managedLaunchBlock, managedNeedsBearer, missingManagedEnv, pluginManagedBy, snapshotKeyOfManagedBy } from '../mcp/managed'
+import {
+  collectPluginWork,
+  discardPluginWork,
+  isSharedRemote,
+  managedLaunchBlock,
+  managedNeedsBearer,
+  missingManagedEnv,
+  PLUGIN_SHARED_REMOTE,
+  pluginManagedBy,
+  pluginOfManagedBy,
+  snapshotKeyOfManagedBy
+} from '../mcp/managed'
 import type { McpProviderConfig } from '../mcp/types'
 import { managedUvLayout } from '../localdev/toolchain'
 import { effectiveEngine, type AgentEngine } from '../../shared/engine'
@@ -462,18 +474,42 @@ const managedProviders: PluginMcpProviders = createPluginMcpProviders({
   },
   attached: (userId, agentId) => agentMcpRepo.listProviderIds(userId, agentId),
   attach: (_userId, agentId, id) => {
-    agentMcpRepo.attach(agentId, id)
+    agentMcpRepo.attach(agentId, id, 'plugin')
   },
   detach: (_userId, agentId, id) => {
     agentMcpRepo.detach(agentId, id)
   },
+  attachedByPlugin: (agentId, id) => agentMcpRepo.attachedBy(agentId, id) === 'plugin',
+  absorb: (userId, from, into) => mcpProviderRepo.absorb(userId, from, into),
   agentsUsing: (id) => agentMcpRepo.agentIdsFor(id),
   referenced: () => {
     const pinned = pinnedKeys((manifest) => pinsOf(manifest).map(pluginSnapshotKeyOf))
     return pinned.ok ? pinned.keep : null
   },
+  declaredServers: () => {
+    const pinned = pinnedServerKeys()
+    return pinned.ok ? pinned.keep : null
+  },
   uv: () => managedUvLayout()
 })
+
+/**
+ * The server key of every remote server any agent's pin declares, enabled,
+ * disabled or blocked. A pin whose snapshot is not readable here (missing,
+ * failed, modified) declares nothing: an agent whose snapshot is gone keeps
+ * its link to a shared row (the sync leaves it), and that link is what keeps
+ * the row. Only a manifest that cannot be read makes the answer unknown — a
+ * failed download elsewhere must not keep every unused shared row forever.
+ */
+function pinnedServerKeys(): ReturnType<typeof pinnedKeys> {
+  return pinnedKeys((manifest) =>
+    cachedPlugins(manifest).flatMap((plugin) => {
+      if (!plugin.dir || !plugin.tree) return []
+      const dir = plugin.dir
+      return plugin.tree.mcpServers.map((spec) => sharedKeyOfSpec(spec, dir))
+    })
+  )
+}
 
 /**
  * Delete every managed plugin connector of `userId` that no agent uses and no
@@ -490,6 +526,39 @@ async function releaseUnreferenced(userId: string): Promise<void> {
     if (removed > 0) logger.info('unreferenced plugin connectors removed', { removed })
   } catch (err) {
     logger.warn('unreferenced plugin connectors could not be removed', { error: err instanceof Error ? err.message : String(err) })
+  }
+}
+
+/**
+ * Fold the per-snapshot connectors plugins made for a plain remote OAuth
+ * server before such servers were shared into one connector per server and
+ * scope (`planSharedMerge`): the user's own for the URL, else the shared one,
+ * else the best of them promoted (signed in first, then newest). The others'
+ * agent links move to it, a sign-in moves when it has none, and they are
+ * deleted. Synchronous, before any profile activates (nothing is connected
+ * yet). Idempotent; never throws — a step that fails is logged and the rest go on.
+ */
+function mergeSharedRemoteConnectors(): void {
+  let steps: ReturnType<typeof planSharedMerge>
+  try {
+    const scopes = new Set(mcpProviderRepo.listAllManaged().filter((row) => pluginOfManagedBy(row.managedBy)).map((row) => row.userId))
+    steps = planSharedMerge([...scopes].flatMap((userId) => mcpProviderRepo.list(userId)))
+  } catch (err) {
+    logger.warn('plugin connectors could not be read to share them', { error: err instanceof Error ? err.message : String(err) })
+    return
+  }
+  for (const step of steps) {
+    try {
+      if (step.kind === 'promote') {
+        mcpProviderRepo.setManaged(step.userId, step.id, PLUGIN_SHARED_REMOTE, SHARED_REMOTE_SPEC)
+        logger.info('plugin connector now shared by its server', { providerId: step.id })
+      } else {
+        void mcpManager.disconnect(step.from).catch(() => undefined)
+        if (mcpProviderRepo.absorb(step.userId, step.from, step.to)) logger.info('plugin connector folded into the shared one', { providerId: step.from, into: step.to })
+      }
+    } catch (err) {
+      logger.warn('a plugin connector could not be shared', { step: step.kind, error: err instanceof Error ? err.message : String(err) })
+    }
   }
 }
 
@@ -602,6 +671,16 @@ function readyToStart(outcomes: readonly ServerOutcome[], entryUuid: string): st
       ? [outcome.mcpProviderId]
       : []
   )
+}
+
+/**
+ * A remote OAuth connector with no tokens whose server has said it needs the
+ * user (a non-interactive connect asked for a sign-in), or whose sign-in is
+ * under way: its step is the sign-in (as `thisComputer.setupOf` reads it).
+ */
+function needsSignIn(row: McpProviderRow): boolean {
+  if (row.transportType === 'stdio' || row.authType === 'bearer' || row.authTokensEncrypted) return false
+  return mcpManager.needsUser(row.id) || mcpManager.getConnection(row.id)?.status === 'awaiting-auth'
 }
 
 /** The add's next step: settings values, or an access token, one of the plugin's new connectors still needs. */
@@ -957,6 +1036,40 @@ export const marketplacePluginService = {
     return launch ? (launch.blockedReason ?? null) : managedLaunchBlock(row)
   },
 
+  /**
+   * Who uses the plugins' shared remote connector `row` (or the user's own one a plugin's sync attached, on the agents it did for): the titles of the
+   * plugins (on the agents it is attached to) that declare its server, and
+   * those agents' names, for its card in Settings → MCP. Read from the
+   * agents' pins and cached plugin folders; never throws (what cannot be read is left out).
+   */
+  sharedConnectorUse(userId: string, row: McpProviderRow): { titles: string[]; agents: string[] } {
+    const titles = new Set<string>()
+    const agents: string[] = []
+    try {
+      const key = serverKeyOfConnector(row)
+      for (const agent of agentMcpRepo.agentsUsing(userId, row.id)) {
+        // The user's own connector counts only where a plugin's sync attached it; the shared one, wherever it is.
+        if (!isSharedRemote(row.managedBy) && agentMcpRepo.attachedBy(agent.id, row.id) !== 'plugin') continue
+        agents.push(agent.name)
+        if (!key) continue
+        try {
+          const kit = locate(userId, agent.id)
+          if ('ok' in kit) continue
+          for (const plugin of cachedPlugins(readManifest(manifestPath(kit.dir)))) {
+            if (!plugin.dir || !plugin.tree) continue
+            if (!plugin.tree.mcpServers.some((spec) => sharedKeyOfSpec(spec, plugin.dir!) === key)) continue
+            titles.add(pluginTitleOf(plugin.dir) ?? plugin.pin.name)
+          }
+        } catch {
+          /* this agent's plugins are left out */
+        }
+      }
+    } catch (err) {
+      logger.warn('the users of a shared plugin connector could not be read', { providerId: row.id, error: err instanceof Error ? err.message : String(err) })
+    }
+    return { titles: [...titles].sort((a, b) => a.localeCompare(b)), agents }
+  },
+
   /** {@link ensurePinned} in the background, never awaited and never failing the caller. */
   ensurePinnedInBackground(userId: string, agentId: string): void {
     void marketplacePluginService.ensurePinned(userId, agentId).catch(() => undefined)
@@ -993,6 +1106,7 @@ export const marketplacePluginService = {
       const block = serverBlock(policy, known)
       const attached = new Set(agentMcpRepo.listProviderIds(userId, agentId))
       const providerRows = mcpProviderRepo.list(userId)
+      const attachedRows = providerRows.filter((row) => attached.has(row.id))
       // Decrypted up front: the values a row still needs, for the attached managed rows the list below shows.
       const missingOf = new Map(await Promise.all(providerRows.filter((row) => row.managedBy && attached.has(row.id))
         .map(async (row) => [row.id, await missingManagedEnv(row)] as const)))
@@ -1014,18 +1128,18 @@ export const marketplacePluginService = {
             mcpServers: (tree?.mcpServers ?? []).map((spec) => ({ name: spec.name, transport: spec.transport, runtime: null, auth: 'none', env: [] })),
             lspServers: []
           }
-          const managedBy = pluginManagedBy(pin.entry_uuid, pin.archive_sha256)
           const servers = (tree?.mcpServers ?? []).map((spec): PluginServerStatus => {
             const disabled = off.mcpServers.includes(spec.name)
-            const row = providerRows.find((candidate) => candidate.managedBy === managedBy && candidate.name === spec.name && attached.has(candidate.id))
+            const row = pluginServerRow(attachedRows, { entryUuid: pin.entry_uuid, sha: pin.archive_sha256, dir: plugin.dir }, spec)
             const blocked = disabled ? null : block(spec)
             const missing = row ? (missingOf.get(row.id) ?? []) : []
-            const setup = row && !row.enabled ? 'enable' : missing.length > 0 ? 'env' : row && managedNeedsBearer(row) ? 'bearer' : undefined
+            const setup: AddonNextStep | undefined =
+              row && !row.enabled ? 'enable' : missing.length > 0 ? 'env' : row && managedNeedsBearer(row) ? 'bearer' : row && needsSignIn(row) ? 'oauth' : undefined
             return {
               name: spec.name,
               transport: spec.transport,
               disabled,
-              ...(row ? { mcpProviderId: row.id } : {}),
+              ...(row && !disabled ? { mcpProviderId: row.id } : {}),
               ...(blocked ? { blocked } : {}),
               ...(setup ? { setup } : {}),
               ...(missing.length > 0 ? { missingEnv: missing } : {})
@@ -1108,6 +1222,8 @@ export const marketplacePluginService = {
    * skills caches'. **Never throws.**
    */
   collectGarbage(): { ok: true; removed: number } | { ok: false; reason: string } {
+    // First, synchronously: the plugins' connectors of one remote server become one.
+    mergeSharedRemoteConnectors()
     try {
       const managed = mcpProviderRepo.listAllManaged()
       if (marketplacePluginCache.isEmpty() && managed.length === 0) {
@@ -1120,6 +1236,8 @@ export const marketplacePluginService = {
       // A managed connector no pin references and no agent uses goes first; one still standing keeps its folder.
       const keep = new Set(pinned.keep)
       const scope = getSettingsScopeUserId()
+      const declaredPins = pinnedServerKeys()
+      const declared = declaredPins.ok ? declaredPins.keep : null
       for (const row of managed) {
         const key = snapshotKeyOfManagedBy(row.managedBy)
         if (key !== null && pinned.keep.has(key)) continue
@@ -1128,6 +1246,9 @@ export const marketplacePluginService = {
           if (key !== null) keep.add(key)
           continue
         }
+        // A shared connector a pin still declares (off or blocked too) keeps its sign-in.
+        const sharedKey = isSharedRemote(row.managedBy) ? serverKeyOfConnector(row) : null
+        if (isSharedRemote(row.managedBy) && (declared === null || sharedKey === null || declared.has(sharedKey))) continue
         if (agentMcpRepo.agentIdsFor(row.id).length === 0) {
           void mcpManager.disconnect(row.id).catch(() => undefined)
           mcpProviderRepo.delete(row.userId, row.id)

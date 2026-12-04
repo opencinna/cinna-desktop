@@ -103,7 +103,7 @@ describe('agentMcpService', () => {
     expect(() => agentMcpService.agentsUsing('someone-else', 'm1')).toThrow('MCP provider not found')
   })
 
-  it('connects only what can come up with nobody there, never interactively', async () => {
+  it('connects only what can come up with nobody there — a remote OAuth server with no tokens included — never interactively', async () => {
     mcp('bearer', { transport_type: 'streamable-http', url: 'https://x.test', auth_type: 'bearer', bearer_token_enc: Buffer.from('t') })
     mcp('bearer-empty', { transport_type: 'streamable-http', url: 'https://x.test', auth_type: 'bearer' })
     mcp('oauth-signed-in', { transport_type: 'streamable-http', url: 'https://x.test', auth_tokens_enc: Buffer.from('t') })
@@ -116,7 +116,7 @@ describe('agentMcpService', () => {
     }
     await agentMcpService.ensureConnected(OWNER, 'folder:a')
     const connected = state.connect.mock.calls.map(([config]) => config.id).sort()
-    expect(connected).toEqual(['bearer', 'errored', 'm1', 'oauth-signed-in'])
+    expect(connected).toEqual(['bearer', 'errored', 'm1', 'oauth-never', 'oauth-signed-in'])
     for (const [, options] of state.connect.mock.calls) expect(options).toEqual({ interactive: false })
   })
 
@@ -184,11 +184,40 @@ describe('agentMcpService', () => {
     expect(second).toBe(true)
   })
 
-  it('starts nothing at an add for a connector that is up, off, or still needs the user', async () => {
-    mcp('up'); mcp('off', { enabled: 0 }); mcp('oauth-never', { transport_type: 'streamable-http', url: 'https://x.test' })
+  it('starts nothing at an add for a connector that is up, off, or still needs a token or settings', async () => {
+    mcp('up'); mcp('off', { enabled: 0 }); mcp('bearer-empty', { transport_type: 'streamable-http', url: 'https://x.test', auth_type: 'bearer' })
     state.status = { up: 'connected' }
-    expect(await agentMcpService.connectAfterAdd(OWNER, 'folder:a', ['up', 'off', 'oauth-never', 'gone'])).toEqual([])
+    expect(await agentMcpService.connectAfterAdd(OWNER, 'folder:a', ['up', 'off', 'bearer-empty', 'gone'])).toEqual([])
     expect(state.connect).not.toHaveBeenCalled()
+  })
+
+  it('starts a remote OAuth connector with no tokens at its add, non-interactively, so it can say it needs a sign-in', async () => {
+    mcp('notion', { transport_type: 'streamable-http', url: 'https://mcp.notion.com/mcp', managed_by: 'plugins:remote' })
+    agentMcpService.attach(OWNER, 'folder:a', 'notion')
+    expect(await agentMcpService.connectAfterAdd(OWNER, 'folder:a', ['notion'])).toEqual(['notion'])
+    expect(state.connect).toHaveBeenCalledOnce()
+    expect(state.connect.mock.calls[0][1]).toEqual({ interactive: false })
+  })
+
+  it('probes a remote OAuth connector with no tokens once; after it asks for a sign-in, no turn tries it again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    mcp('notion', { transport_type: 'streamable-http', url: 'https://mcp.notion.com/mcp' })
+    state.connect.mockResolvedValue({ status: 'error' })
+    state.needsUser.mockReturnValue(true)
+    agentMcpService.attach(OWNER, 'folder:a', 'notion')
+    await agentMcpService.ensureConnected(OWNER, 'folder:a')
+    await flush()
+    expect(state.connect).toHaveBeenCalledOnce()
+    for (const later of [1, 60, 24 * 60]) {
+      vi.setSystemTime(Date.now() + later * 60_000)
+      await agentMcpService.ensureConnected(OWNER, 'folder:a')
+      await flush()
+    }
+    expect(state.connect).toHaveBeenCalledOnce()
+    // Signed in from Settings (tokens saved): a new version, tried again.
+    state.database!.raw.prepare('UPDATE mcp_providers SET auth_tokens_enc = ? WHERE id = ?').run(Buffer.from('t'), 'notion')
+    await agentMcpService.ensureConnected(OWNER, 'folder:a')
+    expect(state.connect).toHaveBeenCalledTimes(2)
   })
 
   it('waits for a connector’s first try', async () => {

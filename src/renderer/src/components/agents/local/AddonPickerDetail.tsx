@@ -772,10 +772,13 @@ export function SetupStep({
           {lead}
           {title} is turned off on this computer.
         </p>
-        <button type="button" onClick={turnOn} disabled={!provider || upsert.isPending} className={PICKER_PRIMARY}>
-          {upsert.isPending && <Loader2 size={14} className="animate-spin" aria-hidden />}
-          {PICKER_TEXT.turnOn}
-        </button>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={turnOn} disabled={!provider || upsert.isPending} className={PICKER_PRIMARY}>
+            {upsert.isPending && <Loader2 size={14} className="animate-spin" aria-hidden />}
+            {PICKER_TEXT.turnOn}
+          </button>
+          {notNow}
+        </div>
         {failure}
       </div>
     )
@@ -816,6 +819,7 @@ export function SetupStep({
             {connect.isPending && <Loader2 size={14} className="animate-spin" aria-hidden />}
             {asked ? 'Connect again' : 'Connect'}
           </button>
+          {notNow}
           {waiting && <span className="text-[13px] text-[var(--color-text-muted)]">Waiting for you to sign in in your browser…</span>}
         </div>
         {failure}
@@ -1001,7 +1005,8 @@ const noop = (): void => {}
  * place of "Ready in the next chat", which follows once every one is
  * connected. One that fails — or whose connect ended without coming up
  * (cancelled: `disconnected`, no connect in flight) — shows the connect step
- * with its sentence and Connect.
+ * with its sentence and Connect; one whose server asked for a sign-in
+ * (`needsUser`) the sign-in step instead.
  */
 function StartingStep({
   title,
@@ -1046,7 +1051,8 @@ function StartingStep({
       <SetupStep
         key={failed.id}
         title={mcpProviderIds.length > 1 ? failed.name : title}
-        next="connect"
+        // A server that asked for a sign-in: Sign in and Connect, not a failure to try again.
+        next={failed.needsUser ? 'oauth' : 'connect'}
         mcpProviderId={failed.id}
         message={failed.error ?? undefined}
         onDone={noop}
