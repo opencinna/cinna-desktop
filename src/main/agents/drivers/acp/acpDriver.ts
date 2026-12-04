@@ -834,12 +834,21 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
           return null
         }
       }
+      // Logged by name only: which command went out expanded, never its text.
+      const noteExpanded = (typed: string, wire: string, midTurn: boolean): void => {
+        if (wire === typed) return
+        logger.info('a plugin command was sent expanded', { agentId: agent.id, launcherId, command: /^\/(\S+)/.exec(typed.trim())?.[1] ?? null, midTurn })
+      }
+      const typedPrompt = input.wireContent
       input = expandPluginCommandInput(launcherId, input, readPluginCommands)
+      noteExpanded(typedPrompt, input.wireContent, false)
       // A mid-turn message takes the same two steps on the wire (see `TurnContext.steerWire`).
       const steerWire = (text: string): string | null => {
         if (launcher.refusePrompt?.(text)) return null
         const wire = expandPluginCommandInput(launcherId, { ...input, wireContent: text }, readPluginCommands).wireContent
-        return launcher.refusePrompt?.(wire) ? null : wire
+        if (launcher.refusePrompt?.(wire)) return null
+        noteExpanded(text, wire, true)
+        return wire
       }
       // Where this engine takes the turn's wire-only context, decided once.
       input = placeTurnContext(launcherId, input)
@@ -1377,6 +1386,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
         return 'late'
       }
       ctx.steers.push({ afterPart: accumulator.partCount(), text })
+      logger.info('a mid-turn message was steered into the turn', { agentId: agent.id, chatId })
       accumulator.breakContinuation()
       try { input.onEvent?.({ type: 'user_message', text }) } catch { /* a lost subscriber, not a lost message */ }
       return 'injected'
