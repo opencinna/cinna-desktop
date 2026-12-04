@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { agentRepo } from '../db/agents'
 import { agentMcpRepo } from '../db/agentMcp'
+import { agentAddonOffRepo, connectorsOffFor } from '../db/agentAddonOff'
+import { mcpOffKey } from '../../shared/addons/agentOff'
 import { mcpProviderRepo, type McpProviderRow } from '../db/mcpProviders'
 import { mcpManager } from '../mcp/manager'
 import { mcpRowToConfig } from '../mcp/config'
@@ -46,7 +48,7 @@ function versionOf(row: McpProviderRow): string {
 }
 
 /** Only folder agents take addons: their rows are the ones `listFolder` returns. */
-function takesAddons(ownerId: string, agentId: string): boolean {
+export function takesAddons(ownerId: string, agentId: string): boolean {
   return agentRepo.listFolder(ownerId).some((row) => row.id === agentId)
 }
 
@@ -171,6 +173,12 @@ export const agentMcpService = {
       logger.info('mcp detached from agent', { agentId, mcpProviderId })
       refreshAgent(agentId)
     }
+    // A connector turned off for the agent and then detached leaves no switch behind.
+    try {
+      agentAddonOffRepo.set(agentId, mcpOffKey(mcpProviderId), false)
+    } catch (error) {
+      logger.warn('Could not clear the connector’s off switch', { agentId, mcpProviderId, error: String(error) })
+    }
     try {
       const { dropRequirementOfProvider } = await import('./addonDirectory/requirements')
       await dropRequirementOfProvider(ownerId, agentId, mcpProviderId)
@@ -184,9 +192,33 @@ export const agentMcpService = {
     return agentMcpRepo.agentsUsing(ownerId, mcpProviderId)
   },
 
-  /** Attached connector ids for a running session; no ownership check of the agent. */
+  /**
+   * Attached connector ids for a running session — less the ones the agent
+   * turned off on this computer (`agent_addon_off`): the link stays, but an
+   * off connector is offered to no session of the agent, nested runs
+   * included, and not connected before turns. No ownership check of the
+   * agent. The one read of the conductor bridge (`addonIds`).
+   */
   providerIds(ownerId: string, agentId: string): string[] {
-    return agentMcpRepo.listProviderIds(ownerId, agentId)
+    const off = connectorsOffFor(agentId)
+    return agentMcpRepo.listProviderIds(ownerId, agentId).filter((id) => !off.has(id))
+  },
+
+  /**
+   * Turn an attached connector off for the agent (it stays attached) or back
+   * on. Live sessions of the agent re-list their tools, as on an attach or
+   * detach; one turned back on is connected at once when it can be with
+   * nobody asking (`connectAfterAdd`). Answers whether anything changed and
+   * the connects started. The caller has checked the agent, the link and
+   * that the user (not a plugin) made it.
+   */
+  async setOff(ownerId: string, agentId: string, mcpProviderId: string, off: boolean): Promise<{ changed: boolean; starting: string[] }> {
+    const changed = agentAddonOffRepo.set(agentId, mcpOffKey(mcpProviderId), off)
+    if (!changed) return { changed, starting: [] }
+    logger.info(off ? 'mcp turned off for agent' : 'mcp turned on for agent', { agentId, mcpProviderId })
+    refreshAgent(agentId)
+    const starting = off ? [] : await agentMcpService.connectAfterAdd(ownerId, agentId, [mcpProviderId])
+    return { changed, starting }
   },
 
   /**
@@ -203,7 +235,7 @@ export const agentMcpService = {
   async ensureConnected(ownerId: string, agentId: string, options: { signal?: AbortSignal; waitMs?: number } = {}): Promise<void> {
     const waitFor: Promise<unknown>[] = []
     let afterAdd = false
-    for (const id of agentMcpRepo.listProviderIds(ownerId, agentId)) {
+    for (const id of agentMcpService.providerIds(ownerId, agentId)) {
       if (mcpManager.getConnection(id)?.status === 'connected') { tried.delete(id); continue }
       const unread = mcpProviderRepo.getOwned(ownerId, id)
       // Cheap checks first, so a connector that will not start this turn (connecting, waiting for the

@@ -50,6 +50,7 @@ import { marketplaceSkillCache } from './marketplaceSkillCache'
 import { pinnedSkillAutoFetch } from './pinnedSkillAutoFetch'
 import { marketplacePluginCache } from './marketplacePluginCache'
 import { deliveredSkillRows } from './pluginSkills'
+import { pluginsOffFor } from '../db/agentAddonOff'
 
 const logger = createLogger('agent-skills-plugin')
 
@@ -166,8 +167,8 @@ function readKitManifest(agentDir: string): { slug: string; manifest: CinnaAgent
  * in the cache and passes the same checks (`kit/skills.ts` `catalogSkillRows`).
  * A name is never on both: a pin that clashes with an own skill is an error.
  */
-export function kitAgentDeliverableSkills(agentDir: string, manifest: unknown): LocalAgentSkill[] {
-  return deliverableSkills(deliveredSkillRows(agentDir, manifest))
+export function kitAgentDeliverableSkills(agentDir: string, manifest: unknown, pluginsOff?: ReadonlySet<string>): LocalAgentSkill[] {
+  return deliverableSkills(deliveredSkillRows(agentDir, manifest, pluginsOff))
 }
 
 /**
@@ -176,8 +177,8 @@ export function kitAgentDeliverableSkills(agentDir: string, manifest: unknown): 
  * lets the agent run a skill's script without asking, like one in its own
  * folder (`antigravityAutoApproval.ts`).
  */
-export function kitAgentPinnedSkillFolders(agentDir: string, manifest: unknown): string[] {
-  return kitAgentDeliverableSkills(agentDir, manifest)
+export function kitAgentPinnedSkillFolders(agentDir: string, manifest: unknown, pluginsOff?: ReadonlySet<string>): string[] {
+  return kitAgentDeliverableSkills(agentDir, manifest, pluginsOff)
     .filter((skill) => isPinnedSkill(skill) && isAbsolute(skill.path))
     .map((skill) => dirname(skill.path))
 }
@@ -215,7 +216,8 @@ export function ensureKitAgentSkillsPlugin(agent: { id: string; path: string }):
   // goes without it, the next one gets it. Plugins likewise.
   pinnedSkillAutoFetch.fetchMissing(agent.id, rows)
   pinnedSkillAutoFetch.fetchMissingPlugins(agent.id, manifest)
-  const skills = deliverableSkills(deliveredSkillRows(agent.path, manifest))
+  // A plugin the agent turned off on this computer is delivered as if not pinned.
+  const skills = deliverableSkills(deliveredSkillRows(agent.path, manifest, pluginsOffFor(agent.id)))
   if (skills.length === 0) return null
   const dir = ensureAgentSkillsPlugin({ agentId: agent.id, slug, agentDir: agent.path, skills })
   if (!dir) return null

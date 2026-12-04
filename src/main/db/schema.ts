@@ -310,6 +310,26 @@ export const agentMcpProviders = sqliteTable(
 )
 
 /**
+ * A folder agent's addons turned off on this computer: `plugin:<pin name>` or
+ * `mcp:<mcp_provider_id>`. A row means off. Not in the manifest — a local,
+ * temporary choice that works on a read-only team agent too. See
+ * `db/agentAddonOff.ts`.
+ */
+export const agentAddonOff = sqliteTable(
+  'agent_addon_off',
+  {
+    agentId: text('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    addonKey: text('addon_key').notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date())
+  },
+  (table) => [primaryKey({ columns: [table.agentId, table.addonKey] })]
+)
+
+/**
  * On-demand MCP attachments: MCPs the user `@-mentions` into a specific chat
  * to engage them lazily without bloating every chat's token budget. Lives
  * separately from `chat_mcp_providers` (which is owned by the chat mode) so

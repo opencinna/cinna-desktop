@@ -128,6 +128,7 @@ import { DASHBOARDS_SKILL_NAME, dashboardsSkillInfo, ensureDashboardsSkillPlugin
 import { agentSkillsPluginName, ensureKitAgentSkillsPlugin, kitAgentPinnedSkillFolders } from '../../services/agentSkillsPlugin'
 import { ensureAgentPluginWrappers } from '../../services/agentPluginWrappers'
 import { cachedPlugins } from '../../services/pluginSkills'
+import { pluginsOffFor } from '../../db/agentAddonOff'
 import { addonPolicies } from '../../services/addonDirectory/policy'
 import { pinnedSkillAutoFetch } from '../../services/pinnedSkillAutoFetch'
 import { credentialKeySuffix, engineCredentialEnv } from '../../services/skillRuntime'
@@ -433,7 +434,7 @@ function folderSystemPrompt(
     } catch {
       /* the section without the locked line rather than no prompt */
     }
-    return assembleAgentPrompt(agent.path, agent.manifest, { ...context, ownSkills, ...(credentialsLocked ? { credentialsLocked, credentialsLockedFiles: lockedFileNames(agent) } : {}) })
+    return assembleAgentPrompt(agent.path, agent.manifest, { ...context, ownSkills, pluginsOff: pluginsOffFor(agentId), ...(credentialsLocked ? { credentialsLocked, credentialsLockedFiles: lockedFileNames(agent) } : {}) })
   }
 }
 
@@ -929,10 +930,11 @@ export async function prepareAiFunctionRuntime(userId: string, systemPrompt: str
  * for a bare folder, and none when the manifest or the caches cannot be read
  * — the safe direction.
  */
-function ownCommandScriptRoots(agent: { path: string; kind: string; manifest?: unknown }): string[] {
+function ownCommandScriptRoots(agent: { id?: string; path: string; kind: string; manifest?: unknown }): string[] {
   if (agent.kind !== 'kit') return []
   try {
-    return kitAgentPinnedSkillFolders(agent.path, agent.manifest)
+    // A plugin turned off for the agent delivers nothing, its skills' scripts included.
+    return kitAgentPinnedSkillFolders(agent.path, agent.manifest, agent.id ? pluginsOffFor(agent.id) : undefined)
   } catch {
     return []
   }
@@ -1276,7 +1278,8 @@ function kitAgentAddonPlugins(userId: string, agentId: string): string[] {
   if (!row || isChatConductor(row) || isDevelopmentAgent(row)) return []
   const agent = localAgentService.get(userId, agentId)
   if (agent.skills === undefined) return []
-  const plugins = cachedPlugins(agent.manifest)
+  // A plugin turned off for the agent gets no wrapper: as if not pinned.
+  const plugins = cachedPlugins(agent.manifest, pluginsOffFor(agentId))
   if (plugins.length === 0) return []
   return ensureAgentPluginWrappers(agentId, plugins, {
     hooksAllowed: addonPolicies.get(userId).pluginHooks,
@@ -1296,7 +1299,7 @@ function kitAgentCommandTemplates(userId: string, agentId: string): { agentKey: 
   if (!row || isChatConductor(row) || isDevelopmentAgent(row)) return null
   if (row.source === 'local' && row.driverConfig?.launcher === 'custom') return null
   const agent = localAgentService.get(userId, agentId)
-  const commands = kitAgentPluginCommands(agent).commands ?? []
+  const commands = kitAgentPluginCommands(agent, pluginsOffFor(agent.id)).commands ?? []
   return commands.length > 0 ? { agentKey: engineAgentKey(agent.id, agent.slug), commands } : null
 }
 

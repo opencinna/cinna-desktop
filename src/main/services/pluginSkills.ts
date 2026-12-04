@@ -67,14 +67,22 @@ export interface CachedPlugin {
   modified?: boolean
 }
 
+const NO_PLUGINS_OFF: ReadonlySet<string> = new Set()
+
 /**
  * Every pin with its cached folder. A folder whose files no longer match the
  * digests recorded at install (`verifyPluginTree`) counts as not on this
  * computer — no skill, command, hook or server is delivered from it — and
  * carries `modified`.
+ *
+ * `off`: the pin names the agent turned off on this computer
+ * (`agent_addon_off`, `pluginsOffFor(agentId)`). They are left out, as if not
+ * pinned: **the one choke point** of every delivery (skills, the Claude
+ * wrappers, commands). The plugin's own row (`status`) and the server sync
+ * read every pin and handle `off` themselves.
  */
-export function cachedPlugins(manifest: unknown): CachedPlugin[] {
-  return pluginPinsOf(manifest).map((pin) => {
+export function cachedPlugins(manifest: unknown, off: ReadonlySet<string> = NO_PLUGINS_OFF): CachedPlugin[] {
+  return pluginPinsOf(manifest).filter((pin) => !off.has(pin.name)).map((pin) => {
     const state = marketplacePluginCache.resolve(marketplacePluginRefOf(pin))
     if (state.state !== 'ready') return { pin, dir: null, tree: null, ...(state.state === 'failed' ? { failure: state.message } : {}) }
     if (!verifyPluginTree(state.dir)) return { pin, dir: null, tree: null, failure: PLUGIN_TREE_MODIFIED_SENTENCE, modified: true }
@@ -132,11 +140,12 @@ export function pluginSkillRows(plugins: readonly CachedPlugin[], taken: Readonl
 /**
  * Every skill row an engine is handed for a kit agent, before the
  * deliverable filter: its own and pinned skills (`agentSkillRows`) and its
- * plugins' skills after them.
+ * plugins' skills after them — less the plugins turned off for the agent
+ * (`pluginsOff`, see {@link cachedPlugins}).
  */
-export function deliveredSkillRows(agentDir: string, manifest: unknown): LocalAgentSkill[] {
+export function deliveredSkillRows(agentDir: string, manifest: unknown, pluginsOff: ReadonlySet<string> = NO_PLUGINS_OFF): LocalAgentSkill[] {
   const rows = agentSkillRows(agentDir, manifest, catalogSkillCache.resolve, marketplaceSkillCache.resolve)
-  const plugins = pluginPinsOf(manifest).length > 0 ? cachedPlugins(manifest) : []
+  const plugins = pluginPinsOf(manifest).length > 0 ? cachedPlugins(manifest, pluginsOff) : []
   if (plugins.length === 0) return rows
   const { rows: fromPlugins } = pluginSkillRows(plugins, new Set(rows.map((row) => row.name)))
   return [...rows, ...fromPlugins]

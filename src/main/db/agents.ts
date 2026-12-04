@@ -15,6 +15,7 @@ import {
   chats,
   jobAgents,
   agentMcpProviders,
+  agentAddonOff,
   jobs,
   messages
 } from './schema'
@@ -740,6 +741,15 @@ export const agentRepo = {
           .update(agentMcpProviders)
           .set({ agentId: newId })
           .where(eq(agentMcpProviders.agentId, oldId))
+          .run().changes
+      )
+      // Addons turned off on this computer: the stamped agent keeps them off.
+      count(
+        'agent_addon_off',
+        tx
+          .update(agentAddonOff)
+          .set({ agentId: newId })
+          .where(eq(agentAddonOff.agentId, oldId))
           .run().changes
       )
       // Columns that name an agent with no foreign key behind them. These are

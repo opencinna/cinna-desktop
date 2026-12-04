@@ -378,6 +378,35 @@ export function readPluginTree(dir: string): PluginTree {
   }
 }
 
+/** The frontmatter `description` of a component `.md` (an agent, a command), or null. Never throws. */
+function descriptionOf(path: string): string | null {
+  try {
+    const raw = readFileSync(path, 'utf8').slice(0, 8192)
+    const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw)
+    const described = front ? /^description:\s*(.+)$/m.exec(front[1])?.[1]?.trim().replace(/^["']|["']$/g, '') : null
+    return described || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A plugin's agents with what Claude lists of each up front (its name and its
+ * frontmatter `description`), for the context estimate. Read-only, never throws.
+ */
+export function readPluginAgents(dir: string): Array<{ name: string; description: string | null }> {
+  const manifest = readManifest(dir)
+  const seen = new Set<string>()
+  const out: Array<{ name: string; description: string | null }> = []
+  for (const [file, path] of mdComponent(dir, 'agents', manifest?.agents, false)) {
+    const name = agentNameOf(path, `${file}.md`)
+    if (seen.has(name)) continue
+    seen.add(name)
+    out.push({ name, description: descriptionOf(path) })
+  }
+  return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+}
+
 /** A command file's body and its frontmatter `description`, for an engine that takes commands as config (OpenCode). */
 export function readPluginCommand(path: string): { template: string; description: string | null } | null {
   let raw: string

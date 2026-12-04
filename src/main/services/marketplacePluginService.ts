@@ -59,7 +59,7 @@ import {
 } from './marketplacePluginCache'
 import { cachedPlugins, disabledOf, pluginPinsOf, pluginSkillRows } from './pluginSkills'
 import { createPluginMcpProviders, planSharedMerge, pluginServerRow, sharedKeyOfSpec, SHARED_REMOTE_SPEC, type PluginMcpProviders, type ServerOutcome } from './pluginMcpProviders'
-import { pluginTitleOf, readPluginTree, type PluginMcpServerSpec } from './pluginTree'
+import { pluginTitleOf, readPluginAgents, readPluginCommand, readPluginTree, type PluginMcpServerSpec } from './pluginTree'
 import { serverKeyOfConnector } from './addonDirectory/serverIdentity'
 import { runtimeOfCommand, stdioRuntimes, STDIO_RUNTIME_TEXT } from './stdioRuntimes'
 import { addonPolicies } from './addonDirectory/policy'
@@ -68,6 +68,8 @@ import { catalogSkillCache } from './catalogSkillCache'
 import { marketplaceSkillCache } from './marketplaceSkillCache'
 import { mcpProviderRepo, type McpProviderRow } from '../db/mcpProviders'
 import { agentMcpRepo } from '../db/agentMcp'
+import { agentAddonOffRepo, connectorsOffFor, pluginsOffFor } from '../db/agentAddonOff'
+import { pluginOffKey } from '../../shared/addons/agentOff'
 import { agentMcpService } from './agentMcpService'
 import { mcpManager } from '../mcp/manager'
 import {
@@ -85,7 +87,8 @@ import {
 import type { McpProviderConfig } from '../mcp/types'
 import { managedUvLayout } from '../localdev/toolchain'
 import { effectiveEngine, type AgentEngine } from '../../shared/engine'
-import { compatibilityOf, engineSupports, ENGINE_LABELS } from '../../shared/addons/engineSupport'
+import { compatibilityOf, engineSupports, ENGINE_LABELS, listsUpFront } from '../../shared/addons/engineSupport'
+import type { ConnectorTools, EstimateInput } from '../../shared/addons/contextEstimate'
 import type { AddonComponents, AddonMcpServerComponent, AddonNextStep, AddonPolicy } from '../../shared/addons/directory'
 import type { CinnaAgentManifest, MarketplacePluginPin } from '../../shared/kit/manifest'
 import type {
@@ -500,15 +503,27 @@ const managedProviders: PluginMcpProviders = createPluginMcpProviders({
  * its link to a shared row (the sync leaves it), and that link is what keeps
  * the row. Only a manifest that cannot be read makes the answer unknown — a
  * failed download elsewhere must not keep every unused shared row forever.
+ * The exception is a pin turned off for an agent (`agent_addon_off`) whose
+ * snapshot is not readable: an off pin without a cache released its shared
+ * link, so it must still count as declaring it — and since what it declares
+ * cannot be read, the answer is unknown. Matched by pin name across agents,
+ * which errs on the side of keeping.
  */
 function pinnedServerKeys(): ReturnType<typeof pinnedKeys> {
-  return pinnedKeys((manifest) =>
+  const offNames = agentAddonOffRepo.pluginNamesAnyAgent()
+  let offUnreadable = false
+  const pinned = pinnedKeys((manifest) =>
     cachedPlugins(manifest).flatMap((plugin) => {
-      if (!plugin.dir || !plugin.tree) return []
+      if (!plugin.dir || !plugin.tree) {
+        if (offNames.has(plugin.pin.name)) offUnreadable = true
+        return []
+      }
       const dir = plugin.dir
       return plugin.tree.mcpServers.map((spec) => sharedKeyOfSpec(spec, dir))
     })
   )
+  if (pinned.ok && offUnreadable) return { ok: false, reason: 'a plugin turned off for an agent is not readable on this computer' }
+  return pinned
 }
 
 /**
@@ -640,11 +655,14 @@ async function knownRuntimes(servers: readonly Pick<PluginMcpServerSpec, 'transp
  * Reconcile the agent's managed connectors with its plugins as they are on
  * disk now. The runtimes are settled first, then the manifest is read: the
  * sync works from what is pinned after the last await, never from a copy
- * read before one.
+ * read before one. A plugin the agent turned off on this computer
+ * (`agent_addon_off`) is synced as if every one of its servers were turned
+ * off on the pin: the links a plugin made are released, nothing is deleted.
  */
 async function syncServers(userId: string, agentId: string, dir: string): Promise<ServerOutcome[]> {
   const known = await knownRuntimes(cachedPlugins(readManifest(manifestPath(dir))).flatMap((plugin) => plugin.tree?.mcpServers ?? []))
   const plugins = cachedPlugins(readManifest(manifestPath(dir)))
+  const pluginsOff = pluginsOffFor(agentId)
   const block = serverBlock(addonPolicies.get(userId), known)
   const before = agentMcpRepo.listProviderIds(userId, agentId).join(',')
   const outcomes = await managedProviders.sync(
@@ -655,7 +673,8 @@ async function syncServers(userId: string, agentId: string, dir: string): Promis
       sha: plugin.pin.archive_sha256,
       dir: plugin.dir,
       servers: plugin.tree?.mcpServers ?? [],
-      disabled: disabledOf(plugin.pin).mcpServers
+      disabled: pluginsOff.has(plugin.pin.name) ? (plugin.tree?.mcpServers ?? []).map((spec) => spec.name) : disabledOf(plugin.pin).mcpServers,
+      ...(pluginsOff.has(plugin.pin.name) ? { off: true } : {})
     })),
     block
   )
@@ -847,6 +866,12 @@ export const marketplacePluginService = {
         return clash ? alreadyAdded(clash, pin) : [...pins, pin]
       })
       if (!written.ok) return written
+      // A switch left from an earlier pin of the name (removed outside Cinna): a plugin added again starts on.
+      try {
+        agentAddonOffRepo.set(agentId, pluginOffKey(pin.name), false)
+      } catch (err) {
+        logger.warn('the added plugin’s old off switch could not be cleared', { agentId, name: pin.name, error: err instanceof Error ? err.message : String(err) })
+      }
       settle(kit.rootId, agentId)
       logger.info('marketplace plugin added', { agentId, name: pin.name })
       const outcomes = await syncServers(userId, agentId, kit.dir)
@@ -933,6 +958,12 @@ export const marketplacePluginService = {
         return pins.filter((_, at) => at !== index)
       })
       if (!written.ok) return written
+      // Its switch goes with it: a plugin added again later starts on.
+      try {
+        agentAddonOffRepo.set(agentId, pluginOffKey(name), false)
+      } catch (err) {
+        logger.warn('the removed plugin’s off switch could not be cleared', { agentId, name, error: err instanceof Error ? err.message : String(err) })
+      }
       settle(kit.rootId, agentId)
       const pin = dropped as MarketplacePluginPin | null
       // The sync releases what no remaining pin wants (and deletes a row no pin anywhere references);
@@ -991,6 +1022,100 @@ export const marketplacePluginService = {
       const starting = await agentMcpService.connectAfterAdd(userId, agentId, readyToStart(outcomes, entryUuid))
       return { ok: true as const, name, archiveSha256: sha, next: nextOf(outcomes, entryUuid), ...(starting.length > 0 ? { starting } : {}) }
     }))
+  },
+
+  /**
+   * Turn the pinned plugin `name` off for the agent on this computer, or back
+   * on (`agent_addon_off`, not the manifest: it works on a team agent shared
+   * to use only too, and needs no access check). Off, it is delivered as if
+   * not pinned — no skills, commands, agents or hooks, and its servers are
+   * released from the agent as when turned off on the pin — while its row,
+   * its cached copy, Update and Remove stay. As with the per-part switches,
+   * the connectors follow at once (live sessions re-list their tools); skills,
+   * commands and hooks reach the engine at the agent's next session. Turned
+   * back on, its connectors that need nothing more start at once (`starting`).
+   */
+  async setAgentOff(userId: string, agentId: string, name: string, off: boolean): Promise<{ ok: true; starting: string[] } | PluginRefused> {
+    return serialized(agentId, () => guarded('set-agent-off', async () => {
+      const kit = locate(userId, agentId)
+      if ('ok' in kit) return kit
+      const pin = pluginPinsOf(readManifest(manifestPath(kit.dir))).find((candidate) => candidate.name === name)
+      if (!pin) return refused('not_found')
+      const key = pluginOffKey(name)
+      const changed = agentAddonOffRepo.set(agentId, key, off)
+      if (!changed) return { ok: true as const, starting: [] }
+      settle(kit.rootId, agentId)
+      let outcomes: ServerOutcome[]
+      try {
+        outcomes = await syncServers(userId, agentId, kit.dir)
+      } catch (err) {
+        // The switch never says other than what is delivered: put it back, and the links with it.
+        agentAddonOffRepo.set(agentId, key, !off)
+        settle(kit.rootId, agentId)
+        await syncServers(userId, agentId, kit.dir).catch((again: unknown) =>
+          logger.warn('the plugin’s connectors could not be restored after a failed switch', { agentId, name, error: again instanceof Error ? again.message : String(again) })
+        )
+        throw err
+      }
+      logger.info(off ? 'marketplace plugin turned off for agent' : 'marketplace plugin turned on for agent', { agentId, name })
+      const starting = off ? [] : await agentMcpService.connectAfterAdd(userId, agentId, readyToStart(outcomes, pin.entry_uuid))
+      return { ok: true as const, starting }
+    }))
+  },
+
+  /**
+   * What each pinned plugin puts in front of the model up front, as the
+   * context estimate's input (`shared/addons/contextEstimate.ts`): its enabled
+   * connectors with their tools when connected, its delivered skills' names
+   * and descriptions, and its commands and agents where the agent's engine
+   * lists them up front (`listsUpFront`). A plugin turned off for the agent is
+   * estimated as it would be on. `null` for a plugin not on this computer
+   * (nothing known). Never throws: `[]` when the pins cannot be read.
+   */
+  async contextInputs(userId: string, agentId: string): Promise<Array<{ name: string; input: EstimateInput | null }>> {
+    try {
+      const kit = locate(userId, agentId)
+      if ('ok' in kit) return []
+      const manifest = readManifest(manifestPath(kit.dir))
+      const plugins = cachedPlugins(manifest)
+      if (plugins.length === 0) return []
+      const pluginsOff = pluginsOffFor(agentId)
+      const engine = await agentEngine(kit.dir, manifest)
+      const own = new Set(agentSkillRows(kit.dir, manifest, catalogSkillCache.resolve, marketplaceSkillCache.resolve).map((row) => row.name))
+      const on = plugins.filter((plugin) => !pluginsOff.has(plugin.pin.name))
+      const delivered = pluginSkillRows(on, own).rows
+      const providerRows = mcpProviderRepo.list(userId)
+      return plugins.map((plugin) => {
+        const { pin, dir, tree } = plugin
+        if (!dir || !tree) return { name: pin.name, input: null }
+        const off = disabledOf(pin)
+        const skillRows = pluginsOff.has(pin.name) ? pluginSkillRows([plugin], own).rows : delivered
+        const connectors: ConnectorTools[] = tree.mcpServers
+          .filter((spec) => !off.mcpServers.includes(spec.name))
+          .map((spec) => {
+            const row = pluginServerRow(providerRows, { entryUuid: pin.entry_uuid, sha: pin.archive_sha256, dir }, spec)
+            const connected = row && mcpManager.getConnection(row.id)?.status === 'connected'
+            return { name: spec.name, tools: connected ? mcpManager.getToolsForProviders([row.id]) : null }
+          })
+        return {
+          name: pin.name,
+          input: {
+            key: pluginOffKey(pin.name),
+            connectors,
+            skills: engineSupports(engine, 'skills')
+              ? skillRows.filter((row) => row.pluginName === pin.name && row.deliverable).map((row) => ({ name: row.name, description: row.description }))
+              : [],
+            commands: listsUpFront(engine, 'commands')
+              ? tree.commands.map((command) => ({ name: `${pin.name}:${command.name}`, description: readPluginCommand(command.path)?.description ?? null }))
+              : [],
+            agents: listsUpFront(engine, 'agents') ? readPluginAgents(dir) : []
+          }
+        }
+      })
+    } catch (err) {
+      logger.warn('the plugins’ context could not be estimated', { agentId, error: err instanceof Error ? err.message : String(err) })
+      return []
+    }
   },
 
   /**
@@ -1092,6 +1217,9 @@ export const marketplacePluginService = {
       const manifest = readManifest(manifestPath(kit.dir))
       const plugins = cachedPlugins(manifest)
       if (plugins.length === 0) return { ok: true, plugins: [] }
+      // Turned off for the agent on this computer: still listed, delivering nothing.
+      const pluginsOff = pluginsOffFor(agentId)
+      const connectorsOff = connectorsOffFor(agentId)
       let found: Map<string, MarketplacePluginEntry> | null = null
       const who = account()
       if (!('ok' in who)) {
@@ -1104,7 +1232,7 @@ export const marketplacePluginService = {
       const engine = await agentEngine(kit.dir, manifest)
       const policy = addonPolicies.get(userId)
       const own = agentSkillRows(kit.dir, manifest, catalogSkillCache.resolve, marketplaceSkillCache.resolve)
-      const { rows, skipped } = pluginSkillRows(plugins, new Set(own.map((row) => row.name)))
+      const { rows, skipped } = pluginSkillRows(plugins.filter((plugin) => !pluginsOff.has(plugin.pin.name)), new Set(own.map((row) => row.name)))
       const known = await knownRuntimes(plugins.flatMap((plugin) => plugin.tree?.mcpServers ?? []))
       const block = serverBlock(policy, known)
       const attached = new Set(agentMcpRepo.listProviderIds(userId, agentId))
@@ -1118,6 +1246,7 @@ export const marketplacePluginService = {
         plugins: plugins.map((plugin): PluginPinStatus => {
           const pin = plugin.pin
           const off = disabledOf(pin)
+          const pluginOff = pluginsOff.has(pin.name)
           const entry = found ? (found.get(pin.entry_uuid.trim().toLowerCase()) ?? null) : undefined
           const pinnedSha = pin.archive_sha256.toLowerCase()
           const availability: PluginPinStatus['availability'] =
@@ -1133,7 +1262,11 @@ export const marketplacePluginService = {
           }
           const servers = (tree?.mcpServers ?? []).map((spec): PluginServerStatus => {
             const disabled = off.mcpServers.includes(spec.name)
-            const row = pluginServerRow(attachedRows, { entryUuid: pin.entry_uuid, sha: pin.archive_sha256, dir: plugin.dir }, spec)
+            const found = pluginOff ? undefined : pluginServerRow(attachedRows, { entryUuid: pin.entry_uuid, sha: pin.archive_sha256, dir: plugin.dir }, spec)
+            // Not the plugin's to show: a connector still attached while the plugin is off is the user's own
+            // (the sync let go of every link it made), and one the user turned off for the agent keeps its
+            // own switch — each is its own card on the Addons tab, never folded into this row.
+            const row = found && connectorsOff.has(found.id) && agentMcpRepo.attachedBy(agentId, found.id) !== 'plugin' ? undefined : found
             const blocked = disabled ? null : block(spec)
             const missing = row ? (missingOf.get(row.id) ?? []) : []
             const setup: AddonNextStep | undefined =
@@ -1148,13 +1281,14 @@ export const marketplacePluginService = {
               ...(missing.length > 0 ? { missingEnv: missing } : {})
             }
           })
-          const hooksOn = !!tree?.hasHooks && !off.hooks
+          const hooksOn = !!tree?.hasHooks && !off.hooks && !pluginOff
           const hooksReason = !hooksOn ? undefined : !policy.pluginHooks ? PLUGIN_STATUS_TEXT.hooksPolicy : !engineSupports(engine, 'hooks') ? PLUGIN_STATUS_TEXT.hooksEngine(engine) : undefined
           const resolved = marketplacePluginCache.resolve(marketplacePluginRefOf(pin))
           // A copy changed on disk is not delivered: it reads failed, and Update downloads it again.
           const state = plugin.modified ? { state: 'failed' as const, message: PLUGIN_TREE_MODIFIED_SENTENCE } : resolved
           return {
             name: pin.name,
+            ...(pluginOff ? { off: true as const } : {}),
             title: entry?.title ?? pin.name,
             entryUuid: pin.entry_uuid,
             marketplaceName: typeof pin.marketplace_name === 'string' ? pin.marketplace_name : '',
@@ -1175,8 +1309,8 @@ export const marketplacePluginService = {
               return {
                 name: skill,
                 disabled,
-                delivered: !disabled && delivered && !unsupported,
-                ...(skip && !disabled ? { reason: skip.reason } : {})
+                delivered: !pluginOff && !disabled && delivered && !unsupported,
+                ...(skip && !disabled && !pluginOff ? { reason: skip.reason } : {})
               }
             }),
             commands: (tree?.commands ?? []).map((command) => command.name),

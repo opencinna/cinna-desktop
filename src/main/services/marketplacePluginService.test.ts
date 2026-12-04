@@ -126,6 +126,7 @@ vi.mock('../db/agentMcp', () => ({
     attachedBy: (agentId: string, id: string) => (tables.byPlugin.has(`${agentId}|${id}`) ? 'plugin' : null),
     agentsUsing: (_user: string, id: string) => tables.links.filter((l) => l.id === id).map((l) => ({ id: l.agentId, name: l.agentId })),
     detach: (agentId: string, id: string) => {
+      if (faults.detach) throw new Error('database is locked')
       tables.links = tables.links.filter((l) => !(l.agentId === agentId && l.id === id))
       return true
     },
@@ -133,11 +134,35 @@ vi.mock('../db/agentMcp', () => ({
   }
 }))
 
+// A link that cannot be dropped (a locked database), for the switch's rollback.
+const faults = vi.hoisted(() => ({ detach: false }))
+
+// The agent's addons turned off on this computer (`agent_addon_off`), in memory.
+const offKeys = vi.hoisted(() => new Set<string>())
+vi.mock('../db/agentAddonOff', () => ({
+  agentAddonOffRepo: {
+    set: (agentId: string, key: string, off: boolean) => {
+      const at = `${agentId}|${key}`
+      const had = offKeys.has(at)
+      if (off) offKeys.add(at)
+      else offKeys.delete(at)
+      return had !== off
+    },
+    pluginNamesAnyAgent: () =>
+      new Set([...offKeys].filter((at) => at.includes('|plugin:')).map((at) => at.slice(at.indexOf('|plugin:') + '|plugin:'.length)))
+  },
+  pluginsOffFor: (agentId: string) =>
+    new Set([...offKeys].filter((at) => at.startsWith(`${agentId}|plugin:`)).map((at) => at.slice(`${agentId}|plugin:`.length))),
+  connectorsOffFor: (agentId: string) =>
+    new Set([...offKeys].filter((at) => at.startsWith(`${agentId}|mcp:`)).map((at) => at.slice(`${agentId}|mcp:`.length)))
+}))
+
 const { marketplacePluginService, toPluginEntry } = await import('./marketplacePluginService')
 const { addonPolicies } = await import('./addonDirectory/policy')
 const { marketplacePluginCache } = await import('./marketplacePluginCache')
 const { removeTree } = await import('./catalogSkillCache')
-const { deliveredSkillRows } = await import('./pluginSkills')
+const { cachedPlugins, deliveredSkillRows } = await import('./pluginSkills')
+const { kitAgentPluginCommands } = await import('../engine/engineConfigSource')
 const { stdioRuntimes } = await import('./stdioRuntimes')
 const { CinnaApiError } = await import('../errors')
 const { encryptManagedSecrets, managedSecrets, managedLaunchBlock, pluginManagedBy, pluginWorkDir } = await import('../mcp/managed')
@@ -249,6 +274,8 @@ beforeEach(() => {
   cinnaFetchBytes.mockReset()
   ensureUv.mockClear()
   connectAfterAdd.mockClear()
+  offKeys.clear()
+  faults.detach = false
   marketplacePluginCache._reset()
   marketplacePluginService._reset()
   stdioRuntimes._reset()
@@ -811,6 +838,25 @@ describe('a plugin’s remote OAuth server: one shared connector, a sign-in step
     expect(tables.rows).toEqual([])
   })
 
+  it('an uncached pin turned off for an agent still keeps the shared connector it released', async () => {
+    const archive = notionTgz()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    expect(tables.rows).toHaveLength(1)
+    // Another agent's pin is not on this computer and is turned off there: its sync released its shared link,
+    // and what it declares cannot be read — so nothing shared may be collected.
+    const other = mkdtempSync(join(root, 'other-agent-'))
+    writeFileSync(join(other, 'cinna-agent.json'), JSON.stringify({ id: 'other', slug: 'other', name: 'Other', marketplace_plugins: [pinOf(archive, { entry_uuid: '9f9f9f9f-1111-4222-8333-444455556666', name: 'other', archive_sha256: 'f'.repeat(64) })] }))
+    located.others = [other]
+    offKeys.add('other|plugin:other')
+    try {
+      expect(await marketplacePluginService.remove(USER, AGENT_ID, 'carbone')).toMatchObject({ ok: true })
+      expect(tables.rows).toHaveLength(1)
+    } finally {
+      offKeys.delete('other|plugin:other')
+    }
+  })
+
   it('an Update keeps the shared connector and its sign-in', async () => {
     const old = notionTgz()
     serve([entry(old)], [old])
@@ -842,6 +888,39 @@ describe('a plugin’s remote OAuth server: one shared connector, a sign-in step
     // The user attached it by hand: not the plugins' to name.
     tables.byPlugin.delete(`${AGENT_ID}|mine`)
     expect(marketplacePluginService.sharedConnectorUse(USER, mine)).toEqual({ titles: [], agents: [] })
+  })
+
+  it('a plugin turned off names no connector in status, so the user’s own one it used keeps its own card and switch', async () => {
+    const archive = notionTgz()
+    serve([entry(archive)], [archive])
+    tables.rows.push({ id: 'mine', userId: USER, name: 'Notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', authType: 'oauth', managedBy: null, createdAt: new Date(1) })
+    tables.links.push({ agentId: AGENT_ID, id: 'mine' })
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    const serverOf = async () => {
+      const status = await marketplacePluginService.status(USER, AGENT_ID)
+      return status.ok ? status.plugins[0].mcpServers[0] : null
+    }
+    expect(await serverOf()).toMatchObject({ mcpProviderId: 'mine' })
+    await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', true)
+    // The user made the link: it stays, and is delivered as the user's own connector.
+    expect(tables.links).toEqual([{ agentId: AGENT_ID, id: 'mine' }])
+    expect(await serverOf()).not.toHaveProperty('mcpProviderId')
+  })
+
+  it('a connector the user turned off for the agent is not folded into the plugin that uses it', async () => {
+    const archive = notionTgz()
+    serve([entry(archive)], [archive])
+    tables.rows.push({ id: 'mine', userId: USER, name: 'Notion', transportType: 'streamable-http', url: 'https://mcp.notion.com/mcp', authType: 'oauth', managedBy: null, createdAt: new Date(1) })
+    tables.links.push({ agentId: AGENT_ID, id: 'mine' })
+    offKeys.add(`${AGENT_ID}|mcp:mine`)
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    const status = await marketplacePluginService.status(USER, AGENT_ID)
+    expect(status.ok && status.plugins[0].mcpServers[0]).toMatchObject({ name: 'notion', disabled: false })
+    expect(status.ok && status.plugins[0].mcpServers[0]).not.toHaveProperty('mcpProviderId')
+    // Turned back on, it folds into the plugin's row again.
+    offKeys.clear()
+    const again = await marketplacePluginService.status(USER, AGENT_ID)
+    expect(again.ok && again.plugins[0].mcpServers[0]).toMatchObject({ mcpProviderId: 'mine' })
   })
 
   it('a disabled server names no connector in status, even the user’s own one that stays attached', async () => {
@@ -892,3 +971,123 @@ describe('a plugin’s remote OAuth server: one shared connector, a sign-in step
     expect(tables.links).toEqual([{ agentId: 'folder:a', id: 'mine' }])
   })
 })
+
+describe('a plugin turned off for the agent', () => {
+  const off = (): ReadonlySet<string> => new Set([...offKeys].filter((at) => at.startsWith(`${AGENT_ID}|plugin:`)).map((at) => at.slice(`${AGENT_ID}|plugin:`.length)))
+
+  it('delivers nothing of it — no skill, command or connector — keeps its connector, its pin and its row, and starts it again when turned back on', async () => {
+    const archive = pluginTgz()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    const id = tables.rows[0].id
+    tables.rows[0].envSecretEncrypted = await encryptManagedSecrets({ CARBONE_KEY: 'sk' })
+    const pinned = JSON.stringify(manifest())
+    expect(deliveredSkillRows(agentDir, manifest(), off()).some((row) => row.source === 'plugin')).toBe(true)
+    expect(kitAgentPluginCommands({ skills: [], manifest: manifest() }, off()).commands?.length).toBe(1)
+
+    expect(await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', true)).toEqual({ ok: true, starting: [] })
+    // Not in the manifest: a local choice.
+    expect(JSON.stringify(manifest())).toBe(pinned)
+    // Skills, the Claude wrappers and the commands all read the one choke point.
+    expect(deliveredSkillRows(agentDir, manifest(), off()).some((row) => row.source === 'plugin')).toBe(false)
+    expect(cachedPlugins(manifest(), off())).toEqual([])
+    expect(kitAgentPluginCommands({ skills: [], manifest: manifest() }, off()).commands ?? []).toEqual([])
+    // Its server is released from the agent like one turned off on the pin: the row and its values stay.
+    expect(tables.links).toEqual([])
+    expect(tables.rows.map((row) => row.id)).toEqual([id])
+    expect(await managedSecrets(tables.rows[0] as never)).toEqual({ CARBONE_KEY: 'sk' })
+    // App start does not count the agent as having it.
+    expect(await marketplacePluginService.startsUnattended(tables.rows[0] as never)).toBe(false)
+    // Still listed, marked off, delivering nothing.
+    const status = await marketplacePluginService.status(USER, AGENT_ID)
+    expect(status).toMatchObject({ ok: true, plugins: [{ name: 'carbone', off: true, skills: [{ name: 'report', delivered: false }], mcpServers: [{ name: 'carbone' }] }] })
+    expect(status.ok && status.plugins[0].mcpServers[0].mcpProviderId).toBeFalsy()
+    // A later sync (a session built for the agent) keeps it released.
+    await marketplacePluginService.ensurePinned(USER, AGENT_ID)
+    expect(tables.links).toEqual([])
+
+    connectAfterAdd.mockClear()
+    expect(await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', false)).toEqual({ ok: true, starting: [id] })
+    expect(connectAfterAdd).toHaveBeenCalledWith(USER, AGENT_ID, [id])
+    expect(tables.links).toEqual([{ agentId: AGENT_ID, id }])
+    expect(deliveredSkillRows(agentDir, manifest(), off()).some((row) => row.source === 'plugin')).toBe(true)
+    const again = await marketplacePluginService.status(USER, AGENT_ID)
+    expect(again.ok && again.plugins[0].off).toBeUndefined()
+  })
+
+  it('refuses a plugin the agent does not pin, and changes nothing twice', async () => {
+    const archive = pluginTgz()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    expect(await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'nope', true)).toMatchObject({ ok: false, code: 'not_found' })
+    expect(offKeys.size).toBe(0)
+    await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', true)
+    connectAfterAdd.mockClear()
+    expect(await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', true)).toEqual({ ok: true, starting: [] })
+    expect(connectAfterAdd).not.toHaveBeenCalled()
+  })
+
+  it('works on an agent whose pins the user may not change, where the pin’s own switches are refused', async () => {
+    const archive = pluginTgz()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    remote.ownRepo = true
+    remote.originUrl = `${HOST}/git/team-docs.git`
+    remote.cinnaServer = HOST
+    expect(await marketplacePluginService.setDisabled(USER, AGENT_ID, 'carbone', { hooks: true })).toMatchObject({ ok: false })
+    expect(await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', true)).toEqual({ ok: true, starting: [] })
+    expect(tables.links).toEqual([])
+  })
+
+  it('puts the switch back when its connectors cannot be released, so it never says other than what is delivered', async () => {
+    const archive = pluginTgz()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    const id = tables.rows[0].id
+    faults.detach = true
+    expect(await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', true)).toMatchObject({ ok: false })
+    expect(offKeys.size).toBe(0)
+    expect(tables.links).toEqual([{ agentId: AGENT_ID, id }])
+    const status = await marketplacePluginService.status(USER, AGENT_ID)
+    expect(status.ok && status.plugins[0].off).toBeUndefined()
+  })
+
+  it('a plugin added again starts on, whatever switch an earlier pin of the name left', async () => {
+    const archive = pluginTgz()
+    serve([entry(archive)], [archive])
+    offKeys.add(`${AGENT_ID}|plugin:carbone`)
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    expect(offKeys.size).toBe(0)
+    expect(tables.links).toEqual([{ agentId: AGENT_ID, id: tables.rows[0].id }])
+  })
+
+  it('forgets the switch when the plugin is removed', async () => {
+    const archive = pluginTgz()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', true)
+    expect(offKeys.size).toBe(1)
+    expect(await marketplacePluginService.remove(USER, AGENT_ID, 'carbone')).toMatchObject({ ok: true })
+    expect(offKeys.size).toBe(0)
+  })
+
+  it('estimates what it would put in front of the model, its connector unknown while not connected', async () => {
+    const archive = pluginTgz()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    const [item] = await marketplacePluginService.contextInputs(USER, AGENT_ID)
+    expect(item.name).toBe('carbone')
+    // Claude (the default engine here) lists the commands up front.
+    expect(item.input).toMatchObject({
+      key: 'plugin:carbone',
+      connectors: [{ name: 'carbone', tools: null }],
+      skills: [{ name: 'report', description: 'Renders a report.' }],
+      commands: [{ name: 'carbone:render', description: 'Render a template' }],
+      agents: []
+    })
+    await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', true)
+    const [offItem] = await marketplacePluginService.contextInputs(USER, AGENT_ID)
+    expect(offItem.input?.skills).toEqual([{ name: 'report', description: 'Renders a report.' }])
+  })
+})
+

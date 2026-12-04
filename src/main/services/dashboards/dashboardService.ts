@@ -18,6 +18,7 @@ import { createLogger } from '../../logger/logger'
 import { localAgentService } from '../localAgents/localAgentService'
 import { desktopStateService } from '../localAgents/desktopStateService'
 import { kitAgentDeliverableSkills } from '../agentSkillsPlugin'
+import { pluginsOffFor } from '../../db/agentAddonOff'
 import { isPinnedSkill, SKILLS_DIR } from '../../kit/skills'
 import { COMPONENT_NAME_PATTERN, MIN_WHILE_OPEN_EVERY_MS } from '../../kit/dashboardsProtocol'
 import { localScheduleRepo } from '../../db/localSchedules'
@@ -184,10 +185,11 @@ export function agentBundleId(agentDir: string, manifest: unknown): string | nul
 /**
  * The skills a kit agent resolves and where each folder is: the agent's own
  * `skills/<name>/`, or the read-only catalog, marketplace or plugin cache copy
- * — the set and the folders `agentSkillsPlugin.ts` delivers to every engine.
+ * — the set and the folders `agentSkillsPlugin.ts` delivers to every engine,
+ * less the plugins turned off for the agent on this computer (`pluginsOff`).
  */
-export function agentSkillFolders(agentDir: string, manifest: unknown): ComponentSkillFolder[] {
-  return kitAgentDeliverableSkills(agentDir, manifest).map((skill) => ({
+export function agentSkillFolders(agentDir: string, manifest: unknown, pluginsOff?: ReadonlySet<string>): ComponentSkillFolder[] {
+  return kitAgentDeliverableSkills(agentDir, manifest, pluginsOff).map((skill) => ({
     name: skill.name,
     dir: isPinnedSkill(skill) && isAbsolute(skill.path) ? dirname(skill.path) : join(agentDir, SKILLS_DIR, skill.name)
   }))
@@ -204,7 +206,7 @@ export function componentAgentFrom(agent: LocalAgentDto): ComponentAgent {
     slug: agent.slug,
     manifest: agent.manifest,
     credentialSlots: agent.credentials.map((slot) => ({ name: slot.name, ready: credentialSlotReady(slot) })),
-    skills: () => agentSkillFolders(agent.path, agent.manifest),
+    skills: () => agentSkillFolders(agent.path, agent.manifest, pluginsOffFor(agent.id)),
     bundleId: () => agentBundleId(agent.path, agent.manifest)
   }
 }

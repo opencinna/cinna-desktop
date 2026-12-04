@@ -126,6 +126,12 @@ export interface DesktopPromptContext {
    */
   ownSkills?: 'skill' | 'pointer'
   /**
+   * The pin names of the plugins the agent turned off on this computer
+   * (`agent_addon_off`): their skills are not listed, as if not pinned. Set by
+   * the callers from the store, so this module stays a function of its inputs.
+   */
+  pluginsOff?: ReadonlySet<string>
+  /**
    * How the credentials section reaches the agent: `inline`, the rule and
    * `credentials/README.md` pasted in, or `pointer`, one line naming the file.
    * Antigravity is `pointer`: its instructions travel in the first prompt,
@@ -349,7 +355,7 @@ export function listKnowledgeTopics(agentDir: string): string[] {
  * agent-relative path of an own skill, the absolute path of a cached pinned one.
  */
 function skillsSection(agentDir: string, manifest: CinnaAgentManifest, context: DesktopPromptContext): string | null {
-  const skills = deliverableSkills(deliveredSkillRows(agentDir, manifest))
+  const skills = deliverableSkills(deliveredSkillRows(agentDir, manifest, context.pluginsOff))
   if (skills.length === 0) return null
   const kinds = [
     skills.some((skill) => skill.source === 'catalog') ? 'catalog' : null,

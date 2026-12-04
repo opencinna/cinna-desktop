@@ -345,4 +345,45 @@ describe('agentMcpService', () => {
     agentMcpService.attach(OWNER, 'folder:a', 'm1')
     await expect(agentMcpService.ensureConnected(OWNER, 'folder:a')).resolves.toBeUndefined()
   })
+
+  describe('turned off for the agent', () => {
+    it('keeps the link but leaves the connector out of every session of the agent, and does not connect it before turns', async () => {
+      mcp('m2')
+      agentMcpService.attach(OWNER, 'folder:a', 'm1')
+      agentMcpService.attach(OWNER, 'folder:a', 'm2')
+      agentMcpService.attach(OWNER, 'folder:b', 'm1')
+      await agentMcpService.setOff(OWNER, 'folder:a', 'm1', true)
+      // The link stays (the tab and Settings still list it)…
+      expect(agentMcpService.list(OWNER, 'folder:a')).toEqual(['m1', 'm2'])
+      // …but the bridge's read leaves it out, for this agent only.
+      expect(agentMcpService.providerIds(OWNER, 'folder:a')).toEqual(['m2'])
+      expect(agentMcpService.providerIds(OWNER, 'folder:b')).toEqual(['m1'])
+      await agentMcpService.ensureConnected(OWNER, 'folder:a')
+      expect(state.connect.mock.calls.map(([config]) => (config as { id: string }).id)).toEqual(['m2'])
+    })
+
+    it('refreshes the agent’s live sessions on a change, and connects one turned back on at once', async () => {
+      agentMcpService.attach(OWNER, 'folder:a', 'm1')
+      await flush()
+      state.refreshAgent.mockClear()
+      expect(await agentMcpService.setOff(OWNER, 'folder:a', 'm1', true)).toEqual({ changed: true, starting: [] })
+      expect(await agentMcpService.setOff(OWNER, 'folder:a', 'm1', true)).toEqual({ changed: false, starting: [] })
+      await flush()
+      expect(state.refreshAgent).toHaveBeenCalledTimes(1)
+      expect(await agentMcpService.setOff(OWNER, 'folder:a', 'm1', false)).toEqual({ changed: true, starting: ['m1'] })
+      await flush()
+      expect(state.refreshAgent).toHaveBeenCalledTimes(2)
+      expect(agentMcpService.providerIds(OWNER, 'folder:a')).toEqual(['m1'])
+    })
+
+    it('forgets the switch when the connector is detached', async () => {
+      const { agentAddonOffRepo } = await import('../db/agentAddonOff')
+      agentMcpService.attach(OWNER, 'folder:a', 'm1')
+      await agentMcpService.setOff(OWNER, 'folder:a', 'm1', true)
+      await agentMcpService.detach(OWNER, 'folder:a', 'm1')
+      expect(agentAddonOffRepo.list('folder:a')).toEqual([])
+      agentMcpService.attach(OWNER, 'folder:a', 'm1')
+      expect(agentMcpService.providerIds(OWNER, 'folder:a')).toEqual(['m1'])
+    })
+  })
 })

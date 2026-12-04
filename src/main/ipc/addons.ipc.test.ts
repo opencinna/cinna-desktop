@@ -38,6 +38,8 @@ const requirements = vi.hoisted(() => ({ removeRequirementByName: vi.fn() }))
 vi.mock('../services/addonDirectory/requirements', () => requirements)
 const storedPolicy = vi.hoisted(() => ({ get: vi.fn(() => ({ externalDirectories: false, customMcp: true, pluginHooks: true, stdioMcp: false })) }))
 vi.mock('../services/addonDirectory/policy', () => ({ addonPolicies: storedPolicy }))
+const switches = vi.hoisted(() => ({ list: vi.fn(), set: vi.fn(), estimate: vi.fn() }))
+vi.mock('../services/agentAddonSwitches', () => ({ agentAddonSwitches: switches }))
 
 const { registerAddonHandlers } = await import('./addons.ipc')
 registerAddonHandlers()
@@ -49,6 +51,7 @@ beforeEach(() => {
   activation.activated = true
   for (const fn of Object.values(service)) fn.mockReset()
   for (const fn of Object.values(plugins)) fn.mockReset()
+  for (const fn of Object.values(switches)) fn.mockReset()
   runtimes.recheck.mockClear()
   requirements.removeRequirementByName.mockReset()
 })
@@ -69,6 +72,8 @@ describe('addons IPC', () => {
   it('registers the channels', () => {
     expect([...handlers.keys()].sort()).toEqual([
       'addons:add',
+      'addons:agent-off',
+      'addons:context-estimate',
       'addons:directory',
       'addons:mcp-requirements',
       'addons:plugin-status',
@@ -78,6 +83,7 @@ describe('addons IPC', () => {
       'addons:remove-requirement',
       'addons:reveal-plugin',
       'addons:search',
+      'addons:set-agent-off',
       'addons:set-plugin-disabled',
       'addons:update-plugin'
     ])
@@ -167,5 +173,32 @@ describe('addons IPC', () => {
     expect(service.list).not.toHaveBeenCalled()
     expect(plugins.status).not.toHaveBeenCalled()
     expect(runtimes.recheck).not.toHaveBeenCalled()
+  })
+})
+
+describe('per-agent addon switches', () => {
+  it('hands the switches only a string agent, a string key and a boolean, and answers a bad input as data', async () => {
+    switches.list.mockReturnValue({ ok: true, off: ['plugin:p'] })
+    expect(await call('addons:agent-off', { agentId: 'folder:a' })).toEqual({ ok: true, off: ['plugin:p'] })
+    expect(switches.list).toHaveBeenCalledWith('__default__', 'folder:a')
+    await call('addons:agent-off', { agentId: { evil: true } })
+    expect(switches.list).toHaveBeenLastCalledWith('__default__', '')
+
+    switches.set.mockResolvedValue({ ok: true, starting: ['m1'] })
+    expect(await call('addons:set-agent-off', { agentId: 'folder:a', key: 'mcp:m1', off: false })).toEqual({ ok: true, starting: ['m1'] })
+    expect(switches.set).toHaveBeenCalledWith('__default__', 'folder:a', 'mcp:m1', false)
+    for (const input of [{ agentId: 'folder:a', key: 'mcp:m1', off: 'yes' }, { agentId: 'folder:a', key: 7, off: true }, { agentId: 'folder:a', off: true }]) {
+      expect(await call('addons:set-agent-off', input)).toMatchObject({ ok: false, code: 'invalid_key' })
+    }
+    expect(switches.set).toHaveBeenCalledTimes(1)
+
+    switches.estimate.mockResolvedValue({ ok: true, items: [] })
+    expect(await call('addons:context-estimate', { agentId: 'folder:a' })).toEqual({ ok: true, items: [] })
+    expect(switches.estimate).toHaveBeenCalledWith('__default__', 'folder:a')
+
+    activation.activated = false
+    expect(() => call('addons:agent-off', { agentId: 'folder:a' })).toThrow('not activated')
+    expect(() => call('addons:set-agent-off', { agentId: 'folder:a', key: 'mcp:m1', off: true })).toThrow('not activated')
+    expect(() => call('addons:context-estimate', { agentId: 'folder:a' })).toThrow('not activated')
   })
 })

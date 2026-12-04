@@ -112,6 +112,12 @@ export interface PluginServers {
   servers: PluginMcpServerSpec[]
   /** Server names turned off on this agent's pin. */
   disabled: readonly string[]
+  /**
+   * The whole plugin is turned off for the agent on this computer
+   * (`agent_addon_off`). With a usable `dir` the caller lists every server in
+   * `disabled`; without one, its links are released rather than kept.
+   */
+  off?: boolean
 }
 
 /** What one server became for the agent. */
@@ -331,13 +337,14 @@ export function createPluginMcpProviders(deps: PluginMcpDeps) {
    * snapshot's is disconnected, and deleted when `deletable` (no pin
    * references its snapshot). The plugins' shared one is deleted only when no
    * pin still declares its server (off or blocked included), else it is
-   * disconnected, its sign-in kept.
+   * disconnected, its sign-in kept. `holdShared`: a pin whose declarations
+   * cannot be read may still declare it, so it is never deleted.
    */
-  async function release(userId: string, agentId: string, row: McpProviderRow, deletable: () => boolean): Promise<void> {
+  async function release(userId: string, agentId: string, row: McpProviderRow, deletable: () => boolean, holdShared = false): Promise<void> {
     deps.detach(userId, agentId, row.id)
     if (!row.managedBy) return
     if (deps.agentsUsing(row.id).length > 0) return
-    if (isSharedRemote(row.managedBy) ? !sharedDeclared(row) : deletable()) await deps.remove(userId, row.id)
+    if (isSharedRemote(row.managedBy) ? !holdShared && !sharedDeclared(row) : deletable()) await deps.remove(userId, row.id)
     else await deps.disconnect(row.id)
   }
 
@@ -377,9 +384,19 @@ export function createPluginMcpProviders(deps: PluginMcpDeps) {
     ): Promise<ServerOutcome[]> {
       const outcomes: ServerOutcome[] = []
       const keep = new Set<string>()
+      // An off pin whose snapshot is not readable here declares nothing `declaredServers` can see, yet
+      // may declare a shared connector it lets go of: that one is only disconnected, its sign-in kept.
+      let holdShared = false
       for (const plugin of plugins) {
         const managedBy = pluginManagedBy(plugin.entryUuid, plugin.sha)
         if (!plugin.dir) {
+          // Turned off for the agent: it keeps nothing, so the release below lets go of its snapshot rows,
+          // and of a plugin-made link to a shared connector (or the user's) that no pin still on keeps —
+          // an on pin that is readable keeps what it declares, and one that is not keeps every such link.
+          if (plugin.off) {
+            holdShared = true
+            continue
+          }
           // Not usable on this computer: what the agent has of this plugin stays until the snapshot is.
           // A shared connector (or the user's, attached by a plugin) cannot be told apart by plugin: all stay.
           const uuid = plugin.entryUuid.trim().toLowerCase()
@@ -487,7 +504,7 @@ export function createPluginMcpProviders(deps: PluginMcpDeps) {
         // A connector the user attached by hand is never this sync's to drop; one a plugin attached is.
         const plugins = !!pluginOfManagedBy(row.managedBy) || isSharedRemote(row.managedBy)
         if (!plugins && !deps.attachedByPlugin(agentId, id)) continue
-        await release(userId, agentId, row, deletable(row))
+        await release(userId, agentId, row, deletable(row), holdShared)
       }
       return outcomes
     },

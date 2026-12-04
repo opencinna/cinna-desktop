@@ -28,6 +28,7 @@ import { migrateAgentShortcuts } from './agent-shortcuts'
 import { migrateAgentColors } from './agent-colors'
 import { migrateAgentPinnedFiles } from './agent-pinned-files'
 import { migrateAgentMcpProviders } from './agent-mcp-providers'
+import { migrateAgentAddonOff } from './agent-addon-off'
 import { migrateAccountConfig } from './account-config'
 import { migrateUsers, migrateUserIdColumns } from './users'
 import { migrateChatFiles } from './chat-files'
@@ -114,6 +115,8 @@ export function runAllMigrations(sqlite: Database.Database): void {
   migrateAgentPinnedFiles(sqlite)
   // Folder-agent MCP addons reference `agents` and `mcp_providers`; creation only.
   migrateAgentMcpProviders(sqlite)
+  // A folder agent's addons turned off on this computer; references `agents`, creation only.
+  migrateAgentAddonOff(sqlite)
   migrateA2aSessions(sqlite)
   migrateConductorSessions(sqlite)
   migrateChatFiles(sqlite)

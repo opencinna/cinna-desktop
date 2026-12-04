@@ -108,6 +108,12 @@ export interface PluginServerStatus {
 
 export interface PluginPinStatus {
   name: string
+  /**
+   * Turned off for this agent on this computer (`addons:set-agent-off`,
+   * `src/shared/addons/agentOff.ts`): listed, cached and updatable, but
+   * nothing of it is delivered and its connectors are released.
+   */
+  off?: true
   /** What the row calls it: the marketplace's display title, else the pin's name. */
   title: string
   entryUuid: string

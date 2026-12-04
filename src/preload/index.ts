@@ -302,6 +302,7 @@ import type {
   AddonSearchResult
 } from '../shared/addons/directory'
 import type { PluginActionResult, PluginDisabledInput, PluginRevealResult, PluginStatusResult, RecheckRuntimesResult } from '../shared/addons/plugins'
+import type { AddonContextEstimateResult, AgentAddonOffResult, SetAgentAddonOffResult } from '../shared/addons/agentOff'
 import {
   ARTIFACTS_APPROVALS_CHANNEL,
   ARTIFACTS_CHANGED_CHANNEL,
@@ -2753,7 +2754,14 @@ const api = {
     removeRequirement: (agentId: string, name: string): Promise<AddonActionResult> =>
       ipcRenderer.invoke('addons:remove-requirement', { agentId, name }),
     /** The active account's stored admin policy (everything allowed without one): what Settings → MCP offers. */
-    policy: (): Promise<AddonPolicy> => ipcRenderer.invoke('addons:policy')
+    policy: (): Promise<AddonPolicy> => ipcRenderer.invoke('addons:policy'),
+    /** The addons the agent turned off on this computer: `plugin:<name>` and `mcp:<id>` keys. */
+    agentOff: (agentId: string): Promise<AgentAddonOffResult> => ipcRenderer.invoke('addons:agent-off', { agentId }),
+    /** Turn one of the agent's addons (a pinned plugin, a connector the user attached) off on this computer, or back on. */
+    setAgentOff: (agentId: string, key: string, off: boolean): Promise<SetAgentAddonOffResult> =>
+      ipcRenderer.invoke('addons:set-agent-off', { agentId, key, off }),
+    /** What each of the agent's plugins and attached connectors puts in front of the model up front, estimated in tokens. */
+    contextEstimate: (agentId: string): Promise<AddonContextEstimateResult> => ipcRenderer.invoke('addons:context-estimate', { agentId })
   },
 
   /**

@@ -35,6 +35,7 @@ import { dashboardsSkillInfo } from '../services/dashboards/dashboardsSkill'
 import { SKILLS_DIR } from '../kit/skills'
 import { ensureKitAgentSkillsPlugin, type KitAgentSkillsPlugin } from '../services/agentSkillsPlugin'
 import { cachedPlugins, type CachedPlugin } from '../services/pluginSkills'
+import { pluginsOffFor } from '../db/agentAddonOff'
 import { readPluginCommand } from '../services/pluginTree'
 import { join } from 'node:path'
 import { workshopKitOf } from '../services/localAgents/workshopKit'
@@ -276,6 +277,8 @@ export function collectEngineAgents(userId: string): EngineAgentInput[] {
     // assembler, and the dashboard design pack's read allow follows it, since
     // only the kit assembler names the pack.
     const bare = agent.kind === 'bare'
+    // The plugins turned off for this agent on this computer: delivered as if not pinned.
+    const pluginsOff = pluginsOffFor(agent.id)
     out.push({
       agentId: agent.id,
       slug: agent.slug,
@@ -292,6 +295,7 @@ export function collectEngineAgents(userId: string): EngineAgentInput[] {
               ...context,
               agentId: agent.id,
               ownSkills: ownPlugin ? 'skill' : 'pointer',
+              pluginsOff,
               ...(credentialsLockedOf(agent) ? { credentialsLocked: true, credentialsLockedFiles: lockedFileNames(agent) } : {})
             }),
       providerId: runtime.credentialId ?? '',
@@ -303,7 +307,7 @@ export function collectEngineAgents(userId: string): EngineAgentInput[] {
       ...ownSkills(ownPlugin),
       ...workshopKit(agent),
       ...(bare ? {} : dashboardsDesign(context.dashboardsDesign ?? null)),
-      ...kitAgentPluginCommands(agent)
+      ...kitAgentPluginCommands(agent, pluginsOff)
     })
   }
   return out
@@ -332,8 +336,8 @@ function workshopKit(agent: { path: string }): Pick<EngineAgentInput, 'workshopK
  * (`pluginCommandExpansion`). Only a kit agent's DTO carries `skills`; a bare
  * one has no pins.
  */
-export function kitAgentPluginCommands(agent: { skills?: unknown; manifest: unknown }): Pick<EngineAgentInput, 'commands'> {
-  return pluginCommands(agent.skills ? cachedPlugins(agent.manifest) : [])
+export function kitAgentPluginCommands(agent: { skills?: unknown; manifest: unknown }, pluginsOff: ReadonlySet<string>): Pick<EngineAgentInput, 'commands'> {
+  return pluginCommands(agent.skills ? cachedPlugins(agent.manifest, pluginsOff) : [])
 }
 
 /**

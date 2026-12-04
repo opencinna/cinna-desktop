@@ -5,6 +5,8 @@ import { removeRequirementByName } from '../services/addonDirectory/requirements
 import { addonPolicies } from '../services/addonDirectory/policy'
 import { marketplacePluginService } from '../services/marketplacePluginService'
 import { stdioRuntimes } from '../services/stdioRuntimes'
+import { agentAddonSwitches } from '../services/agentAddonSwitches'
+import type { AddonContextEstimateResult, AgentAddonOffResult, SetAgentAddonOffResult } from '../../shared/addons/agentOff'
 import type { PluginActionResult, PluginDisabledInput, PluginRevealResult, PluginStatusResult, RecheckRuntimesResult } from '../../shared/addons/plugins'
 import {
   isAddonRef,
@@ -114,6 +116,29 @@ export function registerAddonHandlers(): void {
   ipcHandle('addons:recheck-runtimes', async (): Promise<RecheckRuntimesResult> => {
     userActivation.requireActivated()
     return { ok: true, ...(await stdioRuntimes.recheck()) }
+  })
+
+  /** The addons the agent turned off on this computer (`plugin:<name>`, `mcp:<id>`). */
+  ipcHandle('addons:agent-off', (_event, input?: { agentId?: unknown }): AgentAddonOffResult => {
+    userActivation.requireActivated()
+    return agentAddonSwitches.list(getSettingsScopeUserId(), str(input?.agentId))
+  })
+
+  /** Turn one of the agent's addons off on this computer, or back on. */
+  ipcHandle(
+    'addons:set-agent-off',
+    (_event, input?: { agentId?: unknown; key?: unknown; off?: unknown }): Promise<SetAgentAddonOffResult> => {
+      userActivation.requireActivated()
+      const key = str(input?.key).slice(0, 300)
+      if (!key || typeof input?.off !== 'boolean') return Promise.resolve({ ok: false, code: 'invalid_key', message: 'No addon was named.' })
+      return agentAddonSwitches.set(getSettingsScopeUserId(), str(input?.agentId), key, input.off)
+    }
+  )
+
+  /** How much of the model's context each of the agent's plugins and connectors takes up front. */
+  ipcHandle('addons:context-estimate', (_event, input?: { agentId?: unknown }): Promise<AddonContextEstimateResult> => {
+    userActivation.requireActivated()
+    return agentAddonSwitches.estimate(getSettingsScopeUserId(), str(input?.agentId))
   })
 
   // The active account's stored admin policy (defaults without one): Settings → MCP hides what it turns off.

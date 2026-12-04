@@ -60,6 +60,22 @@ export function engineSupports(engine: AgentEngine, part: AddonPart): boolean {
   return SUPPORT[part].has(engine)
 }
 
+/**
+ * The engines that are handed a plugin's commands or agents natively, so
+ * their names and descriptions sit in front of the model in every session
+ * (Claude, through the wrapper plugin). Where Cinna expands a typed command
+ * itself, it costs nothing until it is used.
+ */
+const LISTED_UP_FRONT: Readonly<Record<'commands' | 'agents', ReadonlySet<AgentEngine>>> = {
+  commands: new Set<AgentEngine>(['claude']),
+  agents: SUPPORT.agents
+}
+
+/** Whether `engine` lists a plugin's `part` to the model up front (the context estimate counts it). */
+export function listsUpFront(engine: AgentEngine, part: 'commands' | 'agents'): boolean {
+  return LISTED_UP_FRONT[part].has(engine)
+}
+
 /** What the user turned off on a pinned plugin (the manifest's `disabled`, camelCased). */
 export interface AddonDisabledParts {
   hooks?: boolean

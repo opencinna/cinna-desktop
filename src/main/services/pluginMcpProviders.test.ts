@@ -359,6 +359,21 @@ describe('pluginMcpProviders.sync', () => {
     expect(links).toHaveLength(1)
   })
 
+  it('a plugin turned off for the agent whose snapshot is not on this computer lets go of its rows: disconnected, kept while pinned', async () => {
+    const { rows, links, pinned, deps, managed } = world()
+    pinned.add(`${ENTRY}/${SHA1}`)
+    await managed.sync(USER, 'a1', [pin()], noBlock)
+    const id = rows[0].id
+    // Not off: kept as it is.
+    await managed.sync(USER, 'a1', [pin({ dir: null, servers: [] })], noBlock)
+    expect(links).toEqual([{ agentId: 'a1', id }])
+    await managed.sync(USER, 'a1', [pin({ dir: null, servers: [], off: true })], noBlock)
+    expect(links).toEqual([])
+    expect(rows.map((row) => row.id)).toEqual([id])
+    expect(deps.remove).not.toHaveBeenCalled()
+    expect(deps.disconnect).toHaveBeenCalledWith(id)
+  })
+
   it('a bearer-header server answers that its token is still to be given', async () => {
     const { managed } = world()
     const http = spec({ transport: 'http', command: null, args: [], url: 'https://api.example/mcp', headers: { Authorization: 'Bearer ${API_KEY}' } })
@@ -547,6 +562,42 @@ describe('pluginMcpProviders.sync — one connector per remote OAuth server', ()
     await managed.sync(USER, 'a1', [notionPin({ sha: SHA2, dir: null, servers: [] })], noBlock)
     expect(rows).toHaveLength(1)
     expect(links).toHaveLength(1)
+  })
+
+  it('an off plugin whose snapshot is not here lets go of its plugin-made links to the shared connector and the user’s, never deleting the shared one', async () => {
+    const { rows, links, deps, managed } = world()
+    // `declared` is empty: an unreadable pin declares nothing the sweep can see.
+    await managed.sync(USER, 'a1', [notionPin()], noBlock)
+    const shared = rows[0].id
+    rows[0].authTokensEncrypted = Buffer.from('tokens')
+    await managed.sync(USER, 'a1', [notionPin({ sha: SHA2, dir: null, servers: [], off: true })], noBlock)
+    expect(links).toEqual([])
+    expect(rows.map((row) => row.id)).toEqual([shared])
+    expect(rows[0].authTokensEncrypted).toEqual(Buffer.from('tokens'))
+    expect(deps.remove).not.toHaveBeenCalled()
+    // The user's own connector a plugin attached: the plugin's link goes, the row and a link the user made stay.
+    const { rows: rows2, links: links2, deps: deps2, managed: managed2, userAttach } = world()
+    const mine = userRow(deps2)
+    await managed2.sync(USER, 'a1', [notionPin()], noBlock)
+    userAttach('a2', mine.id)
+    await managed2.sync(USER, 'a2', [notionPin()], noBlock)
+    await managed2.sync(USER, 'a1', [notionPin({ dir: null, servers: [], off: true })], noBlock)
+    await managed2.sync(USER, 'a2', [notionPin({ dir: null, servers: [], off: true })], noBlock)
+    expect(links2).toEqual([{ agentId: 'a2', id: mine.id }])
+    expect(rows2.map((row) => row.id)).toEqual([mine.id])
+  })
+
+  it('an off plugin whose snapshot is not here leaves a shared link another pin still on keeps', async () => {
+    const { rows, links, managed } = world()
+    const ENTRY3 = '11111111-2222-4333-8444-555566667777'
+    await managed.sync(USER, 'a1', [notionPin(), notionPin({ entryUuid: ENTRY3, sha: SHA2, dir: '/cache/other' })], noBlock)
+    const shared = rows[0].id
+    // The other pin is readable and on: it keeps the link it declares.
+    await managed.sync(USER, 'a1', [notionPin({ dir: null, servers: [], off: true }), notionPin({ entryUuid: ENTRY3, sha: SHA2, dir: '/cache/other' })], noBlock)
+    expect(links).toEqual([{ agentId: 'a1', id: shared }])
+    // The other pin is on but not readable either: it keeps every such link, as it always has.
+    await managed.sync(USER, 'a1', [notionPin({ dir: null, servers: [], off: true }), notionPin({ entryUuid: ENTRY3, sha: SHA2, dir: null, servers: [] })], noBlock)
+    expect(links).toEqual([{ agentId: 'a1', id: shared }])
   })
 
   it('resolves a plugin’s server to the row the sync attached (pluginServerRow)', async () => {
