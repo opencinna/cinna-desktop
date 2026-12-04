@@ -14,7 +14,7 @@ import { scriptAcpEngine, SCRIPT_MODEL } from '../fixtures/scriptAcpEngine'
  * model): the `/` list shows them under "This agent" and a "<Title> plugin"
  * heading; Enter inserts `/<plugin>:<command> `; → (and the row's button)
  * opens the form, whose fields come from `argument-hint` (`balance`) or from
- * `args:` (`transfer`); Insert fills the composer; Send sends on the composer's
+ * `args:` (`transfer`, and `note` with one); Insert fills the composer; Send sends on the composer's
  * path and the engine receives the expanded template, not the slash text; a
  * value with spaces is double-quoted; Run again re-opens the form with the
  * sent values; turning the plugin off for the agent empties the list.
@@ -66,6 +66,7 @@ function ledgerPlugin(): Buffer {
     '.claude-plugin/plugin.json': JSON.stringify({ name: PLUGIN, displayName: TITLE, version: '1.0.0', description: 'Ledger lookups.' }),
     'commands/balance.md': '---\ndescription: Look up a balance\nargument-hint: [account] [period]\n---\nBalance of the $1 account over $2 end\n',
     'commands/transfer.md': '---\ndescription: Move money\nargs: source, target\n---\nMove money from $1 to $2 end\n',
+    'commands/note.md': '---\ndescription: Post a note to the ledger\nargs: message\n---\nPost this note: $ARGUMENTS end\n',
     'commands/ping.md': '---\ndescription: Check the ledger is up\n---\nReply that the ledger is up\n'
   })
 }
@@ -164,12 +165,13 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
       await composer(cinna).fill('/')
       const list = popup(cinna)
       await expect(list).toBeVisible()
-      await expect(list.getByRole('option')).toHaveCount(4)
+      await expect(list.getByRole('option')).toHaveCount(5)
       // The agent's own /run: command first, then the plugin's, sorted by name.
       await expect(list.getByRole('option').nth(0)).toContainText('/run:status')
       await expect(list.getByRole('option').nth(1)).toContainText(`/${PLUGIN}:balance`)
-      await expect(list.getByRole('option').nth(2)).toContainText(`/${PLUGIN}:ping`)
-      await expect(list.getByRole('option').nth(3)).toContainText(`/${PLUGIN}:transfer`)
+      await expect(list.getByRole('option').nth(2)).toContainText(`/${PLUGIN}:note`)
+      await expect(list.getByRole('option').nth(3)).toContainText(`/${PLUGIN}:ping`)
+      await expect(list.getByRole('option').nth(4)).toContainText(`/${PLUGIN}:transfer`)
       await expect(list).toContainText('This agent')
       await expect(list).toContainText(`${TITLE} plugin`)
       await expect(list).toContainText('Look up a balance')
@@ -205,7 +207,7 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
 
     await test.step('the row’s button opens the form with the fields from args:', async () => {
       await composer(cinna).fill('/')
-      await expect(popup(cinna).getByRole('option')).toHaveCount(4)
+      await expect(popup(cinna).getByRole('option')).toHaveCount(5)
       await cinna.page.getByRole('button', { name: `Fill in arguments for /${PLUGIN}:transfer`, exact: true }).click()
       const dialog = form(cinna, `/${PLUGIN}:transfer`)
       await expect(dialog).toBeVisible()
@@ -246,7 +248,7 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
       await expect(dialog).toHaveCount(0)
     })
 
-    await test.step('the sent command is a card: sub-line, a row per field, and the description on keyboard focus of (i)', async () => {
+    await test.step('the sent two-argument command is a card: sub-line, a labeled row per field, and the description on keyboard focus of (i)', async () => {
       const card = cards(cinna).filter({ hasText: `/${PLUGIN}:transfer` })
       await expect(card).toHaveCount(1)
       await expect(card).toContainText(`${TITLE} plugin`)
@@ -261,7 +263,7 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
       await cinna.page.keyboard.press('Tab')
     })
 
-    await test.step('arguments that do not fit the fields are one Arguments row, as sent', async () => {
+    await test.step('arguments that do not fit the fields are text alone, as sent, with no label', async () => {
       await composer(cinna).fill(`/${PLUGIN}:transfer one two three`)
       await composer(cinna).press('Enter')
       await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(2)
@@ -269,8 +271,8 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
       await expect(cinna.page.getByText('Three.', { exact: true })).toBeVisible({ timeout: 60_000 })
       const card = cards(cinna).filter({ hasText: 'one two three' })
       await expect(card).toHaveCount(1)
-      await expect(card.locator('dt')).toHaveText(['Arguments'])
-      await expect(card.locator('dd')).toHaveText(['one two three'])
+      await expect(card.locator('dt')).toHaveCount(0)
+      await expect(card.getByTestId('sent-command-text')).toHaveText('one two three')
       await shot(cinna, '3-card-raw-arguments')
       await card.getByRole('button', { name: 'Run again', exact: true }).click()
       const dialog = form(cinna, `/${PLUGIN}:transfer`)
@@ -301,6 +303,40 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
       await composer(cinna).fill('')
     })
 
+    await test.step('a one-argument command shows its value as text alone: no label, line breaks kept, long text clamped', async () => {
+      const lines = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the closing note for the quarter, with enough words to wrap across the card.`)
+      await composer(cinna).fill(`/${PLUGIN}:note ${lines.join('\n')}`)
+      await composer(cinna).press('Enter')
+      await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(4)
+      expect(fake.calls[3].text).toContain('Post this note: Line 1 of the closing note')
+      fake.calls[3].release('Noted.')
+      await expect(cinna.page.getByText('Noted.', { exact: true })).toBeVisible({ timeout: 60_000 })
+      const card = cards(cinna).filter({ hasText: `/${PLUGIN}:note` })
+      await expect(card).toHaveCount(1)
+      await expect(card.locator('dt')).toHaveCount(0)
+      const text = card.getByTestId('sent-command-text')
+      await expect(text).toContainText('Line 1 of the closing note')
+      expect(await text.evaluate((el) => (el as HTMLElement).innerText.split('\n').length)).toBeGreaterThanOrEqual(40)
+      const more = card.getByRole('button', { name: 'Show more', exact: true })
+      await expect(more).toBeVisible()
+      await card.scrollIntoViewIfNeeded()
+      await shot(cinna, '4b-card-one-argument-clamped')
+      await more.click()
+      await expect(card.getByRole('button', { name: 'Show less', exact: true })).toBeVisible()
+      await expect(text).toBeInViewport({ ratio: 0.01 })
+      await card.getByRole('button', { name: 'Show less', exact: true }).click()
+      await composer(cinna).fill(`/${PLUGIN}:note Short one.`)
+      await composer(cinna).press('Enter')
+      await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(5)
+      fake.calls[4].release('Got it.')
+      await expect(cinna.page.getByText('Got it.', { exact: true })).toBeVisible({ timeout: 60_000 })
+      const short = cards(cinna).filter({ hasText: 'Short one.' })
+      await expect(short.getByTestId('sent-command-text')).toHaveText('Short one.')
+      await expect(short.locator('dt')).toHaveCount(0)
+      await expect(short.getByRole('button', { name: 'Show more', exact: true })).toHaveCount(0)
+      await shot(cinna, '4c-card-one-argument-short')
+    })
+
     await test.step('the agent’s own /run: command is a card under "This agent"', async () => {
       await composer(cinna).fill('/run:status')
       await expect(popup(cinna).getByRole('option')).toHaveCount(1)
@@ -329,7 +365,7 @@ test('a plugin’s commands are listed, filled in, sent as the expanded template
       await expect(popup(cinna).getByRole('option')).toContainText('/run:status')
       await expect(popup(cinna)).not.toContainText(PLUGIN)
       await expect(cinna.page.getByRole('button', { name: 'Run again', exact: true })).toHaveCount(0)
-      await expect(cards(cinna).filter({ hasText: `${TITLE} plugin` })).toHaveCount(3)
+      await expect(cards(cinna).filter({ hasText: `${TITLE} plugin` })).toHaveCount(5)
       await expect(cards(cinna).filter({ hasText: `/${PLUGIN}:transfer` }).first().locator('dd').first()).toHaveText('petty cash')
       await shot(cinna, '6-cards-after-plugin-off')
     })
