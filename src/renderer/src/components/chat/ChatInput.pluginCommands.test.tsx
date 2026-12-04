@@ -195,6 +195,20 @@ describe('plugin commands in the `/` list', () => {
     expect(JSON.stringify(runStart.mock.calls[0][0])).toContain('/notion:search')
   })
 
+  it('with other text around the /token the form offers Insert only: the command would not lead the message', async () => {
+    await openSlash('please run /sea')
+    fireEvent.keyDown(box(), { key: 'ArrowRight' })
+    const dialog = screen.getByRole('dialog', { name: '/notion:search' })
+    expect(within(dialog).queryByRole('button', { name: 'Send' })).toBeNull()
+    const field = within(dialog).getByLabelText('Arguments')
+    fireEvent.change(field, { target: { value: 'Q1' } })
+    // Enter in the last field inserts instead of sending.
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await settle()
+    expect(box().value).toBe('please run /notion:search Q1 ')
+    expect(runStart).not.toHaveBeenCalled()
+  })
+
   it('→ with the caret mid-token replaces the whole token', async () => {
     mount()
     await settle()

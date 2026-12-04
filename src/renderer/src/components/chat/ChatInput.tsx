@@ -1807,6 +1807,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     [commandForm, input, setInput, tellAgent]
   )
 
+  // Send only when the command would be the whole message: text before it would keep it from
+  // leading (no engine runs it), and text after it would become its arguments.
+  const commandFormSendable = !commandForm || commandForm.start === null ||
+    (input.slice(0, commandForm.start) + input.slice(commandForm.start + commandForm.length)).trim() === ''
+
   // Run again: publish what this chat's composer offers, and take a request for it.
   const publishCommands = usePluginCommandRunStore((s) => s.publish)
   const unpublishCommands = usePluginCommandRunStore((s) => s.unpublish)
@@ -2558,7 +2563,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           fields={commandForm.fields}
           initialValues={commandForm.initialValues}
           onInsert={(text) => applyCommandForm(text, false)}
-          onSend={(text) => applyCommandForm(text, true)}
+          onSend={commandFormSendable ? (text) => applyCommandForm(text, true) : undefined}
           onClose={() => setCommandForm(null)}
         />
       )}

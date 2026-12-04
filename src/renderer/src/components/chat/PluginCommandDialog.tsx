@@ -12,7 +12,9 @@ const PluginIcon = ADDON_KIND.plugin.icon
  * per argument it declares (`commandArgFields`). **Send** puts the composed
  * `/<plugin>:<command> <args>` in the composer and sends it on the composer's
  * own path, refusals and queue included; **Insert** only puts it there, to be
- * edited. Nothing here runs the command itself.
+ * edited. Nothing here runs the command itself. Without `onSend` — the
+ * composer holds other text around the `/token`, so the command would not
+ * lead the message — the form offers Insert only.
  */
 export function PluginCommandDialog({
   command,
@@ -28,7 +30,8 @@ export function PluginCommandDialog({
   /** Run again: the values the sent message carried, one per field. */
   initialValues?: string[]
   onInsert: (text: string) => void
-  onSend: (text: string) => void
+  /** Absent when the command would not be the whole message: Insert only. */
+  onSend?: (text: string) => void
   onClose: () => void
 }): React.JSX.Element {
   const fields = useMemo(() => givenFields ?? commandArgFields(command.plugin), [givenFields, command.plugin])
@@ -45,7 +48,8 @@ export function PluginCommandDialog({
     e.preventDefault()
     const next = fieldRefs.current[i + 1]
     if (!fields[i].freeText && next) next.focus()
-    else onSend(message)
+    else if (onSend) onSend(message)
+    else onInsert(message)
   }
 
   return (
@@ -105,12 +109,14 @@ export function PluginCommandDialog({
         <button type="button" onClick={onClose} className="px-3 py-1.5 text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]">
           Cancel
         </button>
-        <button type="button" onClick={() => onInsert(message)} className={DIALOG_BUTTON}>
+        <button ref={onSend ? undefined : sendRef} type="button" onClick={() => onInsert(message)} className={onSend ? DIALOG_BUTTON : DIALOG_PRIMARY}>
           Insert
         </button>
-        <button ref={sendRef} type="button" onClick={() => onSend(message)} className={DIALOG_PRIMARY}>
-          Send
-        </button>
+        {onSend && (
+          <button ref={sendRef} type="button" onClick={() => onSend(message)} className={DIALOG_PRIMARY}>
+            Send
+          </button>
+        )}
       </div>
     </DashboardDialog>
   )

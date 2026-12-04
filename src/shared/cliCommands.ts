@@ -91,7 +91,8 @@ export function composeCommandMessage(command: string, fields: CommandArgField[]
     const value = (values[i] ?? '').trim()
     if (fields[i].freeText) parts.push(value)
     else if (value === '') parts.push('""')
-    else parts.push(/[\s"\\]/.test(value) ? `"${value.replace(/[\\"]/g, '\\$&')}"` : value)
+    // Quoted only when it must be: whitespace, or a leading quote the split would read as one.
+    else parts.push(/\s|^"/.test(value) ? `"${value.replace(/[\\"]/g, '\\$&')}"` : value)
   }
   return parts.length > 0 ? `${command} ${parts.join(' ')}` : command
 }
@@ -193,7 +194,7 @@ export function runAgainForm(plugin: CliCommandPlugin, args: string): { fields: 
   const words = splitCommandArgs(args)
   if (words.length > fields.length) return asSent()
   const values = fields.map((_, i) => words[i] ?? '')
-  // Only if composing the values gives back the same words (an odd quote can differ).
-  const again = splitCommandArgs(composeCommandMessage('', fields, values).trim())
-  return again.length === words.length && again.every((w, i) => w === words[i]) ? { fields, values } : asSent()
+  // Only if composing the values gives back the very text sent: `$ARGUMENTS` (and Claude's own
+  // reading) sees the string, not its words, so a re-quoted value would send something else.
+  return composeCommandMessage('', fields, values).trim() === args ? { fields, values } : asSent()
 }

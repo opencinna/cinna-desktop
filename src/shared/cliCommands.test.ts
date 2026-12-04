@@ -75,4 +75,14 @@ describe('parseCommandInvocation and runAgainForm', () => {
     expect(runAgainForm(plugin({}), '').fields).toEqual([])
     expect(runAgainForm(plugin({}), 'stray').values).toEqual(['stray'])
   })
+  it('Run again re-sends the very text that was sent, never a re-quoted one', async () => {
+    const { runAgainForm } = await import('./cliCommands')
+    for (const args of ['C:\\dir x', 'a"b c', '"Q1 plan"  x', 'one\ntwo']) {
+      const form = runAgainForm(plugin({ args: ['a', 'b'] }), args)
+      expect(composeCommandMessage('/x', form.fields, form.values), args).toBe(`/x ${args}`)
+    }
+  })
+  it('leaves a value with a backslash and no space unquoted', () => {
+    expect(composeCommandMessage('/p:x', commandArgFields(plugin({ args: ['path'] })), ['C:\\dir'])).toBe('/p:x C:\\dir')
+  })
 })
