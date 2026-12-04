@@ -121,6 +121,23 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
    */
   const waitsForDrain = (item: QueuedEntry): boolean => hasFiles(item) || !!item.dashboardContext
 
+  /**
+   * A slash command goes as a message of its own, never joined to the ones
+   * beside it: joined after one it would not lead the text and reach no engine
+   * as a command, and joined before one the next message would become its
+   * arguments (a plugin command's `$ARGUMENTS`) or slip past a launcher's
+   * refusal of the bare command (Antigravity's `/logout`).
+   */
+  const standsAlone = (item: QueuedEntry): boolean => item.content.trimStart().startsWith('/')
+
+  /** How many items from the head go as one message: the run for `address`, cut at a slash command. */
+  const batchLength = (items: QueuedEntry[], address: string | null | undefined, joins: (item: QueuedEntry) => boolean): number => {
+    if (standsAlone(items[0])) return 1
+    let count = 1
+    while (count < items.length && items[count].addressedAgentId === address && !standsAlone(items[count]) && joins(items[count])) count++
+    return count
+  }
+
   const forget = (key: string, queue: ChatQueue): void => {
     if (!queue.items.length && !queue.flushing && queues.get(key) === queue) queues.delete(key)
   }
@@ -140,8 +157,7 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
       return
     }
     const address = queue.items[0].addressedAgentId
-    let count = 1
-    while (count < queue.items.length && queue.items[count].addressedAgentId === address) count++
+    const count = batchLength(queue.items, address, () => true)
     const items = queue.items.splice(0, count)
     queue.sendNowRequested = false
     // Joined over the non-empty texts only, so a files-only message adds no
@@ -217,8 +233,7 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
       if (queue.items[0].dashboardContext) logger.debug('a queued message with dashboard context waits for the turn to end', { chatId: queue.chatId })
       return
     }
-    let count = 1
-    while (count < queue.items.length && queue.items[count].addressedAgentId === address && !waitsForDrain(queue.items[count])) count++
+    const count = batchLength(queue.items, address, (item) => !waitsForDrain(item))
     const items = queue.items.splice(0, count)
     queue.flushing = true
     // Announced **before** the steer, as a drain announces before its start:

@@ -197,6 +197,36 @@ describe('runQueueService.submit', () => {
     expect(service.list(SCOPE, CHAT).items).toEqual([])
   })
 
+  it('drains a slash command as a turn of its own, never joined to the messages beside it', async () => {
+    const service = createRunQueueService()
+    const active = running()
+    for (const content of ['note', '/commit-commands:commit "Q1 plan"', 'thanks, also check the logs', '/logout', 'after']) {
+      await service.submit(SCOPE, payload(content, { addressedAgentId: 'agent-a' }), options)
+    }
+    active.end('completed')
+    await flush()
+    for (let i = 0; i < 4; i++) {
+      runs.at(-1)!.end('completed')
+      await flush()
+    }
+    expect(start.mock.calls.map((call) => call[1].content)).toEqual([
+      'note', '/commit-commands:commit "Q1 plan"', 'thanks, also check the logs', '/logout', 'after'
+    ])
+    expect(service.list(SCOPE, CHAT).items).toEqual([])
+  })
+
+  it('hands a slash command to the running turn alone, then what follows it', async () => {
+    const service = createRunQueueService()
+    const active = running()
+    for (const content of ['one', 'two', '/p:c 12 high', 'three', 'four']) await service.submit(SCOPE, payload(content), options)
+    active.steer.mockImplementation(async () => 'injected')
+    active.offer()
+    await flush()
+    // The first call is `one` offered on its own when it was sent, and refused.
+    expect(active.steer.mock.calls.map((call) => call[0])).toEqual(['one', 'one\n\ntwo', '/p:c 12 high', 'three\n\nfour'])
+    expect(service.list(SCOPE, CHAT).items).toEqual([])
+  })
+
   it('sends an unaddressed message to the agent it would have gone to when it was queued', async () => {
     const service = createRunQueueService()
     // The human rule: the agent the message addresses, else the one the last user row did.
