@@ -14,6 +14,10 @@ import { ANTIGRAVITY_TIER_MODEL } from '../../../../../shared/engine'
  * Hydrogen alone, and each turn quietly ran on the server's default.
  *
  * When this fails after a refresh, move the ids to what the listing offers.
+ *
+ * The `scripts/vault/` lanes sign in with a Gemini API key, whose list differs
+ * (Gemini 3.x Flash and Pro, no Hydrogen); their ids are checked against
+ * `snapshots/antigravity-api-key-models.json` (`make antigravity-models AUTH=api-key`).
  */
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..', '..', '..', '..', '..', '..')
@@ -22,6 +26,23 @@ const listing = JSON.parse(readFileSync(join(here, 'snapshots', 'antigravity-log
   models: { id: string }[]
 }
 const offered = listing.models.map((model) => model.id)
+const apiKeyListing = JSON.parse(readFileSync(join(here, 'snapshots', 'antigravity-api-key-models.json'), 'utf8')) as {
+  models: { id: string }[]
+}
+const offeredToKey = apiKeyListing.models.map((model) => model.id)
+
+/** The Antigravity model ids the vault lanes pin (`ANTIGRAVITY_MODEL = …`, with or without an env override). */
+function vaultAntigravityIds(): { id: string; where: string }[] {
+  const found: { id: string; where: string }[] = []
+  const dir = join(root, 'scripts', 'vault')
+  const entries: Dirent[] = readdirSync(dir, { withFileTypes: true })
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.ts')) continue
+    const text = readFileSync(join(dir, entry.name), 'utf8')
+    for (const match of text.matchAll(/const ANTIGRAVITY_MODEL = (?:[^\n]*\|\|\s*)?'([^']+)'/g)) found.push({ id: match[1], where: `scripts/vault/${entry.name}` })
+  }
+  return found
+}
 
 /** Antigravity ids the E2E live fixtures and specs name, with where. */
 function e2eAntigravityIds(): { id: string; where: string }[] {
@@ -60,5 +81,11 @@ describe('Antigravity model ids against the last login listing', () => {
     const ids = e2eAntigravityIds()
     expect(ids.some((entry) => entry.where.endsWith('liveEngine.ts'))).toBe(true)
     for (const { id, where } of ids) expect(offered, where).toContain(id)
+  })
+
+  it('the vault lanes name models the Gemini API key offers', () => {
+    const ids = vaultAntigravityIds()
+    expect(ids.map((entry) => entry.where).sort()).toEqual(['scripts/vault/vault-send-now-live.vault.ts', 'scripts/vault/vault-switch-live.vault.ts'])
+    for (const { id, where } of ids) expect(offeredToKey, where).toContain(id)
   })
 })

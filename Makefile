@@ -126,9 +126,9 @@ contract-snapshot: ## Rewrite the committed snapshot from the pinned CLI, once a
 	$(STRIP) scripts/install-runtime.mjs $(ENGINE)
 	CINNA_CONTRACT_WRITE_SNAPSHOT=1 npm run test:contract -- $(CONTRACT_FILE)
 
-antigravity-models: ## List the models YOUR Antigravity login offers (promptless session/new, nothing billed) into snapshots/antigravity-login-models.json; antigravityLoginModels.test.ts checks Cinna's hard-coded ids against it
+antigravity-models: ## List the models YOUR Antigravity login offers (promptless session/new, nothing billed) into snapshots/antigravity-login-models.json; antigravityLoginModels.test.ts checks Cinna's hard-coded ids against it; AUTH=api-key lists the repo .env GEMINI_API_KEY's models (the vault lanes) into antigravity-api-key-models.json
 	$(STRIP) scripts/install-runtime.mjs antigravity
-	node scripts/antigravity-login-models.mjs
+	node scripts/antigravity-login-models.mjs $(if $(filter api-key,$(AUTH)),--api-key)
 
 pin-assets: ## url + sha256 (+ size) for EVERY platform of a version, ready to paste into runtimePins.ts: make pin-assets ENGINE=claude VERSION=2.1.277
 	@case " $(ENGINES) " in *" $(ENGINE) "*) ;; *) echo "usage: make pin-assets ENGINE=<codex|claude|antigravity|opencode> VERSION=<x.y.z>"; exit 2;; esac
