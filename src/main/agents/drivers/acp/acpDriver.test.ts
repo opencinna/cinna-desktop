@@ -1236,6 +1236,52 @@ describe('a mid-turn message (the steering extension)', () => {
     expect(capture.withdrawn()).toBe(1)
   })
 
+  describe('a plugin command sent mid-turn', () => {
+    const commands = { agentKey: 'agent-1234', commands: [{ name: 'notion:search', template: 'Search Notion for $ARGUMENTS.' }] }
+    const steerScript: FakeAcpScript = { ...STEERABLE, prompt: { emit: [chunk('Before. '), { kind: 'awaitSteer' }, { kind: 'delay', ms: 100 }, chunk('After.')] } }
+
+    it('goes on the wire expanded on OpenCode, Codex and Antigravity, and stays as typed in the transcript', async () => {
+      // Mutation: send the typed text from `steerOffer` and the engine gets a
+      // slash command it runs detached (OpenCode) or does not know (the others).
+      for (const launcher of ['opencode', 'codex', 'antigravity'] as AcpLauncherId[]) {
+        const w = world({ launcher, script: steerScript, deps: { pluginCommands: () => commands } })
+        const capture = steerCapture()
+        const running = w.run({ registerSteer: capture.registerSteer })
+        await steerable(w, capture)
+        expect(await capture.offered[0]('/notion:search Q1 plan'), launcher).toBe('injected')
+        const result = await running
+        expect(w.fake.received('_session/steering')[0].params?.prompt, launcher).toEqual([{
+          type: 'text',
+          text: 'The user ran the command /notion:search. Follow its instructions:\n\nSearch Notion for Q1 plan.'
+        }])
+        expect(result.steers, launcher).toEqual([{ afterPart: 1, text: '/notion:search Q1 plan' }])
+        expect(w.events.some((event) => event.type === 'user_message' && event.text === '/notion:search Q1 plan'), launcher).toBe(true)
+      }
+    })
+
+    it('goes as typed on Claude, which runs the command itself', async () => {
+      const w = world({ launcher: 'claude', script: steerScript, deps: { pluginCommands: () => commands } })
+      const capture = steerCapture()
+      const running = w.run({ registerSteer: capture.registerSteer })
+      await steerable(w, capture)
+      await capture.offered[0]('/notion:search Q1')
+      await running
+      expect(w.fake.received('_session/steering')[0].params?.prompt).toEqual([{ type: 'text', text: '/notion:search Q1' }])
+    })
+
+    it('is not taken mid-turn when the launcher refuses it: it waits for a turn of its own', async () => {
+      // Mutation: skip `refusePrompt` on a steer and `/logout` reaches the engine mid-turn.
+      const noAwait: FakeAcpScript = { ...STEERABLE, prompt: { emit: [chunk('Before. '), { kind: 'delay', ms: 150 }, chunk('After.')] } }
+      const w = world({ launcher: 'antigravity', script: noAwait, launcherExtra: { refusePrompt: (text) => (text.trim() === '/logout' ? 'Not sent.' : null) } })
+      const capture = steerCapture()
+      const running = w.run({ registerSteer: capture.registerSteer })
+      await steerable(w, capture)
+      expect(await capture.offered[0]('/logout')).toBe('unavailable')
+      await running
+      expect(w.fake.received('_session/steering')).toEqual([])
+    })
+  })
+
   it('is never offered by an agent that does not advertise steering', async () => {
     const w = world({ script: SAYS_HELLO })
     const capture = steerCapture()

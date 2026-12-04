@@ -23,7 +23,7 @@ import { CINNA_REAUTH_REQUIRED_CODE } from '../../../../shared/cinnaErrors'
 import { describeProviderError, formatProviderErrorDetail } from '../../../../shared/providerErrors'
 import { useOpenExternal } from '../../hooks/useSystem'
 import { MessageBubble } from './MessageBubble'
-import { CommandScopeContext, FileRefContext, FileRefResolver, MessageIdContext, collectFileRefSources, type CommandScope, type FileRefScope } from './fileRefs'
+import { CommandScopeContext, TranscriptChatIdContext, FileRefContext, FileRefResolver, MessageIdContext, collectFileRefSources, type CommandScope, type FileRefScope } from './fileRefs'
 import { agentRunsCommands } from '../../utils/userCommands'
 import { ArtifactCard, ShownArtifactsContext } from '../artifacts/ArtifactCard'
 import { ComponentRefScopeContext } from '../dashboards/ComponentCard'
@@ -1574,6 +1574,7 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
         always been. */}
     <TranscriptExpansionContext.Provider value={expansionStore}>
     <CommandScopeContext.Provider value={commandScope}>
+    <TranscriptChatIdContext.Provider value={chatId ?? null}>
     {/* Keyed by chat: the resolver remembers each agent's last answer, which
         belongs to this transcript only. */}
     {fileRefSources.size > 0 && <FileRefResolver key={`files-${chatId}`} sources={fileRefSources} onChange={setFileRefScopes} />}
@@ -2070,6 +2071,7 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
         />
       )}
       {messageContextMenu.menu}
+    </TranscriptChatIdContext.Provider>
     </CommandScopeContext.Provider>
     </TranscriptExpansionContext.Provider>
     </ComponentRefScopeContext.Provider>

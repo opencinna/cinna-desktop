@@ -39,6 +39,7 @@ import { FOLDER_AGENT_ID_PREFIX } from '../../shared/localAgents'
 import { getLayoutView } from '../kit/contractStore'
 import { readCommandCatalog } from '../kit/validator'
 import { localAgentService } from './localAgents/localAgentService'
+import { listPluginCommandEntries } from './pluginCommandMenu'
 
 const logger = createLogger('agents')
 
@@ -561,7 +562,11 @@ export const agentService = {
     const agent = agentRepo.getOwned(userId, agentId)
     if (!agent) throw new AgentError('not_found', 'Agent not found')
     const { commands: source } = capabilitiesFor(agent)
-    if (source === 'catalog') return this.listFolderCliCommands(userId, agentId)
+    if (source === 'catalog') {
+      // The agent's own `/run:` catalog first, then its pinned plugins' commands.
+      const plugin = isDevelopmentAgent(agent) ? [] : listPluginCommandEntries(userId, agentId)
+      return [...this.listFolderCliCommands(userId, agentId), ...plugin]
+    }
     if (source !== 'card' || agent.protocol !== 'a2a' || !agent.cardUrl) return []
     const accessToken = await resolveAccessToken(userId, agent)
     const started = Date.now()

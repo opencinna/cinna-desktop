@@ -26,6 +26,13 @@ export interface MentionPopupProps<T> {
   secondaryClamp?: 'truncate' | 'line-clamp-2'
   /** A group heading drawn before the first item of each group; null for none. */
   getGroup?: (item: T) => string | null
+  /** A static line under the list (key hints). Present in every state it is passed, so the popup never resizes for it. */
+  footer?: React.ReactNode
+  /**
+   * A small action button drawn at the row's end, beside (not inside) the row's
+   * own button — a second thing the row can do, for the mouse. Null for none.
+   */
+  renderTrailing?: (item: T, opts: { isActive: boolean }) => React.ReactNode
 }
 
 // Container is tinted with the accent on a frosted backdrop. Light theme uses
@@ -65,7 +72,9 @@ export function MentionPopup<T>({
   getSecondary,
   getMeta,
   secondaryClamp = 'truncate',
-  getGroup
+  getGroup,
+  footer,
+  renderTrailing
 }: MentionPopupProps<T>): React.JSX.Element | null {
   const ref = useRef<HTMLDivElement>(null)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -107,11 +116,12 @@ export function MentionPopup<T>({
           const secondary = getSecondary?.(item)
           const meta = getMeta?.(item)
 
+          const trailing = renderTrailing?.(item, { isActive }) ?? null
           const group = getGroup?.(item) ?? null
           const groupStarts = group !== null && (i === 0 || getGroup?.(items[i - 1]) !== group)
 
           return (
-            <li key={getKey(item, i)} role="presentation">
+            <li key={getKey(item, i)} role="presentation" className="relative">
               {groupStarts && (
                 <div className={`px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)] ${i > 0 ? 'mt-1 border-t border-[var(--color-border)] pt-1.5' : ''}`}>
                   {group}
@@ -126,7 +136,7 @@ export function MentionPopup<T>({
                   itemRefs.current[i] = el
                 }}
                 onClick={() => onSelect(item)}
-                className={`w-full text-left px-2.5 py-2 rounded-md transition-all cursor-pointer ${
+                className={`w-full text-left px-2.5 py-2 rounded-md transition-all cursor-pointer ${trailing ? 'pr-9 ' : ''}${
                   isActive ? `${ACTIVE_BG} ${ACTIVE_TEXT}` : 'hover:bg-[var(--color-bg-hover)]'
                 }`}
               >
@@ -160,10 +170,16 @@ export function MentionPopup<T>({
                   </div>
                 )}
               </button>
+              {trailing && <div className="absolute right-1.5 bottom-1.5">{trailing}</div>}
             </li>
           )
         })}
       </ul>
+      {footer && (
+        <div className="border-t border-[var(--color-border)] px-2.5 py-1.5 text-[10px] text-[var(--color-text-muted)]">
+          {footer}
+        </div>
+      )}
     </div>
   )
 }

@@ -84,3 +84,19 @@ describe('expandPluginCommand', () => {
     expect(expandPluginCommand('/notes:say hi', [])).toBeNull()
   })
 })
+
+describe('argumentWords', () => {
+  it('splits on whitespace and keeps a double-quoted run as one word without its quotes', async () => {
+    const { argumentWords } = await import('./pluginCommandExpansion')
+    expect(argumentWords('')).toEqual([])
+    expect(argumentWords('a  b')).toEqual(['a', 'b'])
+    expect(argumentWords('"Q1 plan" "" z')).toEqual(['Q1 plan', '', 'z'])
+    expect(argumentWords('"say \\"hi\\"" x')).toEqual(['say "hi"', 'x'])
+    expect(argumentWords('"unclosed run')).toEqual(['unclosed run'])
+  })
+
+  it('fills $1 with a quoted value whole', () => {
+    const commands: PluginCommandTemplate[] = [{ name: 'p:x', template: 'Title: $1, parent: $2' }]
+    expect(expandPluginCommand('/p:x "Q1 plan" Roadmap', commands)).toContain('Title: Q1 plan, parent: Roadmap')
+  })
+})

@@ -407,8 +407,52 @@ export function readPluginAgents(dir: string): Array<{ name: string; description
   return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
 
-/** A command file's body and its frontmatter `description`, for an engine that takes commands as config (OpenCode). */
-export function readPluginCommand(path: string): { template: string; description: string | null } | null {
+/** A frontmatter scalar `key: value` of a command file, unquoted; null when absent or empty. */
+function frontmatterScalar(front: string, key: string): string | null {
+  const value = new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(front)?.[1]?.trim().replace(/^["']|["']$/g, '').trim()
+  return value || null
+}
+
+/**
+ * A command's named arguments from its `args:` frontmatter — `args: task_url`,
+ * `args: a, b`, `args: [a, b]` or a YAML list under the key. Not part of
+ * Claude's command format, but plugins write it (the Notion plugin's
+ * `tasks/build.md`), and the composer's command form draws a field per name.
+ */
+function frontmatterArgs(front: string): string[] {
+  const inline = /^args:[ \t]*(.*)$/m.exec(front)
+  if (!inline) return []
+  let items: string[]
+  if (inline[1].trim() !== '') {
+    items = inline[1].trim().replace(/^\[|\]$/g, '').split(/[,\s]+/)
+  } else {
+    const after = front.slice(inline.index + inline[0].length).split(/\r?\n/).slice(1)
+    items = []
+    for (const line of after) {
+      const item = /^\s+-\s*(.+)$/.exec(line)
+      if (!item) break
+      items.push(item[1])
+    }
+  }
+  return items
+    .map((item) => item.trim().replace(/^["']|["']$/g, ''))
+    .filter((item) => /^[\w.-]{1,40}$/.test(item))
+    .slice(0, 9)
+}
+
+/** A command file as the engines and the composer read it. */
+export interface PluginCommandFile {
+  /** The body after the frontmatter: OpenCode's template, Cinna's expansion. */
+  template: string
+  description: string | null
+  /** Claude's `argument-hint` frontmatter, e.g. `[pr-number] [priority]` or `query terms`. */
+  argumentHint: string | null
+  /** Named arguments from an `args:` frontmatter (see {@link frontmatterArgs}). */
+  args: string[]
+}
+
+/** A command file's body and its frontmatter, for an engine that takes commands as config (OpenCode) and the composer's `/` list. */
+export function readPluginCommand(path: string): PluginCommandFile | null {
   let raw: string
   try {
     if (!realFile(path)) return null
@@ -417,7 +461,11 @@ export function readPluginCommand(path: string): { template: string; description
     return null
   }
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw)
-  if (!match) return { template: raw, description: null }
-  const description = /^description:\s*(.+)$/m.exec(match[1])?.[1]?.trim().replace(/^["']|["']$/g, '') ?? null
-  return { template: raw.slice(match[0].length), description: description || null }
+  if (!match) return { template: raw, description: null, argumentHint: null, args: [] }
+  return {
+    template: raw.slice(match[0].length),
+    description: frontmatterScalar(match[1], 'description'),
+    argumentHint: frontmatterScalar(match[1], 'argument-hint'),
+    args: frontmatterArgs(match[1])
+  }
 }

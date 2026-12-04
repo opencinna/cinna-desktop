@@ -31,6 +31,9 @@ export const FileRefContext = createContext<FileRefScope | null>(null)
  */
 export const MessageIdContext = createContext<string | null>(null)
 
+/** The chat a transcript renders, for a bubble that acts on its chat (Run again). Null outside one. */
+export const TranscriptChatIdContext = createContext<string | null>(null)
+
 /**
  * Which persisted replies of the chat may have their commands run here (an
  * assistant message whose agent `agentRunsCommands`), by message id, with

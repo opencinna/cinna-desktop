@@ -119,3 +119,19 @@ describe('readPluginTree', () => {
     expect(tree.mcpServers.map((server) => server.name)).toEqual(['base', 'files', 'inline'])
   })
 })
+
+describe('readPluginCommand', () => {
+  it('reads the template, description, argument hint and named args', async () => {
+    const { readPluginCommand } = await import('./pluginTree')
+    write('commands/a.md', "---\ndescription: Search it.\nargument-hint: 'query terms'\n---\nFind $ARGUMENTS")
+    expect(readPluginCommand(join(dir, 'commands/a.md'))).toEqual({ template: 'Find $ARGUMENTS', description: 'Search it.', argumentHint: 'query terms', args: [] })
+    write('commands/b.md', '---\ndescription: Build\nargs: task_url\n---\nBody')
+    expect(readPluginCommand(join(dir, 'commands/b.md'))?.args).toEqual(['task_url'])
+    write('commands/c.md', '---\nargs: [a, "b"]\n---\nBody')
+    expect(readPluginCommand(join(dir, 'commands/c.md'))?.args).toEqual(['a', 'b'])
+    write('commands/d.md', '---\nargs:\n  - first\n  - second\ndescription: x\n---\nBody')
+    expect(readPluginCommand(join(dir, 'commands/d.md'))?.args).toEqual(['first', 'second'])
+    write('commands/e.md', 'No frontmatter')
+    expect(readPluginCommand(join(dir, 'commands/e.md'))).toEqual({ template: 'No frontmatter', description: null, argumentHint: null, args: [] })
+  })
+})

@@ -823,7 +823,7 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
       if (refusedTyped) return fail(refusedTyped)
       // A plugin's slash command, as the prompt it stands for, on the engines
       // that do not run it themselves.
-      input = expandPluginCommandInput(launcherId, input, () => {
+      const readPluginCommands = (): ReturnType<NonNullable<AcpDriverDeps['pluginCommands']>> | null => {
         try {
           return deps.pluginCommands?.(userId, agent) ?? null
         } catch (err) {
@@ -833,7 +833,14 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
           })
           return null
         }
-      })
+      }
+      input = expandPluginCommandInput(launcherId, input, readPluginCommands)
+      // A mid-turn message takes the same two steps on the wire (see `TurnContext.steerWire`).
+      const steerWire = (text: string): string | null => {
+        if (launcher.refusePrompt?.(text)) return null
+        const wire = expandPluginCommandInput(launcherId, { ...input, wireContent: text }, readPluginCommands).wireContent
+        return launcher.refusePrompt?.(wire) ? null : wire
+      }
       // Where this engine takes the turn's wire-only context, decided once.
       input = placeTurnContext(launcherId, input)
       const refusedPrompt = launcher.refusePrompt?.(input.wireContent) ?? null
@@ -890,7 +897,7 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
             }
           }
           try {
-            return await runTurn(deps, { userId, agent, runtime, launcherId, plan: prepared, input: prepared.credentialPrompt ? withCredentialPrompt(input, prepared.credentialPrompt) : input, parkedRuntimes, observers, activity: sessionActivity, titles, steers: [], savedSession: null, ...(!input.nested ? { measurable } : {}) })
+            return await runTurn(deps, { userId, agent, runtime, launcherId, plan: prepared, input: prepared.credentialPrompt ? withCredentialPrompt(input, prepared.credentialPrompt) : input, parkedRuntimes, observers, activity: sessionActivity, titles, steers: [], steerWire, savedSession: null, ...(!input.nested ? { measurable } : {}) })
           } finally {
             await release?.()
           }
@@ -1043,6 +1050,14 @@ interface TurnContext {
   input: RunInput
   /** User messages the agent took into this turn, where they landed. */
   steers: TurnSteer[]
+  /**
+   * What a mid-turn message puts on the wire: a plugin command expanded as a
+   * turn's own prompt is (`expandPluginCommandInput`), or null for a text the
+   * launcher refuses (`refusePrompt`), which then waits for a turn of its own
+   * and is refused there in words. Absent: the text as typed. The transcript
+   * keeps what the user typed either way.
+   */
+  steerWire?: (text: string) => string | null
   /** The turn's usage, for an engine whose reports are read; settled by `finish`. */
   telemetry?: TurnTelemetry
   /**
@@ -1338,12 +1353,12 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
     }
     reofferSteering()
   }
-  const deliverSteer = async (to: AcpConnection, session: string, text: string): Promise<'injected' | 'late' | 'unavailable'> => {
+  const deliverSteer = async (to: AcpConnection, session: string, text: string, wire: string): Promise<'injected' | 'late' | 'unavailable'> => {
     let outcome: unknown
     try {
       outcome = (await to.steer({
         sessionId: session,
-        prompt: [{ type: 'text', text }],
+        prompt: [{ type: 'text', text: wire }],
         _meta: { steering: { idleBehavior: 'promptRequired' } }
       }))?.outcome
     } catch (err) {
@@ -1413,7 +1428,9 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
     steerWindow = 'open'
     steerOffer = (text) => {
       if (!steerable()) return Promise.resolve('unavailable')
-      const request = deliverSteer(to, session, text)
+      const wire = ctx.steerWire ? ctx.steerWire(text) : text
+      if (wire === null) return Promise.resolve('unavailable')
+      const request = deliverSteer(to, session, text, wire)
       steering.add(request)
       void request.finally(() => steering.delete(request))
       return request

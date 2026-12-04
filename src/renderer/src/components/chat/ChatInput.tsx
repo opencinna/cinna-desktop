@@ -17,10 +17,13 @@ import { AgentMentionPopup } from './AgentMentionPopup'
 import { AgentMcpMentionPopup, type AgentMcpItem } from './AgentMcpMentionPopup'
 import { ExamplePromptPopup } from './ExamplePromptPopup'
 import { CliCommandPopup } from './CliCommandPopup'
+import { PluginCommandDialog } from './PluginCommandDialog'
 import { NoteMentionPopup } from './NoteMentionPopup'
 import { useAgents, useAttachAgentToChat, useChatOnDemandAgents } from '../../hooks/useAgents'
 import { useHasAttachDestination } from '../../hooks/useAttachDestination'
 import { useCliCommands, type CliCommand } from '../../hooks/useCliCommands'
+import { parseCommandInvocation, runAgainForm, type CliCommandPlugin, type CommandArgField } from '../../../../shared/cliCommands'
+import { usePluginCommandRunStore } from '../../stores/pluginCommandRun.store'
 import { useMcpProviders, useAddOnDemandMcp, useChatMcpProviders, useAgentMcpProviders } from '../../hooks/useMcp'
 import { useCapabilityPicker } from '../../hooks/useCapabilityPicker'
 import { useCatalogPicker } from '../../hooks/useCatalogPicker'
@@ -1548,6 +1551,19 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   // agent's card. Same gating rule as '#'.
   const { data: cliCommands } = useCliCommands(promptSourceAgent?.id)
   const commands = useMemo(() => cliCommands ?? [], [cliCommands])
+  const hasPluginCommands = useMemo(() => commands.some((c) => !!c.plugin), [commands])
+  // A plugin command's form, with the span of the `/token` it stands in for
+  // (→ on it in the `/` list), so Insert and Send replace exactly that — or
+  // no span (`start: null`) for Run again on a sent message, which goes as
+  // Tell agent's messages do: sent from an empty composer, after a draft.
+  const [commandForm, setCommandForm] = useState<{
+    command: CliCommand & { plugin: CliCommandPlugin }
+    start: number | null
+    length: number
+    /** Run again: the form for the sent arguments (`runAgainForm`). */
+    fields?: CommandArgField[]
+    initialValues?: string[]
+  } | null>(null)
 
   const filteredAgents = useMemo(
     () =>
@@ -1723,11 +1739,95 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
 
   const selectCommand = useCallback(
     (command: CliCommand) => {
-      replaceTriggerToken(command.command)
+      // A plugin command takes its arguments after a space: leave the caret there.
+      replaceTriggerToken(command.plugin ? `${command.command} ` : command.command)
       observeHint('command-picked')
     },
     [replaceTriggerToken, observeHint]
   )
+
+  const openCommandForm = useCallback(
+    (command: CliCommand) => {
+      if (!command.plugin) return
+      // The whole `/token`, past the caret too: → with the caret mid-word must not leave its tail behind.
+      const length = /^\S*/.exec(input.slice(triggerStart))?.[0].length ?? 1 + triggerFilter.length
+      setCommandForm({ command: { ...command, plugin: command.plugin }, start: triggerStart, length })
+      closeTrigger()
+      observeHint('command-picked')
+    },
+    [input, triggerStart, triggerFilter, closeTrigger, observeHint]
+  )
+
+  /** The form's message in place of its `/token`: sent on the composer's own path, or left to edit. */
+  const applyCommandForm = useCallback(
+    (text: string, send: boolean) => {
+      if (!commandForm) return
+      const { start, length } = commandForm
+      setCommandForm(null)
+      if (start === null) {
+        if (send) {
+          tellAgent(text)
+          return
+        }
+        // Insert: into an empty composer as is, after a draft otherwise; caret at the end.
+        const next = draftHasContentRef.current ? `${input.replace(/\s+$/, '')}\n\n${text} ` : `${text} `
+        setInput(next)
+        requestAnimationFrame(() => {
+          const el = textareaRef.current
+          if (!el) return
+          el.focus()
+          el.setSelectionRange(next.length, next.length)
+          el.style.height = 'auto'
+          el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+        })
+        return
+      }
+      const tokenStillThere = input.slice(start, start + length).startsWith('/')
+      const before = tokenStillThere ? input.slice(0, start) : ''
+      const after = tokenStillThere ? input.slice(start + length) : ''
+      const inserted = send ? text : `${text} `
+      const next = before + inserted + after
+      if (send && next === input) {
+        // Unchanged text: the send-once effect keys on `input` and would never fire.
+        void handleSendRef.current()
+        return
+      }
+      if (send) tellAgentPendingRef.current = next
+      setInput(next)
+      requestAnimationFrame(() => {
+        const el = textareaRef.current
+        if (!el) return
+        el.focus()
+        const caret = before.length + inserted.length
+        el.setSelectionRange(caret, caret)
+        el.style.height = 'auto'
+        el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+      })
+    },
+    [commandForm, input, setInput, tellAgent]
+  )
+
+  // Run again: publish what this chat's composer offers, and take a request for it.
+  const publishCommands = usePluginCommandRunStore((s) => s.publish)
+  const unpublishCommands = usePluginCommandRunStore((s) => s.unpublish)
+  useEffect(() => {
+    if (!chatId) return
+    publishCommands(chatId, commands)
+  }, [chatId, commands, publishCommands])
+  useEffect(() => {
+    if (!chatId) return
+    return () => unpublishCommands(chatId)
+  }, [chatId, unpublishCommands])
+  const runAgainRequest = usePluginCommandRunStore((s) => (chatId && s.request?.chatId === chatId ? s.request : null))
+  useEffect(() => {
+    if (!runAgainRequest) return
+    usePluginCommandRunStore.getState().take(runAgainRequest.seq)
+    const invocation = parseCommandInvocation(runAgainRequest.text, commands)
+    if (!invocation) return
+    closeTrigger()
+    const form = runAgainForm(invocation.command.plugin, invocation.args)
+    setCommandForm({ command: invocation.command, start: null, length: 0, fields: form.fields, initialValues: form.values })
+  }, [runAgainRequest, commands, closeTrigger])
 
   const selectNote = useCallback(
     (note: NoteData) => {
@@ -2161,6 +2261,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         else if (notePopupOpen) selectNote(filteredNotes[triggerIndex])
         return
       }
+      // → on a plugin command opens its form; on anything else the caret moves as usual.
+      if (e.key === 'ArrowRight' && commandPopupOpen && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        const command = filteredCommands[triggerIndex]
+        if (command?.plugin) {
+          e.preventDefault()
+          openCommandForm(command)
+          return
+        }
+      }
       if (e.key === 'Escape') {
         e.preventDefault()
         closeTrigger()
@@ -2438,6 +2547,19 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           onClose={closeTrigger}
           listboxId={listboxId}
           anchorRef={textareaRef}
+          hasPluginCommands={hasPluginCommands}
+          onOpenForm={openCommandForm}
+        />
+      )}
+
+      {commandForm && (
+        <PluginCommandDialog
+          command={commandForm.command}
+          fields={commandForm.fields}
+          initialValues={commandForm.initialValues}
+          onInsert={(text) => applyCommandForm(text, false)}
+          onSend={(text) => applyCommandForm(text, true)}
+          onClose={() => setCommandForm(null)}
         />
       )}
 

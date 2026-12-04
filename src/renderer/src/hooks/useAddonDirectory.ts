@@ -67,6 +67,8 @@ export function refreshAfterAddonChange(queryClient: QueryClient, agentId: strin
   void queryClient.invalidateQueries({ queryKey: ['agent-mcp', agentId] })
   void queryClient.invalidateQueries({ queryKey: ['mcp-providers'] })
   void queryClient.invalidateQueries({ queryKey: ['mcp-agents-using'] })
+  // The composer's `/` list carries the agent's plugin commands (and Run again reads it).
+  void queryClient.invalidateQueries({ queryKey: ['agents', 'cli-commands', agentId] })
   void readCatalogItemsFromCache(queryClient)
 }
 
@@ -343,6 +345,8 @@ export function useSetAgentAddonOff() {
       void queryClient.invalidateQueries({ queryKey: ['mcp-providers'] })
       // Settings → MCP's "Used by" reads which agents a connector is on for.
       void queryClient.invalidateQueries({ queryKey: ['mcp-agents-using'] })
+      // An off plugin's commands leave the composer's `/` list (and Run again) at once.
+      void queryClient.invalidateQueries({ queryKey: ['agents', 'cli-commands', agentId] })
       await queryClient.invalidateQueries({ queryKey: agentAddonOffKey(agentId) })
     }
   })

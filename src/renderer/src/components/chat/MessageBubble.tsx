@@ -1,9 +1,11 @@
 import { memo, useContext, useMemo, useState } from 'react'
-import { Info, Bot, ArrowRight, X, ClipboardList, ChevronDown } from 'lucide-react'
+import { Info, Bot, ArrowRight, X, ClipboardList, ChevronDown, RotateCcw } from 'lucide-react'
 import Markdown from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import { MetaPopup } from './MetaPopup'
-import { CommandMessageContext, CommandScopeContext, FileRefContext, MessageIdContext, type CommandMessage } from './fileRefs'
+import { CommandMessageContext, CommandScopeContext, FileRefContext, MessageIdContext, TranscriptChatIdContext, type CommandMessage } from './fileRefs'
+import { parseCommandInvocation } from '../../../../shared/cliCommands'
+import { usePluginCommandRunStore, usePublishedPluginCommands } from '../../stores/pluginCommandRun.store'
 import { chatMessageComponents, chatRemarkPlugins, chatUrlTransform } from './chatMarkdown'
 import { ComponentRefScopeContext } from '../dashboards/ComponentCard'
 import { repairNestedFences } from '../../utils/nestedFences'
@@ -253,6 +255,13 @@ export function MessageBubble({
     () => (messageAgentId && messageAgentId !== inheritedComponentScope.agentId ? { ...inheritedComponentScope, agentId: messageAgentId } : inheritedComponentScope),
     [inheritedComponentScope, messageAgentId]
   )
+  // Run again: a sent plugin command the chat's composer still offers.
+  const transcriptChatId = useContext(TranscriptChatIdContext)
+  const publishedCommands = usePublishedPluginCommands(isUser && messageId ? transcriptChatId : null)
+  const runAgain = useMemo(
+    () => (publishedCommands.length > 0 ? parseCommandInvocation(content, publishedCommands) : null),
+    [publishedCommands, content]
+  )
   const downloadErrorForThisBubble =
     isUser && downloadError && attachments?.some((a) => a.id === errorFileId)
       ? downloadError
@@ -274,16 +283,27 @@ export function MessageBubble({
                 <UserMessageContent content={content} markdown={markdown} animate={animate} />
               </ComponentRefScopeContext.Provider>
             </FileRefContext.Provider>
-            {addressedAgentName && (
-              <div className="mt-0.5 flex justify-end">
-                <span
+            {(addressedAgentName || runAgain) && (
+              <div className="mt-0.5 flex items-center justify-end gap-2">
+                {runAgain && transcriptChatId && (
+                  <button
+                    type="button"
+                    onClick={() => usePluginCommandRunStore.getState().open(transcriptChatId, content)}
+                    title={`Open ${runAgain.command.command} with these arguments`}
+                    className="inline-flex items-center gap-0.5 rounded text-[9px] font-medium text-[var(--color-text-muted)] opacity-70 transition-opacity hover:opacity-100 hover:text-[var(--color-text)]"
+                  >
+                    <RotateCcw size={8} />
+                    <span>Run again</span>
+                  </button>
+                )}
+                {addressedAgentName && <span
                   className="inline-flex items-center gap-0.5 text-[9px] font-medium opacity-70"
                   style={{ color: addressedColor?.border ?? 'var(--color-text-muted)' }}
                 >
                   <ArrowRight size={8} />
                   <Bot size={9} />
                   <span>{addressedAgentName}</span>
-                </span>
+                </span>}
               </div>
             )}
           </div>

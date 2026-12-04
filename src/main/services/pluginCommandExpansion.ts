@@ -11,7 +11,8 @@
  *
  * Claude Code's template rules, except shell lines:
  * - `$ARGUMENTS` is the whole argument string; `$1`…`$9` its whitespace-split
- *   words, empty when missing. A template with neither gets the arguments
+ *   words ({@link argumentWords}: a double-quoted run is one word, its quotes
+ *   dropped), empty when missing. A template with neither gets the arguments
  *   appended as `ARGUMENTS: <args>`.
  * - `` !`cmd` `` is **not run here**. It becomes a marker telling the model to
  *   run that command first and use its output in its place, so the command
@@ -21,6 +22,7 @@
  *
  * Pure: no file, no Electron.
  */
+import { splitCommandArgs } from '../../shared/cliCommands'
 
 /** A plugin command as the engine config lists it: `<plugin>:<command>` (nested `sub:stem`) and its template. */
 export interface PluginCommandTemplate {
@@ -46,6 +48,9 @@ export const SHELL_LEAD_IN =
   'Some of its context is not filled in yet: each [run `…` and use its output here] marks a shell command. ' +
   'Run each of those commands first, in the current folder, and read its output in place of its marker.'
 
+/** The words of an argument string for `$1`…`$9` (shared with the composer's command form). */
+export const argumentWords = splitCommandArgs
+
 /**
  * The prompt `text` stands for when its leading token names one of `commands`
  * — `/<plugin>:<command>`, or, given `agentKey`, OpenCode's
@@ -64,7 +69,7 @@ export function expandPluginCommand(
   const command = commands.find((candidate) => candidate.name === name)
   if (!command) return null
   const args = (match[2] ?? '').trim()
-  const words = args === '' ? [] : args.split(/\s+/)
+  const words = argumentWords(args)
   // Inside a shell marker a backtick in the arguments would end the marker's own code span.
   const substitute = (part: string): string =>
     part.replace(/\$ARGUMENTS|\$([1-9])(?!\d)/g, (_token, n: string | undefined) => (n ? (words[Number(n) - 1] ?? '') : args).replaceAll('`', "'"))
