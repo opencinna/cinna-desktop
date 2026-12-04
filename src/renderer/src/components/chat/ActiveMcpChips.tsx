@@ -1,7 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Plug, X } from 'lucide-react'
-import { agentChipClass } from './AgentChip'
 import {
   useChatOnDemandMcps,
   useMcpProviders,
@@ -106,7 +105,9 @@ export function ActiveMcpChips(props: ActiveMcpChipsProps): React.JSX.Element | 
         return (
           <div
             key={m.id}
-            className={`flex items-center gap-1 pl-1.5 py-1 rounded-lg border ${agentChipClass}
+            // Its own width, not the agent chip's 4.5rem floor: a short name ("notion") keeps no empty
+            // room where a status dot would go. The strip scrolls sideways, so it never needs to shrink.
+            className={`flex items-center gap-1 pl-1.5 py-1 rounded-lg border shrink-0 max-w-[12rem]
               text-[var(--color-accent)] border-[var(--color-accent)]/40 bg-[var(--color-accent)]/10
               ${m.locked ? 'pr-2' : 'pr-1'}`}
             title={
