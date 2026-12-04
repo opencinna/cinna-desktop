@@ -2407,9 +2407,13 @@ export function RuntimePanel({
                       Default, named by the model it runs.
                     */}
                     <option value="">{cliUnsetLabel}</option>
-                    {/* Still selectable when the list lacks it, so the select never misreports the file. */}
+                    {/*
+                      Still selectable when the list lacks it, so the select
+                      never misreports the file — and marked once the list is
+                      known to lack it, so it is not read as an offered model.
+                    */}
                     {runningModel && !(cliCatalog?.models ?? []).some((model) => model.id === runningModel) && (
-                      <option value={runningModel}>{runningModel}</option>
+                      <option value={runningModel}>{staleModel ? `${runningModel} (no longer offered)` : runningModel}</option>
                     )}
                     {(cliCatalog?.models ?? []).map((model) => (
                       <option key={model.id} value={model.id} title={model.description ? `${model.id} — ${model.description}` : model.id}>

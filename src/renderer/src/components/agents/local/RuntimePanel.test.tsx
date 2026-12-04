@@ -2473,7 +2473,7 @@ describe('Advanced on the CLI runtimes', () => {
     expect(runtimeSaved()).toEqual({ credential: null, modelId: null, complexity: 'simple' })
   })
 
-  it('converts an Antigravity tier to its Flash level and back', () => {
+  it('converts an Antigravity tier to its thinking level and back', () => {
     cliCatalogs.antigravity = AGY_CATALOG
     render(<RuntimePanel agent={agent({ engine: 'antigravity', complexity: 'medium' })} />)
     fireEvent.click(screen.getByRole('checkbox', { name: /Advanced/ }))
@@ -2535,6 +2535,21 @@ describe('Advanced on the CLI runtimes', () => {
     cleanup()
     render(<RuntimePanel compact agent={agent({ engine: 'claude', model: 'claude-opus-4-1' })} />)
     expect(screen.getByText('Model unavailable')).toBeTruthy()
+  })
+
+  it('marks a retired Antigravity model in the picker beside the offered ones, and one pick replaces it', () => {
+    // Mutation: drop the `(no longer offered)` label and the retired id reads as one more offered model.
+    cliCatalogs.antigravity = AGY_CATALOG
+    render(<RuntimePanel agent={agent({ engine: 'antigravity', model: 'gemini-3.8-flash-low' })} />)
+    expect(screen.getByText('Model no longer offered — choose another.')).toBeTruthy()
+    const select = screen.getByLabelText('Model') as HTMLSelectElement
+    expect(select.value).toBe('gemini-3.8-flash-low')
+    expect(Array.from(select.options).map((option) => option.text)).toEqual(expect.arrayContaining([
+      'gemini-3.8-flash-low (no longer offered)',
+      'Gemini 4 Hydrogen (High)', 'Gemini 4 Hydrogen (Medium)', 'Gemini 4 Hydrogen (Low)'
+    ]))
+    fireEvent.change(select, { target: { value: 'gemini-4-hydrogen-low' } })
+    expect(runtimeSaved()).toMatchObject({ modelId: 'gemini-4-hydrogen-low' })
   })
 
   it('never warns against a list it does not have, nor about a model under its alias', () => {

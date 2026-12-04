@@ -57,6 +57,17 @@ describe('staleModelNotice', () => {
     expect(ui.pendingRuntimeModelFocusId).toBe('folder:a')
   })
 
+  it('warns about a retired Antigravity model against the login’s list, and not about an offered one', () => {
+    // The 2026-12 listing: Gemini 4 Hydrogen alone. `gemini` is a shared family word, so the version guard is what keeps 3.8 Flash from matching.
+    const hydrogen = { engine: 'antigravity', source: 'session', updatedAt: 1, models: ['high', 'medium', 'low', 'xhigh']
+      .map((level) => ({ id: `gemini-4-hydrogen-${level}`, name: `Gemini 4 Hydrogen (${level})` })) } as never
+    const notice = staleModelNotice(folder({ engine: 'antigravity', model: 'gemini-3.8-flash-low' }), 'antigravity', hydrogen)
+    render(<ComposerNoticePanel notices={notice ? [notice] : []} />)
+    expect(screen.getByText('This agent’s model “gemini-3.8-flash-low” is no longer offered by Antigravity.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Choose model' })).toBeTruthy()
+    expect(staleModelNotice(folder({ engine: 'antigravity', model: 'gemini-4-hydrogen-low' }), 'antigravity', hydrogen)).toBeNull()
+  })
+
   it('says nothing for an offered model (aliases included), an unknown list, no model or no CLI engine', () => {
     expect(staleModelNotice(folder({ engine: 'claude', model: 'opus' }), 'claude', CLAUDE)).toBeNull()
     expect(staleModelNotice(folder({ engine: 'claude', model: 'claude-haiku-4-5' }), 'claude', CLAUDE)).toBeNull()
