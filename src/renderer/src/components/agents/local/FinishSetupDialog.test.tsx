@@ -27,7 +27,7 @@ const attach = vi.fn(async () => ({ ok: true, value: [] }))
 let skillAttached: AutoAttachedCredential[] = []
 const setupSkills = vi.fn(async () => ({ ok: true, value: skillAttached }))
 const skillSlot = (over: Partial<CredentialSetupSkillSlot>): CredentialSetupSkillSlot => ({
-  slot: 'erp-api', type: 'api_token', skills: ['erp-orders'], plugins: [], description: null, state: 'missing', attached: null,
+  slot: 'erp-api', type: 'api_token', skills: ['erp-orders'], plugins: [], marketplace: false, description: null, state: 'missing', attached: null,
   typeMismatch: null, account: null, notLocal: null, notReady: null, options: [], provision: null, oauth: null, ...over
 })
 const openCredentials = vi.fn(async (): Promise<unknown> => ({ created: false, revealed: false }))

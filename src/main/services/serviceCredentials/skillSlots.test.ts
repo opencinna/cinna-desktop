@@ -21,8 +21,8 @@ describe('collecting skill slots', () => {
       skill('unpinned', [{ slot: 'erp-api' }], { source: 'catalog', packageUuid: 'p9', revisionNumber: null })
     ])
     expect(slots).toEqual([
-      { slot: 'erp-api', type: 'api_token', skills: ['a', 'b', 'c', 'unpinned'], plugins: [], description: 'ERP read key', catalog: [{ packageUuid: 'p1', revisionNumber: 2 }] },
-      { slot: 'erp-api', type: 'odoo', skills: ['a'], plugins: [], description: null, catalog: [] }
+      { slot: 'erp-api', type: 'api_token', skills: ['a', 'b', 'c', 'unpinned'], plugins: [], marketplace: false, description: 'ERP read key', catalog: [{ packageUuid: 'p1', revisionNumber: 2 }] },
+      { slot: 'erp-api', type: 'odoo', skills: ['a'], plugins: [], marketplace: false, description: null, catalog: [] }
     ])
     expect(collectSkillSlots(undefined)).toEqual([])
   })
@@ -36,8 +36,8 @@ describe('collecting skill slots', () => {
       { plugin: 'reports', entryUuid: 'u2', problem: null, credentials: [{ slot: 'https://erp.example.com', type: 'oauth2_app', description: null }] }
     ]
     expect(collectSkillSlots([skill('a', [{ slot: 'erp-api' }])], plugins)).toEqual([
-      { slot: 'erp-api', type: 'api_token', skills: ['a'], plugins: ['erp'], description: 'From the plugin', catalog: [] },
-      { slot: 'https://erp.example.com', type: 'oauth2_app', skills: [], plugins: ['erp', 'reports'], description: 'Sign in to the ERP', catalog: [] }
+      { slot: 'erp-api', type: 'api_token', skills: ['a'], plugins: ['erp'], marketplace: true, description: 'From the plugin', catalog: [] },
+      { slot: 'https://erp.example.com', type: 'oauth2_app', skills: [], plugins: ['erp', 'reports'], marketplace: true, description: 'Sign in to the ERP', catalog: [] }
     ])
     expect(collectSkillSlots(undefined, plugins).map((s) => s.slot)).toEqual(['erp-api', 'https://erp.example.com'])
   })

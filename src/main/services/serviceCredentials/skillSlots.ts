@@ -27,6 +27,8 @@ export interface SkillSlot {
   skills: string[]
   /** The declaring plugins (pin names), in pin order. */
   plugins: string[]
+  /** A marketplace plugin or a marketplace skill is among the declaring ones. */
+  marketplace: boolean
   description: string | null
   /** The pinned catalog revisions among the declaring skills, for `provision-local`. */
   catalog: { packageUuid: string; revisionNumber: number }[]
@@ -46,7 +48,7 @@ export function collectSkillSlots(skills: readonly LocalAgentSkill[] | undefined
     const key = `${declared.type}\n${declared.slot}`
     let entry = out.get(key)
     if (!entry) {
-      entry = { slot: declared.slot, type: declared.type, skills: [], plugins: [], description: declared.description, catalog: [] }
+      entry = { slot: declared.slot, type: declared.type, skills: [], plugins: [], marketplace: false, description: declared.description, catalog: [] }
       out.set(key, entry)
     }
     if (entry.description === null) entry.description = declared.description
@@ -57,6 +59,7 @@ export function collectSkillSlots(skills: readonly LocalAgentSkill[] | undefined
     for (const declared of skill.credentials) {
       const entry = entryOf(declared)
       if (!entry.skills.includes(skill.name)) entry.skills.push(skill.name)
+      if (skill.source === 'marketplace' || skill.source === 'plugin') entry.marketplace = true
       if (skill.source === 'catalog' && skill.packageUuid && typeof skill.revisionNumber === 'number'
         && !entry.catalog.some((c) => c.packageUuid === skill.packageUuid && c.revisionNumber === skill.revisionNumber)) {
         entry.catalog.push({ packageUuid: skill.packageUuid, revisionNumber: skill.revisionNumber })
@@ -67,6 +70,7 @@ export function collectSkillSlots(skills: readonly LocalAgentSkill[] | undefined
     for (const declared of plugin.credentials) {
       const entry = entryOf(declared)
       if (!entry.plugins.includes(plugin.plugin)) entry.plugins.push(plugin.plugin)
+      entry.marketplace = true
     }
   }
   return [...out.values()]

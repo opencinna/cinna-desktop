@@ -281,6 +281,8 @@ export interface CredentialSetupSkillSlot {
    * their skills), by pin name; `[]` when only the agent's skills do.
    */
   plugins: string[]
+  /** A marketplace plugin or a marketplace skill is among the declaring ones (`collectSkillSlots`). */
+  marketplace: boolean
   /** The first declaring skill's (else plugin's) description of it, if any. */
   description: string | null
   /** `connected`: a strictly matching attachment is ready; `account_unavailable`: held, and `other_build`: sealed by another build, as `CredentialSetupSlot.state`. */

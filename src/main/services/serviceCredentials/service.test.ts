@@ -2389,14 +2389,14 @@ except CredentialRefreshError as e:
         expect(world.oauthCreate).toHaveBeenCalledTimes(2)
       })
 
-      /** The same slot declared by a catalog or local skill, with no plugin behind it. */
-      async function skillSlotAgent(source: 'catalog' | 'local') {
+      /** The same slot declared by a skill alone, with no plugin behind it. */
+      async function skillSlotAgent(source: 'catalog' | 'authored' | 'marketplace') {
         const a = await slotAgent([])
         a.skills = [{ name: 'erp-skill', source, deliverable: true, credentials: [{ slot: URI, type: 'oauth2_app', description: null, filled: false, attachment: null }] }]
         return a
       }
 
-      it.each(['catalog', 'local'] as const)('a %s skill’s slot Core matches nothing to signs in with the only app, as before matching', async (source) => {
+      it.each(['catalog', 'authored'] as const)('a %s skill’s slot Core matches nothing to signs in with the only app, as before matching', async (source) => {
         const a = await skillSlotAgent(source)
         world.oauthAppsMatch.mockResolvedValue(apps())
         world.oauthApps.mockResolvedValue(apps('Only'))
@@ -2416,6 +2416,17 @@ except CredentialRefreshError as e:
         world.oauthAppsMatch.mockResolvedValue({ status: 200, ok: true, body: null, apps: [{ id: 'app-2', name: 'B', description: null }] })
         await expect(service.authorizeSlot(a.id, SLOT, 'app-1')).rejects.toMatchObject({ code: 'oauth_app_choice' })
         expect(await service.authorizeSlot(a.id, SLOT)).toMatchObject({ oauthAppId: 'app-2', provider: 'B' })
+      })
+
+      it.each([false, true])('a marketplace skill’s slot Core matches nothing to refuses (a catalog skill declaring it too: %s)', async (alsoCatalog) => {
+        const a = await skillSlotAgent('marketplace')
+        if (alsoCatalog) a.skills = [{ ...a.skills![0], name: 'other-skill', source: 'catalog' }, ...a.skills!]
+        world.oauthAppsMatch.mockResolvedValue(apps())
+        world.oauthApps.mockResolvedValue(apps('Only'))
+        expect(await service.slotOAuthApps(a.id, SLOT)).toEqual({ matched: true, apps: [] })
+        await expect(service.authorizeSlot(a.id, SLOT)).rejects.toMatchObject({ code: 'no_matching_oauth_app', message: `No OAuth application on this Cinna server serves ${URI}. Ask an administrator.` })
+        await expect(service.authorizeSlot(a.id, SLOT, 'app-1')).rejects.toMatchObject({ code: 'oauth_app_choice' })
+        expect(world.oauthCreate).not.toHaveBeenCalled()
       })
 
       it('a plugin’s slot Core matches nothing to refuses, with or without a choice, also when a skill declares it too', async () => {
