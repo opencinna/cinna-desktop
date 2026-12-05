@@ -2389,6 +2389,46 @@ except CredentialRefreshError as e:
         expect(world.oauthCreate).toHaveBeenCalledTimes(2)
       })
 
+      /** The same slot declared by a catalog or local skill, with no plugin behind it. */
+      async function skillSlotAgent(source: 'catalog' | 'local') {
+        const a = await slotAgent([])
+        a.skills = [{ name: 'erp-skill', source, deliverable: true, credentials: [{ slot: URI, type: 'oauth2_app', description: null, filled: false, attachment: null }] }]
+        return a
+      }
+
+      it.each(['catalog', 'local'] as const)('a %s skill’s slot Core matches nothing to signs in with the only app, as before matching', async (source) => {
+        const a = await skillSlotAgent(source)
+        world.oauthAppsMatch.mockResolvedValue(apps())
+        world.oauthApps.mockResolvedValue(apps('Only'))
+        world.oauthCreate.mockResolvedValue(authorized('o-new'))
+        // The composer row and Finish setup are offered the account's list, so Authorize is reachable.
+        expect(await service.slotOAuthApps(a.id, SLOT)).toEqual({ matched: false, apps: apps('Only').apps })
+        expect(await service.authorizeSlot(a.id, SLOT)).toMatchObject({ oauthAppId: 'app-1', provider: 'Only' })
+      })
+
+      it('a skill’s slot Core matches nothing to: several apps ask, an explicit choice is kept; one match is that app', async () => {
+        const a = await skillSlotAgent('catalog')
+        world.oauthAppsMatch.mockResolvedValue(apps())
+        world.oauthApps.mockResolvedValue(apps('A', 'B'))
+        world.oauthCreate.mockResolvedValue(authorized('o-new'))
+        await expect(service.authorizeSlot(a.id, SLOT)).rejects.toMatchObject({ code: 'oauth_app_choice' })
+        expect(await service.authorizeSlot(a.id, SLOT, 'app-2')).toMatchObject({ oauthAppId: 'app-2', provider: 'B' })
+        world.oauthAppsMatch.mockResolvedValue({ status: 200, ok: true, body: null, apps: [{ id: 'app-2', name: 'B', description: null }] })
+        await expect(service.authorizeSlot(a.id, SLOT, 'app-1')).rejects.toMatchObject({ code: 'oauth_app_choice' })
+        expect(await service.authorizeSlot(a.id, SLOT)).toMatchObject({ oauthAppId: 'app-2', provider: 'B' })
+      })
+
+      it('a plugin’s slot Core matches nothing to refuses, with or without a choice, also when a skill declares it too', async () => {
+        const a = await pluginSlotAgent()
+        a.skills = [{ name: 'erp-skill', source: 'catalog', deliverable: true, credentials: [{ slot: URI, type: 'oauth2_app', description: null, filled: false, attachment: null }] }]
+        world.oauthAppsMatch.mockResolvedValue(apps())
+        world.oauthApps.mockResolvedValue(apps('Only'))
+        expect(await service.slotOAuthApps(a.id, SLOT)).toEqual({ matched: true, apps: [] })
+        await expect(service.authorizeSlot(a.id, SLOT)).rejects.toMatchObject({ code: 'no_matching_oauth_app' })
+        await expect(service.authorizeSlot(a.id, SLOT, 'app-1')).rejects.toMatchObject({ code: 'oauth_app_choice' })
+        expect(world.oauthCreate).not.toHaveBeenCalled()
+      })
+
       it('refuses an explicit application Core does not match to the slot; an older Core keeps any choice', async () => {
         const a = await pluginSlotAgent()
         world.oauthApps.mockResolvedValue(apps('Other ERP', 'Matched ERP'))
