@@ -4,7 +4,7 @@
  * `resources/skill-runtime/core/cinna_api/`. A skill written for a cloud
  * agent does `from core.cinna_api import credentials, CredentialMissing` and
  * `credentials.require_slot("<service uri>")`; the shim reads the file
- * `CINNA_CREDENTIALS_PATH` names, which credential delivery writes.
+ * `CINNA_SLOTS_FILE` (older name `CINNA_CREDENTIALS_PATH`) names, which credential delivery writes.
  *
  * A copy of it goes first on `PYTHONPATH` for a kit agent's engine process,
  * whatever the engine (one hook in the ACP driver, where the credentials path
@@ -36,6 +36,21 @@ const logger = createLogger('skill-runtime')
 
 /** Content hash of the copied tree, inside the copy: present only once the copy is complete. */
 const RUNTIME_HASH_FILE = '.cinna-runtime-hash'
+
+/**
+ * The credential variables of an engine env, each under both its names, which always carry the same
+ * value: `[neutral, legacy]`. Claude Code's `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (API Token mode)
+ * removes names with words such as CREDENTIAL or TOKEN from its subprocesses, so readers take the
+ * neutral name first and the legacy one second (an empty value counts as unset); the legacy names
+ * stay for skills and kit helpers written before. A neutral name must carry none of those words.
+ */
+export const CREDENTIAL_ENV = {
+  file: ['CINNA_SLOTS_FILE', 'CINNA_CREDENTIALS_PATH'],
+  refreshUrl: ['CINNA_SLOTS_REFRESH_URL', 'CINNA_CREDENTIALS_TOKEN_URL'],
+  bearer: ['CINNA_SLOTS_BEARER', 'CINNA_CREDENTIALS_TOKEN'],
+  brokerUrl: ['CINNA_SLOTS_BROKER_URL', 'CINNA_CREDENTIALS_URL'],
+  scratch: ['CINNA_SLOTS_SCRATCH', 'CINNA_CREDENTIALS_SCRATCH']
+} as const
 
 /** The shipped runtime: the folder that holds the `core` package. Read only; never put on `PYTHONPATH`. */
 export function skillRuntimeSourceDir(): string {
@@ -93,13 +108,14 @@ export function withSkillRuntime(env: Record<string, string>, dir: string): Reco
 }
 
 /**
- * A folder agent's engine env for one turn: `CINNA_CREDENTIALS_PATH` set to the file credential
+ * A folder agent's engine env for one turn. Every credential variable below is set, and dropped,
+ * under both names of {@link CREDENTIAL_ENV}. `CINNA_SLOTS_FILE` is set to the file credential
  * delivery wrote (or removed when it wrote none), and for a kit agent (`skillRuntime`) the skill runtime on
  * `PYTHONPATH`, so its skill scripts find credentials by slot as they do in cinna-core. Every
  * engine (Claude, Codex, OpenCode) is launched with it and passes it to its tools' shell.
  *
- * With an OAuth record (Google, `oauth2_app`) attached (`tokenEndpoint`), `CINNA_CREDENTIALS_TOKEN_URL` (the base the skill
- * runtime appends `/{id}/access-token` to) and `CINNA_CREDENTIALS_TOKEN` (the agent's bearer for it);
+ * With an OAuth record (Google, `oauth2_app`) attached (`tokenEndpoint`), `CINNA_SLOTS_REFRESH_URL` (the base the skill
+ * runtime appends `/{id}/access-token` to) and `CINNA_SLOTS_BEARER` (the agent's bearer for it);
  * inherited values are always dropped first.
  *
  * For a kit agent (`githubEndpoint`), `CINNA_GITHUB_URL` (the `/github` base of the same listener) and
@@ -120,10 +136,10 @@ export function withSkillRuntime(env: Record<string, string>, dir: string): Reco
  * when that file exists (the prepare wrote it, {@link prepareGithubGitConfig}). Never over a
  * `GIT_CONFIG_GLOBAL` the user set; ours goes without the endpoint.
  *
- * Credentials Lock (`broker`): `CINNA_CREDENTIALS_URL` (the full `POST /credentials/all` URL),
- * `CINNA_CREDENTIALS_TOKEN` (the same per-agent bearer) and `CINNA_CREDENTIALS_SCRATCH` (the
- * agent's scratch directory for key files), and never `CINNA_CREDENTIALS_PATH`; inherited values
- * of all three are dropped first. Locking and unlocking never change them, so a pooled engine
+ * Credentials Lock (`broker`): `CINNA_SLOTS_BROKER_URL` (the full `POST /credentials/all` URL),
+ * `CINNA_SLOTS_BEARER` (the same per-agent bearer) and `CINNA_SLOTS_SCRATCH` (the
+ * agent's scratch directory for key files), and never `CINNA_SLOTS_FILE`; inherited values
+ * of all of them are dropped first. Locking and unlocking never change them, so a pooled engine
  * is not respawned; turning the setting on or off does, once, through {@link credentialKeySuffix}.
  */
 export function engineCredentialEnv(
@@ -134,20 +150,17 @@ export function engineCredentialEnv(
   gitConfig: (userId: string) => string | null = githubGitConfigFor
 ): Record<string, string> {
   const env = { ...base }
-  delete env.CINNA_CREDENTIALS_PATH
-  delete env.CINNA_CREDENTIALS_TOKEN_URL
-  delete env.CINNA_CREDENTIALS_TOKEN
-  delete env.CINNA_CREDENTIALS_URL
-  delete env.CINNA_CREDENTIALS_SCRATCH
+  for (const name of Object.values(CREDENTIAL_ENV).flat()) delete env[name]
   delete env[GH_ENDPOINT_URL_ENV]
   delete env[GH_ENDPOINT_BEARER_ENV]
   delete env.CINNA_GITHUB_AUTH
+  const set = (names: readonly string[], value: string): void => { for (const name of names) env[name] = value }
   if (prepared.broker) {
-    env.CINNA_CREDENTIALS_URL = prepared.broker.url
-    env.CINNA_CREDENTIALS_TOKEN = prepared.broker.token
-    env.CINNA_CREDENTIALS_SCRATCH = prepared.broker.scratch
-  } else if (prepared.path) env.CINNA_CREDENTIALS_PATH = prepared.path
-  if (prepared.tokenEndpoint) { env.CINNA_CREDENTIALS_TOKEN_URL = prepared.tokenEndpoint.url; env.CINNA_CREDENTIALS_TOKEN = prepared.tokenEndpoint.token }
+    set(CREDENTIAL_ENV.brokerUrl, prepared.broker.url)
+    set(CREDENTIAL_ENV.bearer, prepared.broker.token)
+    set(CREDENTIAL_ENV.scratch, prepared.broker.scratch)
+  } else if (prepared.path) set(CREDENTIAL_ENV.file, prepared.path)
+  if (prepared.tokenEndpoint) { set(CREDENTIAL_ENV.refreshUrl, prepared.tokenEndpoint.url); set(CREDENTIAL_ENV.bearer, prepared.tokenEndpoint.token) }
   if (prepared.githubEndpoint) { env[GH_ENDPOINT_URL_ENV] = prepared.githubEndpoint.url; env[GH_ENDPOINT_BEARER_ENV] = prepared.githubEndpoint.token }
   const dir = prepared.skillRuntime ? runtimeDir() : null
   const withRuntime = dir ? withSkillRuntime(env, dir) : env

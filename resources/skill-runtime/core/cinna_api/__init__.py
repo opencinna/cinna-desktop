@@ -13,8 +13,8 @@ URI — exactly as it does in a cinna-core environment::
         raise SystemExit(1)
 
 Desktop writes the credentials attached to the agent to the file
-``CINNA_CREDENTIALS_PATH`` names, in the shape core syncs, and this package
-reads it fresh on every call.
+``CINNA_SLOTS_FILE`` (older name ``CINNA_CREDENTIALS_PATH``) names, in the
+shape core syncs, and this package reads it fresh on every call.
 
 Supported here: ``credentials`` (``all``, ``get``, ``by_type``,
 ``all_by_type``, ``by_slot``, ``require_slot``, ``agent_api_session``,

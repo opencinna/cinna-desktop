@@ -94,6 +94,14 @@ export const CLAUDE_CONTRACT: readonly ContractEntry[] = [
     flow: { steps: ['none'], note: 'the live flow runs on the subscription, where the variable is not set, and runs no gh command' }
   },
   {
+    id: 'claude.launch.subprocess-env-scrub-slots', area: 'launch & env', surface: 'env var', name: 'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB (credential slot variables)',
+    expectation: 'Under the scrub a kit agent’s native Bash command still holds the credential variables under their neutral names (`CINNA_SLOTS_FILE`, `CINNA_SLOTS_REFRESH_URL`, `CINNA_SLOTS_BEARER`, `CINNA_SLOTS_BROKER_URL`, `CINNA_SLOTS_SCRATCH`), as `engineCredentialEnv` set them, so a skill finds its credential by slot; the `CINNA_CREDENTIALS_*` names carrying the same values are expected to be removed.',
+    owners: ['src/main/services/skillRuntime.ts#CREDENTIAL_ENV', 'src/main/services/skillRuntime.ts#engineCredentialEnv', 'resources/skill-runtime/core/cinna_api/credentials.py#CINNA_SLOTS_FILE', 'src/main/agents/drivers/acp/claudeEnv.ts#SUBPROCESS_SCRUB_ENV'],
+    feature: 'In API Token mode a Claude kit agent’s skills find no credential and report every slot `not_linked`.',
+    live: 'No contract probe checks these names: the contract run does not set or read them. The only end-to-end proof is the billed spec `live-plugin-credentials-odoo` (`make e2e-integration-plugin-credentials-live`), which failed with only the `CINNA_CREDENTIALS_*` names and has not been recorded passing with the neutral ones. The unit suite checks only that no neutral name carries a word of the scrub’s name classifier.',
+    flow: { steps: ['none'], note: 'the live flow runs on the subscription, where the variable is not set, and attaches no credential' }
+  },
+  {
     id: 'claude.permission.write-outside-cwd', area: 'permissions & questions', surface: 'ACP method', name: 'sibling write / session/request_permission',
     expectation: 'A sibling-directory Write in default mode raises an edit permission and allow_once writes the file. In isolated fake-provider auto mode, no ACP ask is raised and the unavailable classifier refuses the write; authenticated classifier decisions are not established.',
     owners: ['src/main/agents/drivers/acp/acpLaunchers.ts#modeId'],

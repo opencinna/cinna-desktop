@@ -42,7 +42,7 @@ p.unlink()
 Path('credentials.json').write_text(json.dumps({'Mail': {'login': 'legacy'}}))
 assert get_credential('Mail', 'login') == 'legacy'
 `
-  execFileSync('python3', ['-c', code], { cwd: folder, env: { ...process.env, PYTHONPATH: join(folder, 'scripts'), MAIL_LOGIN: 'environment', CINNA_CREDENTIALS_PATH: '' } })
+  execFileSync('python3', ['-c', code], { cwd: folder, env: { ...process.env, PYTHONPATH: join(folder, 'scripts'), MAIL_LOGIN: 'environment', CINNA_SLOTS_FILE: '', CINNA_CREDENTIALS_PATH: '' } })
 })
 it('matches the Core token and service-account delivery fixtures', () => {
   const token = { name: 'API', type: 'api_token' as const, serviceUri: 'slot', values: { api_token_type: 'custom', api_token_template: 'X-Key: prefix {TOKEN}', api_token: 'fixture-secret' } }
@@ -80,7 +80,7 @@ entry['type'] = 'email_imap'
 p.write_text(json.dumps([entry]))
 assert get_credential('Slack') is None
 `
-  execFileSync('python3', ['-c', code], { cwd: folder, env: { ...process.env, PYTHONPATH: join(folder, 'scripts'), CINNA_CREDENTIALS_PATH: '' } })
+  execFileSync('python3', ['-c', code], { cwd: folder, env: { ...process.env, PYTHONPATH: join(folder, 'scripts'), CINNA_SLOTS_FILE: '', CINNA_CREDENTIALS_PATH: '' } })
 })
 
 it('offers the bundled credential reader to a folder whose reader is older or unversioned', () => {

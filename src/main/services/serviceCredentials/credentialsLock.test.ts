@@ -459,7 +459,7 @@ except CredentialRefreshError as e: print(json.dumps(['refresh', e.code]))`], { 
     const turn = turnLock.acquireShared(a.id, 'turn')
     try {
       // The broker answers (unlocked), the token endpoint refuses the connection: locked, not "unavailable".
-      expect(await call({ CINNA_CREDENTIALS_TOKEN_URL: 'http://127.0.0.1:1/credentials' })).toEqual(['locked', "credential 'g-1' locked: Cinna is not running."])
+      expect(await call({ CINNA_SLOTS_REFRESH_URL: 'http://127.0.0.1:1/credentials' })).toEqual(['locked', "credential 'g-1' locked: Cinna is not running."])
       // Cinna answers that Google needs reconnecting: a refresh failure, as in the cloud reader.
       world.accessToken.mockResolvedValue({ status: 409, ok: false, body: { detail: { code: 'reauthorization_required', message: 'x' } } })
       expect(await call({})).toEqual(['refresh', 'reauthorization_required'])
@@ -531,6 +531,17 @@ print(json.dumps(out))
           expect(await py(reader, scripts, env, [['read', 'api'], ['read', 'api']])).toEqual([['ok', 'Bearer local-fixture-secret-123'], ['ok', 'Bearer local-fixture-secret-123']])
           expect(world.brokerCalls).toBe(1)
           expect(prompts()).toHaveLength(1)
+        } finally { turn.release() }
+        noFiles(a)
+      })
+
+      it('reads with the neutral names alone, the legacy ones scrubbed from the env', async () => {
+        const { a, env, scripts } = await lockedAgent()
+        answer('approve')
+        const scrubbed = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('CINNA_CREDENTIALS_')))
+        const turn = turnLock.acquireShared(a.id, 'turn')
+        try {
+          expect(await py(reader, scripts, scrubbed, [['read', 'api']])).toEqual([['ok', 'Bearer local-fixture-secret-123']])
         } finally { turn.release() }
         noFiles(a)
       })
@@ -872,9 +883,9 @@ print(json.dumps(out))
           const [kept] = await py(reader, scripts, env, [['path', A.id], ['exit_now']])
           expect(statSync(String(kept[1])).isFile()).toBe(true)
           // Scratch unset; the entry without its inline file; scratch removed (a lock): locked.
-          const { CINNA_CREDENTIALS_SCRATCH: _s, ...unset } = env
+          const { CINNA_SLOTS_SCRATCH: _n, CINNA_CREDENTIALS_SCRATCH: _s, ...unset } = env
           const [noScratch] = await py(reader, scripts, unset, [['path', A.id]])
-          expect(noScratch).toEqual(['error', 'CINNA_CREDENTIALS_SCRATCH is not set, so no secret file can be written for a locked agent. Update Cinna Desktop.'])
+          expect(noScratch).toEqual(['error', 'CINNA_SLOTS_SCRATCH (or CINNA_CREDENTIALS_SCRATCH) is not set, so no secret file can be written for a locked agent. Update Cinna Desktop.'])
           const out = await py(reader, scripts, env, [['bytes', A.id], ['strip_inline'], ['path', A.id], ['bytes', A.id]])
           expect(out.slice(2)).toEqual([['error', `credential '${A.id}' has no secret file.`], ['error', `credential '${A.id}' has no secret file.`]])
           const gone = await py(reader, scripts, env, [['bytes', A.id], ['rmscratch'], ['path', A.id]])

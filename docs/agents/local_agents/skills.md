@@ -268,7 +268,7 @@ Row Publish → ShareSkillDialog → skill-publish:preview / :publish → skillP
   → SKILL.md version line + publications.json skills[]
 
 Engine / kit command / scheduled run of a kit agent
-  → PYTHONPATH = <userData>/skill-runtime/<hash>/ (core.cinna_api) : CINNA_CREDENTIALS_PATH
+  → PYTHONPATH = <userData>/skill-runtime/<hash>/ (core.cinna_api) : CINNA_SLOTS_FILE
 ```
 
 ## Integration Points

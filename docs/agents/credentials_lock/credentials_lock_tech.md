@@ -59,10 +59,12 @@ A client that closes before the answer aborts the held read (`signal`), and noth
 ## Environment
 
 Set by `skillRuntime.ts:engineCredentialEnv()` for a locked agent, and scrubbed first so a value inherited from the parent cannot leak in:
-- `CINNA_CREDENTIALS_URL` — the full `/credentials/all` URL. A non-empty value switches the readers to the broker.
-- `CINNA_CREDENTIALS_TOKEN` — the per-agent bearer, the same one used for the Google token endpoint.
-- `CINNA_CREDENTIALS_SCRATCH` — the scratch directory for key files.
-- **Never `CINNA_CREDENTIALS_PATH`**: with the broker set, a path would invite a reader to a file that does not exist. `CINNA_CREDENTIALS_TOKEN_URL` stays for a Google record.
+Each is set under a neutral and a legacy name ([the pairs, and why](../service_credentials/README.md#variable-names)); the neutral names are used below.
+
+- `CINNA_SLOTS_BROKER_URL` — the full `/credentials/all` URL. A non-empty value switches the readers to the broker.
+- `CINNA_SLOTS_BEARER` — the per-agent bearer, the same one used for the Google token endpoint.
+- `CINNA_SLOTS_SCRATCH` — the scratch directory for key files.
+- **Never `CINNA_SLOTS_FILE`**: with the broker set, a path would invite a reader to a file that does not exist. `CINNA_SLOTS_REFRESH_URL` stays for an OAuth record.
 
 The spec key gains `:broker` (`credentialKeySuffix`), so turning the lock on or off respawns a warm engine once; locking and unlocking change neither the env nor the key, so they respawn nothing.
 
@@ -70,7 +72,9 @@ The spec key gains `:broker` (`credentialKeySuffix`), so turning the lock on or 
 
 Both read the broker with the same errors: 423 or a refused connection raise `CredentialLocked` ("Cinna is not running" is the second), 401/403 raise `CredentialError` with `not_held`, and anything else `broker_error`. Only a 200 is cached, per process, for 5 s, keyed by URL and bearer; `access_token` reads afresh and drops the cache once the token endpoint answered. A read that fails raises from every lookup instead of answering as if nothing were linked. Requests are unredirected and never through a proxy, 120 s timeout. The skill-runtime reader's `access_token` of a locked agent waits up to 120 s too (Desktop may hold it for the unlock) and raises `CredentialLocked` (declined, timed out, locked meanwhile, or Cinna not running: for the token endpoint only once the synced token has no life left) or `CredentialError` (the broker refused or could not answer); `CredentialRefreshError` stays what a failed refresh raises, as in core's cloud reader. The kit reader landed with contract 1.29.0; the floor is 1.29.1 (`HELPER_VERSION` 1.29.1, `CREDENTIALS_LOCK_MIN_HELPER_VERSION`), and an older helper is refused by `credentialHelper.predatesBroker()`.
 
-A service-account key is written to `$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json` (0700/0600) by the process that needs a path, and removed at its exit by the process that wrote it. The skill-runtime reader never makes the scratch directory itself: with it gone (a lock) it raises `CredentialLocked`. Since 1.29.1 the kit reader does not recreate it either; a forked child does not remove its parent's files.
+A service-account key is written to `$CINNA_SLOTS_SCRATCH/<pid>/<id>.json` (0700/0600) by the process that needs a path, and removed at its exit by the process that wrote it. The skill-runtime reader never makes the scratch directory itself: with it gone (a lock) it raises `CredentialLocked`. Since 1.29.1 the kit reader does not recreate it either; a forked child does not remove its parent's files.
+
+**A kit helper that predates the neutral names.** `scripts/cinna_credentials.py` is copied at scaffold and replaced only by **Update credential helper**. A copy older than the sync from core `fcab44ee` reads only the legacy names, so under the API Token scrub it sees neither the injected file path nor the broker. Unlocked, it still finds the delivered `credentials/credentials.json` at its default path but cannot refresh OAuth tokens. Locked, Cinna's delivered files are removed, leaving it only files the user authored (`credentials/credentials.json`, the legacy root `credentials.json`, `.env`) and the environment, and it reports a slot as missing rather than locked. The lock floor does not catch this (`CREDENTIALS_LOCK_MIN_HELPER_VERSION` is still 1.29.1). A copy from the earlier 1.35.0 sync also states `HELPER_VERSION` 1.35.0, so the version comparison cannot tell the two apart and the update is not offered for it; the file has to be replaced by hand with the bundled one.
 
 ## Services and key methods
 

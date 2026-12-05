@@ -1152,6 +1152,8 @@ describe.skipIf(!binaryRef)('Claude interface contract', () => {
     }
   })
 
+  it.skip(entry('claude.launch.subprocess-env-scrub-slots'), () => undefined)
+
   /* auth */
   it(entry('claude.auth.status-json'), () => {
     const loggedOut = JSON.parse(seen.authLoggedOut.stdout) as Json

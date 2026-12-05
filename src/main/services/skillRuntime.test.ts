@@ -9,7 +9,7 @@ vi.mock('../host/runtimeHost', () => ({ runtimeHost: {
   get isPackaged() { return host.isPackaged }, get resourcesPath() { return host.resourcesPath },
   getAppPath: () => host.appPath, getPath: () => host.userData
 } }))
-import { engineCredentialEnv, ensureSkillRuntime, prepareGithubGitConfig, skillRuntimeCopiesDir, skillRuntimeSourceDir, withSkillRuntime } from './skillRuntime'
+import { CREDENTIAL_ENV, engineCredentialEnv, ensureSkillRuntime, prepareGithubGitConfig, skillRuntimeCopiesDir, skillRuntimeSourceDir, withSkillRuntime } from './skillRuntime'
 
 const repoRoot = process.cwd()
 const SHIM = join(repoRoot, 'resources', 'skill-runtime')
@@ -19,7 +19,7 @@ describe('the engine env of a folder agent', () => {
 
   it('puts the skill runtime first on PYTHONPATH for a kit agent, keeping what was there', () => {
     expect(engineCredentialEnv({ PATH: '/bin' }, { path: '/a/credentials/credentials.json', skillRuntime: true }, dir))
-      .toEqual({ PATH: '/bin', CINNA_CREDENTIALS_PATH: '/a/credentials/credentials.json', PYTHONPATH: '/res/skill-runtime' })
+      .toEqual({ PATH: '/bin', CINNA_SLOTS_FILE: '/a/credentials/credentials.json', CINNA_CREDENTIALS_PATH: '/a/credentials/credentials.json', PYTHONPATH: '/res/skill-runtime' })
     expect(engineCredentialEnv({ PYTHONPATH: ['/mine', '/res/skill-runtime', ''].join(delimiter) }, { skillRuntime: true }, dir).PYTHONPATH)
       .toBe(['/res/skill-runtime', '/mine'].join(delimiter))
   })
@@ -27,6 +27,40 @@ describe('the engine env of a folder agent', () => {
   it('leaves a bare folder’s PYTHONPATH alone, and drops a stale credentials path', () => {
     expect(engineCredentialEnv({ PYTHONPATH: '/mine', CINNA_CREDENTIALS_PATH: '/stale' }, { skillRuntime: false }, dir)).toEqual({ PYTHONPATH: '/mine' })
     expect(engineCredentialEnv({ CINNA_CREDENTIALS_PATH: '/stale' }, { skillRuntime: true }, dir)).toEqual({ PYTHONPATH: '/res/skill-runtime' })
+  })
+
+  const stale = Object.fromEntries(Object.values(CREDENTIAL_ENV).flat().map((name) => [name, 'stale']))
+  const endpoint = { url: 'http://127.0.0.1:9/credentials', token: 'refresh-bearer' }
+  const broker = { url: 'http://127.0.0.1:9/credentials/all', token: 'broker-bearer', scratch: '/scratch' }
+  const both = (neutral: string, legacy: string, value: string) => ({ [neutral]: value, [legacy]: value })
+
+  it('sets every credential variable under both names, dropping inherited values of both', () => {
+    expect(Object.keys(stale)).toHaveLength(10)
+    expect(engineCredentialEnv(stale, { skillRuntime: false }, dir)).toEqual({})
+    expect(engineCredentialEnv(stale, { skillRuntime: false, path: '/c.json' }, dir))
+      .toEqual(both('CINNA_SLOTS_FILE', 'CINNA_CREDENTIALS_PATH', '/c.json'))
+    expect(engineCredentialEnv(stale, { skillRuntime: false, tokenEndpoint: endpoint }, dir)).toEqual({
+      ...both('CINNA_SLOTS_REFRESH_URL', 'CINNA_CREDENTIALS_TOKEN_URL', endpoint.url),
+      ...both('CINNA_SLOTS_BEARER', 'CINNA_CREDENTIALS_TOKEN', endpoint.token)
+    })
+    expect(engineCredentialEnv(stale, { skillRuntime: false, path: '/c.json', broker }, dir)).toEqual({
+      ...both('CINNA_SLOTS_BROKER_URL', 'CINNA_CREDENTIALS_URL', broker.url),
+      ...both('CINNA_SLOTS_BEARER', 'CINNA_CREDENTIALS_TOKEN', broker.token),
+      ...both('CINNA_SLOTS_SCRATCH', 'CINNA_CREDENTIALS_SCRATCH', broker.scratch)
+    })
+  })
+
+  it('exports no CINNA_ name an engine’s secret scrub would strip, apart from the legacy credential names', () => {
+    const legacy = ['CINNA_CREDENTIALS_PATH', 'CINNA_CREDENTIALS_TOKEN_URL', 'CINNA_CREDENTIALS_TOKEN', 'CINNA_CREDENTIALS_URL', 'CINNA_CREDENTIALS_SCRATCH']
+    const github = { url: 'http://127.0.0.1:9/github', token: 'bearer', identityProfile: 'p1' }
+    const all = { skillRuntime: true, path: '/c.json', tokenEndpoint: endpoint, githubEndpoint: github }
+    // Only our own names: git's GIT_CONFIG_KEY_n and python's PYTHONPATH are not ours to choose.
+    const names = [...new Set([all, { ...all, broker }].flatMap((prepared) =>
+      Object.keys(engineCredentialEnv({}, prepared, dir, () => '/u/gh-shim/gh', () => '/u/p1.gitconfig'))))]
+      .filter((name) => name.startsWith('CINNA_'))
+    expect(names).toEqual(expect.arrayContaining([...legacy, 'CINNA_GITHUB_URL', 'CINNA_GITHUB_BEARER']))
+    const scrubbed = /AUTH|KEY|TOKEN|SECRET|PASS|PASSWORD|PWD|JWT|CREDENTIAL|CREDENTIALS|COOKIE/
+    expect(names.filter((name) => scrubbed.test(name)).sort()).toEqual([...legacy].sort())
   })
 
   it('a kit agent with the GitHub endpoint gets git pointed at the gh wrapper, after the user entries; stable across turns', () => {
@@ -224,6 +258,37 @@ except ValueError as e:
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('reads the file by its new name, by the old one when the new is empty, and the new one first', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cinna-skill-runtime-'))
+    try {
+      const file = join(dir, 'credentials.json')
+      writeFileSync(file, JSON.stringify(credentialsFile))
+      const script = `from core.cinna_api import credentials\nprint(len(credentials.all()))`
+      // The scrubbed case: no CINNA_CREDENTIALS_* at all.
+      expect(run(script, { CINNA_SLOTS_FILE: file })).toBe('5')
+      for (const empty of ['', '  ']) expect(run(script, { CINNA_SLOTS_FILE: empty, CINNA_CREDENTIALS_PATH: file })).toBe('5')
+      expect(run(script, { CINNA_SLOTS_FILE: file, CINNA_CREDENTIALS_PATH: join(dir, 'absent.json') })).toBe('5')
+      expect(run(script, { CINNA_SLOTS_FILE: join(dir, 'absent.json'), CINNA_CREDENTIALS_PATH: file })).toBe('0')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reads the broker, token endpoint and scratch variables by new name first, old when the new is empty', () => {
+    const script = `
+from core.cinna_api import credentials as _c
+import sys
+m = sys.modules['core.cinna_api.credentials']
+for names in (m.BROKER_URL_ENV, m.BROKER_TOKEN_ENV, m.SCRATCH_ENV, m.TOKEN_URL_ENV):
+    print(m._env(*names))
+`
+    const neutral = { CINNA_SLOTS_BROKER_URL: 'nb', CINNA_SLOTS_BEARER: 'nt', CINNA_SLOTS_SCRATCH: 'ns', CINNA_SLOTS_REFRESH_URL: 'nr' }
+    const old = { CINNA_CREDENTIALS_URL: 'ob', CINNA_CREDENTIALS_TOKEN: 'ot', CINNA_CREDENTIALS_SCRATCH: 'os', CINNA_CREDENTIALS_TOKEN_URL: 'or' }
+    expect(run(script, neutral).split('\n')).toEqual(['nb', 'nt', 'ns', 'nr'])
+    expect(run(script, { ...old, ...neutral }).split('\n')).toEqual(['nb', 'nt', 'ns', 'nr'])
+    expect(run(script, { ...old, ...Object.fromEntries(Object.keys(neutral).map((name) => [name, ' '])) }).split('\n')).toEqual(['ob', 'ot', 'os', 'or'])
   })
 
   it('says an administrator disabled the OAuth application behind a token-less entry', () => {

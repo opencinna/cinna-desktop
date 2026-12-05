@@ -5,7 +5,7 @@ Rules: [credentials_lock.md](credentials_lock.md). Files, protocol, hooks: [cred
 ## Invariants (do not break)
 
 - Locked agent: **no credential file anywhere** (`credentials/credentials.json`, side files, `agent-credentials/<key>/`). `removeCredentials()` deletes inventory-owned names only; authored files stay. The E2E asserts this after every step.
-- Env for a locked agent: `CINNA_CREDENTIALS_URL`, `CINNA_CREDENTIALS_TOKEN`, `CINNA_CREDENTIALS_SCRATCH`; never `CINNA_CREDENTIALS_PATH`. Inherited values of all of them are deleted first.
+- Env for a locked agent: `CINNA_SLOTS_BROKER_URL`, `CINNA_SLOTS_BEARER`, `CINNA_SLOTS_SCRATCH`; never `CINNA_SLOTS_FILE`. Each is also set under its [legacy name](../service_credentials/README.md#variable-names). Inherited values of all of them are deleted first. A kit helper that predates the neutral names reads nothing delivered under a locked API Token turn ([readers](credentials_lock_tech.md#readers)).
 - Pool key suffix `:broker` changes only when the setting turns on or off. Never make locking or unlocking change the env.
 - Setting lives in the userData `.delegations` sidecar. Never move it into the folder or `desktop.json`.
 - Setter codes return as data (`CredentialsLockResult`). A thrown `LocalAgentError.code` never reaches the renderer.

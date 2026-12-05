@@ -6,12 +6,20 @@ Vendored from cinna-core's env-side ``core/cinna_api/credentials.py``
 and its messages, so a skill written for a cloud agent runs unchanged on a
 desktop agent. The differences:
 
-- The file is the one ``CINNA_CREDENTIALS_PATH`` names, read again on every
+- Each variable Desktop sets is read by its ``CINNA_SLOTS_*`` name, then by its
+  older ``CINNA_CREDENTIALS_*`` name; an empty value counts as unset (engines
+  may scrub secret-looking environment names): ``CINNA_SLOTS_FILE``
+  (``CINNA_CREDENTIALS_PATH``), ``CINNA_SLOTS_BROKER_URL``
+  (``CINNA_CREDENTIALS_URL``), ``CINNA_SLOTS_BEARER``
+  (``CINNA_CREDENTIALS_TOKEN``), ``CINNA_SLOTS_REFRESH_URL``
+  (``CINNA_CREDENTIALS_TOKEN_URL``) and ``CINNA_SLOTS_SCRATCH``
+  (``CINNA_CREDENTIALS_SCRATCH``). The text below uses the new names.
+- The file is the one ``CINNA_SLOTS_FILE`` names, read again on every
   call (environment included); with the variable unset there is no file and
   every slot is ``not_linked``. Desktop unsets it when nothing is attached.
 - :meth:`_Credentials.access_token` asks Desktop, not the platform, for a new
-  OAuth access token (Google or an OAuth application credential): ``POST {CINNA_CREDENTIALS_TOKEN_URL}/{id}/access-token``
-  with the bearer ``CINNA_CREDENTIALS_TOKEN``. Desktop forwards it to Cinna,
+  OAuth access token (Google or an OAuth application credential): ``POST {CINNA_SLOTS_REFRESH_URL}/{id}/access-token``
+  with the bearer ``CINNA_SLOTS_BEARER``. Desktop forwards it to Cinna,
   which holds the refresh token, rewrites the credentials file and answers
   exactly as the platform's env endpoint does (same body, same error codes).
   The variables are set only while an OAuth credential is attached, and the
@@ -27,11 +35,11 @@ desktop agent. The differences:
   process still running after its turn released the agent).
 - The fixes in the messages point at the agent's Credentials tab in Cinna
   Desktop instead of the platform's credential settings.
-- Credentials Lock: when Desktop sets ``CINNA_CREDENTIALS_URL`` (non-empty after
+- Credentials Lock: when Desktop sets ``CINNA_SLOTS_BROKER_URL`` (non-empty after
   ``strip()``), the credentials are read from that loopback broker instead and
-  no file is read (``CINNA_CREDENTIALS_PATH`` is ignored). Same request, same
+  no file is read (``CINNA_SLOTS_FILE`` is ignored). Same request, same
   answers and same message texts as the kit's ``scripts/cinna_credentials.py``
-  (contract 1.29.1): ``POST {}`` with the bearer ``CINNA_CREDENTIALS_TOKEN``
+  (contract 1.29.1): ``POST {}`` with the bearer ``CINNA_SLOTS_BEARER``
   (unredirected, never through a proxy, 120 s timeout). The status alone decides
   what is raised: 423 or a refused connection raise :class:`CredentialLocked`,
   401/403 and any other status raise :class:`CredentialError` (both are
@@ -50,7 +58,7 @@ desktop agent. The differences:
   broker read: Desktop may hold it while it asks the user to unlock.
 - :meth:`_Credentials.service_account_file_path` gives a key file's path: the
   file Desktop wrote, or, locked, the broker's inline key written now to
-  ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json`` (``0700`` / ``0600``) and
+  ``$CINNA_SLOTS_SCRATCH/<pid>/<id>.json`` (``0700`` / ``0600``) and
   removed at exit by the process that wrote it. Unlike the kit reader, it never
   makes the scratch directory itself (Desktop makes it at unlock and removes it
   at lock): with it gone this raises :class:`CredentialLocked`.
@@ -60,7 +68,7 @@ desktop agent. The differences:
   in core's env reader; two usable matches at one step raise. Unlocked, the file
   Desktop wrote (it must resolve under the folder holding the credentials file);
   locked, the broker's inline ``secret_file`` (bytes: nothing is written; path:
-  written now to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>/<filename>``, ``0700`` /
+  written now to ``$CINNA_SLOTS_SCRATCH/<pid>/<id>/<filename>``, ``0700`` /
   ``0600``, removed at exit). The messages are the kit reader's; the failures are
   :class:`CredentialError` with reason ``file_missing`` (a :class:`CredentialMissing`,
   as core's env reader raises), the broker's and scratch's as above.
@@ -106,8 +114,28 @@ _SYNTHETIC_TYPES = frozenset({_CURRENT_USER_TYPE, _OWNER_IDENTITY_TYPE})
 _AGENT_API_TYPE = "agent_api"
 
 
+# (name, older name) of each variable the host sets; read with _env. The names
+# avoid words such as TOKEN or CREDENTIAL, which engines may scrub from the
+# environment of the processes they start.
+SLOTS_FILE_ENV = ("CINNA_SLOTS_FILE", "CINNA_CREDENTIALS_PATH")
+BROKER_URL_ENV = ("CINNA_SLOTS_BROKER_URL", "CINNA_CREDENTIALS_URL")
+BROKER_TOKEN_ENV = ("CINNA_SLOTS_BEARER", "CINNA_CREDENTIALS_TOKEN")
+SCRATCH_ENV = ("CINNA_SLOTS_SCRATCH", "CINNA_CREDENTIALS_SCRATCH")
+TOKEN_URL_ENV = ("CINNA_SLOTS_REFRESH_URL", "CINNA_CREDENTIALS_TOKEN_URL")
+
+
+def _env(new: str, old: str) -> str:
+    """``$new``, else ``$old``, stripped; an empty value counts as unset."""
+    return os.environ.get(new, "").strip() or os.environ.get(old, "").strip()
+
+
+def _env_names(names: tuple[str, str]) -> str:
+    """Both names of a variable, for an error message."""
+    return f"{names[0]} (or {names[1]})"
+
+
 def _credentials_path() -> Path | None:
-    value = os.getenv("CINNA_CREDENTIALS_PATH")
+    value = _env(*SLOTS_FILE_ENV)
     return Path(value) if value else None
 
 
@@ -223,9 +251,6 @@ class CredentialLocked(CredentialError):
 # Credentials Lock: the desktop loopback broker (kit contract 1.29.1)          #
 # --------------------------------------------------------------------------- #
 
-BROKER_URL_ENV = "CINNA_CREDENTIALS_URL"
-BROKER_TOKEN_ENV = "CINNA_CREDENTIALS_TOKEN"
-SCRATCH_ENV = "CINNA_CREDENTIALS_SCRATCH"
 _BROKER_TIMEOUT_SECONDS = 120
 _BROKER_CACHE_SECONDS = 5.0
 #: Never through http_proxy / https_proxy: the broker is on loopback.
@@ -245,8 +270,7 @@ _FILE_TYPE = "file"
 
 
 def _broker_url() -> str | None:
-    url = os.environ.get(BROKER_URL_ENV, "").strip()
-    return url or None
+    return _env(*BROKER_URL_ENV) or None
 
 
 def _locked_message(label: str | None, why: str) -> str:
@@ -270,11 +294,11 @@ def _broker_detail(body: bytes) -> str:
 def _broker_entries(url: str, label: str | None = None, *, fresh: bool = False) -> list[dict]:
     """The broker's ``credentials`` array, cached per process for at most 5 s
     (``fresh``: ask the broker whatever the cache holds)."""
-    token = os.environ.get(BROKER_TOKEN_ENV, "").strip()
+    token = _env(*BROKER_TOKEN_ENV)
     if not token:
-        raise CredentialError(label, "broker_error", f"{BROKER_URL_ENV} is set but {BROKER_TOKEN_ENV} is not.")
+        raise CredentialError(label, "broker_error", f"{_env_names(BROKER_URL_ENV)} is set but {_env_names(BROKER_TOKEN_ENV)} is not.")
     if urlsplit(url).scheme.lower() not in ("http", "https"):
-        raise CredentialError(label, "broker_error", f"{BROKER_URL_ENV} must be an http(s) URL.")
+        raise CredentialError(label, "broker_error", f"{_env_names(BROKER_URL_ENV)} must be an http(s) URL.")
     key = (url, token)
     cached = _broker_cache.get(key)
     if not fresh and cached is not None and cached[0] > time.monotonic():
@@ -353,17 +377,18 @@ def _safe_filename(filename: object) -> bool:
 
 
 def _scratch_dir(label: str | None, entry_id: str, what: str, reason: str) -> Path:
-    """``$CINNA_CREDENTIALS_SCRATCH/<pid>/`` (``0700``), made now.
+    """``$CINNA_SLOTS_SCRATCH/<pid>/`` (``0700``), made now; the older
+    ``$CINNA_CREDENTIALS_SCRATCH`` is the fallback.
 
     The scratch directory itself is Desktop's: made at unlock, removed at lock.
     When it is gone the agent is locked, so this raises :class:`CredentialLocked`
     rather than make it again. ``what`` names the file for the error text,
     ``reason`` is the :class:`CredentialError` reason when scratch is not set."""
-    root = os.environ.get(SCRATCH_ENV, "").strip()
+    root = _env(*SCRATCH_ENV)
     if not root:
         raise CredentialError(
             label, reason,
-            f"{SCRATCH_ENV} is not set, so no {what} can be written for a locked "
+            f"{_env_names(SCRATCH_ENV)} is not set, so no {what} can be written for a locked "
             f"agent. Update Cinna Desktop.",
         )
     if not _SAFE_ID.match(entry_id) or ".." in entry_id:
@@ -405,14 +430,14 @@ def _write_scratch(directory: Path, target: Path, data: bytes) -> Path:
 
 
 def _write_scratch_file(label: str | None, entry_id: str, content: dict) -> Path:
-    """Write ``content`` to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json``
+    """Write ``content`` to ``$CINNA_SLOTS_SCRATCH/<pid>/<id>.json``
     (directory ``0700``, file ``0600``), removed again at exit."""
     directory = _scratch_dir(label, entry_id, "key file", "no_key_file")
     return _write_scratch(directory, directory / f"{entry_id}.json", json.dumps(content).encode("utf-8"))
 
 
 def _write_scratch_bytes(label: str | None, entry_id: str, filename: str, data: bytes) -> Path:
-    """Write a secret file to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>/<filename>``
+    """Write a secret file to ``$CINNA_SLOTS_SCRATCH/<pid>/<id>/<filename>``
     (directories ``0700``, file ``0600``), removed again at exit with its
     directories. Same rules as :func:`_write_scratch_file`."""
     if not _safe_filename(filename):
@@ -612,7 +637,7 @@ class _Credentials:
     def _load(self, label: str | None = None, *, fresh: bool = False) -> list[dict]:
         """Read + parse credentials.json. Returns [] when missing/unreadable.
 
-        Locked (``CINNA_CREDENTIALS_URL`` set): the broker's array instead, and
+        Locked (``CINNA_SLOTS_BROKER_URL`` set): the broker's array instead, and
         no file is read; a broker failure raises (see the module note)."""
         url = _broker_url()
         if url:
@@ -659,7 +684,7 @@ class _Credentials:
         a long batch instead of holding one token. Never logs the token.
 
         Raises :class:`CredentialRefreshError` when the token could not be
-        refreshed. With Credentials Lock on (``CINNA_CREDENTIALS_URL`` set) it can
+        refreshed. With Credentials Lock on (``CINNA_SLOTS_BROKER_URL`` set) it can
         also raise :class:`CredentialLocked` (the user declined or did not unlock
         in time, the agent locked meanwhile, or Cinna is not running) or
         :class:`CredentialError` (the broker refused or could not answer). Relay
@@ -682,7 +707,7 @@ class _Credentials:
 
         real_id = str(entry.get("id") or cid)
         reason = entry.get("unavailable_reason")
-        if not (os.getenv("CINNA_CREDENTIALS_TOKEN_URL") and os.getenv("CINNA_CREDENTIALS_TOKEN")):
+        if not (_env(*TOKEN_URL_ENV) and _env(*BROKER_TOKEN_ENV)):
             # No token endpoint (no Google credential attached, or run outside
             # Cinna Desktop): only the synced token, and it is too short.
             if reason in ("pending_authorization", "reauthorization_required"):
@@ -735,8 +760,8 @@ class _Credentials:
         credential_id: str, min_ttl: int, known_expires_at: int | None
     ) -> str:
         """POST to Cinna Desktop's token endpoint (env vars read now)."""
-        base_url = os.getenv("CINNA_CREDENTIALS_TOKEN_URL")
-        bearer = os.getenv("CINNA_CREDENTIALS_TOKEN")
+        base_url = _env(*TOKEN_URL_ENV)
+        bearer = _env(*BROKER_TOKEN_ENV)
         if not (base_url and bearer):
             raise _PlatformUnavailable("no token endpoint")
 
@@ -788,9 +813,9 @@ class _Credentials:
         (or with that ``id`` / ``name``), for a library that needs a file.
 
         Unlocked, the file Desktop wrote beside the credentials. Locked
-        (``CINNA_CREDENTIALS_URL`` set), the broker's inline key is written now
-        to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json`` and removed at exit;
-        without ``CINNA_CREDENTIALS_SCRATCH`` this raises rather than write
+        (``CINNA_SLOTS_BROKER_URL`` set), the broker's inline key is written now
+        to ``$CINNA_SLOTS_SCRATCH/<pid>/<id>.json`` and removed at exit;
+        without ``CINNA_SLOTS_SCRATCH`` this raises rather than write
         anywhere else. Prefer a library call that takes the key as a dict.
 
         Raises :class:`CredentialMissing` like :meth:`require_slot`, or
@@ -830,9 +855,9 @@ class _Credentials:
         ``name`` is the slot (``service_uri``), the credential id, or the file's
         original name, in that order; two usable matches at one step raise
         rather than guess. Unlocked, the file Desktop wrote beside the
-        credentials. Locked (``CINNA_CREDENTIALS_URL`` set), the broker's inline
-        file is written now to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>/<filename>``
-        and removed at exit; without ``CINNA_CREDENTIALS_SCRATCH`` this raises
+        credentials. Locked (``CINNA_SLOTS_BROKER_URL`` set), the broker's inline
+        file is written now to ``$CINNA_SLOTS_SCRATCH/<pid>/<id>/<filename>``
+        and removed at exit; without ``CINNA_SLOTS_SCRATCH`` this raises
         rather than write anywhere else. Prefer :meth:`credential_file_bytes`
         when the library takes bytes.
 

@@ -1918,7 +1918,7 @@ except CredentialRefreshError as e:
       expect((await prepare(a.id)).tokenEndpoint).toEqual(endpoint)
       expect(redactCredentialText(`bearer ${endpoint.token}`)).toBe('bearer ***REDACTED***')
       expect(engineCredentialEnv({ CINNA_CREDENTIALS_TOKEN: 'stale', CINNA_CREDENTIALS_TOKEN_URL: 'stale' }, { skillRuntime: false })).toEqual({})
-      expect(engineCredentialEnv({}, { skillRuntime: false, tokenEndpoint: endpoint })).toEqual({ CINNA_CREDENTIALS_TOKEN_URL: endpoint.url, CINNA_CREDENTIALS_TOKEN: endpoint.token })
+      expect(engineCredentialEnv({}, { skillRuntime: false, tokenEndpoint: endpoint })).toEqual({ CINNA_SLOTS_REFRESH_URL: endpoint.url, CINNA_SLOTS_BEARER: endpoint.token, CINNA_CREDENTIALS_TOKEN_URL: endpoint.url, CINNA_CREDENTIALS_TOKEN: endpoint.token })
     })
 
     it('gives every kit agent the GitHub endpoint on the same listener and bearer, a bare one none, and serves registered routes only while held', async () => {
@@ -2032,7 +2032,7 @@ except CredentialRefreshError as e:
         world.accessToken.mockRejectedValue(Object.assign(new Error('offline'), { code: 'request_failed' }))
         expect(await python("'g-1', min_ttl=1800", env)).toBe('ya29.after-retry-FFF666')
         // A refused bearer: the synced token while it has any life left (Desktop's departure from Core's helper).
-        expect(await python("'g-1', min_ttl=1800", { ...env, CINNA_CREDENTIALS_TOKEN: 'wrong' })).toBe('ya29.after-retry-FFF666')
+        expect(await python("'g-1', min_ttl=1800", { ...env, CINNA_SLOTS_BEARER: 'wrong' })).toBe('ya29.after-retry-FFF666')
       } finally { turn.release() }
       // Without the endpoint: the synced token only while it has min_ttl left (the previous behaviour).
       expect(await python("'g-1'", { CINNA_CREDENTIALS_PATH: p.path! })).toBe('ya29.after-retry-FFF666')
@@ -2065,7 +2065,7 @@ except CredentialRefreshError as e:
       expect(await python("'g-1'", env)).toBe(g.token)
       const expired = join(world.home, 'expired.json')
       writeFileSync(expired, JSON.stringify(file(p.path!).map(e => e.id === 'g-1' ? { ...e, credential_data: { ...e.credential_data, expires_at: now() - 10 } } : e)))
-      expect(await python("'g-1'", { ...env, CINNA_CREDENTIALS_PATH: expired })).toMatch(/^error unauthorized unauthorized: Cinna Desktop did not accept/)
+      expect(await python("'g-1'", { ...env, CINNA_SLOTS_FILE: expired })).toMatch(/^error unauthorized unauthorized: Cinna Desktop did not accept/)
       expect(world.accessToken).not.toHaveBeenCalled()
     }, 20_000)
 
