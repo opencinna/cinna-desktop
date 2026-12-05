@@ -1,6 +1,6 @@
 {
-  "kit_version": "a1b97ef3471a11d0",
-  "contract_version": "1.34.0",
+  "kit_version": "61efc7cb271a4f72",
+  "contract_version": "1.35.0",
   "platform_url": "https://opencinna.io",
   "kit_base_url": "https://opencinna.io/api/agent-start",
   "start_url": "https://opencinna.io/agent-start",
@@ -16,6 +16,7 @@
   "manifest_schema": "schema/cinna-agent.schema.json",
   "publications_schema": "schema/publications.schema.json",
   "marketplace_schema": "schema/cinna-marketplace.schema.json",
+  "plugin_schema": "schema/cinna-plugin.schema.json",
   "protocols": {
     "tasks": "protocols/tasks.schema.json",
     "artifacts": "protocols/artifacts.schema.json",
