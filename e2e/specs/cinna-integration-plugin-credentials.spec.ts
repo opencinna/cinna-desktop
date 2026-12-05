@@ -1,16 +1,20 @@
 import { randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { rmSync, writeFileSync } from 'node:fs'
+import { lookup } from 'node:dns/promises'
+import { readdirSync, rmSync, writeFileSync, type Dirent } from 'node:fs'
 import { join } from 'node:path'
 import { chromium, type Browser } from '@playwright/test'
 import { test, expect, makeSandbox } from '../fixtures/app'
+import { writeClaudeEnvGate } from '../fixtures/claudeEnvGate'
+import { claudeBinary } from '../fixtures/liveEngine'
+import { redact } from '../fixtures/odooTurnChecks'
 import { liveCinnaConfig, preflight, signIn, type LiveCinnaConfig } from '../fixtures/liveCinna'
 import { PersonApp, syncCredentials, openAgent, type SharingPerson, type TeamFixtureBase } from '../fixtures/liveTeamSharing'
 import { repoRoot } from '../playwright.config'
 
 /**
  * Plugin credential slots end to end on a **real** local cinna-core and a **real** local Odoo: a marketplace
- * plugin whose directory row declares an `oauth2_app` credential served by an OAuth application. No fake, no model.
+ * plugin whose directory row declares an `oauth2_app` credential served by an OAuth application. No fake, and no model: nothing is billed.
  *
  * ```
  * make e2e-integration-plugin-credentials
@@ -18,14 +22,22 @@ import { repoRoot } from '../playwright.config'
  * Needs what `cinna-integration-oauth2-app.spec.ts` needs (superuser `CINNA_E2E_*`, core :8000, its web app, Odoo on
  * :9066 with demo/demo, the OAuth application "Local Odoo (demo)") and a marketplace plugin named `odoo` in core's
  * directory (`/addons/directory?runs_on=desktop`) whose first credential carries `oauth_app`. The spec skips with the
- * reason when one is missing; it creates and deletes only its throwaway user and that user's own `oauth2_app` records.
+ * reason when one is missing (a missing Claude Code binary fails instead); it creates and deletes only its throwaway user and that user's own `oauth2_app` records.
  *
  * Proves: the picker's "What it needs" names the application; Add leaves the composer row "odoo needs <app>." with
  * Authorize; Odoo's login and consent in a Playwright Chromium, core's web callback and `cinna://oauth-done` connect
  * it (the record is ready on core and attached, the Credentials tab names the application); a Remove leaves a record
  * the person attached by Authorize; after a manual detach and a second Add the ready record is attached silently (no
  * prompt) and the next Remove releases it. The `odoo` plugin is the superuser's only (marketplace access is per
- * account): the spec then runs as the superuser and deletes just the one record id it created. Not proved: a model using the plugin's tools.
+ * account): the spec then runs as the superuser and deletes just the one record id it created.
+ *
+ * Also proves the plugin's own `odoo_rpc.py` works on what the Claude engine is given, under the `CINNA_SLOTS_*` names
+ * alone: the kit agent runs on Claude (API Token mode on a dummy key) with `claudeEnvGate.cjs` in capture mode as its
+ * binary. The gate receives the environment desktop builds for the engine, sends no prompt on, and runs `whoami` and a
+ * partner `search_read` with every `CINNA_CREDENTIALS_*` name removed; both match a direct RPC read. The script is
+ * run from the app's plugin cache with the agent folder as cwd, and reaches Odoo at `host.docker.internal:9066`.
+ * Not proved: a model using the plugin's tools, or what Claude Code's own subprocess scrub leaves for Bash
+ * (`live-plugin-credentials-odoo.spec.ts`, billed).
  */
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
@@ -35,6 +47,10 @@ const ENABLED = process.env.CINNA_E2E_INTEGRATION === '1' && config !== null
 const WEB = (process.env.CINNA_E2E_WEB_URL ?? 'http://localhost:5173').replace(/\/+$/, '')
 const ODOO = (process.env.CINNA_E2E_ODOO_URL ?? 'http://localhost:9066').replace(/\/+$/, '')
 const PLUGIN = 'odoo'
+/** What the engine's environment must hold for the plugin's scripts. */
+const REQUIRED_ENV = ['CINNA_SLOTS_FILE', 'CINNA_SLOTS_REFRESH_URL', 'CINNA_SLOTS_BEARER']
+/** Never sent anywhere: the gate replaces it and the base URL for the binary it starts. */
+const DUMMY_KEY = 'sk-ant-e2e-dummy-not-a-key'
 const TAG = `${Date.now()}-${randomBytes(3).toString('hex')}`
 const AGENT = `Odoo plugin ${TAG.slice(-6)}`
 
@@ -46,6 +62,32 @@ async function api(token: string, path: string, init: { method?: string; body?: 
     body: init.body === undefined ? undefined : JSON.stringify(init.body)
   })
   return { status: response.status, body: await response.json().catch(() => null) }
+}
+
+/** The demo user's id and name and the partner names, as Odoo reports them (JSON-RPC, database `odoo`). Throws. */
+async function odooFacts(): Promise<{ uid: number; userName: string; partners: string[] }> {
+  const call = async (service: string, method: string, args: unknown[]): Promise<unknown> => {
+    const response = await fetch(`${ODOO}/jsonrpc`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'call', params: { service, method, args }, id: 1 }) })
+    const body = (await response.json()) as { result?: unknown; error?: { message?: string } }
+    if (body.error) throw new Error(`Odoo RPC ${service}.${method}: ${body.error.message ?? 'error'}`)
+    return body.result
+  }
+  const uid = await call('common', 'login', ['odoo', 'demo', 'demo'])
+  if (typeof uid !== 'number') throw new Error('Odoo RPC login as demo failed')
+  const query = (model: string, method: string, args: unknown[], kwargs: object): Promise<unknown> => call('object', 'execute_kw', ['odoo', uid, 'demo', model, method, args, kwargs])
+  const me = (await query('res.users', 'read', [[uid]], { fields: ['name'] })) as Array<{ name?: string }>
+  const rows = (await query('res.partner', 'search_read', [[]], { fields: ['name'], limit: 2000 })) as Array<{ name?: string | false }>
+  const userName = me[0]?.name ?? ''
+  const partners = rows.flatMap((r) => (typeof r.name === 'string' && r.name.trim() !== '' ? [r.name] : []))
+  if (userName === '' || partners.length === 0) throw new Error('Odoo RPC returned no user name or no partners')
+  return { uid, userName, partners }
+}
+
+/** Every `odoo_rpc.py` of the knowledge skill under the app's plugin cache. */
+function odooScripts(userData: string): string[] {
+  const root = join(userData, 'marketplace-plugins')
+  const entries: Dirent[] = readdirSync(root, { recursive: true, withFileTypes: true })
+  return entries.map((e) => join(e.parentPath, e.name)).filter((path) => path.endsWith(join('skills', 'showheroes-odoo-knowledge', 'scripts', 'odoo_rpc.py')))
 }
 
 let user: (SharingPerson & { password: string }) | null = null
@@ -130,6 +172,8 @@ test.describe('plugin credential slots against a real cinna-core and Odoo', () =
   test('Add the odoo plugin: composer row, Authorize through Odoo, connected; Remove releases the silently attached record', async ({}, testInfo) => {
     test.skip(missing !== null, missing ?? '')
     test.setTimeout(6 * 60_000)
+    const binary = claudeBinary()
+    if (binary === null) throw new Error('no Claude Code binary (set CINNA_E2E_CLAUDE_PATH, or install ~/.local/bin/claude): the plugin script step cannot run')
     const live = config as LiveCinnaConfig
     const person = adminPerson ?? (user as SharingPerson & { password: string })
     const fixture: TeamFixtureBase = { server: live.serverUrl, tag: TAG, admin: { id: '', token: '' }, people: { a: person, b: person, c: person } }
@@ -150,6 +194,7 @@ test.describe('plugin credential slots against a real cinna-core and Odoo', () =
     let finished = false
     let agent = { id: '', path: '' }
     let credentialId = ''
+    const gate = writeClaudeEnvGate(app.sandbox.root, binary, REQUIRED_ENV, { capture: true })
     try {
       await test.step('a signed-in desktop and a kit agent', async () => {
         await app.setUp()
@@ -161,7 +206,30 @@ test.describe('plugin credential slots against a real cinna-core and Odoo', () =
           if (!done.ok) throw new Error(done.message)
           return { id: a.id, path: a.path }
         }, { rootId, name: AGENT, description: 'Reads Odoo.' })
+        const saved = await app.page.evaluate(async (id) => {
+          const got = await window.api.localAgents.get(id)
+          if (!got.ok) return got.message
+          const stamp = got.value.stamps['cinna-agent.json']
+          if (!stamp) return 'the kit agent has no manifest stamp'
+          const r = await window.api.localAgents.updateField({
+            agentId: id,
+            update: { field: 'runtime', value: { engine: 'claude', credential: null, modelId: 'claude-haiku-5-5', complexity: null, runsOn: { kind: 'engine', engine: 'claude' } } },
+            expectedStamp: stamp
+          })
+          return r.ok ? 'ok' : r.message
+        }, agent.id)
+        expect(saved).toBe('ok')
         await app.relaunch()
+        // API Token mode on a dummy key, untested on purpose: the Claude card is never pressed and nothing can bill.
+        await app.page.evaluate(async ({ apiKey, path }) => {
+          const { id } = await window.api.providers.upsert({ type: 'anthropic', name: 'E2E Anthropic', apiKey, enabled: true })
+          await window.api.settings.set('localAgentsDefaultEngine', 'claude')
+          await window.api.settings.set('localAgentsClaudePath', path)
+          await window.api.settings.set('claudeApiCredentialId', id)
+          await window.api.settings.set('claudeAuthMode', 'api_key')
+        }, { apiKey: DUMMY_KEY, path: gate.path })
+        await app.page.reload()
+        await app.page.getByRole('button', { name: 'Chats', exact: true }).waitFor()
         await syncCredentials(app)
         expect(await opened()).toEqual([])
       })
@@ -233,6 +301,42 @@ test.describe('plugin credential slots against a real cinna-core and Odoo', () =
         const item = app.page.getByRole('listitem').filter({ has: app.page.getByRole('img', { name: 'Ready', exact: true }) })
         await expect(item).toHaveCount(1)
         await expect(item).toContainText(appName)
+      })
+
+      await test.step('the plugin’s odoo_rpc.py runs on the engine’s environment, CINNA_SLOTS_* names only', async () => {
+        expect(await lookup('host.docker.internal', { family: 4 }).then((r) => r.address), 'host.docker.internal resolves to this computer (/etc/hosts)').toBe('127.0.0.1')
+        const facts = await odooFacts()
+        const resolved = await app.page.evaluate(() => window.api.engine.resolveClaude())
+        expect(resolved.state === 'ready' ? resolved.path : resolved.state, 'the app resolved its Claude binary to the env gate').toBe(gate.path)
+        const scripts = odooScripts(app.sandbox.userData)
+        expect(scripts, 'one cached copy of the plugin script').toHaveLength(1)
+        gate.request([
+          ['python3', scripts[0], 'whoami'],
+          ['python3', scripts[0], 'call', 'res.partner', 'search_read', '[[]]', '{"fields":["name"],"limit":5}']
+        ], agent.path)
+        await openAgent(app, AGENT)
+        await app.page.getByRole('button', { name: `Start a new chat with ${AGENT}` }).click()
+        const input = app.page.getByRole('combobox', { name: /^(Type a message\.\.\.|Send a follow-up)/ })
+        await input.fill('Who am I in Odoo?')
+        await input.press('Enter')
+        await expect.poll(() => gate.captured() !== null, { message: `the gate ran the commands (${JSON.stringify(gate.entries().map((e) => e.event))})`, timeout: 120_000 }).toBe(true)
+        const captured = gate.captured()!
+        const clean = (text: string): string => redact(text, [live.password, person.password, DUMMY_KEY]).slice(0, 1500)
+        const [whoami, partners] = captured.results
+        console.log(`plugin script whoami: exit ${whoami.status}\n${clean(`${whoami.stdout}${whoami.stderr}`)}`)
+        console.log(`plugin script partners: exit ${partners.status}\n${clean(`${partners.stdout}${partners.stderr}`)}`)
+        console.log(`plugin script env names: ${captured.names.join(', ')}`)
+        expect(captured.names.filter((n) => n.startsWith('CINNA_CREDENTIALS_'))).toEqual([])
+        expect(captured.names).toEqual(expect.arrayContaining(REQUIRED_ENV))
+        expect(gate.entries().filter((e) => e.event === 'prompt-forwarded'), 'no prompt was passed on').toEqual([])
+        expect(whoami.status, clean(whoami.stderr)).toBe(0)
+        expect(JSON.parse(whoami.stdout)).toMatchObject({ uid: facts.uid, user: { name: facts.userName } })
+        expect(partners.status, clean(partners.stderr)).toBe(0)
+        const names = (JSON.parse(partners.stdout) as Array<{ name?: unknown }>).flatMap((r) => (typeof r.name === 'string' && r.name.trim() !== '' ? [r.name] : []))
+        expect(names.length).toBeGreaterThan(0)
+        expect(names.filter((n) => !facts.partners.includes(n))).toEqual([])
+        // The turn ends on the gate's exit: wait, so Remove is not refused as busy.
+        await expect.poll(() => app.page.evaluate(async () => (await Promise.all((await window.api.chat.list()).map((c) => window.api.chat.get(c.id)))).some((c) => !!c?.activeRunId)), { timeout: 60_000 }).toBe(false)
       })
 
       await test.step('Remove keeps the record Authorize attached; detach it, Add again: attached silently, no prompt; Remove releases it', async () => {
