@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { lookup } from 'node:dns/promises'
 import { execFileSync } from 'node:child_process'
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,6 +8,8 @@ import { test, expect, makeSandbox } from '../fixtures/app'
 import { ANTHROPIC_API_KEY, anthropicKeyProblem, pinClaudeApiProfile, seedAnthropicCredential } from '../fixtures/claudeApiAuth'
 import { LIVE_REQUESTED } from '../fixtures/live'
 import { claudeBinary } from '../fixtures/liveEngine'
+import { writeClaudeEnvGate } from '../fixtures/claudeEnvGate'
+import { partnerProblems, redact, whoAmIProblems, type TurnTool } from '../fixtures/odooTurnChecks'
 import { liveCinnaConfig, preflight, signIn, type LiveCinnaConfig } from '../fixtures/liveCinna'
 import { PersonApp, syncCredentials, openAgent, type SharingPerson, type TeamFixtureBase } from '../fixtures/liveTeamSharing'
 import { repoRoot } from '../playwright.config'
@@ -27,10 +30,18 @@ import { repoRoot } from '../playwright.config'
  * (workspace-scoped; the run is API Token mode on it), optional `CINNA_E2E_LIVE_MODEL`, `CINNA_E2E_CLAUDE_PATH`,
  * `CINNA_E2E_WEB_URL`, `CINNA_E2E_ODOO_URL`.
  *
- * Proves: Authorize connects; each of the three turns ends without an error row and with a non-empty reply holding no
- * sign-in / credential refusal; turn 1's reply names the Odoo user (as Odoo reports it, else "Demo"). Not proved: that
- * the replies are correct (wording is the model's), that the plugin's tools rather than guesses produced them
- * (the tool calls are logged and counted but only the user name is checked).
+ * **Before any prompt** (each one fails the test, none skips): `host.docker.internal:9066` (where the OAuth
+ * application's `api_base_url` points the plugin's scripts) resolves to this computer and answers; Odoo answers an
+ * RPC login with the user's name and partner names; the attached credential is `ready`; the app resolved its Claude
+ * binary to `claudeEnvGate.cjs`. That gate stands in front of the real binary and sees the environment the engine
+ * really gets: without every `CINNA_SLOTS_*` name it needs, it passes no prompt on, so nothing is billed. It does
+ * not see what Claude Code's own subprocess scrub leaves for Bash; the turns show that.
+ *
+ * Proves: Authorize connects; turn 1's reply holds the Odoo user's name exactly as RPC reports it; turn 2 ran a
+ * partner query that succeeded and its reply names a partner RPC returns or says none matched (the demo database has
+ * none of ShowHeroes' custom fields); turns 1 and 2 report no connection or credential error; turn 3 replies without
+ * an error. Not proved: that the replies are otherwise correct. Every turn's reply and tool calls are logged
+ * (redacted) before anything is judged.
  */
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
@@ -42,10 +53,12 @@ const ENGINE_OK = ['', 'claude'].includes((process.env.CINNA_E2E_LIVE_ENGINE ?? 
 /** The spec's default model; `CINNA_E2E_LIVE_MODEL` overrides. */
 const MODEL = (process.env.CINNA_E2E_LIVE_MODEL ?? '').trim() || 'claude-haiku-5-5'
 const PROMPTS = ['Who am I in Odoo?', 'List 5 partners of type agency.', 'What fields does a CRM deal have?']
-/** Any of these in a reply or an error row means the plugin was not signed in. */
-const SIGN_IN_FAILURE = /needs? (to )?(sign|authori[sz])|not (signed in|authori[sz]ed|connected)|(missing|no|invalid|expired) (credential|token)|unauthori[sz]ed|invalid_grant|\b401\b|access denied/i
+/** What the engine's environment must hold for the plugin's scripts: the delivered file and the token refresh. */
+const REQUIRED_ENV = ['CINNA_SLOTS_FILE', 'CINNA_SLOTS_REFRESH_URL', 'CINNA_SLOTS_BEARER']
 const WEB = (process.env.CINNA_E2E_WEB_URL ?? 'http://localhost:5173').replace(/\/+$/, '')
 const ODOO = (process.env.CINNA_E2E_ODOO_URL ?? 'http://localhost:9066').replace(/\/+$/, '')
+/** Odoo as the plugin's scripts reach it (the OAuth application's `api_base_url` on the local core). */
+const ODOO_FOR_SCRIPTS = 'http://host.docker.internal:9066'
 const PLUGIN = 'odoo'
 const TAG = `${Date.now()}-${randomBytes(3).toString('hex')}`
 const AGENT = `Odoo plugin ${TAG.slice(-6)}`
@@ -60,19 +73,23 @@ async function api(token: string, path: string, init: { method?: string; body?: 
   return { status: response.status, body: await response.json().catch(() => null) }
 }
 
-/** The demo user's name as Odoo reports it (JSON-RPC, database `odoo`), or none when Odoo will not say. */
-async function odooUserName(): Promise<string[]> {
+/** The demo user's name and the partner names, as Odoo reports them (JSON-RPC, database `odoo`). Throws. */
+async function odooFacts(): Promise<{ userName: string; partners: string[] }> {
   const call = async (service: string, method: string, args: unknown[]): Promise<unknown> => {
     const response = await fetch(`${ODOO}/jsonrpc`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'call', params: { service, method, args }, id: 1 }) })
-    return ((await response.json()) as { result?: unknown }).result
+    const body = (await response.json()) as { result?: unknown; error?: { message?: string } }
+    if (body.error) throw new Error(`Odoo RPC ${service}.${method}: ${body.error.message ?? 'error'}`)
+    return body.result
   }
-  try {
-    const uid = await call('common', 'login', ['odoo', 'demo', 'demo'])
-    const rows = (await call('object', 'execute_kw', ['odoo', uid, 'demo', 'res.users', 'read', [[uid]], { fields: ['name'] }])) as Array<{ name: string }> | undefined
-    return rows?.[0]?.name ? [rows[0].name] : []
-  } catch {
-    return []
-  }
+  const uid = await call('common', 'login', ['odoo', 'demo', 'demo'])
+  if (typeof uid !== 'number') throw new Error('Odoo RPC login as demo failed')
+  const query = (model: string, method: string, args: unknown[], kwargs: object): Promise<unknown> => call('object', 'execute_kw', ['odoo', uid, 'demo', model, method, args, kwargs])
+  const me = (await query('res.users', 'read', [[uid]], { fields: ['name'] })) as Array<{ name?: string }>
+  const rows = (await query('res.partner', 'search_read', [[]], { fields: ['name'], limit: 2000 })) as Array<{ name?: string | false }>
+  const userName = me[0]?.name ?? ''
+  const partners = rows.flatMap((r) => (typeof r.name === 'string' && r.name.trim() !== '' ? [r.name] : []))
+  if (userName === '' || partners.length === 0) throw new Error('Odoo RPC returned no user name or no partners')
+  return { userName, partners }
 }
 
 let user: (SharingPerson & { password: string }) | null = null
@@ -159,7 +176,7 @@ test.describe('a Claude agent uses the odoo plugin after Authorize (billed)', ()
   })
 
   test('@live Add the odoo plugin, Authorize through Odoo, then three Claude turns use it', async ({}, testInfo) => {
-    test.skip(missing !== null, missing ?? '')
+    if (missing !== null) throw new Error(`preflight: ${missing}`)
     test.setTimeout(15 * 60_000)
     const live = config as LiveCinnaConfig
     const person = adminPerson ?? (user as SharingPerson & { password: string })
@@ -181,7 +198,17 @@ test.describe('a Claude agent uses the odoo plugin after Authorize (billed)', ()
     let finished = false
     let agent = { id: '', path: '' }
     let credentialId = ''
+    let facts = { userName: '', partners: [] as string[] }
+    const gate = writeClaudeEnvGate(app.sandbox.root, BINARY!, REQUIRED_ENV)
     try {
+      await test.step('preflight: Odoo answers this computer under both names', async () => {
+        const address = await lookup('host.docker.internal', { family: 4 }).then((r) => r.address)
+        expect(address, 'host.docker.internal resolves to this computer (/etc/hosts)').toBe('127.0.0.1')
+        const status = await fetch(`${ODOO_FOR_SCRIPTS}/web/login`).then((r) => r.status)
+        expect(status, `GET ${ODOO_FOR_SCRIPTS}/web/login`).toBe(200)
+        facts = await odooFacts()
+      })
+
       await test.step('a signed-in desktop and a kit agent', async () => {
         await app.setUp()
         await app.page.evaluate(() => window.api.settings.set('autoChatTitles', false))
@@ -210,8 +237,8 @@ test.describe('a Claude agent uses the odoo plugin after Authorize (billed)', ()
         // API Token mode on the .env key: a throwaway HOME has no Claude login, and the card is never pressed (it would start a real login).
         const credentialId = await seedAnthropicCredential(app.page)
         const problem = await anthropicKeyProblem(app.page, credentialId)
-        test.skip(problem !== null, problem ?? '')
-        await pinClaudeApiProfile(app.page, { binary: BINARY! })
+        if (problem !== null) throw new Error(`preflight: ${problem}`)
+        await pinClaudeApiProfile(app.page, { binary: gate.path })
         await app.page.reload()
         await app.page.getByRole('button', { name: 'Chats', exact: true }).waitFor()
         await syncCredentials(app)
@@ -295,67 +322,109 @@ test.describe('a Claude agent uses the odoo plugin after Authorize (billed)', ()
         await expect(app.page.getByRole('region', { name: 'Runs with' }).getByText(/^Claude Agent runs on the API token /)).toBeVisible()
       })
 
+      await test.step('preflight: the credential is ready and the app runs the gated Claude binary', async () => {
+        expect(await attachments(agent.id)).toEqual([{ ref: credentialId, state: 'ready' }])
+        const binary = await app.page.evaluate(() => window.api.engine.resolveClaude())
+        expect(binary.state === 'ready' ? binary.path : binary.state, 'the app resolved its Claude binary to the env gate').toBe(gate.path)
+        expect(gate.entries().length, 'the app has run the gate at least once').toBeGreaterThan(0)
+      })
+
       const chatState = () => app.page.evaluate(async () => {
         const rows = await window.api.chat.list()
         const chat = rows.length === 1 ? await window.api.chat.get(rows[0].id) : null
-        if (!chat) return { chats: rows.length, users: 0, running: false, answers: [] as string[], errors: [] as string[], tools: [] as string[] }
-        const users = chat.messages.filter((m) => m.role === 'user')
+        if (!chat) return { chats: rows.length, users: 0, running: false, answers: [] as string[], errors: [] as string[], tools: [] as TurnTool[][] }
         let turn = -1
         const answers: string[] = []
         const errors: string[] = []
-        const tools: string[] = []
+        const tools: TurnTool[][] = []
+        const byId = new Map<string, TurnTool>()
         for (const m of chat.messages) {
-          if (m.role === 'user') { turn += 1; answers.push(''); continue }
+          if (m.role === 'user') { turn += 1; answers.push(''); tools.push([]); continue }
           if (turn < 0) continue
           if (m.role === 'assistant') {
             answers[turn] = `${answers[turn]}\n${m.content}`.trim()
-            for (const p of m.parts ?? []) if (p.kind === 'tool') tools.push(`${turn + 1}:${p.toolName ?? '?'}`)
+            for (const p of m.parts ?? []) {
+              // A permission card is a `tool` part too; it runs nothing.
+              if (p.kind === 'tool' && p.toolName !== 'cinna_permission_request') {
+                const command = p.toolInput?.command
+                const tool: TurnTool = { name: p.toolName ?? '?', command: typeof command === 'string' ? command : '', result: null, stream: null }
+                tools[turn].push(tool)
+                if (p.toolId) byId.set(p.toolId, tool)
+              }
+              const call = p.kind === 'tool_result' && p.toolId ? byId.get(p.toolId) : undefined
+              if (call) {
+                call.result = `${call.result ?? ''}${p.text}`.slice(0, 20_000)
+                if (call.stream !== 'stderr') call.stream = p.toolStream ?? 'stdout'
+              }
+            }
           }
           if (m.role === 'error') errors.push(`${turn + 1}: ${m.content.slice(0, 400)}`)
         }
-        return { chats: rows.length, users: users.length, running: !!chat.activeRunId, answers, errors, tools }
+        return { chats: rows.length, users: answers.length, running: !!chat.activeRunId, answers, errors, tools }
       })
 
+      const secrets = [ANTHROPIC_API_KEY, live.password, person.password]
+      const clean = (text: string, max: number): string => redact(text, secrets).slice(0, max)
       const asks: string[] = []
-      const turnReplies: string[] = []
+      const turns: Array<{ outcome: string; answer: string; tools: TurnTool[]; errors: string[] }> = []
       await openAgent(app, AGENT)
       await app.page.getByRole('button', { name: `Start a new chat with ${AGENT}` }).click()
       for (const [index, prompt] of PROMPTS.entries()) {
         await test.step(`turn ${index + 1}: ${prompt}`, async () => {
-          const input = app.page.getByRole('combobox', { name: /^(Type a message\.\.\.|Send a follow-up)/ })
-          await input.fill(prompt)
-          await input.press('Enter')
-          const ask = app.page.getByRole('button', { name: 'Allow once', exact: true })
           let outcome = 'running'
-          await expect.poll(async () => {
-            if (await ask.count() > 0) {
-              if (asks.length >= 12) return (outcome = 'too many asks')
-              asks.push((await ask.first().locator('xpath=ancestor::div[1]').innerText().catch(() => '')).slice(0, 300))
-              await ask.first().click()
-              return (outcome = 'answered an ask')
-            }
+          try {
+            const input = app.page.getByRole('combobox', { name: /^(Type a message\.\.\.|Send a follow-up)/ })
+            await input.fill(prompt)
+            await input.press('Enter')
+            const ask = app.page.getByRole('button', { name: 'Allow once', exact: true })
+            await expect.poll(async () => {
+              const refused = gate.entries().find((e) => e.event === 'prompt-refused')
+              if (refused?.event === 'prompt-refused') return (outcome = `error: the env gate held the prompt back, the engine’s environment lacks ${refused.missing.join(', ')}`)
+              if (await ask.count() > 0) {
+                if (asks.length >= 12) return (outcome = 'too many asks')
+                asks.push(clean(await ask.first().locator('xpath=ancestor::div[1]').innerText().catch(() => ''), 300))
+                await ask.first().click()
+                return (outcome = 'answered an ask')
+              }
+              const state = await chatState()
+              if (state.errors.length > 0) return (outcome = `error: ${state.errors[0]}`)
+              const answer = state.answers[index] ?? ''
+              return (outcome = state.users === index + 1 && !state.running && answer.trim() !== '' ? 'done' : 'running')
+            }, { message: `turn ${index + 1} ends, or stops on an error`, timeout: 4 * 60_000, intervals: [1000] }).toMatch(/^(done|error: |too many asks)/)
+          } finally {
+            // Recorded and logged before anything is judged: a billed turn is not run again.
             const state = await chatState()
-            if (state.errors.length > 0) return (outcome = `error: ${state.errors[0]}`)
-            const answer = state.answers[index] ?? ''
-            return (outcome = state.users === index + 1 && !state.running && answer.trim() !== '' ? 'done' : 'running')
-          }, { message: `turn ${index + 1} ends, or stops on an error`, timeout: 4 * 60_000, intervals: [1000] }).toMatch(/^(done|error: |too many asks)/)
+            const turn = { outcome, answer: state.answers[index] ?? '', tools: state.tools[index] ?? [], errors: state.errors }
+            turns.push(turn)
+            console.log(`live-plugin-credentials-odoo turn ${index + 1}: ${JSON.stringify({
+              outcome: clean(turn.outcome, 600),
+              answer: clean(turn.answer, 2000),
+              errors: turn.errors.map((e) => clean(e, 400)),
+              tools: turn.tools.map((t) => ({ name: t.name, command: clean(t.command, 300), stream: t.stream, result: clean(t.result ?? '', 500) }))
+            })}`)
+          }
           expect(outcome, `turn ${index + 1}`).toBe('done')
-          const state = await chatState()
-          const reply = state.answers[index]
-          turnReplies.push(reply)
-          console.log(`live-plugin-credentials-odoo turn ${index + 1} reply: ${JSON.stringify(reply.slice(0, 500))}`)
-          expect(reply.trim().length).toBeGreaterThan(0)
-          expect(reply).not.toMatch(SIGN_IN_FAILURE)
-          expect(state.errors).toEqual([])
+          if (index === 0) {
+            // The gate saw this prompt go through: the environment above is the one this engine got.
+            expect(gate.entries().some((e) => e.event === 'prompt-forwarded'), 'the turn ran through the env gate').toBe(true)
+          }
         })
       }
-      console.log(`live-plugin-credentials-odoo asks: ${JSON.stringify(asks)}; tools: ${JSON.stringify((await chatState()).tools)}`)
+      const spawned = gate.entries().flatMap((e) => (e.event === 'spawn' && e.missing.length === 0 ? [e.names.join(',')] : []))
+      console.log(`live-plugin-credentials-odoo asks: ${JSON.stringify(asks)}; engine env names: ${JSON.stringify([...new Set(spawned)])}`)
+
       await test.step('turn 1 names the user as Odoo reports it', async () => {
-        const names = ['Demo', ...(await odooUserName())]
-        expect(turnReplies[0].toLowerCase(), `turn 1 mentions one of ${JSON.stringify(names)}`).toMatch(new RegExp(names.map((n) => n.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')))
-        await app.page.screenshot({ path: `/tmp/plugin-credentials-live-chat-${TAG}.png`, fullPage: true })
+        expect.soft(whoAmIProblems(turns[0].answer, turns[0].tools, facts.userName)).toEqual([])
       })
-      finished = true
+      await test.step('turn 2 queried partners', async () => {
+        expect.soft(partnerProblems(turns[1].answer, turns[1].tools, facts.partners)).toEqual([])
+      })
+      await test.step('turn 3 answered without an error', async () => {
+        expect.soft(turns[2].answer.trim()).not.toBe('')
+        expect.soft(turns[2].errors).toEqual([])
+        await app.page.screenshot({ path: testInfo.outputPath('chat.png'), fullPage: true })
+      })
+      finished = testInfo.errors.length === 0
     } finally {
       await (browser as Browser | null)?.close().catch(() => {})
       if (!finished) {
