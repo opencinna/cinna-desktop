@@ -10,7 +10,7 @@ PW := npx playwright test -c e2e/playwright.config.ts
 # (CINNA_E2E_LIVE_ENGINE, e2e/fixtures/liveEngine.ts); claude/codex/antigravity use your own login.
 LIVE_ENV = $(if $(LIVE_ENGINE),CINNA_E2E_LIVE_ENGINE=$(LIVE_ENGINE) )
 
-.PHONY: help test test-hub typecheck build speech-helper vault-image vault-helper vault-release vault-clean vault-helper-smoke vault-upgrade-smoke vault-dev vault-dev-restart vault-move-smoke vault-live vault-switch-live vault-send-now-live vault-provider-error-smoke kit-sync contract contract-next contract-snapshot antigravity-models pin-assets demo-localdev demo-clean dashboard-gallery e2e e2e-only e2e-one e2e-notes-matrix e2e-live e2e-integration e2e-integration-notes e2e-offline e2e-engine e2e-ui e2e-trace e2e-clean e2e-clean-engine bare-mac-image bare-mac bare-mac-clean live-ctl live-help live-flow live-login-verify
+.PHONY: help test test-hub typecheck build speech-helper vault-image vault-helper vault-release vault-clean vault-helper-smoke vault-upgrade-smoke vault-dev vault-dev-restart vault-move-smoke vault-live vault-switch-live vault-send-now-live vault-provider-error-smoke kit-sync contract contract-next contract-snapshot antigravity-models pin-assets demo-localdev demo-clean dashboard-gallery e2e e2e-only e2e-one e2e-notes-matrix e2e-live e2e-integration e2e-integration-notes e2e-integration-oauth2-app e2e-offline e2e-engine e2e-ui e2e-trace e2e-clean e2e-clean-engine bare-mac-image bare-mac bare-mac-clean live-ctl live-help live-flow live-login-verify
 
 help: ## List targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -173,6 +173,10 @@ e2e-integration: ## Cross-repo: desktop + a running cinna-core + cinna-cli (need
 e2e-integration-notes: ## Cross-repo: Phase 2d timed dues across two synced desktops on a local cinna-core (CINNA_E2E_SERVER_URL/_EMAIL/_PASSWORD of a superuser, from env or .env)
 	npx electron-vite build
 	CINNA_E2E_INTEGRATION=1 $(PW) e2e/specs/cinna-integration-notes-timed.spec.ts
+
+e2e-integration-oauth2-app: ## Cross-repo: oauth2_app Authorize through a real local Odoo (:9066, demo/demo) on a local cinna-core with the "Local Odoo (demo)" OAuth app (CINNA_E2E_* superuser in .env)
+	npx electron-vite build
+	CINNA_E2E_INTEGRATION=1 $(PW) e2e/specs/cinna-integration-oauth2-app.spec.ts
 
 e2e-offline: ## Everything that needs no network: no key, no engine download
 	OPENAI_API_KEY= CINNA_E2E_SKIP_ENGINE=1 $(PW)

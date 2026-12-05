@@ -145,7 +145,9 @@ export class PersonApp {
     readonly sandbox: Sandbox,
     private readonly fixture: TeamFixtureBase,
     /** Environment the app reads at startup (`CINNA_CREDLOCK_FAKE`), on every start. */
-    private readonly env: Readonly<Record<string, string>> = {}
+    private readonly env: Readonly<Record<string, string>> = {},
+    /** Files main loads with `-r` before the app (`openExternalRecorder.cjs`), on every start. */
+    private readonly mainRequire: readonly string[] = []
   ) {}
 
   /** The fixture this person came from. */
@@ -164,7 +166,7 @@ export class PersonApp {
   }
 
   async start(): Promise<void> {
-    this.current = await launch(this.sandbox, [], this.env)
+    this.current = await launch(this.sandbox, [], this.env, this.mainRequire)
   }
 
   async close(): Promise<void> {

@@ -24,8 +24,9 @@ loadEnv({ path: join(repoRoot, '.env'), quiet: true })
  * real server and really installs a toolchain — minutes of work and a real
  * account workspace on disk — so a developer who has filled in `.env` for
  * `make e2e-integration` must not then get it as part of every `make e2e`.
- * `make e2e-integration` and `make e2e-integration-notes` are the only things
- * that set the variable; the glob covers every `cinna-integration*` spec.
+ * `make e2e-integration`, `make e2e-integration-notes` and
+ * `make e2e-integration-oauth2-app` are the only make targets that set the
+ * variable; the glob covers every `cinna-integration*` spec.
  */
 const integrationOnly = process.env.CINNA_E2E_INTEGRATION === '1'
 
