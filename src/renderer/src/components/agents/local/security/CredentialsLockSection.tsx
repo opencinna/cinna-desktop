@@ -220,11 +220,14 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
         )}
         {enabled && status && (
           <>
+            {/* Kept in every state, so the rows below never move when it locks (rule 1). With an outdated helper the
+                warning above is the state: Locked goes neutral rather than green, which would contradict it. */}
             <SettingsRow>
               <LockStateRow
                 status={status}
                 hasSchedules={hasSchedules}
                 pending={lockNow.isPending}
+                muted={helperOutdated}
                 onLockNow={() => {
                   clear()
                   lockNow.mutate(agent.id)
@@ -286,8 +289,10 @@ function CredentialsLockInfo(): React.JSX.Element {
  * Locked, or unlocked with its countdown, and Lock now while unlocked. The
  * label is one line in every state; the m:ss sits in a fixed-width slot.
  */
-function LockStateRow({ status, hasSchedules, pending, onLockNow }: {
+function LockStateRow({ status, hasSchedules, pending, muted = false, onLockNow }: {
   status: CredentialsLockStatusDto
+  /** Neutral even when locked: an outdated helper's warning above is what holds (nothing runs). */
+  muted?: boolean
   /** A schedule runs here: its own line under the method, filled whenever it is true. */
   hasSchedules: boolean
   pending: boolean
@@ -312,11 +317,12 @@ function LockStateRow({ status, hasSchedules, pending, onLockNow }: {
   const sealing = credentialsLockSealingText(status.sealing ?? 'unavailable', status.sealingNew ?? false, status.sealedBy ?? null)
   return (
     <SettingsStatusRow
-      tone={unlocked ? 'neutral' : 'ok'}
+      tone={unlocked || muted ? 'neutral' : 'ok'}
       label={<span data-credentials-lock-state={status.state}>{label}</span>}
       detail={
         <>
-          <span className="block truncate" title={method}>{method}</span>
+          {/* An outdated helper: unlocking runs nothing, so how it unlocks is not said (the warning above is what to do). */}
+          {!muted && <span className="block truncate" title={method}>{method}</span>}
           {sealing && (status.sealing === 'other-build' ? (
             // One line that fits; why the values must be entered again sits behind the (?).
             <span data-credentials-lock-sealing={status.sealing} className="flex min-w-0 items-center gap-1">

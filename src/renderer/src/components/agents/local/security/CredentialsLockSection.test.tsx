@@ -237,6 +237,26 @@ describe('CredentialsLockSection', () => {
     expect(serviceCredentials.updateHelper).toHaveBeenCalledWith('folder:alpha', { mtimeMs: 1, size: 2, hash: 'h' })
   })
 
+  it('helper outdated with the lock on and locked: Locked stays below the warning, neutral rather than green', async () => {
+    status = { ...OFF, enabled: true, helperOutdated: true, state: 'locked' }
+    renderSection()
+    const warning = await screen.findByText('Update the credential helper')
+    const locked = screen.getByText('Locked')
+    expect(warning.compareDocumentPosition(locked) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const row = locked.closest('.flex') as HTMLElement
+    expect(row.innerHTML).not.toContain('--color-success')
+    expect(screen.queryByText('Unlocks with Touch ID or your Mac password')).toBeNull()
+    expect(screen.getByText('Lock after')).toBeTruthy()
+  })
+
+  it('helper outdated with the lock on and unlocked: the state row stays, below the warning, for Lock now', async () => {
+    status = { ...OFF, enabled: true, helperOutdated: true, state: 'unlocked', until: Date.now() + 60_000 }
+    renderSection()
+    const warning = await screen.findByText('Update the credential helper')
+    const lockNowButton = await screen.findByRole('button', { name: 'Lock now' })
+    expect(warning.compareDocumentPosition(lockNowButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('helper outdated is said in a neutral tone, not as a warning', async () => {
     status = { ...OFF, helperOutdated: true }
     renderSection()
