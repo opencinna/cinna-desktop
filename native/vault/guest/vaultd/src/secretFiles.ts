@@ -16,7 +16,7 @@
  *
  * A path, not a descriptor: the credentials are read by the scripts the
  * agent's tools run (grandchildren of the engine, through a shell), which
- * reach a file by the path in `CINNA_CREDENTIALS_PATH` and never inherit a
+ * reach a file by the path in `CINNA_SLOTS_FILE` (or `CINNA_CREDENTIALS_PATH`) and never inherit a
  * descriptor across those execs.
  */
 import { closeSync, existsSync, fchmodSync, fchownSync, fsyncSync, lstatSync, mkdirSync, chmodSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync, type Dirent } from 'node:fs'
@@ -30,7 +30,7 @@ import { invalid } from './util'
 export const SECRET_FILE_NAME = /^(?:credentials|[a-zA-Z0-9_-]{1,128})\.json$/
 /** Under the control line limit (1 MiB), so an oversized file is refused, not a dropped connection. */
 export const MAX_SECRET_FILE_BYTES = 512 * 1024
-/** The file `CINNA_CREDENTIALS_PATH` names when it is there. */
+/** The file `CINNA_SLOTS_FILE` and `CINNA_CREDENTIALS_PATH` name when it is there. */
 export const CREDENTIALS_FILE = 'credentials.json'
 
 export function storedFilesDir(ctx: Ctx): string {
@@ -93,11 +93,16 @@ export function syncRunSecrets(ctx: Ctx): void {
   }
 }
 
-/** `CINNA_CREDENTIALS_PATH` for an engine, when credentials were delivered. */
+/**
+ * The delivered file's path for an engine, when credentials were delivered: under
+ * `CINNA_SLOTS_FILE`, which Claude's API Token mode (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`)
+ * leaves to the agent's Bash, and the older `CINNA_CREDENTIALS_PATH`, which it strips.
+ * The file only: no refresh URL, bearer or broker reaches a vault (the token server is host-only).
+ */
 export function credentialsEnv(ctx: Ctx): Record<string, string> {
   syncRunSecrets(ctx)
   const path = join(runSecretsDir(ctx), CREDENTIALS_FILE)
-  return existsSync(path) ? { CINNA_CREDENTIALS_PATH: path } : {}
+  return existsSync(path) ? { CINNA_SLOTS_FILE: path, CINNA_CREDENTIALS_PATH: path } : {}
 }
 
 /** `{name, content}`: store (or, with `content: null`, remove) one secret file; the agent's copy follows. */

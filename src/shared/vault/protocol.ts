@@ -318,7 +318,7 @@ const VAULT_PROVIDER_KEYS: readonly string[] = ['ANTHROPIC_API_KEY', 'OPENAI_API
 const STEERING_PREFIXES: readonly string[] = [
   'ANTHROPIC_', 'CLAUDE_', 'OPENAI_', 'CODEX_', 'OPENCODE_', 'GEMINI_', 'GOOGLE_', 'CLOUDSDK_', 'VERTEX',
   'BUN_', 'NODE_', 'NPM_', 'XDG_', 'SSL_', 'LD_', 'DYLD_', 'UV_', 'PYTHON', 'PIP_', 'GIT_', 'DISABLE_', 'BASH_',
-  'CINNA_CREDENTIALS_'
+  'CINNA_CREDENTIALS_', 'CINNA_SLOTS_'
 ]
 const STEERING_NAMES: readonly string[] = [
   'HOME', 'SHELL', 'ENV', 'IFS', 'PWD', 'TMPDIR', 'TMP', 'TEMP', 'TERM', 'USER', 'LOGNAME', 'LANG',
@@ -510,7 +510,7 @@ export interface VaultdRequestMap {
   /**
    * A secret **file** (`credentials.json` or a side file `<id>.json`): stored
    * root-only, copied 0400 for the agent to `<root>/run-secrets/<name>`, which
-   * `CINNA_CREDENTIALS_PATH` names for every engine. `content: null` removes it.
+   * `CINNA_SLOTS_FILE` (and older `CINNA_CREDENTIALS_PATH`) name for every engine. `content: null` removes it.
    */
   'secrets.putFile': { params: { name: string; content: string | null }; result: Record<string, never> }
   'engine.spawn': {

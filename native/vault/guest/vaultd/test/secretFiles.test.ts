@@ -7,7 +7,7 @@ import { Client, startVaultd, type Harness } from './harness'
 /**
  * Service credentials delivered into a vault (`secrets.putFile`): stored
  * root-only, copied 0400 to `run-secrets/` for the agent, named to every
- * engine by `CINNA_CREDENTIALS_PATH`, removable, never readable back.
+ * engine by `CINNA_SLOTS_FILE` and `CINNA_CREDENTIALS_PATH`, removable, never readable back.
  */
 
 let h: Harness
@@ -51,6 +51,9 @@ describe('secrets.putFile', () => {
 
     fakeOpencode()
     expect(engineCommand(h.vaultd.ctx, 'opencode', {}).env['CINNA_CREDENTIALS_PATH']).toBe(run)
+    // The scrub-safe name, for Claude in API Token mode; and an allowlisted extra cannot point it elsewhere.
+    const withExtra = engineCommand(h.vaultd.ctx, 'opencode', { CINNA_SLOTS_FILE: '/tmp/elsewhere' }).env
+    expect(withExtra['CINNA_SLOTS_FILE']).toBe(run)
   })
 
   it('replaces a file, removes one with content null, and drops stray files from the agent copy', async () => {
@@ -66,6 +69,7 @@ describe('secrets.putFile', () => {
     expect(existsSync(join(h.root, 'run-secrets', 'sa-1.json'))).toBe(true)
     fakeOpencode()
     expect(engineCommand(h.vaultd.ctx, 'opencode', {}).env['CINNA_CREDENTIALS_PATH']).toBeUndefined()
+    expect(engineCommand(h.vaultd.ctx, 'opencode', {}).env['CINNA_SLOTS_FILE']).toBeUndefined()
   })
 
   it('refuses other names, oversized content, and the credential env names as secrets', async () => {
@@ -74,7 +78,8 @@ describe('secrets.putFile', () => {
     }
     expect(await c.code('secrets.putFile', { name: 'credentials.json', content: 'x'.repeat(512 * 1024 + 1) })).toBe('invalid')
     expect(await c.code('secrets.putFile', { name: 'credentials.json', content: 5 })).toBe('invalid')
-    for (const name of ['CINNA_CREDENTIALS_PATH', 'CINNA_CREDENTIALS_TOKEN_URL', 'CINNA_CREDENTIALS_TOKEN']) {
+    for (const name of ['CINNA_CREDENTIALS_PATH', 'CINNA_CREDENTIALS_TOKEN_URL', 'CINNA_CREDENTIALS_TOKEN', 'CINNA_CREDENTIALS_URL',
+      'CINNA_SLOTS_FILE', 'CINNA_SLOTS_REFRESH_URL', 'CINNA_SLOTS_BEARER', 'CINNA_SLOTS_BROKER_URL', 'CINNA_SLOTS_SCRATCH']) {
       expect(await c.code('secrets.put', { name, value: '/tmp/x' })).toBe('invalid')
     }
   })

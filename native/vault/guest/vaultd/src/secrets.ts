@@ -21,7 +21,8 @@ const RESERVED = new Set([
   // Set by vaultd itself from `secrets.putFile` (secretFiles.ts); the token server is never reachable from a vault.
   'CINNA_CREDENTIALS_PATH', 'CINNA_CREDENTIALS_TOKEN_URL', 'CINNA_CREDENTIALS_TOKEN'
 ])
-const RESERVED_PREFIXES = ['LD_', 'NODE_', 'UV_', 'PYTHON', 'GIT_', 'DYLD_', 'NPM_']
+// The host's credential variables under both names (`CINNA_SLOTS_*` and `CINNA_CREDENTIALS_*`): a secret never shadows one.
+const RESERVED_PREFIXES = ['LD_', 'NODE_', 'UV_', 'PYTHON', 'GIT_', 'DYLD_', 'NPM_', 'CINNA_CREDENTIALS_', 'CINNA_SLOTS_']
 
 export const MAX_SECRET_BYTES = 64 * 1024
 
