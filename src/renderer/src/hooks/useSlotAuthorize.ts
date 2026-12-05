@@ -21,7 +21,8 @@ export interface SlotAuthorizeState {
 
 export interface SlotAuthorize {
   stateOf: (slotKey: string) => SlotAuthorizeState
-  authorize: (slotKey: string) => void
+  /** `oauthAppId`: an `oauth2_app` slot's chosen OAuth application when the account has several. */
+  authorize: (slotKey: string, oauthAppId?: string | null) => void
   /** Open this slot's consent page again (`waiting` only). */
   reopen: (slotKey: string) => void
   /** Stop waiting for this slot's sign-in; the record on Core is kept. */
@@ -29,7 +30,7 @@ export interface SlotAuthorize {
 }
 
 /**
- * Authorize for the Google OAuth slots of one agent (Finish setup's rows, the composer's credential
+ * Authorize for the OAuth slots (Google, `oauth2_app`) of one agent (Finish setup's rows, the composer's credential
  * row): `authorizeSlot` in main, which reads the slot's type and Service URI from its own scan. The
  * flow is main's (one per agent) and read through `useOAuthConnectFlow`; once it attached the record
  * the slot turns Connected through the normal scan, and the flow is dismissed here as the attach
@@ -43,8 +44,10 @@ export function useSlotAuthorize(agentId: string | null): SlotAuthorize {
   /** A Reopen or Cancel that failed, by slot: shown where a failed flow's reason would be. */
   const [actionError, setActionError] = useState<{ slot: string; message: string } | null>(null)
   const start = useMutation({
-    mutationFn: async ({ id, slot }: { id: string; slot: string }) => credentialResult(await window.api.serviceCredentials.authorizeSlot(id, slot)),
-    onSuccess: (next, { id }) => queryClient.setQueryData(oauthFlowKey(id), next)
+    mutationFn: async ({ id, slot, oauthAppId }: { id: string; slot: string; oauthAppId?: string | null }) => credentialResult(await window.api.serviceCredentials.authorizeSlot(id, slot, oauthAppId ?? null)),
+    onSuccess: (next, { id }) => queryClient.setQueryData(oauthFlowKey(id), next),
+    // A refused start may mean the app list was stale (an application removed or disabled): fetch it again.
+    onError: () => { void queryClient.invalidateQueries({ queryKey: ['service-credential-oauth-apps'] }) }
   })
 
   // A slot's flow that attached its record is done: the scan shows the slot Connected. Dismissed once,
@@ -61,8 +64,8 @@ export function useSlotAuthorize(agentId: string | null): SlotAuthorize {
     const startError = !start.isPending && start.isError && start.variables?.id === agentId && start.variables.slot === slotKey ? unwrapIpcError(start.error) : null
     const own = flow?.slot === slotKey
     const error = actionError?.slot === slotKey ? actionError.message
-      : startError ?? (own && flow?.state === 'failed' ? oauthFlowErrorText(flow.error) : null)
-    const errorCode = error !== null && error === (own && flow?.state === 'failed' ? oauthFlowErrorText(flow.error) : undefined) ? flow?.error?.code ?? null : null
+      : startError ?? (own && flow?.state === 'failed' ? oauthFlowErrorText(flow.error, flow.provider) : null)
+    const errorCode = error !== null && error === (own && flow?.state === 'failed' ? oauthFlowErrorText(flow.error, flow.provider) : undefined) ? flow?.error?.code ?? null : null
     if (starting) return { phase: 'starting', error: null, errorCode: null }
     if (flow?.state === 'waiting') return { phase: own ? 'waiting' : 'blocked', error: own ? null : error, errorCode: own ? null : errorCode }
     return { phase: 'idle', error, errorCode }
@@ -74,10 +77,10 @@ export function useSlotAuthorize(agentId: string | null): SlotAuthorize {
   const sc = window.api.serviceCredentials
   return {
     stateOf,
-    authorize: (slotKey) => {
+    authorize: (slotKey, oauthAppId) => {
       if (!agentId || start.isPending) return
       setActionError(null)
-      start.mutate({ id: agentId, slot: slotKey })
+      start.mutate({ id: agentId, slot: slotKey, oauthAppId: oauthAppId ?? null })
     },
     reopen: (slotKey) => {
       if (!agentId || flow?.slot !== slotKey || flow.state !== 'waiting') return

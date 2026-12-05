@@ -117,7 +117,7 @@ export function useAgentCredentialAccounts(folder: Pick<LocalAgentDto, 'id' | 'r
 }
 export const oauthFlowKey = (agentId: string) => ['service-credential-oauth-flow', agentId] as const
 /**
- * The agent's Google connect flow (New in Attach credential, or Reconnect), or null. The flow lives
+ * The agent's OAuth connect flow (New in Attach credential, or Reconnect), or null. The flow lives
  * in main and outlives the modal; main announces its changes through `onChanged`, so it is refetched then.
  */
 export function useOAuthConnectFlow(agentId: string, enabled = true) {
@@ -127,4 +127,17 @@ export function useOAuthConnectFlow(agentId: string, enabled = true) {
   }), [queryClient, agentId])
   return useQuery({ queryKey: oauthFlowKey(agentId), enabled,
     queryFn: async () => credentialResult(await window.api.serviceCredentials.oauthFlow(agentId)) })
+}
+/**
+ * The enabled OAuth applications of one account (`group`; null: the active profile's), for New OAuth application
+ * credential and an `oauth2_app` slot's Authorize. Main caches them for a minute; so does this, per agent, profile
+ * and account. A refusal (no account, Cinna unreachable) is the query's error: the surfaces then offer no app.
+ */
+export function oauthAppsQueryOptions(userId: string | undefined, agentId: string, enabled: boolean, group: string | null) {
+  return { queryKey: ['service-credential-oauth-apps', userId, agentId, group], enabled: enabled && !!agentId, staleTime: 60_000, retry: false,
+    queryFn: async () => credentialResult(await window.api.serviceCredentials.oauthApps(agentId, group)) }
+}
+export function useOAuthApps(agentId: string, enabled = true, group: string | null = null) {
+  const userId = useAuthStore(s => s.currentUser?.id)
+  return useQuery(oauthAppsQueryOptions(userId, agentId, enabled, group))
 }

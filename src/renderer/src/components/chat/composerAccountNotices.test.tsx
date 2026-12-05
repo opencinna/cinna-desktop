@@ -11,7 +11,7 @@ import type { UnavailableCredentialAccount } from '../../../../shared/serviceCre
 ;(window as unknown as { api: unknown }).api = {}
 
 const { unavailableAccountSentence, unavailableAccountAction, unavailableAccountNotice, unavailableAccountName, unavailableAccountLabel, unavailableAccountReason, accountFirstName } = await import('./composerAccountNotices')
-const { assembleNoticeRows, folderCredentialsNotice, folderGoogleSlot, skillCredentialsNotice } = await import('./ComposerReadiness')
+const { assembleNoticeRows, folderCredentialsNotice, folderOAuthSlot, skillCredentialsNotice } = await import('./ComposerReadiness')
 const { skillsLackingCredentials } = await import('../../stores/skillCredentialPrompt.store')
 const { ComposerNoticePanel } = await import('./ComposerNoticePanel')
 
@@ -105,10 +105,10 @@ describe('the rows an unavailable account replaces', () => {
 
   it('asks Finish setup (or Authorize) only for the slots no unavailable account holds', () => {
     expect(folderCredentialsNotice(folderOf([held('erp')]), vi.fn())).toBeNull()
-    expect(folderGoogleSlot(folderOf([held('mail', 'gmail_oauth_readonly')]))).toBeNull()
+    expect(folderOAuthSlot(folderOf([held('mail', 'gmail_oauth_readonly')]))).toBeNull()
     const both = folderOf([held('erp'), slot('crm', 'api_token')], { readinessReason: 'Add the credentials for crm by attaching them or configuring credentials/.env.' })
     expect(folderCredentialsNotice(both, vi.fn())?.text).toBe('Add the credentials for crm by attaching them or configuring credentials/.env.')
-    expect(folderGoogleSlot(folderOf([held('erp'), slot('mail', 'gmail_oauth_readonly')]))).toEqual({ slotKey: 'mail', type: 'gmail_oauth_readonly' })
+    expect(folderOAuthSlot(folderOf([held('erp'), slot('mail', 'gmail_oauth_readonly')]))).toEqual({ slotKey: 'mail', type: 'gmail_oauth_readonly' })
   })
 
   it('leaves a skill slot an unavailable account holds out of the skill prompt', () => {

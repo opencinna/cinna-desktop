@@ -15,7 +15,7 @@ const AGENT = 'folder:acme'
 const record = (over: Partial<ServiceCredentialDto>): ServiceCredentialDto => ({
   id: 'row', origin: 'cloud', cloudId: 'c', name: 'Acme API', type: 'api_token', serviceUri: 'acme-api', notes: null,
   status: 'complete', isPlaceholder: false, relation: 'shared', ownerEmail: 'admin@example.test', localUseAllowed: true,
-  revision: 'r1', hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, ...over
+  revision: 'r1', hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null, ...over
 })
 const slot = (over: Partial<CredentialSetupSlot>): CredentialSetupSlot => ({
   name: 'acme', type: 'api_token', optional: false, envPrefix: null, state: 'missing', attached: null,
@@ -41,12 +41,13 @@ const oauthFlow = vi.fn(async () => ({ ok: true, value: flowNow }))
 const authorizeSlot = vi.fn(async (_id: string, slotKey: string): Promise<unknown> => ({ ok: true, value: gflow({ slot: slotKey }) }))
 const reopenOAuth = vi.fn(async () => ({ ok: true, value: undefined }))
 const cancelOAuth = vi.fn(async () => ({ ok: true, value: undefined }))
-const gflow = (over: Partial<OAuthConnectFlow>): OAuthConnectFlow => ({ id: 'flow-1', agentId: AGENT, group: 'acct', type: 'gmail_oauth_readonly', credentialId: 'g-1',
+const oauthApps = vi.fn(async (): Promise<unknown> => ({ ok: true, value: [] }))
+const gflow = (over: Partial<OAuthConnectFlow>): OAuthConnectFlow => ({ id: 'flow-1', agentId: AGENT, group: 'acct', type: 'gmail_oauth_readonly', oauthAppId: null, provider: 'Google', credentialId: 'g-1',
   reconnect: false, slot: 'mail', state: 'waiting', error: null, expiresAt: Date.now() + 600_000, ...over })
 const listUsers = vi.fn(async () => [{ id: 'account-a', type: 'cinna_user', username: 'alice@corp.com', displayName: 'alice', hasPassword: false, cinnaServerUrl: 'https://core.corp' }])
 const login = vi.fn(async (_data: { userId: string }): Promise<unknown> => ({ success: false, error: 'The profile could not be opened here.' }))
 window.api = {
-  serviceCredentials: { setupState, attach, setupSkills, oauthFlow, authorizeSlot, reopenOAuth, cancelOAuth, onChanged: () => () => {} },
+  serviceCredentials: { setupState, attach, setupSkills, oauthFlow, authorizeSlot, reopenOAuth, cancelOAuth, oauthApps, onChanged: () => () => {} },
   localAgents: { setEnvValues, openCredentials },
   auth: { listUsers, login }
 } as never
@@ -66,7 +67,7 @@ const field = (name: string, key: string) => within(row(name)).getByLabelText(ke
 
 beforeEach(() => {
   setupState.mockClear(); attach.mockClear(); setEnvValues.mockClear(); openCredentials.mockClear(); setupSkills.mockClear()
-  oauthFlow.mockClear(); authorizeSlot.mockClear(); reopenOAuth.mockClear(); cancelOAuth.mockClear(); flowNow = null
+  oauthFlow.mockClear(); authorizeSlot.mockClear(); reopenOAuth.mockClear(); cancelOAuth.mockClear(); oauthApps.mockReset(); oauthApps.mockResolvedValue({ ok: true, value: [] }); flowNow = null
   skillAttached = []
   useFinishSetupStore.setState({ pending: [], autoAttached: {} })
   setup = {
@@ -427,7 +428,7 @@ describe('Finish setup: Google slots', () => {
     // Done is the dialog's one primary.
     expect(button.className).not.toContain('bg-[var(--color-accent)]')
     fireEvent.click(button)
-    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'mail'))
+    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'mail', null))
     // Main's answer is the slot's flow: the line now waits for the browser, at the same height.
     expect(await within(line()).findByText('Finish in your browser…')).toBeTruthy()
     // Cancel left of Reopen browser: the Authorize that follows lands where Reopen browser was, not under the pointer.
@@ -479,9 +480,9 @@ describe('Finish setup: Google slots', () => {
     await openWith([mail()])
     const button = await within(line()).findByRole('button', { name: 'Authorize' })
     await waitFor(() => expect(button.getAttribute('aria-disabled')).toBe('true'))
-    expect(button.title).toBe('Finish the other Google sign-in first.')
+    expect(button.title).toBe('Finish the other sign-in first.')
     expect(button.className).toContain('opacity-50')
-    expect(within(line()).getByText('Finish the other Google sign-in first.')).toBeTruthy()
+    expect(within(line()).getByText('Finish the other sign-in first.')).toBeTruthy()
     fireEvent.click(button)
     expect(authorizeSlot).not.toHaveBeenCalled()
   })
@@ -508,13 +509,79 @@ describe('Finish setup: Google slots', () => {
     const skillRow = await screen.findByTestId('finish-setup-skill-slot-gmail')
     expect(within(skillRow).queryByText(/None of your credentials/)).toBeNull()
     fireEvent.click(within(skillRow).getByRole('button', { name: 'Authorize' }))
-    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'skill:gmail'))
+    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'skill:gmail', null))
+  })
+})
+
+describe('Finish setup: OAuth application slots', () => {
+  const erp = (over: Partial<CredentialSetupSlot> = {}) => slot({ name: 'erp', type: 'oauth2_app', oauth: 'authorize', ...over })
+  const odooRecord = (over: Partial<ServiceCredentialDto> = {}) => record({ id: 'o-old', cloudId: 'o-old', name: 'ERP for invoices', type: 'oauth2_app', serviceUri: 'odoo', relation: 'owned', ownerEmail: null, oauthAppName: 'My Company Odoo', ...over })
+  const apps = (...names: string[]) => ({ ok: true, value: names.map((name, i) => ({ id: `app-${i + 1}`, name, description: null })) })
+  async function openWith(slots: CredentialSetupSlot[]) {
+    setup = { oauthAccount: true, setupNeeded: true, skillSlots: [], slots }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await screen.findByTestId('finish-setup-slot-erp')
+    await waitFor(() => expect(oauthFlow).toHaveBeenCalled())
+  }
+  const line = () => within(row('erp')).getByTestId('authorize-line')
+
+  it('reads its sentence with no Authorize while the applications load', async () => {
+    oauthApps.mockReturnValue(new Promise(() => {}))
+    await openWith([erp()])
+    expect(within(line()).getByText('Sign in to connect it.')).toBeTruthy()
+    // No button until the list is known: it would vanish from under the pointer if the list were empty.
+    expect(within(line()).queryByRole('button')).toBeNull()
+  })
+
+  it('says an administrator must register one, with no button, when Cinna has none', async () => {
+    await openWith([erp()])
+    expect(await within(line()).findByText('No OAuth application is set up on Cinna yet. Ask an administrator to register one.')).toBeTruthy()
+    expect(within(line()).queryByRole('button')).toBeNull()
+    expect(within(line()).queryByRole('combobox')).toBeNull()
+  })
+
+  it('names the one application, and Authorize signs in with it', async () => {
+    oauthApps.mockResolvedValue(apps('My Company Odoo'))
+    await openWith([erp()])
+    expect(await within(line()).findByText('Sign in with My Company Odoo to connect it.')).toBeTruthy()
+    expect(within(line()).queryByRole('combobox')).toBeNull()
+    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'erp', 'app-1'))
+  })
+
+  it('offers a picker of several applications in the line (the first preselected) and passes the chosen one', async () => {
+    oauthApps.mockResolvedValue(apps('My Company Odoo', 'Other ERP'))
+    await openWith([erp()])
+    const picker = await within(line()).findByRole('combobox', { name: 'OAuth application' }) as HTMLSelectElement
+    expect(within(line()).getByText('Sign in with')).toBeTruthy()
+    expect(picker.value).toBe('app-1')
+    // As tall as the line's button: the picker never grows the row (rule 1).
+    expect(line().className).toContain('h-[calc(1.25rem+1.5em+2px)]')
+    fireEvent.change(picker, { target: { value: 'app-2' } })
+    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'erp', 'app-2'))
+  })
+
+  it('reconnects by the record’s application without asking for the list', async () => {
+    await openWith([erp({ oauth: 'reconnect', notReady: odooRecord({ oauthStatus: 'reauth_required' }) })])
+    expect(within(line()).getByText('Its My Company Odoo access expired. Sign in again to reconnect it.')).toBeTruthy()
+    expect(oauthApps).not.toHaveBeenCalled()
+    fireEvent.click(within(line()).getByRole('button', { name: 'Reconnect' }))
+    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'erp', null))
+  })
+
+  it('keeps the note of a record whose application is turned off beside Authorize', async () => {
+    oauthApps.mockResolvedValue(apps('Other ERP'))
+    await openWith([erp({ notReady: odooRecord({ oauthStatus: 'app_disabled' }) })])
+    expect(within(row('erp')).getByText('ERP for invoices fits it, but its OAuth application is turned off on Cinna.')).toBeTruthy()
+    expect(await within(line()).findByText('Sign in with Other ERP to connect it.')).toBeTruthy()
   })
 })
 
 describe('notReadyNote', () => {
   const base = { id: 'x', origin: 'cloud' as const, cloudId: 'x', name: 'ERP', type: 'api_token', serviceUri: 'erp', notes: null, status: 'complete', isPlaceholder: false,
-    relation: 'owned' as const, ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null }
+    relation: 'owned' as const, ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null }
   it('says why a fitting record is not offered, by its cause, and nothing without one', () => {
     expect(notReadyNote(null)).toBeNull()
     expect(notReadyNote({ ...base, isPlaceholder: true })).toBe('ERP fits it, but some of its values are missing. Fill them in on Cinna.')

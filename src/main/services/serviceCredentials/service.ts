@@ -26,7 +26,7 @@ import type { CinnaSendResult } from '../cinna-http'
 import { listedFileFacts, localBundle, localFieldsOf, secretFileInfo, secretFileOf, secretFilesOverTotal, secretFilesTotalRefusal, validateLocal } from './transforms'
 import { autoMatch, isDeadKey, slotCandidates, type SlotSpec } from './slotMatch'
 import { collectSkillSlots, judgeSkillSlot, skillSlotSpec, slotClaimed, type SkillSlot } from './skillSlots'
-import { AGENT_API_KEY_PAUSED_STATUSES, SERVICE_CREDENTIALS_CHANGED, isGoogleOAuthType, type OAuthConnectFlow, type OAuthCredentialStatus, type SlotOAuthAction, type AutoAttachedCredential, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type SkillProvisionOutcome, type UnavailableCredentialAccount, type SkillProvisionSlot, type ServiceCredentialAttachOptions, type ServiceCredentialAttachments, type ServiceCredentialAttachmentRef, type ServiceCredentialAttachmentDto, type ServiceCredentialBundle, type ServiceCredentialDto, type ServiceCredentialEntry, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
+import { AGENT_API_KEY_PAUSED_STATUSES, SERVICE_CREDENTIALS_CHANGED, OAUTH_APP_TYPE, isGoogleOAuthType, isOAuthAuthorizableType, type OAuthAppDto, type OAuthConnectFlow, type OAuthCredentialStatus, type SlotOAuthAction, type AutoAttachedCredential, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type SkillProvisionOutcome, type UnavailableCredentialAccount, type SkillProvisionSlot, type ServiceCredentialAttachOptions, type ServiceCredentialAttachments, type ServiceCredentialAttachmentRef, type ServiceCredentialAttachmentDto, type ServiceCredentialBundle, type ServiceCredentialDto, type ServiceCredentialEntry, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
 import { ACCOUNT_UNAVAILABLE, missingCredentialSlots, type LocalAgentCredentialState, type LocalAgentDto } from '../../../shared/localAgents'
 import { refuseVaultAgent } from '../../vault/isVaultAgent'
 
@@ -124,7 +124,7 @@ async function decrypt(row: ServiceCredentialRow): Promise<ServiceCredentialBund
  */
 interface BundleShape { v: 1; id: string; type: string; serviceUri: string | null; name: string; filled: boolean; mac: string }
 function stripTokens(b: ServiceCredentialBundle): ServiceCredentialBundle {
-  if (!isGoogleOAuthType(b.entry.type) || b.entry.unavailable_reason) return b
+  if (!isOAuthAuthorizableType(b.entry.type) || b.entry.unavailable_reason) return b
   const { access_token: _token, expires_at: _expiry, token_type: _kind, ...data } = b.entry.credential_data
   return { ...b, revision: '', entry: { ...b.entry, credential_data: data } }
 }
@@ -204,8 +204,13 @@ function rowKeyUnavailable(row: ServiceCredentialRow): boolean { const m = store
 function keyTerminal(m: ServiceCredentialDto): boolean { return isDeadKey(m) }
 /** An issued key that is active or paused: one worth polling for and syncing at turn start. */
 function liveKey(row: ServiceCredentialRow): boolean { const m = credentialDto(row); return isKey(m) && !keyTerminal(m) }
-const OAUTH_STATUSES: readonly OAuthCredentialStatus[] = ['pending_authorization', 'ready', 'reauth_required']
-function isOAuth(m: Pick<ServiceCredentialDto, 'type'>): boolean { return isGoogleOAuthType(m.type) }
+const OAUTH_STATUSES: readonly OAuthCredentialStatus[] = ['pending_authorization', 'ready', 'reauth_required', 'app_disabled']
+function isOAuth(m: Pick<ServiceCredentialDto, 'type'>): boolean { return isOAuthAuthorizableType(m.type) }
+/** An `oauth2_app` delivery's display facts: its OAuth application's name and the signed-in user's name (never a token). */
+function oauthAppFacts(data: Record<string, unknown> | null | undefined): Pick<ServiceCredentialDto, 'oauthAppName' | 'grantedUserName'> {
+  const name = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim().slice(0, 255) : null
+  return { oauthAppName: name(data?.oauth_app_name), grantedUserName: name(data?.granted_user_name) }
+}
 /** A Google record Core has not authorized (yet, or any more): no token is fetched for it and its entry is token-less. */
 /**
  * A Google record Core holds but nobody has connected (a canceled or timed-out connect leaves one). Never offered
@@ -256,7 +261,7 @@ function unavailableBundle(row: ServiceCredentialRow): ServiceCredentialBundle {
 function oauthUnavailableBundle(row: ServiceCredentialRow): ServiceCredentialBundle {
   const m = stored(row)
   return { id: row.cloud_id!, revision: m.revision ?? '', service_account_file: null, ssh_key: null, entry: { id: row.cloud_id!, name: m.name, type: m.type, notes: m.notes,
-    service_uri: m.serviceUri, is_placeholder: false, unavailable_reason: m.oauthStatus === 'reauth_required' ? 'reauthorization_required' : 'pending_authorization', credential_data: {} } }
+    service_uri: m.serviceUri, is_placeholder: false, unavailable_reason: m.oauthStatus === 'reauth_required' ? 'reauthorization_required' : m.oauthStatus === 'app_disabled' ? 'oauth_app_disabled' : 'pending_authorization', credential_data: {} } }
 }
 /**
  * The token-less entry of a sealed record this materialization cannot open (Credentials Lock
@@ -468,7 +473,7 @@ function attachmentState(row?: ServiceCredentialRow, withoutLock = false): Exclu
   const m = credentialDto(row)
   if (rowKeyUnavailable(row)) return 'key_unavailable'
   if (!m.localUseAllowed) return 'local_use_not_allowed'
-  if (oauthUnavailable(m)) return m.oauthStatus === 'reauth_required' ? 'reauth_required' : 'pending_authorization'
+  if (oauthUnavailable(m)) return m.oauthStatus === 'reauth_required' || m.oauthStatus === 'app_disabled' ? m.oauthStatus : 'pending_authorization'
   if (!row.payload_enc) return m.isPlaceholder || m.status !== 'complete' ? 'incomplete' : 'not_cached'
   // Sealed by a lock key this build cannot open (another build or Mac): still saved, but entered again to be used here.
   if (row.sealed === 1 && credentialsSealing.stateNow() === 'other-build') return 'sealed_other_build'
@@ -527,10 +532,10 @@ async function fetchValues(account: Account, selected: ServiceCredentialRow[], g
         if (isKey(m) && typeof refusal.reason === 'string' && refusal.reason.startsWith('key_')) {
           m.keyStatus = typeof refusal.key_status === 'string' && KEY_STATUS.test(refusal.key_status) && refusal.key_status !== 'active' ? refusal.key_status : REFUSAL_STATUS[refusal.reason] ?? 'revoked_by_issuer'
           logger.warn('Issued key refused at delivery', { userId: account.userId, cloud_id: row.cloud_id, key_status: m.keyStatus })
-        } else if (isOAuth(m) && (refusal.reason === 'pending_authorization' || refusal.reason === 'reauthorization_required')) {
+        } else if (isOAuth(m) && (refusal.reason === 'pending_authorization' || refusal.reason === 'reauthorization_required' || (refusal.reason === 'oauth_app_disabled' && m.type === OAUTH_APP_TYPE))) {
           // Core's authorization state, not the owner's local-use setting. Like a key's status, it holds until
           // the next list pass, which takes `oauth_status` from Core's list again.
-          m.oauthStatus = refusal.reason === 'reauthorization_required' ? 'reauth_required' : 'pending_authorization'
+          m.oauthStatus = refusal.reason === 'reauthorization_required' ? 'reauth_required' : refusal.reason === 'oauth_app_disabled' ? 'app_disabled' : 'pending_authorization'
           logger.warn('Google credential refused at delivery', { userId: account.userId, cloud_id: row.cloud_id, reason: refusal.reason })
         } else m.localUseAllowed = false
         repo.put({ ...row, metadata: JSON.stringify(m), payload_enc: null, payload_fetched_at: null, updated_at: Date.now() })
@@ -544,6 +549,8 @@ async function fetchValues(account: Account, selected: ServiceCredentialRow[], g
         const m = stored(row); m.revision = item.revision
         // What the delivered file is (null: none came), so readiness never calls a file-less record ready.
         if (m.type === 'file') { m.file = secretFileInfo(item); delete m.fileListed }
+        // An `oauth2_app` delivery names its OAuth application and the signed-in user (non-secret, for display).
+        if (m.type === OAUTH_APP_TYPE) Object.assign(m, oauthAppFacts(item.entry.credential_data))
         const keyed = isKey(m)
         let blocked = false
         if (keyed) {
@@ -623,7 +630,7 @@ async function candidate(attached: Resolved[]): Promise<{ bundles: ServiceCreden
     const status = attachmentState(v.row)
     const synthetic = async (bundle: ServiceCredentialBundle) => [{ bundle, shape: await shapeOf(bundle), account: v.account, unopened: false }]
     if (v.row && status === 'key_unavailable') return synthetic(unavailableBundle(v.row))
-    if (v.row && (status === 'pending_authorization' || status === 'reauth_required')) return synthetic(oauthUnavailableBundle(v.row))
+    if (v.row && (status === 'pending_authorization' || status === 'reauth_required' || status === 'app_disabled')) return synthetic(oauthUnavailableBundle(v.row))
     // Another build's sealed row still takes part (by its stored shape): its slot gets the token-less `sealed_other_build` entry.
     if (!v.row || !['ready', 'incomplete', 'sealed_other_build'].includes(status)) return []
     const opened = await openRow(v.row)
@@ -655,8 +662,10 @@ function promptState(row: ServiceCredentialRow, withoutLock = false): string {
   const state = attachmentState(row, withoutLock)
   if (state === 'sealed') return 'unavailable — sealed by Credentials Lock; the user can unseal it in this agent’s Credentials tab'
   if (state === 'sealed_other_build') return 'unavailable — sealed by another build of Cinna; the user can enter it again in this agent’s Credentials tab'
-  if (state === 'pending_authorization') return 'unavailable — the Google account is not connected yet'
-  if (state === 'reauth_required') return 'unavailable — Google needs the account reconnected'
+  const google = isGoogleOAuthType(credentialDto(row).type)
+  if (state === 'pending_authorization') return google ? 'unavailable — the Google account is not connected yet' : 'unavailable — the account is not connected yet'
+  if (state === 'reauth_required') return google ? 'unavailable — Google needs the account reconnected' : 'unavailable — the account needs to be reconnected'
+  if (state === 'app_disabled') return 'unavailable — its OAuth application is turned off on Cinna; an administrator must turn it back on'
   if (state !== 'key_unavailable') return state
   if (credentialDto(row).keyStatus === 'active') return 'unavailable — insecure API address'
   const words = KEY_STATUS_WORDS[credentialDto(row).keyStatus ?? '']
@@ -747,7 +756,7 @@ function keyOnlyChange(current: Map<string, GeneratedBytes>, next: Map<string, G
     const o = old[i]
     if (JSON.stringify(o) === JSON.stringify(n)) return true
     if (!o || !n || o.id !== n.id || o.type !== n.type) return false
-    if (isGoogleOAuthType(n.type)) {
+    if (isOAuthAuthorizableType(n.type)) {
       if (!sameFields(o as unknown as Record<string, unknown>, n as unknown as Record<string, unknown>, ['credential_data', 'unavailable_reason'])) return false
       // Becoming (or staying) unavailable may only remove data: no access token in the new entry.
       if (n.unavailable_reason) return !('access_token' in (n.credential_data ?? {}))
@@ -1035,7 +1044,7 @@ function heldRecords(a: Pick<LocalAgentDto, 'path' | 'kind'>): HeldRecord[] {
     if (!known) continue
     out.push({ group: v.group, ref: v.ref, dto: { id: heldId(v.group, v.ref), origin: 'cloud', cloudId: v.ref, name: known.name, type: known.type, serviceUri: known.serviceUri,
       notes: null, status: 'complete', isPlaceholder: false, relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: false, expiresAt: null,
-      keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, state: ACCOUNT_UNAVAILABLE } })
+      keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null, state: ACCOUNT_UNAVAILABLE } })
   }
   return out
 }
@@ -1164,17 +1173,21 @@ async function syncPass(account: Account, g: Guard, light = false): Promise<void
       // The list is authoritative for key status: a delivery refusal (the backstop) holds only
       // until this pass, since a pause and resume can leave Core's revision where it was.
       const keyStatus: string | null = keyed ? item.key_status! : null
-      // Google types: Core's authorization state, also authoritative here. Anything unknown reads as not authorized.
-      const oauth = isGoogleOAuthType(item.type)
+      // OAuth types (Google, `oauth2_app`): Core's authorization state, also authoritative here. Anything unknown reads as not authorized.
+      const oauth = isOAuthAuthorizableType(item.type)
       const oauthStatus: OAuthCredentialStatus | null = oauth ? OAUTH_STATUSES.find(v => v === item.oauth_status) ?? 'pending_authorization' : null
       // Fail closed: a non-active key, or a Google record Core has not authorized, drops its cached token now and is never fetched while it stays so.
       const allowed = item.local_use_allowed, usable = allowed && (!keyed || keyStatus === 'active') && (!oauth || oauthStatus === 'ready')
       const facts = keyed && item.agent_api && typeof item.agent_api === 'object' ? item.agent_api : null
       const text = (v: unknown) => typeof v === 'string' ? v : null
+      const sameAccount = (oauth ? text(item.granted_user_email)?.slice(0, 320) ?? null : null) === (previous?.grantedUserEmail ?? null)
       const metadata: StoredMetadata = { id, origin: 'cloud', cloudId: item.id, name: item.name, type: item.type, serviceUri: item.service_uri, notes: item.notes, status: item.status,
         isPlaceholder: item.is_placeholder, relation: item.relation, ownerEmail: item.owner_email, localUseAllowed: allowed, revision: item.revision, hasValues: false, expiresAt: null,
         keyStatus, agentApi: facts ? { producerName: text(facts.producer_name), issuerEmail: text(facts.issuer_email) } : null,
-        oauthStatus, grantedUserEmail: oauth ? text(item.granted_user_email)?.slice(0, 320) ?? null : null }
+        oauthStatus, grantedUserEmail: oauth ? text(item.granted_user_email)?.slice(0, 320) ?? null : null,
+        // `oauth2_app`: the app's and the user's names come only with a delivery (Core's list carries neither); kept until the next one.
+        // They belong to the account they were delivered for: a listing that names another account drops them.
+        oauthAppName: item.type === OAUTH_APP_TYPE && sameAccount ? previous?.oauthAppName ?? null : null, grantedUserName: item.type === OAUTH_APP_TYPE && sameAccount ? previous?.grantedUserName ?? null : null }
       // A Secret file's facts: its last delivery's for this revision decide (null: it held no usable
       // file), and the next delivery replaces them. Core's listed `file_facts` stand in before the
       // first delivery and after a change on Core, so a slot's `filename` matches a record not yet
@@ -1520,7 +1533,7 @@ async function pollFlow(flow: Flow): Promise<void> {
   const row = repo.list(account.userId).find(r => r.origin === 'cloud' && r.cloud_id === flow.dto.credentialId)
   const m = row ? stored(row) : null
   if (m?.oauthStatus === 'ready' && (flow.start.status !== 'ready' || m.revision !== flow.start.revision)) return finishFlow(flow)
-  if (Date.now() >= flow.dto.expiresAt) return settleFlow(flow, 'failed', { code: 'timeout', message: 'The Google sign-in was not finished in time. Try again.' })
+  if (Date.now() >= flow.dto.expiresAt) return settleFlow(flow, 'failed', { code: 'timeout', message: `The ${flow.dto.provider} sign-in was not finished in time. Try again.` })
   schedulePoll(flow)
 }
 /** Ready on Core: append it to the agent's group (a reconnect is attached already), then `attached`. */
@@ -1548,42 +1561,52 @@ async function finishFlow(flow: Flow): Promise<void> {
  * composer); `serviceUri`, the Service URI a New gives the record; `unattached`, a reconnect of an owned record
  * that is not attached yet (a slot's not-ready record), which the flow appends once ready, as for a New.
  */
-interface FlowOrigin { slot?: string | null; serviceUri?: string; unattached?: boolean }
+interface FlowOrigin { slot?: string | null; serviceUri?: string; unattached?: boolean; oauthApp?: OAuthAppDto }
+/** Who a flow signs in with, for its wording: Google, the record's OAuth application, or a neutral name when it is not known yet. */
+const NEUTRAL_PROVIDER = 'OAuth application'
+function providerOf(type: string, appName: string | null | undefined): string { return isGoogleOAuthType(type) ? 'Google' : appName || NEUTRAL_PROVIDER }
 /** Create (ref null) or reconnect (ref = Core id): ask Core for the consent URL, open it, start polling. */
 async function startFlow(agentId: string, group: string, type: unknown, ref: string | null, origin: FlowOrigin = {}): Promise<OAuthConnectFlow> {
   const a = agent(agentId)
-  if (typeof group !== 'string' || group === 'local') throw coded('invalid_group', 'Google credentials live in a Cinna account, not on this computer.')
+  if (typeof group !== 'string' || group === 'local') throw coded('invalid_group', 'Sign-in credentials live in a Cinna account, not on this computer.')
   const account = accounts.get(group)
-  if (!account) throw coded('account_unavailable', 'Sign in to that account to connect a Google credential.')
+  if (!account) throw coded('account_unavailable', 'Sign in to that account to connect this credential.')
   let start: Flow['start'] = { status: null, revision: null }
-  let kind: string
+  let kind: string, provider: string
   if (ref === null) {
-    if (typeof type !== 'string' || !isGoogleOAuthType(type)) throw coded('unsupported_type', 'That is not a Google credential type.')
+    if (typeof type !== 'string' || !isOAuthAuthorizableType(type)) throw coded('unsupported_type', 'That credential type cannot be connected by signing in.')
+    if (type === OAUTH_APP_TYPE && !origin.oauthApp) throw coded('oauth_app_required', 'Choose which OAuth application to sign in with.')
     kind = type
+    provider = providerOf(type, origin.oauthApp?.name)
   } else {
     if (typeof ref !== 'string' || !ID.test(ref) || (!origin.unattached && !(state(a).accounts[group] ?? []).some(v => v.ref === ref))) throw coded('not_attached', 'That credential is not attached to this agent.')
     const row = repo.list(account.userId).find(r => r.origin === 'cloud' && r.cloud_id === ref)
-    if (!row || !isOAuth(stored(row))) throw coded('unsupported_type', 'Only a Google credential can be reconnected.')
-    kind = stored(row).type
-    start = { status: stored(row).oauthStatus, revision: stored(row).revision }
+    if (!row || !isOAuth(stored(row))) throw coded('unsupported_type', 'Only a credential you sign in to can be reconnected.')
+    const m = stored(row)
+    kind = m.type
+    provider = providerOf(m.type, m.oauthAppName)
+    start = { status: m.oauthStatus, revision: m.revision }
   }
   // A new flow replaces the agent's previous one at once, whatever Core answers; every exit
   // below announces it, so the renderer never keeps showing a flow main has dropped.
   const previous = flows.get(agentId)
   if (previous) { stopFlow(previous); flows.delete(agentId) }
-  try { return await requestFlow(agentId, group, account, kind, ref, start, origin) }
+  try { return await requestFlow(agentId, group, account, kind, provider, ref, start, origin) }
   catch (error) { if (previous) changed(); throw error }
 }
-async function requestFlow(agentId: string, group: string, account: Account, kind: string, ref: string | null, start: Flow['start'], origin: FlowOrigin): Promise<OAuthConnectFlow> {
+async function requestFlow(agentId: string, group: string, account: Account, kind: string, provider: string, ref: string | null, start: Flow['start'], origin: FlowOrigin): Promise<OAuthConnectFlow> {
   const seq = ++flowSeq, accountEpoch = account.epoch
   flowStarts.set(agentId, seq)
   let answer: CinnaSendResult
-  try { answer = ref === null ? await serviceCredentialCloud.createOAuth(account.userId, kind, signal(account), origin.serviceUri) : await serviceCredentialCloud.authorizeOAuth(account.userId, ref, signal(account)) }
+  try {
+    answer = ref === null ? await serviceCredentialCloud.createOAuth(account.userId, kind, signal(account), { serviceUri: origin.serviceUri, oauthAppId: kind === OAUTH_APP_TYPE ? origin.oauthApp?.id : undefined })
+      : await serviceCredentialCloud.authorizeOAuth(account.userId, ref, signal(account))
+  }
   catch (error) {
     const code = (error as { code?: unknown }).code
     throw coded(typeof code === 'string' ? code : 'request_failed', typeof code === 'string' && error instanceof Error ? error.message : 'Cinna could not be reached. Try again.')
   }
-  if (flowStarts.get(agentId) !== seq) throw coded('superseded', 'Another Google connection for this agent started.')
+  if (flowStarts.get(agentId) !== seq) throw coded('superseded', 'Another sign-in for this agent started.')
   if (accounts.get(group) !== account || account.epoch !== accountEpoch) throw coded(ACCOUNT_CHANGED.code, ACCOUNT_CHANGED.message)
   if (!answer.ok) { const r = refusalOf(answer); throw coded(r.code, r.message) }
   const auth = authorizationOf(answer.body)
@@ -1598,7 +1621,8 @@ async function requestFlow(agentId: string, group: string, account: Account, kin
     const row = repo.list(account.userId).find(r => r.origin === 'cloud' && r.cloud_id === auth.credentialId)
     if (row) start = { status: stored(row).oauthStatus, revision: stored(row).revision }
   }
-  const flow: Flow = { dto: { id: randomUUID(), agentId, group, type: kind as OAuthConnectFlow['type'], credentialId: auth.credentialId, reconnect: ref !== null, slot: origin.slot ?? null, state: 'waiting', error: null,
+  const flow: Flow = { dto: { id: randomUUID(), agentId, group, type: kind as OAuthConnectFlow['type'], oauthAppId: ref === null && kind === OAUTH_APP_TYPE ? origin.oauthApp?.id ?? null : null, provider,
+    credentialId: auth.credentialId, reconnect: ref !== null, slot: origin.slot ?? null, state: 'waiting', error: null,
     expiresAt: Math.min(auth.expiresAt, Date.now() + oauthFlowTiming.windowMs) }, account, accountEpoch, url: auth.url, timer: null, start }
   flows.set(agentId, flow)
   logger.info('Google connect started', { agentId, reconnect: ref !== null, type: kind, slot: origin.slot ?? null })
@@ -1609,6 +1633,26 @@ async function requestFlow(agentId: string, group: string, account: Account, kin
   return { ...flow.dto }
 }
 
+/** Each account's OAuth applications, read at most every `OAUTH_APPS_TTL` (the attach modal, Finish setup and the composer ask often). */
+const OAUTH_APPS_TTL = 60_000
+const oauthAppsCache = new Map<string, { account: Account; epoch: number; at: number; apps: OAuthAppDto[] }>()
+/** The account's enabled OAuth applications from Core; `fresh` bypasses the cache (an Authorize decides with it). Refusals are thrown coded. */
+async function oauthAppsOfAccount(account: Account, fresh = false): Promise<OAuthAppDto[]> {
+  const hit = oauthAppsCache.get(account.key)
+  if (!fresh && hit && hit.account === account && hit.epoch === account.epoch && Date.now() - hit.at < OAUTH_APPS_TTL) return hit.apps.map(v => ({ ...v }))
+  const epoch = account.epoch
+  let answer: Awaited<ReturnType<typeof serviceCredentialCloud.oauthApps>>
+  try { answer = await serviceCredentialCloud.oauthApps(account.userId, signal(account)) }
+  catch (error) {
+    const code = (error as { code?: unknown }).code
+    throw coded(code === 'reauth_required' ? 'reauth_required' : 'request_failed', code === 'reauth_required' ? REAUTH_REQUIRED.message : 'Cinna could not be reached. Try again.')
+  }
+  if (accounts.get(account.key) !== account || account.epoch !== epoch) throw coded(ACCOUNT_CHANGED.code, ACCOUNT_CHANGED.message)
+  if (!answer.ok) { const r = refusalOf(answer); throw coded(r.code, r.message) }
+  if (!answer.apps) throw coded('request_failed', 'Cinna sent an answer this app cannot use.')
+  oauthAppsCache.set(account.key, { account, epoch, at: Date.now(), apps: answer.apps })
+  return answer.apps.map(v => ({ ...v }))
+}
 /**
  * The record an Authorize for one slot renews rather than creating another: an owned Google record of the
  * active account whose grant is not ready and that the slot is judged by (attached) or would take (its
@@ -1617,12 +1661,13 @@ async function requestFlow(agentId: string, group: string, account: Account, kin
 function renewable(account: Account | undefined, candidates: (ServiceCredentialDto | null | undefined)[]): ServiceCredentialDto | null {
   if (!account) return null
   const cached = repo.list(account.userId)
-  return candidates.find((m): m is ServiceCredentialDto => !!m && m.origin === 'cloud' && !!m.cloudId && m.relation === 'owned' && isOAuth(m) && oauthUnavailable(m)
+  // A record whose OAuth application is turned off is never renewed: signing in again cannot fix it.
+  return candidates.find((m): m is ServiceCredentialDto => !!m && m.origin === 'cloud' && !!m.cloudId && m.relation === 'owned' && isOAuth(m) && oauthUnavailable(m) && m.oauthStatus !== 'app_disabled'
     && cached.some(r => r.origin === 'cloud' && r.cloud_id === m.cloudId)) ?? null
 }
 /** A missing Google OAuth slot's button: Reconnect when it would renew a record whose Google access expired, else Authorize. */
 function slotOAuth(type: string, missing: boolean, renew: ServiceCredentialDto | null): SlotOAuthAction | null {
-  if (!missing || !isGoogleOAuthType(type)) return null
+  if (!missing || !isOAuthAuthorizableType(type)) return null
   return renew?.oauthStatus === 'reauth_required' ? 'reconnect' : 'authorize'
 }
 /** The Authorize target `slotKey` names (an agent slot's name, or `skill:<slot>`), as Finish setup shows it; null when no slot has that key. */
@@ -1631,7 +1676,7 @@ function slotTarget(a: LocalAgentDto, setup: CredentialSetupDto, slotKey: string
     const name = slotKey.slice('skill:'.length)
     const declared = setup.skillSlots.filter(slot => slot.slot === name)
     // One Service URI two skills declare with different types: the missing Google one is the one to authorize.
-    const slot = declared.find(v => isGoogleOAuthType(v.type) && v.state === 'missing') ?? declared.find(v => isGoogleOAuthType(v.type)) ?? declared.find(v => v.state === 'missing') ?? declared[0]
+    const slot = declared.find(v => isOAuthAuthorizableType(v.type) && v.state === 'missing') ?? declared.find(v => isOAuthAuthorizableType(v.type)) ?? declared.find(v => v.state === 'missing') ?? declared[0]
     // Sealed by another build: entered again, never authorized into a second record.
     return slot ? { type: slot.type, serviceUri: slot.slot, missing: slot.state === 'missing' || slot.state === ACCOUNT_UNAVAILABLE, judged: [slot.attached?.credential ?? null, slot.notReady] } : null
   }
@@ -1672,13 +1717,16 @@ async function buildBefore(a: LocalAgentDto, deadline: number): Promise<'done' |
 }
 /** No code: the skill runtime treats it as "platform unavailable" and falls back to a still-valid synced token. */
 const TOKEN_UNAVAILABLE: CredentialTokenAnswer = { status: 503, body: { detail: 'Cinna could not be reached.' } }
-/** Core answered `reauthorization_required`: record it like a delivery refusal (held until the next list) and regenerate. */
-function markReauth(rowId: string): void {
+/**
+ * Core answered `reauthorization_required` (`reauth_required`) or, for an `oauth2_app` record, `oauth_app_disabled`
+ * (`app_disabled`): record it like a delivery refusal (held until the next list) and regenerate.
+ */
+function markOAuthStatus(rowId: string, status: 'reauth_required' | 'app_disabled'): void {
   const current = repo.get(rowId)
   if (!current) return
   const m = stored(current)
-  if (!isOAuth(m) || m.oauthStatus === 'reauth_required') return
-  m.oauthStatus = 'reauth_required'
+  if (!isOAuth(m) || m.oauthStatus === status || (status === 'app_disabled' && m.type !== OAUTH_APP_TYPE)) return
+  m.oauthStatus = status
   repo.put({ ...current, metadata: JSON.stringify(m), payload_enc: null, payload_fetched_at: null, updated_at: Date.now() })
   regenerate(o => resolve(o).some(v => v.row?.id === rowId)); changed()
 }
@@ -1711,7 +1759,8 @@ async function issueAccessToken({ agentId, credentialId, minTtl, knownExpiresAt,
     if (!detail || typeof detail !== 'object' || typeof (detail as { code?: unknown }).code !== 'string') return TOKEN_UNAVAILABLE
     const refusal = refusalOf(answer)
     logger.warn('Cinna refused a Google token', { agentId, status: answer.status, code: refusal.code })
-    if (refusal.code === 'reauthorization_required') markReauth(rowId)
+    if (refusal.code === 'reauthorization_required') markOAuthStatus(rowId, 'reauth_required')
+    else if (refusal.code === 'oauth_app_disabled') markOAuthStatus(rowId, 'app_disabled')
     return { status: answer.status, body: { detail: refusal }, retryAfter: answer.retryAfter ?? null }
   }
   const b = answer.body as Record<string, unknown> | null
@@ -1824,7 +1873,7 @@ async function brokerFor(a: LocalAgentDto): Promise<{ url: string; token: string
   if (setting) credentialsLockService.touch(a.id, lockAgent(a, setting))
   return { url: `${origin}/credentials/all`, token, scratch: credentialsScratchDir(a.path) }
 }
-/** The token endpoint for an agent with a Google record attached (in an available account), or undefined. */
+/** The token endpoint for an agent with an OAuth record (Google, `oauth2_app`) attached (in an available account), or undefined. */
 async function tokenEndpointFor(a: LocalAgentDto): Promise<{ url: string; token: string } | undefined> {
   if (!resolve(a).some(v => v.available && v.origin === 'cloud' && v.row && isOAuth(credentialDto(v.row)))) return undefined
   try {
@@ -1931,7 +1980,7 @@ export const serviceCredentialService = {
     }
     const metadata: ServiceCredentialDto = { id, origin: 'local', cloudId: null, name: bundle.entry.name, type: input.type, serviceUri: bundle.entry.service_uri, notes: bundle.entry.notes,
       status: bundle.entry.is_placeholder ? 'incomplete' : 'complete', isPlaceholder: bundle.entry.is_placeholder,
-      relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null,
+      relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null,
       ...(input.type === 'file' ? { file } : {}) }
     // New values for a record only locked agents use are sealed again at once: no prompt (L13).
     const packed = await pack(id, bundle, old, old ? await sealDecision(id) : false)
@@ -2396,9 +2445,32 @@ export const serviceCredentialService = {
     const files = renderFiles(directory, 'bare', bundles.map(b => b.entry.type === 'file' ? { ...b, secret_file: null } : b), identity)
     return { files: new Map([...files].flatMap(([name, bytes]) => typeof bytes === 'string' ? [[name, bytes] as const] : [])), generation }
   },
-  /** New in Attach credential: a Google record of `type` in account `group`, attached once Core reports it ready. */
-  createOAuth(id: string, group: string, type: string): Promise<OAuthConnectFlow> { return startFlow(id, group, type, null) },
-  /** Reconnect an attached Google record (`ref` = Core id) of the group. */
+  /**
+   * New in Attach credential: an OAuth record of `type` in account `group`, attached once Core reports it ready.
+   * An `oauth2_app` record needs `oauthAppId`, one of the account's enabled OAuth applications (read fresh); a Google one ignores it.
+   */
+  async createOAuth(id: string, group: string, type: string, oauthAppId?: string | null): Promise<OAuthConnectFlow> {
+    if (type !== OAUTH_APP_TYPE) return startFlow(id, group, type, null)
+    if (typeof oauthAppId !== 'string' || !ID.test(oauthAppId)) throw coded('oauth_app_required', 'Choose which OAuth application to sign in with.')
+    agent(id)
+    if (typeof group !== 'string' || group === 'local') throw coded('invalid_group', 'Sign-in credentials live in a Cinna account, not on this computer.')
+    const account = accounts.get(group)
+    if (!account) throw coded('account_unavailable', 'Sign in to that account to connect this credential.')
+    const app = (await oauthAppsOfAccount(account, true)).find(v => v.id === oauthAppId)
+    if (!app) throw coded('oauth_app_not_found', 'That OAuth application is no longer available on Cinna.')
+    return startFlow(id, group, type, null, { oauthApp: app })
+  },
+  /**
+   * The enabled OAuth applications of account `group` (default: the active profile's account) for the agent's
+   * New OAuth application credential and Finish setup. Cached per account for a minute.
+   */
+  async oauthApps(id: string, group?: string | null): Promise<OAuthAppDto[]> {
+    agent(id)
+    const account = typeof group === 'string' && group ? accounts.get(group) : activeAccount()
+    if (!account) throw coded('account_unavailable', 'Sign in to Cinna to see its OAuth applications.')
+    return oauthAppsOfAccount(account)
+  },
+  /** Reconnect an attached OAuth record (`ref` = Core id) of the group. */
   reconnectOAuth(id: string, group: string, ref: string): Promise<OAuthConnectFlow> { return startFlow(id, group, null, typeof ref === 'string' ? ref : '') },
   /**
    * Authorize one missing Google OAuth slot from Finish setup or the composer (`slotKey`: an agent slot's
@@ -2408,19 +2480,30 @@ export const serviceCredentialService = {
    * the slot's Service URI (a skill slot's slot, the agent slot's declared Service URI, else its name). The
    * attachment it makes counts as made by hand. Same flow, one per agent, as New and Reconnect.
    */
-  async authorizeSlot(id: string, slotKey: string): Promise<OAuthConnectFlow> {
+  async authorizeSlot(id: string, slotKey: string, oauthAppId?: string | null): Promise<OAuthConnectFlow> {
     if (typeof slotKey !== 'string' || !slotKey) throw coded('unknown_slot', 'This agent declares no such credential.')
     const a = agent(id)
     const target = slotTarget(a, this.setupState(id), slotKey)
     if (!target) throw coded('unknown_slot', 'This agent declares no such credential.')
     if (!target.missing) throw coded('already_connected', 'This credential is connected already.')
-    if (!isGoogleOAuthType(target.type)) throw coded('unsupported_type', 'Only a Google credential can be authorized here.')
+    if (!isOAuthAuthorizableType(target.type)) throw coded('unsupported_type', 'Only a credential you sign in to can be authorized here.')
     const account = activeAccount()
     if (!account) throw coded('account_unavailable', 'Sign in to Cinna to authorize it.')
     const renew = renewable(account, target.judged)
-    return renew
-      ? startFlow(id, account.key, null, renew.cloudId!, { slot: slotKey, unattached: true })
-      : startFlow(id, account.key, target.type, null, { slot: slotKey, serviceUri: target.serviceUri })
+    // A reconnect's record knows its OAuth application: `oauthAppId` is not read.
+    if (renew) return startFlow(id, account.key, null, renew.cloudId!, { slot: slotKey, unattached: true })
+    let oauthApp: OAuthAppDto | undefined
+    if (target.type === OAUTH_APP_TYPE) {
+      // A kit slot of type `oauth2_app` names no application: the caller's choice, else the only one there is. Read fresh.
+      const apps = await oauthAppsOfAccount(account, true)
+      if (oauthAppId !== undefined && oauthAppId !== null) {
+        oauthApp = apps.find(v => v.id === oauthAppId)
+        if (!oauthApp) throw coded('oauth_app_not_found', 'That OAuth application is no longer available on Cinna.')
+      } else if (apps.length === 1) oauthApp = apps[0]
+      else if (!apps.length) throw coded('no_oauth_apps', 'No OAuth application is set up on Cinna yet. Ask an administrator to register one.')
+      else throw coded('oauth_app_choice', 'Choose which OAuth application to sign in with.')
+    }
+    return startFlow(id, account.key, target.type, null, { slot: slotKey, serviceUri: target.serviceUri, ...(oauthApp ? { oauthApp } : {}) })
   },
   /**
    * `cinna://oauth-done` came back from Core's end page: poll each waiting flow now (only the one for
@@ -2466,7 +2549,7 @@ export const serviceCredentialService = {
   retire(): void {
     lifecycleAbort.abort(); lifecycleAbort = new AbortController(); epoch++
     for (const flow of flows.values()) stopFlow(flow)
-    flows.clear(); flowStarts.clear(); tokenBackoff.clear()
+    flows.clear(); flowStarts.clear(); tokenBackoff.clear(); oauthAppsCache.clear()
     for (const account of [...accounts.values()]) retireAccount(account)
     provisioned.clear()
     // Read from the store again on the next activation.

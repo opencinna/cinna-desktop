@@ -38,8 +38,21 @@ export interface ServiceCredentialFileInfo {
 export const GOOGLE_OAUTH_TYPES = ['gmail_oauth', 'gmail_oauth_readonly', 'gdrive_oauth', 'gdrive_oauth_readonly', 'gcalendar_oauth', 'gcalendar_oauth_readonly', 'gmeet_oauth', 'gmeet_oauth_readonly', 'gtasks_oauth'] as const
 export type GoogleOAuthType = typeof GOOGLE_OAUTH_TYPES[number]
 export const isGoogleOAuthType = (type: string): type is GoogleOAuthType => (GOOGLE_OAUTH_TYPES as readonly string[]).includes(type)
-/** Core's `oauth_status` for a Google OAuth record; null for every other type. */
-export type OAuthCredentialStatus = 'pending_authorization' | 'ready' | 'reauth_required'
+/**
+ * Core's `oauth2_app` type (contract 1.34.0): a record bound to one OAuth Application an administrator
+ * registered on Cinna (e.g. a company Odoo). Authorized through Core exactly like a Google type.
+ */
+export const OAUTH_APP_TYPE = 'oauth2_app'
+/** Every type authorized through Core's OAuth flow: the nine Google types and `oauth2_app`. */
+export type OAuthAuthorizableType = GoogleOAuthType | typeof OAUTH_APP_TYPE
+export const isOAuthAuthorizableType = (type: string): type is OAuthAuthorizableType => type === OAUTH_APP_TYPE || isGoogleOAuthType(type)
+/**
+ * Core's `oauth_status` for an OAuth-authorizable record; null for every other type. `app_disabled`
+ * (`oauth2_app` only): an administrator turned its OAuth application off; reconnecting cannot fix it.
+ */
+export type OAuthCredentialStatus = 'pending_authorization' | 'ready' | 'reauth_required' | 'app_disabled'
+/** One enabled OAuth Application on the account's Cinna server (`GET /api/v1/oauth-apps`). */
+export interface OAuthAppDto { id: string; name: string; description: string | null }
 /** Status of an issued Agent API key, as Core computes it. Only `active` delivers a token. */
 export const AGENT_API_KEY_STATUSES = ['active', 'revoked_by_issuer', 'producer_removed', 'issuer_removed', 'expired', 'api_disabled', 'external_access_paused'] as const
 export type AgentApiKeyStatus = typeof AGENT_API_KEY_STATUSES[number]
@@ -59,10 +72,14 @@ export interface ServiceCredentialDto {
   agentApi: AgentApiKeyInfo | null
   /** Set when Desktop refused to store an issued key's delivery (`insecure_base_url`); null otherwise. Not secret. */
   keyBlocked: 'insecure_base_url' | (string & {}) | null
-  /** Google OAuth types only: Core's authorization status (a delivery refusal overrides it until the next list); null otherwise. */
+  /** OAuth-authorizable types only: Core's authorization status (a delivery refusal overrides it until the next list); null otherwise. */
   oauthStatus: OAuthCredentialStatus | null
-  /** The Google account a Google OAuth record was authorized for; null before consent and for other types. */
+  /** The account an OAuth record was authorized for (Google account, or the app's identity email / username); null before consent and for other types. */
   grantedUserEmail: string | null
+  /** `oauth2_app` only: its OAuth application's name, from the last delivery (`credential_data.oauth_app_name`); null until a delivery and for other types. */
+  oauthAppName: string | null
+  /** `oauth2_app` only: the signed-in user's name, from the last delivery (`credential_data.granted_user_name`); null until a delivery and for other types. */
+  grantedUserName: string | null
   /** A `file` record: its file's name, size and SHA-256 (never the content); a cloud record's from its last delivery, null when none came. Absent for other types and before a delivery. */
   file?: ServiceCredentialFileInfo | null
 }
@@ -99,8 +116,10 @@ export interface ServiceCredentialAttachmentDto {
   sealedBy?: HelperFlavor | null
 }
 export type ServiceCredentialAttachmentState = 'ready' | 'missing' | 'incomplete' | 'local_use_not_allowed' | 'not_cached' | 'expired' | 'account_unavailable' | 'key_unavailable'
-  /** Google OAuth: consent not finished yet, or Google rejected the grant and the owner must reconnect. */
+  /** OAuth: consent not finished yet, or the provider rejected the grant and the owner must reconnect. */
   | 'pending_authorization' | 'reauth_required'
+  /** `oauth2_app`: its OAuth application is turned off on Cinna; only an administrator can fix it. */
+  | 'app_disabled'
   /**
    * Credentials Lock Phase 2: sealed to the lock key (only locked agents used it) and attached to
    * an agent without the lock, which it delivers nothing to until it is unsealed (an unlock).
@@ -123,7 +142,11 @@ export interface OAuthConnectFlow {
   agentId: string
   /** The account key the record lives in (an attach-options group key, never `'local'`). */
   group: string
-  type: GoogleOAuthType
+  type: OAuthAuthorizableType
+  /** The OAuth application an `oauth2_app` flow signs in with (a New; null for a Reconnect, whose record knows it, and for Google). */
+  oauthAppId: string | null
+  /** Who the user signs in with, for wording: "Google", or the OAuth application's name ("OAuth application" when unknown). */
+  provider: string
   /** Core's record id once known (at once for a reconnect, after Core answers for a New). */
   credentialId: string | null
   /** True for a Reconnect of an existing record (attached, or the slot's not-ready owned record). */

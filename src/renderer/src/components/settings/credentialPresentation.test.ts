@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ServiceCredentialDto } from '../../../../shared/serviceCredentials'
-import { accountReference, attachmentDtoHealth, credentialHealth, credentialManageUrl, credentialOwnership, oauthFlowHealth, profileReference, sealedOtherBuildHealth } from './credentialPresentation'
+import { accountReference, attachmentDtoHealth, credentialHealth, credentialManageUrl, credentialOwnership, oauthAccountLabel, oauthFlowHealth, profileReference, sealedOtherBuildHealth } from './credentialPresentation'
+import { credentialTypeIcon, credentialTypeName, credentialTypeTitle } from './LocalCredentialForm'
 
 const dto: ServiceCredentialDto = {
   id: 'c', origin: 'cloud', cloudId: 'core-id', name: 'Token', type: 'api_token', serviceUri: null, notes: null,
   status: 'complete', isPlaceholder: false, relation: 'owned', ownerEmail: null, localUseAllowed: true,
-  revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null
+  revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null
 }
 
 describe('credentialHealth', () => {
@@ -164,5 +165,39 @@ describe('oauthFlowHealth', () => {
     expect(oauthFlowHealth({ state: 'waiting', error: null })).toEqual({ tone: 'warning', label: 'Waiting for Google sign-in' })
     expect(oauthFlowHealth({ state: 'failed', error: { code: 'timeout', message: 'x' } })).toEqual({ tone: 'error', label: 'Google sign-in was not finished in time.' })
     expect(oauthFlowHealth({ state: 'failed', error: { code: 'other', message: 'Core said no.' } }).label).toBe('Core said no.')
+  })
+})
+
+describe('OAuth application (oauth2_app) records', () => {
+  const app: ServiceCredentialDto = { ...dto, name: 'My Company Odoo', type: 'oauth2_app', oauthStatus: 'ready', grantedUserEmail: 'me@odoo.test', oauthAppName: 'My Company Odoo', grantedUserName: 'Me Myself' }
+  it('blocks on a turned-off application, with nothing to reconnect, from the record or the attachment', () => {
+    const off = { tone: 'error', label: 'Its OAuth application is turned off on Cinna. Ask an administrator to turn it back on.' }
+    expect(credentialHealth({ ...app, oauthStatus: 'app_disabled' })).toEqual(off)
+    expect(credentialHealth(app, 'app_disabled')).toEqual(off)
+  })
+  it('names the application, not Google, in a grant to redo; neutral words before the first delivery named it', () => {
+    expect(credentialHealth({ ...app, oauthStatus: 'reauth_required' })).toEqual({ tone: 'error', label: 'My Company Odoo access expired' })
+    expect(credentialHealth({ ...app, oauthAppName: null }, 'pending_authorization')).toEqual({ tone: 'warning', label: 'Waiting for sign-in' })
+    expect(credentialHealth({ ...app, relation: 'shared', ownerEmail: 'boss@corp.test' }, 'reauth_required').label).toBe('My Company Odoo access expired — ask boss@corp.test to reconnect')
+    // Google's wording is as before.
+    expect(credentialHealth({ ...dto, type: 'gmail_oauth', oauthStatus: 'reauth_required' })).toEqual({ tone: 'error', label: 'Google access expired' })
+  })
+  it('shows the signed-in user as "Name <email>" when the delivery named them, else the email', () => {
+    expect(oauthAccountLabel(app)).toBe('Me Myself <me@odoo.test>')
+    expect(oauthAccountLabel({ ...app, grantedUserName: null })).toBe('me@odoo.test')
+    // A Google record never takes a name.
+    expect(oauthAccountLabel({ ...app, type: 'gmail_oauth' })).toBe('me@odoo.test')
+    expect(oauthAccountLabel({ ...app, grantedUserEmail: null, grantedUserName: null })).toBeNull()
+  })
+  it('names the type, with the application in the title only when the record’s own name does not say it', () => {
+    expect(credentialTypeName('oauth2_app')).toBe('OAuth application')
+    expect(credentialTypeIcon('oauth2_app')).not.toBe(credentialTypeIcon('gmail_oauth'))
+    expect(credentialTypeTitle(app)).toBe('OAuth application')
+    expect(credentialTypeTitle({ ...app, name: 'ERP for invoices' })).toBe('OAuth application · My Company Odoo')
+    expect(credentialTypeTitle({ ...app, name: 'ERP for invoices', oauthAppName: null })).toBe('OAuth application')
+  })
+  it('words a connect flow by its provider', () => {
+    expect(oauthFlowHealth({ state: 'waiting', error: null, provider: 'My Company Odoo' })).toEqual({ tone: 'warning', label: 'Waiting for My Company Odoo sign-in' })
+    expect(oauthFlowHealth({ state: 'failed', error: { code: 'timeout', message: 'x' }, provider: 'My Company Odoo' }).label).toBe('My Company Odoo sign-in was not finished in time.')
   })
 })

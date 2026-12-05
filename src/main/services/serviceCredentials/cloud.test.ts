@@ -5,7 +5,7 @@ vi.mock('../../host/runtimeHost', () => ({ runtimeHost: { http: { fetch: world.f
 vi.mock('../../db/users', () => ({ userRepo: { get: (id: string) => ({ type: 'cinna_user', cinnaServerUrl: world.servers[id] ?? `https://${id}.example.test` }) } }))
 vi.mock('../../auth/cinna-tokens', () => ({ getCinnaAccessToken: world.token }))
 vi.mock('../../auth/cinna-oauth', () => ({ CinnaReauthRequired: class extends Error {} }))
-import { serviceCredentialCloud } from './cloud'
+import { oauthAppsOf, serviceCredentialCloud } from './cloud'
 beforeEach(() => {
   world.fetch.mockReset(); world.token.mockReset()
   world.servers = {}; world.logs = []
@@ -61,8 +61,31 @@ it('keeps the generic error text for a 4xx carrying a body, on both calls, and l
 })
 it('sends a Google create’s Service URI only when one is given', async () => {
   world.fetch.mockImplementation(async () => new Response(JSON.stringify({ credential_id: 'x' }), { headers: { 'content-type': 'application/json' } }))
-  await serviceCredentialCloud.createOAuth('local-core', 'gmail_oauth_readonly', undefined, 'gmail')
+  await serviceCredentialCloud.createOAuth('local-core', 'gmail_oauth_readonly', undefined, { serviceUri: 'gmail' })
   await serviceCredentialCloud.createOAuth('local-core', 'gdrive_oauth')
-  expect(world.fetch.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('https://local-core.example.test/api/v1/external/credentials/oauth'))
-  expect(world.fetch.mock.calls.map(([, options]) => JSON.parse(options.body))).toEqual([{ type: 'gmail_oauth_readonly', service_uri: 'gmail' }, { type: 'gdrive_oauth' }])
+  await serviceCredentialCloud.createOAuth('local-core', 'oauth2_app', undefined, { oauthAppId: 'app-1', serviceUri: 'odoo' })
+  expect(world.fetch.mock.calls.map(([url]) => url)).toEqual(Array(3).fill('https://local-core.example.test/api/v1/external/credentials/oauth'))
+  expect(world.fetch.mock.calls.map(([, options]) => JSON.parse(options.body))).toEqual([{ type: 'gmail_oauth_readonly', service_uri: 'gmail' }, { type: 'gdrive_oauth' },
+    { type: 'oauth2_app', oauth_app_id: 'app-1', service_uri: 'odoo' }])
+})
+it('lists OAuth applications with the account bearer and keeps only well-formed rows', async () => {
+  world.fetch.mockImplementation(async () => new Response(JSON.stringify({ count: 7, data: [
+    { id: 'app-1', name: 'My Company Odoo', description: 'ERP', api_base_url: 'https://odoo.example.test' },
+    { id: 'app-2', name: 'Bare', description: null },
+    { id: 'bad id!', name: 'Bad id' }, { id: 'app-3', name: '' }, { id: 'app-4', name: 'x'.repeat(256) },
+    { id: 'app-5', name: 'Bad description', description: 3 }, null, 'nope'
+  ] }), { headers: { 'content-type': 'application/json' } }))
+  const answer = await serviceCredentialCloud.oauthApps('local-core')
+  expect(world.fetch.mock.calls[0][0]).toBe('https://local-core.example.test/api/v1/oauth-apps')
+  expect(world.fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer fixture-token')
+  expect(world.fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
+  // `api_base_url` is not kept: the renderer never needs it.
+  expect(answer.apps).toEqual([{ id: 'app-1', name: 'My Company Odoo', description: 'ERP' }, { id: 'app-2', name: 'Bare', description: null }])
+})
+it('answers a refused or malformed OAuth application list as data with no apps', async () => {
+  world.fetch.mockImplementationOnce(async () => new Response(JSON.stringify({ detail: { code: 'permission_denied', message: 'No.' } }), { status: 403, headers: { 'content-type': 'application/json' } }))
+  expect(await serviceCredentialCloud.oauthApps('local-core')).toMatchObject({ ok: false, status: 403, apps: null })
+  world.fetch.mockImplementationOnce(async () => new Response(JSON.stringify({ items: [] }), { headers: { 'content-type': 'application/json' } }))
+  expect(await serviceCredentialCloud.oauthApps('local-core')).toMatchObject({ ok: true, apps: null })
+  expect(oauthAppsOf({ data: [] })).toEqual([])
 })

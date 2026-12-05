@@ -226,6 +226,27 @@ except ValueError as e:
     }
   })
 
+  it('says an administrator disabled the OAuth application behind a token-less entry', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cinna-skill-runtime-'))
+    try {
+      const file = join(dir, 'credentials.json')
+      writeFileSync(file, JSON.stringify([{ id: 'o1', name: 'Odoo', type: 'oauth2_app', service_uri: 'odoo', is_placeholder: false, unavailable_reason: 'oauth_app_disabled', credential_data: {} }]))
+      const out = run(`
+from core.cinna_api import credentials, CredentialMissing
+try:
+    credentials.require_slot('odoo')
+except CredentialMissing as e:
+    print(e.reason)
+    print(e)
+`, { CINNA_CREDENTIALS_PATH: file })
+      expect(out).toContain('oauth_app_disabled')
+      expect(out).toContain('an administrator disabled this OAuth application')
+      expect(out).toContain('it works again once an administrator enables the application.')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('reads nothing without CINNA_CREDENTIALS_PATH, and never calls the platform for a token', () => {
     expect(run(`
 from core.cinna_api import credentials, CredentialMissing, CredentialRefreshError

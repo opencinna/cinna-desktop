@@ -18,7 +18,7 @@ const attachments = vi.fn(async () => ({ ok: true, value: [...extra, ...Object.e
   ref, origin: group === 'local' ? 'local' : 'cloud', group, groupLabel: group === 'local' ? 'This computer' : group === 'acct' ? 'Ann' : 'Signed-out account',
   state: group === 'local' ? 'ready' : group === 'acct' ? 'not_cached' : 'account_unavailable', serverUrl: group === 'acct' ? 'https://core.example.com' : null,
   account: group === 'acct' ? { name: 'Ann Lee', email: 'ann@example.com' } : null,
-  credential: group === 'local' || group === 'acct' ? { id: ref, origin: group === 'local' ? 'local' : 'cloud', cloudId: group === 'acct' ? `core-${ref}` : null, name: `Cred ${ref}`, type: 'api_token', serviceUri: null, notes: null, status: 'complete', isPlaceholder: false, relation: group === 'acct' ? 'shared' : 'owned', ownerEmail: group === 'acct' ? 'ann@example.com' : null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null } : null
+  credential: group === 'local' || group === 'acct' ? { id: ref, origin: group === 'local' ? 'local' : 'cloud', cloudId: group === 'acct' ? `core-${ref}` : null, name: `Cred ${ref}`, type: 'api_token', serviceUri: null, notes: null, status: 'complete', isPlaceholder: false, relation: group === 'acct' ? 'shared' : 'owned', ownerEmail: group === 'acct' ? 'ann@example.com' : null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null } : null
 })))] }))
 const setAttachments = vi.fn(async (_id: string, group: string, refs: string[]) => {
   if (release === null && refs.includes('y')) await new Promise<void>(resolve => { release = resolve })
@@ -120,7 +120,7 @@ describe('ServiceCredentialsTab', () => {
     stored = {}; release = null
     extra = [{ ref: 'key-1', origin: 'cloud', group: 'acct-key', groupLabel: 'Ann', state: 'key_unavailable', serverUrl: 'https://core.example.com', account: { name: 'Ann Lee', email: 'ann@example.com' },
       credential: { id: 'row-key', origin: 'cloud', cloudId: 'key-1', name: 'CRM key', type: 'agent_api', serviceUri: 'crm', notes: null, status: 'complete', isPlaceholder: false, relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: 'r', hasValues: false, expiresAt: null,
-        keyStatus: 'revoked_by_issuer', agentApi: { producerName: 'CRM agent', issuerEmail: 'bob@example.com' }, keyBlocked: null, oauthStatus: null, grantedUserEmail: null } }]
+        keyStatus: 'revoked_by_issuer', agentApi: { producerName: 'CRM agent', issuerEmail: 'bob@example.com' }, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null } }]
     try {
       renderTab()
       const row = (await screen.findByText('CRM key')).closest('li')!
@@ -138,7 +138,7 @@ describe('ServiceCredentialsTab', () => {
     stored = {}; release = null
     extra = [{ ref: 'key-2', origin: 'cloud', group: 'acct-key', groupLabel: 'Ann', state: 'key_unavailable', serverUrl: 'https://core.example.com', account: { name: 'Ann Lee', email: 'ann@example.com' },
       credential: { id: 'row-key2', origin: 'cloud', cloudId: 'key-2', name: 'Blocked key', type: 'agent_api', serviceUri: 'crm', notes: null, status: 'complete', isPlaceholder: false, relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: 'r', hasValues: false, expiresAt: null,
-        keyStatus: 'active', agentApi: null, keyBlocked: 'insecure_base_url', oauthStatus: null, grantedUserEmail: null } }]
+        keyStatus: 'active', agentApi: null, keyBlocked: 'insecure_base_url', oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null } }]
     try {
       renderTab()
       const row = (await screen.findByText('Blocked key')).closest('li')!
@@ -157,7 +157,7 @@ describe('ServiceCredentialsTab', () => {
   describe('Reconnect', () => {
     const google = (ref: string, state: ServiceCredentialAttachmentDto['state'], over: Partial<NonNullable<ServiceCredentialAttachmentDto['credential']>> = {}): ServiceCredentialAttachmentDto => ({ ref, origin: 'cloud', group: 'acct-g', groupLabel: 'Ann', state, serverUrl: 'https://core.example.com', account: { name: 'Ann Lee', email: 'ann@example.com' },
       credential: { id: `row-${ref}`, origin: 'cloud', cloudId: ref, name: `Mail ${ref}`, type: 'gmail_oauth', serviceUri: null, notes: null, status: 'complete', isPlaceholder: false, relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: 'r', hasValues: false, expiresAt: null,
-        keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: state === 'ready' ? 'ready' : 'reauth_required', grantedUserEmail: null, ...over } })
+        keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: state === 'ready' ? 'ready' : 'reauth_required', grantedUserEmail: null, oauthAppName: null, grantedUserName: null, ...over } })
 
     it('is offered only on a Google row waiting for or refused its grant, and opens the modal on the new flow', async () => {
       stored = {}; release = null
@@ -223,7 +223,7 @@ describe('ServiceCredentialsTab', () => {
     const flow = (over: Record<string, unknown> = {}) => ({ id: 'f1', agentId: 'folder:a', group: 'acct-w', type: 'gcalendar_oauth_readonly', credentialId: null, reconnect: false, state: 'waiting', error: null, expiresAt: 1, ...over })
     const record = (ref: string, state: ServiceCredentialAttachmentDto['state'], name = `Cal ${ref}`): ServiceCredentialAttachmentDto => ({ ref, origin: 'cloud', group: 'acct-w', groupLabel: 'Work', state, serverUrl: 'https://core.example.com', account: { name: 'Wendy', email: 'w@example.com' },
       credential: { id: `row-${ref}`, origin: 'cloud', cloudId: ref, name, type: 'gcalendar_oauth_readonly', serviceUri: null, notes: null, status: 'complete', isPlaceholder: false, relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: 'r', hasValues: false, expiresAt: null,
-        keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: state === 'ready' ? 'ready' : 'reauth_required', grantedUserEmail: null } })
+        keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: state === 'ready' ? 'ready' : 'reauth_required', grantedUserEmail: null, oauthAppName: null, grantedUserName: null } })
     const fire = () => act(async () => { changed.forEach(cb => cb()) })
     afterEach(() => { extra = []; oauthFlow.mockResolvedValue({ ok: true, value: null }) })
 
@@ -423,7 +423,7 @@ describe('ServiceCredentialsTab: Credentials Lock (round 3)', () => {
     extra = [{ ref: 'x', origin: 'local', group: 'local', groupLabel: 'This computer', state: 'incomplete', serverUrl: null, account: null,
       credential: { id: 'x', origin: 'local', cloudId: null, name: 'Cred x', type: 'api_token', serviceUri: null, notes: null, status: 'incomplete', isPlaceholder: false,
         relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null,
-        oauthStatus: null, grantedUserEmail: null } } as unknown as ServiceCredentialAttachmentDto]
+        oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null } } as unknown as ServiceCredentialAttachmentDto]
     stored = {}; release = null
     renderLocked()
     await waitFor(() => expect(protectedRow('x')).toBeTruthy())
@@ -440,7 +440,7 @@ describe('ServiceCredentialsTab: Credentials Lock (round 3)', () => {
     serverUrl: origin === 'local' ? null : 'https://core.example.com', account: origin === 'local' ? null : { name: 'Ann Lee', email: 'ann@example.com' },
     credential: { id: ref, origin, cloudId: origin === 'local' ? null : `core-${ref}`, name: `Cred ${ref}`, type: 'api_token', serviceUri: null, notes: null, status: 'complete', isPlaceholder: false,
       relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null,
-      oauthStatus: null, grantedUserEmail: null } })
+      oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null } })
 
   it('locked: a protected record another build sealed names that build, and Enter again… opens its Replace… form', async () => {
     api.credentialsLock = lockApi

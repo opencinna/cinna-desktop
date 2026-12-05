@@ -14,7 +14,7 @@ import type { ComposerReadiness } from './ComposerReadiness'
 
 afterEach(() => vi.useRealTimers())
 
-const { isCatalogCommand, RefusableExamplePrompts, readinessNoticeItem, skillCredentialsNotice, credentialRows, useDropSettledPrompts, folderCredentialsNotice, folderGoogleSlot, skillGoogleSlot, slotOAuthAction } = await import('./ComposerReadiness')
+const { isCatalogCommand, RefusableExamplePrompts, readinessNoticeItem, skillCredentialsNotice, credentialRows, useDropSettledPrompts, folderCredentialsNotice, folderOAuthSlot, skillOAuthSlot, slotOAuthAction, directOAuthSlot } = await import('./ComposerReadiness')
 const { useSkillCredentialPromptStore } = await import('../../stores/skillCredentialPrompt.store')
 const { ComposerNoticePanel } = await import('./ComposerNoticePanel')
 
@@ -329,13 +329,13 @@ describe('Authorize on a credential row', () => {
   }
 
   it('picks exactly one missing Google slot, and nothing for several or for another type', () => {
-    expect(folderGoogleSlot(folderOf([slot('mail', 'gmail_oauth_readonly'), slot('erp', 'api_token', true)]))).toEqual({ slotKey: 'mail', type: 'gmail_oauth_readonly' })
-    expect(folderGoogleSlot(folderOf([slot('mail', 'gmail_oauth_readonly'), slot('drive', 'gdrive_oauth')]))).toBeNull()
-    expect(folderGoogleSlot(folderOf([slot('erp', 'api_token')]))).toBeNull()
+    expect(folderOAuthSlot(folderOf([slot('mail', 'gmail_oauth_readonly'), slot('erp', 'api_token', true)]))).toEqual({ slotKey: 'mail', type: 'gmail_oauth_readonly' })
+    expect(folderOAuthSlot(folderOf([slot('mail', 'gmail_oauth_readonly'), slot('drive', 'gdrive_oauth')]))).toBeNull()
+    expect(folderOAuthSlot(folderOf([slot('erp', 'api_token')]))).toBeNull()
     const two = folderOf([], [skill('inbox', [cred('gmail', 'gmail_oauth')]), skill('digest', [cred('gmail', 'gmail_oauth')])])
-    expect(skillGoogleSlot(two, ['inbox', 'digest'])).toEqual({ slotKey: 'skill:gmail', type: 'gmail_oauth' })
-    expect(skillGoogleSlot(folderOf([], [skill('inbox', [cred('gmail', 'gmail_oauth'), cred('cal', 'gcalendar_oauth')])]), ['inbox'])).toBeNull()
-    expect(skillGoogleSlot(folderOf([], [skill('erp', [cred('erp-api', 'api_token')])]), ['erp'])).toBeNull()
+    expect(skillOAuthSlot(two, ['inbox', 'digest'])).toEqual({ slotKey: 'skill:gmail', type: 'gmail_oauth' })
+    expect(skillOAuthSlot(folderOf([], [skill('inbox', [cred('gmail', 'gmail_oauth'), cred('cal', 'gcalendar_oauth')])]), ['inbox'])).toBeNull()
+    expect(skillOAuthSlot(folderOf([], [skill('erp', [cred('erp-api', 'api_token')])]), ['erp'])).toBeNull()
   })
 
   it('takes main’s verdict: Reconnect where the dialog says so, nothing without an account or before main answered', () => {
@@ -383,7 +383,7 @@ describe('Authorize on a credential row', () => {
   it('holds Authorize, dimmed and saying why, while another sign-in of the agent waits', () => {
     const blocked = authorizeWith('blocked')
     const notice = folderCredentialsNotice(folderOf([slot('mail', 'gmail_oauth_readonly')]), vi.fn(), blocked)!
-    expect(notice).toMatchObject({ text: 'Finish the other sign-in first.', title: 'Finish the other Google sign-in first.' })
+    expect(notice).toMatchObject({ text: 'Finish the other sign-in first.', title: 'Finish the other sign-in first.' })
     render(<Row notice={notice} />)
     const button = screen.getByRole('button', { name: 'Authorize' })
     expect(button.getAttribute('aria-disabled')).toBe('true')
@@ -412,6 +412,38 @@ describe('Authorize on a credential row', () => {
     expect(authorize.onAuthorize).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss skill credential prompt' }))
     expect(dismiss).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Authorize on a credential row: an OAuth application slot', () => {
+  const slot = (name: string, type: string) => ({ name, type, optional: false, envPrefix: null, serviceUri: null, expectedKeys: [], presentKeys: [], satisfied: false, attachment: null })
+  const folderOf = (credentials: ReturnType<typeof slot>[]) => ({ id: 'folder:kit', readiness: 'credentials_needed', readinessReason: 'Missing credential: erp.', credentials, skills: [] }) as never
+  const setupWith = (oauth: 'authorize' | 'reconnect', notReady: unknown = null) => ({ oauthAccount: true, setupNeeded: true, skillSlots: [], slots: [{ name: 'erp', type: 'oauth2_app', oauth, attached: null, notReady }] }) as never
+  const app = (id: string, name: string) => ({ id, name, description: null })
+
+  it('authorizes from the row with exactly one application, naming it; several or none (or still loading) stay Finish setup', () => {
+    const candidate = folderOAuthSlot(folderOf([slot('erp', 'oauth2_app')]))
+    expect(candidate).toEqual({ slotKey: 'erp', type: 'oauth2_app' })
+    const one = directOAuthSlot(candidate, setupWith('authorize'), [app('app-1', 'My Company Odoo')])
+    expect(one).toEqual({ slot: { slotKey: 'erp', type: 'oauth2_app', provider: 'My Company Odoo' }, action: 'authorize', appId: 'app-1' })
+    expect(directOAuthSlot(candidate, setupWith('authorize'), [app('app-1', 'My Company Odoo'), app('app-2', 'Other ERP')])).toBeNull()
+    expect(directOAuthSlot(candidate, setupWith('authorize'), [])).toBeNull()
+    expect(directOAuthSlot(candidate, setupWith('authorize'), undefined)).toBeNull()
+    // The row's words name the application.
+    const authorize = { ...one!, state: { phase: 'idle' as const, error: null }, onAuthorize: vi.fn(), onReopen: vi.fn() }
+    const notice = folderCredentialsNotice(folderOf([slot('erp', 'oauth2_app')]), vi.fn(), authorize)!
+    expect(notice.text).toBe('My Company Odoo isn’t connected.')
+    render(<ComposerNoticePanel notices={[notice]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
+    expect(authorize.onAuthorize).toHaveBeenCalledTimes(1)
+  })
+
+  it('reconnects from the row whatever the applications, by the record’s application name', () => {
+    const candidate = folderOAuthSlot(folderOf([slot('erp', 'oauth2_app')]))
+    const renews = { name: 'ERP for invoices', oauthAppName: 'My Company Odoo' }
+    expect(directOAuthSlot(candidate, setupWith('reconnect', renews), undefined)).toEqual({ slot: { slotKey: 'erp', type: 'oauth2_app', provider: 'My Company Odoo' }, action: 'reconnect', appId: null })
+    // A Google slot is unchanged: no application asked for.
+    expect(directOAuthSlot({ slotKey: 'erp', type: 'gmail_oauth' }, setupWith('authorize'), undefined)).toEqual({ slot: { slotKey: 'erp', type: 'gmail_oauth' }, action: 'authorize', appId: null })
   })
 })
 

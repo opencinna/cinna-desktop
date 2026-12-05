@@ -31,11 +31,13 @@ export function registerServiceCredentialHandlers(): void {
   // The accounts the agent's credentials come from that cannot supply them now (the composer's warning rows).
   ipcHandle('service-credentials:unavailable-accounts', (_, id: string) => outcome(() => agentAccountsService.unavailable(id)))
   ipcHandle('service-credentials:setup-skills', (_, id: string) => outcome(() => service.autoAttachSkills(id)))
-  // Google OAuth connect: the flow lives in main; refusals come back as `{ok: false, code}`.
-  ipcHandle('service-credentials:create-oauth', (_, id: string, group: string, type: string) => outcome(() => service.createOAuth(id, group, type)))
+  // OAuth connect (Google, `oauth2_app`): the flow lives in main; refusals come back as `{ok: false, code}`.
+  ipcHandle('service-credentials:create-oauth', (_, id: string, group: string, type: string, oauthAppId?: string | null) => outcome(() => service.createOAuth(id, group, type, oauthAppId)))
+  // The account's enabled OAuth applications (New OAuth application credential, Finish setup's picker).
+  ipcHandle('service-credentials:oauth-apps', (_, id: string, group?: string | null) => outcome(() => service.oauthApps(id, group)))
   ipcHandle('service-credentials:reconnect-oauth', (_, id: string, group: string, ref: string) => outcome(() => service.reconnectOAuth(id, group, ref)))
-  // Authorize one missing Google slot (Finish setup, the composer): main reads its type and Service URI from its own scan.
-  ipcHandle('service-credentials:authorize-slot', (_, id: string, slotKey: string) => outcome(() => service.authorizeSlot(id, slotKey)))
+  // Authorize one missing OAuth slot (Finish setup, the composer): main reads its type and Service URI from its own scan.
+  ipcHandle('service-credentials:authorize-slot', (_, id: string, slotKey: string, oauthAppId?: string | null) => outcome(() => service.authorizeSlot(id, slotKey, oauthAppId)))
   ipcHandle('service-credentials:oauth-flow', (_, id: string) => outcome(() => service.oauthFlow(id)))
   ipcHandle('service-credentials:reopen-oauth', (_, id: string, flowId: string) => outcome(() => service.reopenOAuth(id, flowId)))
   ipcHandle('service-credentials:cancel-oauth', (_, id: string, flowId: string) => outcome(() => service.cancelOAuth(id, flowId)))

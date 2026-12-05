@@ -27,6 +27,8 @@ const attachmentHealth: Record<ServiceCredentialAttachmentState, CredentialHealt
   pending_authorization: { tone: 'warning', label: 'Waiting for Google sign-in' },
   // No "reconnect" here: only the agent tab offers it, beside the label (rule 12).
   reauth_required: { tone: 'error', label: 'Google access expired' },
+  // `oauth2_app`: only an administrator can fix it, so nothing to reconnect.
+  app_disabled: { tone: 'error', label: 'Its OAuth application is turned off on Cinna. Ask an administrator to turn it back on.' },
   // Unseal… beside it asks for Touch ID or the password, then this agent gets it.
   sealed: { tone: 'warning', label: 'Sealed by Credentials Lock — not delivered here until unsealed' },
   // Named by the build when main knows it (`sealedOtherBuildHealth`); Enter again… beside a local one.
@@ -43,29 +45,53 @@ export function attachmentDtoHealth(a: Pick<ServiceCredentialAttachmentDto, 'cre
   return a.state === 'sealed_other_build' ? sealedOtherBuildHealth(a.sealedBy) : credentialHealth(a.credential, a.state)
 }
 
+type GrantFacts = Pick<ServiceCredentialDto, 'relation' | 'ownerEmail'> & Partial<Pick<ServiceCredentialDto, 'type' | 'oauthAppName'>>
+
 /**
- * A Google record's grant. Only its owner can sign in again, so a shared record
- * says whom to ask instead.
+ * Who an OAuth record signs in with, for wording: "Google" for a Google type, else its OAuth application's
+ * name, or null when it is not known yet (an `oauth2_app` record before its first delivery).
  */
-function googleGrantHealth(state: 'pending_authorization' | 'reauth_required', dto: Pick<ServiceCredentialDto, 'relation' | 'ownerEmail'> | null): CredentialHealth {
-  if (dto?.relation !== 'shared') return attachmentHealth[state]
-  const owner = dto.ownerEmail ?? 'the owner'
-  return state === 'reauth_required'
-    ? { tone: 'error', label: `Google access expired — ask ${owner} to reconnect` }
-    : { tone: 'warning', label: `Waiting for ${owner} to finish Google sign-in` }
+export function oauthProvider(dto: Partial<Pick<ServiceCredentialDto, 'type' | 'oauthAppName'>> | null | undefined): string | null {
+  if (!dto?.type || dto.type !== 'oauth2_app') return 'Google'
+  return dto.oauthAppName || null
 }
 
-/** A failed connect flow's reason in the user's words; main's message for anything else. */
-const flowErrors: Record<string, string> = {
-  timeout: 'Google sign-in was not finished in time.',
-  oauth_not_configured: 'Google sign-in is not set up on this Cinna server.',
-  reauth_required: 'Sign in to this Cinna account again.'
+/**
+ * An OAuth record's grant (Google, `oauth2_app`). Only its owner can sign in again, so a shared record
+ * says whom to ask instead. Named by its provider; a neutral sentence when that is not known.
+ */
+function grantHealth(state: 'pending_authorization' | 'reauth_required', dto: GrantFacts | null): CredentialHealth {
+  const provider = oauthProvider(dto)
+  const shared = dto?.relation === 'shared', owner = dto?.ownerEmail ?? 'the owner'
+  if (provider === 'Google' && !shared) return attachmentHealth[state]
+  const expired = provider ? `${provider} access expired` : 'Access expired'
+  const signIn = provider ? `${provider} sign-in` : 'sign-in'
+  if (state === 'reauth_required') return { tone: 'error', label: shared ? `${expired} — ask ${owner} to reconnect` : expired }
+  return { tone: 'warning', label: shared ? `Waiting for ${owner} to finish ${signIn}` : `Waiting for ${signIn}` }
 }
-export const oauthFlowErrorText = (error: OAuthConnectFlow['error']): string => error ? flowErrors[error.code] ?? error.message : 'Google sign-in did not finish.'
 
-/** A Google connect flow in progress, as the health of the row that stands for it. */
-export function oauthFlowHealth(flow: Pick<OAuthConnectFlow, 'state' | 'error'>): CredentialHealth {
-  return flow.state === 'failed' ? { tone: 'error', label: oauthFlowErrorText(flow.error) } : attachmentHealth.pending_authorization
+/** A failed connect flow's reason in the user's words; main's message for anything else. `provider`: who it signed in with. */
+export const oauthFlowErrorText = (error: OAuthConnectFlow['error'], provider = 'Google'): string => {
+  if (!error) return `${provider} sign-in did not finish.`
+  if (error.code === 'timeout') return `${provider} sign-in was not finished in time.`
+  if (error.code === 'oauth_not_configured') return `${provider} sign-in is not set up on this Cinna server.`
+  if (error.code === 'reauth_required') return 'Sign in to this Cinna account again.'
+  return error.message
+}
+
+/** A connect flow in progress, as the health of the row that stands for it. */
+export function oauthFlowHealth(flow: Pick<OAuthConnectFlow, 'state' | 'error'> & Partial<Pick<OAuthConnectFlow, 'provider'>>): CredentialHealth {
+  const provider = flow.provider ?? 'Google'
+  return flow.state === 'failed' ? { tone: 'error', label: oauthFlowErrorText(flow.error, provider) } : { tone: 'warning', label: `Waiting for ${provider} sign-in` }
+}
+
+/**
+ * The account an OAuth record was authorized for, as its row names it: an `oauth2_app` record's
+ * "Name <email>" once a delivery named the user, else the email (or username); null before consent.
+ */
+export function oauthAccountLabel(dto: Pick<ServiceCredentialDto, 'type' | 'grantedUserEmail'> & Partial<Pick<ServiceCredentialDto, 'grantedUserName'>> | null | undefined): string | null {
+  if (!dto?.grantedUserEmail) return dto?.type === 'oauth2_app' && dto.grantedUserName ? dto.grantedUserName : null
+  return dto.type === 'oauth2_app' && dto.grantedUserName && dto.grantedUserName !== dto.grantedUserEmail ? `${dto.grantedUserName} <${dto.grantedUserEmail}>` : dto.grantedUserEmail
 }
 
 type KeyFacts = Pick<ServiceCredentialDto, 'keyStatus' | 'agentApi'> & Partial<Pick<ServiceCredentialDto, 'keyBlocked'>>
@@ -100,13 +126,14 @@ export function agentApiKeyHealth(dto: KeyFacts | null | undefined): CredentialH
  */
 export function credentialHealth(dto: ServiceCredentialDto | null, attachmentState?: ServiceCredentialAttachmentState, now = Date.now()): CredentialHealth {
   if (attachmentState === 'key_unavailable') return dto?.keyStatus === 'active' && !dto.keyBlocked ? attachmentHealth.key_unavailable : agentApiKeyHealth(dto)
-  if (attachmentState === 'pending_authorization' || attachmentState === 'reauth_required') return googleGrantHealth(attachmentState, dto)
+  if (attachmentState === 'pending_authorization' || attachmentState === 'reauth_required') return grantHealth(attachmentState, dto)
   if (attachmentState) return attachmentHealth[attachmentState]
   if (!dto) return attachmentHealth.missing
   // An issued key's own status says more than anything below it.
   if ((dto.keyStatus != null && dto.keyStatus !== 'active') || dto.keyBlocked) return agentApiKeyHealth(dto)
   // A Google record's grant, likewise: until consent is finished its values say nothing.
-  if (dto.oauthStatus === 'pending_authorization' || dto.oauthStatus === 'reauth_required') return googleGrantHealth(dto.oauthStatus, dto)
+  if (dto.oauthStatus === 'pending_authorization' || dto.oauthStatus === 'reauth_required') return grantHealth(dto.oauthStatus, dto)
+  if (dto.oauthStatus === 'app_disabled') return attachmentHealth.app_disabled
   if (!dto.localUseAllowed) return attachmentHealth.local_use_not_allowed
   if (dto.isPlaceholder || dto.status !== 'complete') return attachmentHealth.incomplete
   if (dto.expiresAt !== null && dto.expiresAt <= now) return attachmentHealth.expired

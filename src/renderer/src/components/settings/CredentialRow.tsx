@@ -93,7 +93,7 @@ export function CredentialRow({ name, type, typeTitle, badge, serviceUri, accoun
   /** Tooltip and accessible name of the type icon, when it says more than the badge. */
   typeTitle?: string
   serviceUri?: string | null
-  /** The Google account the record was granted for; null before consent and for other types. */
+  /** The account an OAuth record was granted for (`oauthAccountLabel`); null before consent and for other types. */
   account?: string | null
   /** The declared slot the record serves (Protected values), as inline code in the account's place; `title` says more. */
   slot?: { name: string; title?: string } | null

@@ -8,7 +8,7 @@ import { ServiceCredentialsSection } from './ServiceCredentialsSection'
 const local: ServiceCredentialDto = {
   id: 'local', origin: 'local', cloudId: null, name: 'Local token', type: 'api_token',
   serviceUri: null, notes: null, status: 'complete', isPlaceholder: false, relation: 'owned',
-  ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null
+  ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null
 }
 const remote: ServiceCredentialDto = { ...local, id: 'cloud', origin: 'cloud', cloudId: 'cloud', name: 'Cloud token' }
 const list = vi.fn(), sync = vi.fn(), save = vi.fn(), remove = vi.fn(), openExternal = vi.fn()
@@ -261,6 +261,20 @@ it('names a Google record’s granted account in place of a type badge that woul
   expect(screen.getByText('bob@gmail.com')).toBeTruthy()
   // No Reconnect here, so the label promises none (rule 12).
   expect(screen.getByRole('img', { name: 'Google access expired' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Reconnect/ })).toBeNull()
+})
+
+it('names an OAuth application record’s user as "Name <email>", its application in the type title, and a turned-off application without Reconnect', async () => {
+  const odoo: ServiceCredentialDto = { ...remote, id: 'o', cloudId: 'o', name: 'ERP for invoices', type: 'oauth2_app', oauthStatus: 'ready', grantedUserEmail: 'me@odoo.test', oauthAppName: 'My Company Odoo', grantedUserName: 'Me Myself' }
+  const off: ServiceCredentialDto = { ...odoo, id: 'p', cloudId: 'p', name: 'Old ERP', oauthStatus: 'app_disabled', grantedUserEmail: 'old@odoo.test', grantedUserName: null, oauthAppName: null }
+  list.mockResolvedValue({ ok: true, value: { items: [odoo, off], lastSync: 1, error: null, secureStorage: true } })
+  render(<QueryClientProvider client={queryClient}><ServiceCredentialsSection cloud /></QueryClientProvider>)
+  await screen.findByText('ERP for invoices')
+  expect(screen.getByText('Me Myself <me@odoo.test>')).toBeTruthy()
+  expect(screen.getByText('old@odoo.test')).toBeTruthy()
+  expect(screen.getByRole('img', { name: 'OAuth application · My Company Odoo' })).toBeTruthy()
+  expect(screen.getAllByText('OAuth application')).toHaveLength(2)
+  expect(screen.getByRole('img', { name: 'Its OAuth application is turned off on Cinna. Ask an administrator to turn it back on.' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /Reconnect/ })).toBeNull()
 })
 

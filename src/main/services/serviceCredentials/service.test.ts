@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import type { ServiceCredentialRow } from '../../db/serviceCredentials'
-const world = vi.hoisted(() => ({ user: '__default__', home: '', secure: true, agents: [] as any[], rows: new Map<string, any>(), metadata: [] as any[], byUser: {} as Record<string, any[]>, identity: false, users: new Map<string, any>(), unlocked: new Set<string>(), token: 'fixture-cloud-token-123', allowed: true, fetch: vi.fn(), list: vi.fn(), provision: vi.fn(), open: vi.fn(), oauthCreate: vi.fn(), oauthAuthorize: vi.fn(), accessToken: vi.fn(), recorded: new Map<string, any>(), refs: new Map<string, Map<string, any>>(), noTokens: new Set<string>(), roots: [] as { exists: boolean; listable?: boolean }[], hold: new Map<string, Promise<void>>() }))
+const world = vi.hoisted(() => ({ user: '__default__', home: '', secure: true, agents: [] as any[], rows: new Map<string, any>(), metadata: [] as any[], byUser: {} as Record<string, any[]>, identity: false, users: new Map<string, any>(), unlocked: new Set<string>(), token: 'fixture-cloud-token-123', allowed: true, fetch: vi.fn(), list: vi.fn(), provision: vi.fn(), open: vi.fn(), oauthCreate: vi.fn(), oauthAuthorize: vi.fn(), accessToken: vi.fn(), oauthApps: vi.fn(), recorded: new Map<string, any>(), refs: new Map<string, Map<string, any>>(), noTokens: new Set<string>(), roots: [] as { exists: boolean; listable?: boolean }[], hold: new Map<string, Promise<void>>() }))
 vi.mock('../../host/runtimeHost', () => ({ runtimeHost: { getPath: () => world.home, shell: { openExternal: (url: string) => world.open(url) }, keystore: {
   isEncryptionAvailable: () => true,
   isSecureStorageAvailable: () => world.secure,
@@ -19,14 +19,14 @@ vi.mock('../../db/credentialAccounts', () => ({ credentialAccountRepo: { list: (
   // A copy each way, as the app_settings rows are: the service's own map never aliases the store.
   credentialRefRepo: { list: () => new Map([...world.refs].map(([k, v]) => [k, new Map(v)])), set: (key: string, refs: Map<string, any>) => { if (refs.size) world.refs.set(key, new Map(refs)); else world.refs.delete(key) } } }))
 vi.mock('../../db/users', () => ({ userRepo: { get: (id: string) => world.users.get(id) ?? ({ id, type: id === '__default__' ? 'local_user' : 'cinna_user', cinnaServerUrl: 'http://localhost:8000', displayName: id, username: id, passwordHash: null }), list: () => [...world.users.values()] } }))
-vi.mock('../../db/serviceCredentials', () => ({ credentialDto: (r: ServiceCredentialRow) => { const { keyStub: _stub, ...m } = JSON.parse(r.metadata); return { ...m, keyStatus: m.keyStatus ?? null, agentApi: m.agentApi ?? null, keyBlocked: m.keyBlocked ?? null, oauthStatus: m.oauthStatus ?? null, grantedUserEmail: m.grantedUserEmail ?? null, id: r.id, origin: r.origin, cloudId: r.cloud_id, hasValues: !!r.payload_enc, expiresAt: r.expires_at } }, serviceCredentialRepo: {
+vi.mock('../../db/serviceCredentials', () => ({ credentialDto: (r: ServiceCredentialRow) => { const { keyStub: _stub, ...m } = JSON.parse(r.metadata); return { ...m, keyStatus: m.keyStatus ?? null, agentApi: m.agentApi ?? null, keyBlocked: m.keyBlocked ?? null, oauthStatus: m.oauthStatus ?? null, grantedUserEmail: m.grantedUserEmail ?? null, oauthAppName: m.oauthAppName ?? null, grantedUserName: m.grantedUserName ?? null, id: r.id, origin: r.origin, cloudId: r.cloud_id, hasValues: !!r.payload_enc, expiresAt: r.expires_at } }, serviceCredentialRepo: {
   list: (id: string) => [...world.rows.values()].filter(r => r.user_id === id), get: (id: string) => world.rows.get(id), put: (r: any) => world.rows.set(r.id, r), remove: (id: string) => world.rows.delete(id), clearProfile: (id: string) => { for (const [key, row] of world.rows) if (row.user_id === id && row.origin === 'cloud') world.rows.delete(key) }
 } }))
 vi.mock('../localAgents/localAgentService', () => ({ localAgentService: { list: () => ({ agents: world.agents, roots: world.roots, homeAccess: 'ready', homeMissing: false }), get: (_: string, id: string) => { const a = world.agents.find(a => a.id === id); if (!a) throw new Error('Agent missing'); return a } } }))
 vi.mock('../localAgents/scannerService', () => ({ markAllRootsDirty() {} }))
 vi.mock('../../shell/env', () => ({ getShellEnv: async () => process.env, usableTool: async (bin: string) => bin }))
 vi.mock('./cloud', () => ({ serviceCredentialCloud: { list: (...args: unknown[]) => world.list(...args), materialize: (...args: unknown[]) => world.fetch(...args), provisionLocal: (...args: unknown[]) => world.provision(...args),
-  createOAuth: (...args: unknown[]) => world.oauthCreate(...args), authorizeOAuth: (...args: unknown[]) => world.oauthAuthorize(...args), accessToken: (...args: unknown[]) => world.accessToken(...args) } }))
+  createOAuth: (...args: unknown[]) => world.oauthCreate(...args), authorizeOAuth: (...args: unknown[]) => world.oauthAuthorize(...args), accessToken: (...args: unknown[]) => world.accessToken(...args), oauthApps: (...args: unknown[]) => world.oauthApps(...args) } }))
 import { keyApiUrl, oauthFlowTiming, tokenTiming, serviceCredentialService as service } from './service'
 import { publishEvent } from '../../host/events'
 import { SERVICE_CREDENTIALS_CHANGED } from '../../../shared/serviceCredentials'
@@ -1595,7 +1595,7 @@ describe('Google OAuth credentials (core-brokered)', () => {
       const flow = await service.createOAuth(a.id, acc, 'gmail_oauth_readonly')
       expect(flow).toMatchObject({ agentId: a.id, group: acc, type: 'gmail_oauth_readonly', credentialId: 'g-new', reconnect: false, slot: null, state: 'waiting', error: null })
       // New from the Credentials tab gives no Service URI.
-      expect(world.oauthCreate).toHaveBeenCalledWith('account-a', 'gmail_oauth_readonly', expect.anything(), undefined)
+      expect(world.oauthCreate).toHaveBeenCalledWith('account-a', 'gmail_oauth_readonly', expect.anything(), { serviceUri: undefined, oauthAppId: undefined })
       expect(world.open).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/auth?state=fixture-state-g-new')
       // The consent URL stays in main.
       expect(JSON.stringify([flow, service.oauthFlow(a.id)])).not.toContain('fixture-state')
@@ -1725,7 +1725,7 @@ describe('Google OAuth credentials (core-brokered)', () => {
       a.credentials = credentials; a.skills = skills
       return a
     }
-    const sent = () => world.oauthCreate.mock.calls.map(([user, type, , serviceUri]) => [user, type, serviceUri])
+    const sent = () => world.oauthCreate.mock.calls.map(([user, type, , options]) => [user, type, options.serviceUri])
 
     it('creates the record with the agent slot’s Service URI, attaches it once ready, and marks it as attached by hand', async () => {
       const a = await slotAgent([plain(), gmail('g-new', { oauth_status: 'pending_authorization', granted_user_email: null })], [mailSlot()], [], ['plain'])
@@ -1956,7 +1956,7 @@ except CredentialRefreshError as e:
           .mockResolvedValueOnce({ status: 200, ok: true, body: { access_token: 'ya29.after-retry-FFF666', token_type: 'Bearer', expires_at: now() + 900, refreshed: true } })
         expect(await python("'g-1', min_ttl=1800", env)).toBe('ya29.after-retry-FFF666')
         world.accessToken.mockResolvedValue({ status: 502, ok: false, body: { detail: { code: 'provider_error', message: 'Google said no' } } })
-        expect(await python("'g-1', min_ttl=1800", env)).toMatch(/^error provider_error provider_error: Google could not issue/)
+        expect(await python("'g-1', min_ttl=1800", env)).toMatch(/^error provider_error provider_error: the OAuth provider could not issue/)
         // Cinna unreachable: the synced token while it lasts.
         world.accessToken.mockRejectedValue(Object.assign(new Error('offline'), { code: 'request_failed' }))
         expect(await python("'g-1', min_ttl=1800", env)).toBe('ya29.after-retry-FFF666')
@@ -2038,6 +2038,152 @@ except CredentialRefreshError as e:
         await vi.waitFor(() => expect(file(p.path!).find(e => e.id === 'g-1').credential_data).toMatchObject({ access_token: 'ya29.newer-JJJ000', expires_at: fresh }))
         expect(file((await prepare(a.id)).path!).find(e => e.id === 'g-1').credential_data.access_token).toBe('ya29.newer-JJJ000')
       } finally { release({ items: [], refused: [], current_user: null, owner_identity: null }); turn.release() }
+    })
+  })
+
+  describe('OAuth application (oauth2_app) records', () => {
+    const odoo = (id = 'o-1', extra: Record<string, unknown> = {}) => ({ id, name: 'My Company Odoo', type: 'oauth2_app', notes: null, service_uri: 'odoo', status: 'complete', is_placeholder: false,
+      relation: 'owned', owner_email: null, local_use_allowed: true, revision: 'o1', expires_at: g.expires, oauth_status: 'ready', granted_user_email: 'me@odoo.test', ...extra })
+    const apps = (...names: string[]) => ({ status: 200, ok: true, body: null, apps: names.map((name, i) => ({ id: `app-${i + 1}`, name, description: null })) })
+    const erpSlot = (over: Record<string, unknown> = {}) => ({ name: 'erp', type: 'oauth2_app', optional: false, envPrefix: null, serviceUri: 'odoo', expectedKeys: [], presentKeys: [], satisfied: false, attachment: null, ...over })
+    async function slotAgent(items: any[], refs: string[] = []) {
+      const a = await setup(items, refs) as any
+      a.credentials = [erpSlot()]; a.skills = []
+      return a
+    }
+    beforeEach(() => {
+      world.oauthApps.mockReset()
+      const google = world.fetch.getMockImplementation()!
+      // An oauth2_app delivery carries the app's and the user's names beside the token.
+      world.fetch.mockImplementation(async (user: string, ids: string[]) => {
+        const out = await google(user, ids)
+        for (const item of out.items) if (item.entry.type === 'oauth2_app') item.entry.credential_data = { ...item.entry.credential_data, api_base_url: 'https://odoo.example.test', agent_params: {}, oauth_app_name: 'My Company Odoo', granted_user_name: 'Me Myself', identity: {} }
+        return out
+      })
+    })
+
+    it('keeps the delivered app and user names on the record, across a list pass', async () => {
+      const a = await setup([odoo()], ['o-1'])
+      const p = await prepare(a.id)
+      expect(file(p.path!)[0].credential_data).toMatchObject({ access_token: g.token, oauth_app_name: 'My Company Odoo' })
+      expect(service.attachments(a.id)[0]).toMatchObject({ state: 'ready', credential: { oauthStatus: 'ready', grantedUserEmail: 'me@odoo.test', oauthAppName: 'My Company Odoo', grantedUserName: 'Me Myself' } })
+      await relist([odoo('o-1', { revision: 'o2' })])
+      expect(service.attachments(a.id)[0].credential).toMatchObject({ oauthAppName: 'My Company Odoo', grantedUserName: 'Me Myself' })
+      // A Google record never carries them.
+      expect(service.list().every(m => m.type === 'oauth2_app' || (m.oauthAppName === null && m.grantedUserName === null))).toBe(true)
+    })
+
+    it('drops the delivered names when a list pass names another granted account', async () => {
+      const a = await setup([odoo()], ['o-1'])
+      await prepare(a.id)
+      expect(service.attachments(a.id)[0].credential).toMatchObject({ oauthAppName: 'My Company Odoo', grantedUserName: 'Me Myself' })
+      // The next delivery would name them again; here it does not, so only the list pass decides.
+      const named = world.fetch.getMockImplementation()!
+      world.fetch.mockImplementation(async (user: string, ids: string[]) => {
+        const out = await named(user, ids)
+        for (const item of out.items) if (item.entry.type === 'oauth2_app') { const { oauth_app_name: _a, granted_user_name: _g, ...rest } = item.entry.credential_data; item.entry.credential_data = rest }
+        return out
+      })
+      await relist([odoo('o-1', { revision: 'o2', granted_user_email: 'other@odoo.test' })])
+      expect(service.attachments(a.id)[0].credential).toMatchObject({ grantedUserEmail: 'other@odoo.test', oauthAppName: null, grantedUserName: null })
+    })
+
+    it('reads app_disabled from the list: never fetched, token-less with oauth_app_disabled, and named in the prompt', async () => {
+      const a = await setup([odoo('o-1', { oauth_status: 'app_disabled' })], ['o-1'])
+      const p = await prepare(a.id)
+      expect(world.fetch.mock.calls.flatMap(([, ids]) => ids)).not.toContain('o-1')
+      expect(service.attachments(a.id)[0].state).toBe('app_disabled')
+      expect(file(p.path!)).toEqual([{ id: 'o-1', name: 'My Company Odoo', type: 'oauth2_app', notes: null, service_uri: 'odoo', is_placeholder: false, unavailable_reason: 'oauth_app_disabled', credential_data: {} }])
+      expect(p.prompt).toContain('unavailable — its OAuth application is turned off on Cinna; an administrator must turn it back on')
+      expect(p.tokenEndpoint).toBeDefined()
+    })
+
+    it('marks the record app_disabled on a delivery refusal, until the next list', async () => {
+      g.expires = now() + 300 // inside the 600 s window: every turn asks Core
+      const a = await setup([odoo()], ['o-1'])
+      await prepare(a.id)
+      g.refuse = 'oauth_app_disabled'
+      const p = await prepare(a.id)
+      expect(service.attachments(a.id)[0]).toMatchObject({ state: 'app_disabled', credential: { oauthStatus: 'app_disabled', hasValues: false, localUseAllowed: true } })
+      expect(file(p.path!)[0]).toMatchObject({ unavailable_reason: 'oauth_app_disabled', credential_data: {} })
+      g.refuse = null
+      await relist([odoo('o-1', { revision: 'o2' })])
+      expect(service.attachments(a.id)[0].state).toBe('ready')
+    })
+
+    it('serves the token endpoint for an oauth2_app record and records Core’s oauth_app_disabled refusal', async () => {
+      const a = await setup([odoo()], ['o-1'])
+      const p = await prepare(a.id), endpoint = p.tokenEndpoint!
+      expect(endpoint.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/credentials$/)
+      const turn = turnLock.acquireShared(a.id, 'running-turn')
+      try {
+        world.accessToken.mockResolvedValue({ status: 200, ok: true, body: { access_token: 'odoo-renewed-KKK111', token_type: 'Bearer', expires_at: now() + 3599, refreshed: true } })
+        const res = await fetch(`${endpoint.url}/o-1/access-token`, { method: 'POST', headers: { authorization: `Bearer ${endpoint.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ min_ttl: 600, known_expires_at: g.expires }) })
+        expect(res.status).toBe(200)
+        expect(file(p.path!)[0].credential_data).toMatchObject({ access_token: 'odoo-renewed-KKK111', oauth_app_name: 'My Company Odoo' })
+        world.accessToken.mockResolvedValue({ status: 409, ok: false, body: { detail: { code: 'oauth_app_disabled', message: 'The OAuth application is disabled.' } } })
+        const off = await fetch(`${endpoint.url}/o-1/access-token`, { method: 'POST', headers: { authorization: `Bearer ${endpoint.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ min_ttl: 600, known_expires_at: null }) })
+        expect([off.status, (await off.json()).detail.code]).toEqual([409, 'oauth_app_disabled'])
+        expect(service.attachments(a.id)[0].state).toBe('app_disabled')
+        await vi.waitFor(() => expect(file(p.path!)[0]).toMatchObject({ unavailable_reason: 'oauth_app_disabled', credential_data: {} }))
+      } finally { turn.release() }
+    })
+
+    it('Authorize for an oauth2_app slot: the only app is used, none or several without a choice are refused, a chosen one must be listed', async () => {
+      const a = await slotAgent([])
+      expect(service.setupState(a.id).slots[0]).toMatchObject({ name: 'erp', oauth: 'authorize' })
+      world.oauthApps.mockResolvedValue(apps())
+      await expect(service.authorizeSlot(a.id, 'erp')).rejects.toMatchObject({ code: 'no_oauth_apps', message: 'No OAuth application is set up on Cinna yet. Ask an administrator to register one.' })
+      world.oauthApps.mockResolvedValue(apps('My Company Odoo', 'Other ERP'))
+      await expect(service.authorizeSlot(a.id, 'erp')).rejects.toMatchObject({ code: 'oauth_app_choice', message: 'Choose which OAuth application to sign in with.' })
+      await expect(service.authorizeSlot(a.id, 'erp', 'app-9')).rejects.toMatchObject({ code: 'oauth_app_not_found', message: 'That OAuth application is no longer available on Cinna.' })
+      expect(world.oauthCreate).not.toHaveBeenCalled()
+      expect(service.oauthFlow(a.id)).toBeNull()
+      world.oauthCreate.mockResolvedValue(authorized('o-new'))
+      expect(await service.authorizeSlot(a.id, 'erp', 'app-2')).toMatchObject({ type: 'oauth2_app', oauthAppId: 'app-2', provider: 'Other ERP', slot: 'erp', reconnect: false, credentialId: 'o-new' })
+      world.oauthApps.mockResolvedValue(apps('My Company Odoo'))
+      expect(await service.authorizeSlot(a.id, 'erp')).toMatchObject({ oauthAppId: 'app-1', provider: 'My Company Odoo' })
+      expect(world.oauthCreate.mock.calls.map(([user, type, , options]) => [user, type, options])).toEqual([
+        ['account-a', 'oauth2_app', { serviceUri: 'odoo', oauthAppId: 'app-2' }], ['account-a', 'oauth2_app', { serviceUri: 'odoo', oauthAppId: 'app-1' }]])
+      // Every Authorize read the list fresh: no cache between them.
+      expect(world.oauthApps).toHaveBeenCalledTimes(5)
+    })
+
+    it('Reconnect of an owned record whose access expired ignores the apps; one whose app is off is not reconnected', async () => {
+      const a = await slotAgent([odoo('o-old', { oauth_status: 'reauth_required' })])
+      expect(service.setupState(a.id).slots[0]).toMatchObject({ notReady: { cloudId: 'o-old' }, oauth: 'reconnect' })
+      world.oauthAuthorize.mockResolvedValue(authorized('o-old'))
+      expect(await service.authorizeSlot(a.id, 'erp', 'app-unknown')).toMatchObject({ reconnect: true, credentialId: 'o-old', oauthAppId: null, provider: 'OAuth application' })
+      expect(world.oauthApps).not.toHaveBeenCalled()
+      expect(world.oauthCreate).not.toHaveBeenCalled()
+    })
+
+    it('never reconnects a record whose OAuth application is off: signing in again cannot fix it', async () => {
+      const a = await slotAgent([odoo('o-off', { oauth_status: 'app_disabled' })])
+      expect(service.setupState(a.id).slots[0]).toMatchObject({ notReady: { cloudId: 'o-off' }, oauth: 'authorize' })
+      world.oauthApps.mockResolvedValue(apps('Other ERP'))
+      world.oauthCreate.mockResolvedValue(authorized('o-new'))
+      expect(await service.authorizeSlot(a.id, 'erp')).toMatchObject({ reconnect: false, credentialId: 'o-new', provider: 'Other ERP' })
+      expect(world.oauthAuthorize).not.toHaveBeenCalled()
+    })
+
+    it('New from the Credentials tab needs a listed app, sends it, and words the flow by its name; the list is cached per account', async () => {
+      const a = await setup([], [])
+      world.oauthApps.mockResolvedValue(apps('My Company Odoo'))
+      expect(await service.oauthApps(a.id)).toEqual([{ id: 'app-1', name: 'My Company Odoo', description: null }])
+      expect(await service.oauthApps(a.id, acc)).toHaveLength(1)
+      expect(world.oauthApps).toHaveBeenCalledTimes(1)
+      await expect(service.createOAuth(a.id, acc, 'oauth2_app')).rejects.toMatchObject({ code: 'oauth_app_required' })
+      await expect(service.createOAuth(a.id, acc, 'oauth2_app', 'app-7')).rejects.toMatchObject({ code: 'oauth_app_not_found' })
+      world.oauthCreate.mockResolvedValue(authorized('o-new'))
+      expect(await service.createOAuth(a.id, acc, 'oauth2_app', 'app-1')).toMatchObject({ type: 'oauth2_app', oauthAppId: 'app-1', provider: 'My Company Odoo', state: 'waiting' })
+      expect(world.oauthCreate).toHaveBeenCalledWith('account-a', 'oauth2_app', expect.anything(), { serviceUri: undefined, oauthAppId: 'app-1' })
+      // A Google New is worded as Google and ignores an app id.
+      world.oauthCreate.mockResolvedValue(authorized('g-new'))
+      expect(await service.createOAuth(a.id, acc, 'gmail_oauth', 'app-1')).toMatchObject({ provider: 'Google', oauthAppId: null })
+      world.oauthApps.mockResolvedValue({ status: 403, ok: false, body: { detail: { code: 'permission_denied', message: 'No.' } }, apps: null })
+      await expect(service.createOAuth(a.id, acc, 'oauth2_app', 'app-1')).rejects.toMatchObject({ code: 'permission_denied' })
+      await expect(service.oauthApps(a.id, 'nope')).rejects.toMatchObject({ code: 'account_unavailable' })
     })
   })
 })

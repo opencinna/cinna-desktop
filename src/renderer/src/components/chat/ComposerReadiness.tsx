@@ -15,8 +15,8 @@ import { useFinishSetup, type FinishSetupOpenOptions } from '../agents/local/Fin
 import type { HelperFlavor } from '../../../../shared/vault/protocol'
 import { useSlotAuthorize, type SlotAuthorizeState } from '../../hooks/useSlotAuthorize'
 import { credentialTypeName } from '../settings/LocalCredentialForm'
-import { isGoogleOAuthType, type CredentialSetupDto, type SlotOAuthAction } from '../../../../shared/serviceCredentials'
-import { useCredentialSetup } from '../../hooks/useServiceCredentials'
+import { isOAuthAuthorizableType, type CredentialSetupDto, type OAuthAppDto, type SlotOAuthAction } from '../../../../shared/serviceCredentials'
+import { useCredentialSetup, useOAuthApps } from '../../hooks/useServiceCredentials'
 import { useCredentialsLockStatus } from '../../hooks/useCredentialsLock'
 import { useAccountNotices } from './composerAccountNotices'
 import { useCredentialsLockNotice, useCredentialsProtectionNotice } from './composerCredentialsLockNotice'
@@ -471,25 +471,29 @@ export function useFolderFindingsNotice(folder: LocalAgentDto | null): ComposerN
   }
 }
 
-/** The one Google OAuth slot a credential row could authorize directly: `slotKey` as `authorizeSlot` takes it. */
-export interface GoogleSlot { slotKey: string; type: string }
+/**
+ * The one OAuth slot (Google, `oauth2_app`) a credential row could authorize directly: `slotKey` as `authorizeSlot`
+ * takes it. `provider`, set by `useComposerNotices` for an `oauth2_app` slot: what the row names (the one
+ * application an Authorize signs in with, or the record a Reconnect renews).
+ */
+export interface OAuthSlot { slotKey: string; type: string; provider?: string }
 
-/** The folder's missing slot when it is exactly one, and a Google OAuth one; null otherwise. */
-export function folderGoogleSlot(folder: LocalAgentDto | null): GoogleSlot | null {
+/** The folder's missing slot when it is exactly one, and an OAuth one; null otherwise. */
+export function folderOAuthSlot(folder: LocalAgentDto | null): OAuthSlot | null {
   // A slot an unavailable account holds is not missing: authorizing it here would duplicate it.
   const missing = folder ? missingCredentialSlots(folder.credentials) : []
-  return missing.length === 1 && isGoogleOAuthType(missing[0].type) ? { slotKey: missing[0].name, type: missing[0].type } : null
+  return missing.length === 1 && isOAuthAuthorizableType(missing[0].type) ? { slotKey: missing[0].name, type: missing[0].type } : null
 }
 
-/** The prompted skills' missing slot when it is exactly one, and a Google OAuth one (`skill:<slot>`); null otherwise. */
-export function skillGoogleSlot(folder: LocalAgentDto | null, prompted: readonly string[] | undefined): GoogleSlot | null {
+/** The prompted skills' missing slot when it is exactly one, and an OAuth one (`skill:<slot>`); null otherwise. */
+export function skillOAuthSlot(folder: LocalAgentDto | null, prompted: readonly string[] | undefined): OAuthSlot | null {
   if (!folder || !prompted?.length) return null
   const slots = new Map<string, string>()
   for (const { missing } of skillsLackingCredentials(folder, prompted)) for (const slot of missing) slots.set(`${slot.type}\n${slot.slot}`, slot.slot)
   if (slots.size !== 1) return null
   const [[key, slot]] = [...slots]
   const type = key.slice(0, key.indexOf('\n'))
-  return isGoogleOAuthType(type) ? { slotKey: `skill:${slot}`, type } : null
+  return isOAuthAuthorizableType(type) ? { slotKey: `skill:${slot}`, type } : null
 }
 
 /**
@@ -505,9 +509,33 @@ export function slotOAuthAction(setup: CredentialSetupDto | undefined, slotKey: 
   return setup.slots.find((slot) => slot.name === slotKey)?.oauth ?? null
 }
 
+/**
+ * Whether a credential row authorizes its one OAuth slot itself, and how: main's verdict (`slotOAuthAction`), and for
+ * an `oauth2_app` slot either a Reconnect (its record knows its application) or exactly one application on the
+ * account (`apps`; undefined while it loads) — several or none leave the row Finish setup, whose dialog has the
+ * picker or the administrator's sentence. `slot.provider` names the application; `appId` is what Authorize sends.
+ */
+export function directOAuthSlot(candidate: OAuthSlot | null, setup: CredentialSetupDto | undefined, apps: OAuthAppDto[] | undefined): { slot: OAuthSlot; action: SlotOAuthAction; appId: string | null } | null {
+  const action = candidate ? slotOAuthAction(setup, candidate.slotKey) : null
+  if (!candidate || !action) return null
+  if (candidate.type !== 'oauth2_app') return { slot: candidate, action, appId: null }
+  if (action === 'reconnect') {
+    const renews = oauthSlotRecord(setup, candidate.slotKey)
+    return { slot: { ...candidate, provider: renews?.oauthAppName || renews?.name || undefined }, action, appId: null }
+  }
+  if (apps?.length !== 1) return null
+  return { slot: { ...candidate, provider: apps[0].name }, action, appId: apps[0].id }
+}
+
+/** The record a Reconnect of a slot key renews (its attached one, else the owned one that fits), as main's setup state names it. */
+function oauthSlotRecord(setup: CredentialSetupDto | undefined, slotKey: string) {
+  const slot = slotKey.startsWith('skill:') ? setup?.skillSlots.find((s) => s.slot === slotKey.slice('skill:'.length) && s.oauth) : setup?.slots.find((s) => s.name === slotKey)
+  return slot ? slot.attached?.credential ?? slot.notReady : null
+}
+
 /** A credential row's Authorize, as `useComposerNotices` wires it: the slot's sign-in state and its two moves. */
 export interface ComposerAuthorize {
-  slot: GoogleSlot
+  slot: OAuthSlot
   /** Main's verdict on the slot (`setupState`): Reconnect for an owned record whose access expired. */
   action: SlotOAuthAction
   state: SlotAuthorizeState
@@ -515,7 +543,7 @@ export interface ComposerAuthorize {
   onReopen: () => void
 }
 
-const BLOCKED = 'Finish the other Google sign-in first.'
+const BLOCKED = 'Finish the other sign-in first.'
 
 /**
  * The row's Authorize (or Reconnect), Reopen or Try again. All four labels share one cell, so the button
@@ -547,7 +575,7 @@ function AuthorizeNoticeButton({ authorize }: { authorize: ComposerAuthorize }):
 }
 
 /**
- * What a credential row says while it authorizes its one Google slot: the service by its friendly name
+ * What a credential row says while it authorizes its one OAuth slot: the service by its friendly name
  * ("Gmail (read-only)"), then the wait for the browser, then a failure's reason. Short, so it fits one
  * line beside the button at the narrowest window (ux_rules rule 7).
  */
@@ -559,11 +587,11 @@ function authorizeSentence(skill: string | null, authorize: ComposerAuthorize, s
   if (authorize.state.phase === 'waiting') return 'Finish in your browser.'
   if (authorize.state.phase === 'blocked') return short ? SHORT_BLOCKED : BLOCKED
   if (authorize.state.error) return (short && authorize.state.errorCode && SHORT_ERRORS[authorize.state.errorCode]) || authorize.state.error
-  const service = credentialTypeName(authorize.slot.type)
+  const service = authorize.slot.provider ?? credentialTypeName(authorize.slot.type)
   return skill === null ? `${service} isn’t connected.` : `${skill} needs ${service}.`
 }
 
-/** A credential row that authorizes its one Google slot directly instead of opening Finish setup. */
+/** A credential row that authorizes its one OAuth slot directly instead of opening Finish setup. */
 function authorizeNotice(key: string, skill: string | null, authorize: ComposerAuthorize): Pick<ComposerNotice, 'key' | 'tone' | 'icon' | 'text' | 'title' | 'singleLine' | 'action'> {
   // The slot beside the button is about 200 px at the narrowest window: the line takes the short words, the title the full ones.
   const text = authorizeSentence(skill, authorize, true)
@@ -575,7 +603,7 @@ function authorizeNotice(key: string, skill: string | null, authorize: ComposerA
  * one action is Finish setup. Read from the slots themselves rather than from
  * readiness: a folder that is `invalid` *and* missing a credential says
  * `invalid`, which would hide this row behind the findings one. When the one
- * missing slot is a Google OAuth one (`authorize`), the action is Authorize
+ * missing slot is an OAuth one (`authorize`), the action is Authorize
  * instead, with no dialog.
  */
 export function folderCredentialsNotice(folder: LocalAgentDto | null, onFinishSetup: (options?: FinishSetupOpenOptions) => void, authorize: ComposerAuthorize | null = null, credentialsLocked = false,
@@ -600,7 +628,7 @@ export function folderCredentialsNotice(folder: LocalAgentDto | null, onFinishSe
     }
   }
   if (!folder || missing.length === 0) return null
-  if (authorize && authorize.slot.slotKey === folderGoogleSlot(folder)?.slotKey) return authorizeNotice('folder-credentials', null, authorize)
+  if (authorize && authorize.slot.slotKey === folderOAuthSlot(folder)?.slotKey) return authorizeNotice('folder-credentials', null, authorize)
   const text = folder.readiness === 'credentials_needed' && folder.readinessReason
     ? folder.readinessReason
     : missingCredentialsReason(missing, credentialsLocked)
@@ -642,7 +670,7 @@ export function skillCredentialsNotice(
   const lacking = skillsLackingCredentials(folder, prompted)
   if (lacking.length === 0) return null
   const [first] = lacking
-  if (authorize && authorize.slot.slotKey === skillGoogleSlot(folder, prompted)?.slotKey) {
+  if (authorize && authorize.slot.slotKey === skillOAuthSlot(folder, prompted)?.slotKey) {
     return { ...authorizeNotice('skill-credentials', first.skill.name, authorize), onDismiss, dismissLabel: 'Dismiss skill credential prompt' }
   }
   return {
@@ -938,22 +966,26 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   const { data: providers } = useProviders()
   const prompted = useSkillCredentialPromptStore((s) => (folderId ? s.prompts[folderId] : undefined))
   useDropSettledPrompts(folder, prompted)
-  // One missing Google slot is authorized from the row itself, as main judges it (`setupState`): only
+  // One missing OAuth slot is authorized from the row itself, as main judges it (`setupState`): only
   // with an account to authorize in, and Reconnect where the dialog says Reconnect. Until main has
   // answered, and without an account, the row stays Finish setup, whose dialog says to sign in.
-  const folderCandidate = folderGoogleSlot(folder)
-  const skillCandidate = skillGoogleSlot(folder, prompted)
+  const folderCandidate = folderOAuthSlot(folder)
+  const skillCandidate = skillOAuthSlot(folder, prompted)
   const setup = useCredentialSetup(folderId ?? '', folderId !== null && (folderCandidate !== null || skillCandidate !== null))
-  // Followed for any agent with a Google slot, not only while one is missing: the flow that just
+  // An `oauth2_app` slot names no application: the row signs in directly only when the account has exactly one
+  // (or for a Reconnect, whose record knows its own); otherwise Finish setup, whose dialog has the picker.
+  const appCandidate = [folderCandidate, skillCandidate].some((slot) => slot?.type === 'oauth2_app')
+  const apps = useOAuthApps(folderId ?? '', folderId !== null && appCandidate && !!setup.data?.oauthAccount)
+  // Followed for any agent with an OAuth slot, not only while one is missing: the flow that just
   // filled it is dismissed by this hook once it attached, after the row has already gone.
-  const hasGoogleSlot = !!folder && (folder.credentials.some((slot) => isGoogleOAuthType(slot.type))
-    || (folder.skills ?? []).some((skill) => skill.credentials.some((slot) => isGoogleOAuthType(slot.type))))
-  const google = useSlotAuthorize(hasGoogleSlot ? folderId : null)
-  const authorizeOf = (slot: GoogleSlot | null): ComposerAuthorize | null => {
-    const action = slot ? slotOAuthAction(setup.data, slot.slotKey) : null
-    return slot && action && {
-      slot, action, state: google.stateOf(slot.slotKey), onAuthorize: () => google.authorize(slot.slotKey), onReopen: () => google.reopen(slot.slotKey)
-    }
+  const hasOAuthSlot = !!folder && (folder.credentials.some((slot) => isOAuthAuthorizableType(slot.type))
+    || (folder.skills ?? []).some((skill) => skill.credentials.some((slot) => isOAuthAuthorizableType(slot.type))))
+  const google = useSlotAuthorize(hasOAuthSlot ? folderId : null)
+  const authorizeOf = (candidate: OAuthSlot | null): ComposerAuthorize | null => {
+    const direct = directOAuthSlot(candidate, setup.data, apps.data)
+    if (!direct) return null
+    const { slot, action, appId } = direct
+    return { slot, action, state: google.stateOf(slot.slotKey), onAuthorize: () => google.authorize(slot.slotKey, appId), onReopen: () => google.reopen(slot.slotKey) }
   }
   const folderGoogle = folderCandidate, skillGoogle = skillCandidate
   const skillPrompt = folderId

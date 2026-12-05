@@ -98,7 +98,7 @@ export function withSkillRuntime(env: Record<string, string>, dir: string): Reco
  * `PYTHONPATH`, so its skill scripts find credentials by slot as they do in cinna-core. Every
  * engine (Claude, Codex, OpenCode) is launched with it and passes it to its tools' shell.
  *
- * With a Google record attached (`tokenEndpoint`), `CINNA_CREDENTIALS_TOKEN_URL` (the base the skill
+ * With an OAuth record (Google, `oauth2_app`) attached (`tokenEndpoint`), `CINNA_CREDENTIALS_TOKEN_URL` (the base the skill
  * runtime appends `/{id}/access-token` to) and `CINNA_CREDENTIALS_TOKEN` (the agent's bearer for it);
  * inherited values are always dropped first.
  *

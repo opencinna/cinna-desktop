@@ -21,7 +21,7 @@ import { CredentialsCard, useOpenCredentialsFile } from './ReadOnlyCards'
 import { VaultDetailsGate } from './security/VaultLockedCard'
 import { AccountReferenceLabel, CredentialRow, ManageCredentialButton } from '../../settings/CredentialRow'
 import { SettingsButton, SettingsIconButton, SettingsInfoTip, SettingsRow, SettingsRows, SettingsSection } from '../../settings/SettingsLayout'
-import { accountReference, attachmentDtoHealth, credentialManageUrl, credentialOwnership, oauthFlowHealth, type AccountReference } from '../../settings/credentialPresentation'
+import { accountReference, attachmentDtoHealth, credentialManageUrl, credentialOwnership, oauthAccountLabel, oauthFlowHealth, oauthProvider, type AccountReference } from '../../settings/credentialPresentation'
 
 /** The row's name: the record's, or what stands in for a record that cannot be read. */
 function attachmentName(a: ServiceCredentialAttachmentDto): string {
@@ -204,13 +204,13 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
         const inlineEdit = !locked && a.origin === 'local' && !!a.credential
         const formOpen = editingKey === key
         return <li key={key}><CredentialRow name={name} type={a.credential?.type} typeTitle={a.credential ? credentialTypeTitle(a.credential) : undefined} serviceUri={a.credential?.serviceUri} file={a.credential?.file}
-          account={a.credential?.grantedUserEmail} health={reconnecting ? oauthFlowHealth(reconnecting)
+          account={oauthAccountLabel(a.credential)} health={reconnecting ? oauthFlowHealth(reconnecting)
             : group.held ? { tone: 'warning', label: unavailableAccountLabel(group.held) } : attachmentDtoHealth(a)}
           ownership={a.credential ? credentialOwnership(a.credential) : a.origin === 'local' ? credentialOwnership({ origin: 'local', relation: 'owned', ownerEmail: null }) : null}
           actions={<>
             {reconnecting && a.credential && flowActions(reconnecting, a.credential.name)}
             {canReconnect && a.credential &&
-              <SettingsButton disabled={pending} aria-label={`Reconnect ${a.credential.name}`} title="Sign in to Google again" onClick={() => void reconnect(group.key, a.ref)}>Reconnect</SettingsButton>}
+              <SettingsButton disabled={pending} aria-label={`Reconnect ${a.credential.name}`} title={oauthProvider(a.credential) ? `Sign in to ${oauthProvider(a.credential)} again` : 'Sign in again'} onClick={() => void reconnect(group.key, a.ref)}>Reconnect</SettingsButton>}
             {a.state === 'sealed' && a.credential &&
               <SettingsButton disabled={pending} aria-label={`Unseal ${a.credential.name}`} title="Confirm with Touch ID or your Mac password to give it to this agent" onClick={() => void unseal()}>Unseal…</SettingsButton>}
             {/* Another build sealed it: entered again in the form Edit opens (locked: Edit credentials on its slot). A cloud one: the label only. */}
@@ -233,7 +233,8 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
         </CredentialRow></li>
       })}
       {group.flow && (() => {
-        const name = credentialTypeName(group.flow.type)
+        // An OAuth application's New is named by the application it signs in with.
+        const name = group.flow.type === 'oauth2_app' && group.flow.provider ? group.flow.provider : credentialTypeName(group.flow.type)
         return <li key={`flow:${group.flow.id}`}><CredentialRow name={name} type={group.flow.type} health={oauthFlowHealth(group.flow)}
           ownership={credentialOwnership({ origin: 'cloud', relation: 'owned', ownerEmail: null })} actions={flowActions(group.flow, name)} /></li>
       })()}</ul>}

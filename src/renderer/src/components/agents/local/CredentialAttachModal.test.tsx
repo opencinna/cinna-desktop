@@ -11,16 +11,16 @@ import type { OAuthConnectFlow, ServiceCredentialAttachOptions, ServiceCredentia
  */
 
 const attachOptions = vi.fn()
-const oauthFlow = vi.fn(), createOAuth = vi.fn(), reconnectOAuth = vi.fn(), reopenOAuth = vi.fn(), cancelOAuth = vi.fn()
+const oauthFlow = vi.fn(), createOAuth = vi.fn(), reconnectOAuth = vi.fn(), reopenOAuth = vi.fn(), cancelOAuth = vi.fn(), oauthApps = vi.fn()
 const changed = new Set<() => void>()
 const fireChanged = () => act(async () => { changed.forEach(cb => cb()) })
-window.api = { serviceCredentials: { attachOptions, oauthFlow, createOAuth, reconnectOAuth, reopenOAuth, cancelOAuth,
+window.api = { serviceCredentials: { attachOptions, oauthFlow, createOAuth, reconnectOAuth, reopenOAuth, cancelOAuth, oauthApps,
   onChanged: (cb: () => void) => { changed.add(cb); return () => changed.delete(cb) } } } as never
 const { CredentialAttachModal } = await import('./CredentialAttachModal')
 
 function credential(overrides: Partial<ServiceCredentialDto>): ServiceCredentialDto & { attached: boolean } {
   return { id: 'id', origin: 'local', cloudId: null, name: 'Token', type: 'api_token', serviceUri: null, notes: null, status: 'complete', isPlaceholder: false,
-    relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, attached: false, ...overrides }
+    relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null, attached: false, ...overrides }
 }
 const options: ServiceCredentialAttachOptions = { groups: [
   { key: 'local', label: 'This computer', detail: '', error: null, items: [credential({ id: 'local-1', name: 'Local API', serviceUri: 'api.local' }), credential({ id: 'local-2', name: 'Mailbox', type: 'email_imap' })] },
@@ -33,19 +33,19 @@ function renderModal(onAttach: (group: string, ref: string) => Promise<void>, on
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   if (seed) client.setQueryData(['service-credential-oauth-flow', 'folder:a'], seed)
   const result = render(createElement(QueryClientProvider, { client }, createElement(CredentialAttachModal, { open: true, agentId: 'folder:a', onClose, onAttach })))
-  return { ...result, onClose }
+  return { ...result, onClose, client }
 }
 const order = () => screen.getAllByTestId(/^credential-card-/).map(el => el.dataset.testid)
 
-const flow = (over: Partial<OAuthConnectFlow>): OAuthConnectFlow => ({ id: 'flow-1', agentId: 'folder:a', group: 'acct-work', type: 'gmail_oauth', credentialId: null,
+const flow = (over: Partial<OAuthConnectFlow>): OAuthConnectFlow => ({ id: 'flow-1', agentId: 'folder:a', group: 'acct-work', type: 'gmail_oauth', oauthAppId: null, provider: 'Google', credentialId: null,
   reconnect: false, slot: null, state: 'waiting', error: null, expiresAt: Date.now() + 600_000, ...over })
 const ok = <T,>(value: T) => ({ ok: true, value })
 
 beforeEach(() => {
   attachOptions.mockResolvedValue({ ok: true, value: options })
-  oauthFlow.mockResolvedValue(ok(null)); reopenOAuth.mockResolvedValue(ok(undefined)); cancelOAuth.mockResolvedValue(ok(undefined))
+  oauthFlow.mockResolvedValue(ok(null)); reopenOAuth.mockResolvedValue(ok(undefined)); cancelOAuth.mockResolvedValue(ok(undefined)); oauthApps.mockResolvedValue(ok([]))
 })
-afterEach(() => { for (const fn of [attachOptions, oauthFlow, createOAuth, reconnectOAuth, reopenOAuth, cancelOAuth]) fn.mockReset() })
+afterEach(() => { for (const fn of [attachOptions, oauthFlow, createOAuth, reconnectOAuth, reopenOAuth, cancelOAuth, oauthApps]) fn.mockReset() })
 
 describe('CredentialAttachModal', () => {
   it('marks a card whose credential needs attention, and leaves healthy cards unmarked', async () => {
@@ -163,7 +163,7 @@ describe('CredentialAttachModal', () => {
       fireEvent.click(screen.getByRole('switch', { name: 'Read-only' }))
       expect(screen.getByText('Will be named “Google Drive (read-only)”')).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-      expect(createOAuth).toHaveBeenCalledWith('folder:a', 'acct-work', 'gdrive_oauth_readonly')
+      expect(createOAuth).toHaveBeenCalledWith('folder:a', 'acct-work', 'gdrive_oauth_readonly', null)
       expect(await screen.findByText('Finish in your browser')).toBeTruthy()
       expect(screen.getByText(/allow Google Drive \(read-only\) for this Cinna account/)).toBeTruthy()
       expect(screen.getByTestId('oauth-account').textContent).toBe('Workcinna.example.com')
@@ -189,7 +189,7 @@ describe('CredentialAttachModal', () => {
       fireEvent.click(screen.getByRole('radio', { name: 'Google Tasks' }))
       expect(readOnly().getAttribute('aria-describedby')).toBe(screen.getByText('Google Tasks has no read-only access').id)
       fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-      expect(createOAuth).toHaveBeenCalledWith('folder:a', 'acct-work', 'gtasks_oauth')
+      expect(createOAuth).toHaveBeenCalledWith('folder:a', 'acct-work', 'gtasks_oauth', null)
       expect(await screen.findByText('Could not connect Google Tasks')).toBeTruthy()
       // Back from the failed Tasks flow still remembers Read-only for the next service.
       fireEvent.click(screen.getByRole('button', { name: 'Back' }))
@@ -205,7 +205,7 @@ describe('CredentialAttachModal', () => {
       await screen.findByRole('region', { name: 'Home' })
       fireEvent.click(newIn('Home')!)
       fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-      expect(createOAuth).toHaveBeenCalledWith('folder:a', 'acct-home', 'gmail_oauth')
+      expect(createOAuth).toHaveBeenCalledWith('folder:a', 'acct-home', 'gmail_oauth', null)
       expect((screen.getByRole('button', { name: 'Connect' }) as HTMLButtonElement).disabled).toBe(true)
       await act(async () => { answer({ ok: false, code: 'oauth_not_configured', message: 'Google OAuth is not configured on this server.' }) })
       expect(screen.getByRole('alert').textContent).toBe('Google OAuth is not configured on this server.')
@@ -282,7 +282,7 @@ describe('CredentialAttachModal', () => {
       expect(screen.getByRole('alert').textContent).toBe('Google sign-in was not finished in time.')
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Retry' })))
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-      await waitFor(() => expect(createOAuth).toHaveBeenCalledWith('folder:a', 'acct-work', 'gcalendar_oauth_readonly'))
+      await waitFor(() => expect(createOAuth).toHaveBeenCalledWith('folder:a', 'acct-work', 'gcalendar_oauth_readonly', null))
       expect(await screen.findByText('Finish in your browser')).toBeTruthy()
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Reopen browser' })))
     })
@@ -329,5 +329,70 @@ describe('CredentialAttachModal', () => {
     // Not granted yet: an empty line that keeps the card's height, not the type again.
     const pending = screen.getByTestId('credential-card-g2')
     expect(within(pending).getAllByText(/Google Drive/).map(el => el.textContent)).toEqual(['Google Drive'])
+  })
+
+  describe('New OAuth app credential', () => {
+    const newAppIn = (region: string) => within(screen.getByRole('region', { name: region })).queryByRole('button', { name: /New OAuth app credential/ })
+    const apps = [{ id: 'app-1', name: 'My Company Odoo', description: 'Invoices and CRM' }, { id: 'app-2', name: 'Other ERP', description: null }]
+
+    it('is offered only in an account whose Cinna has an OAuth application, never while the list loads', async () => {
+      let answerWork!: (value: unknown) => void
+      oauthApps.mockImplementation(async (_id: string, group: string) => group === 'acct-work' ? new Promise(resolve => { answerWork = resolve }) : ok([]))
+      renderModal(vi.fn())
+      await waitFor(() => expect(oauthApps).toHaveBeenCalledWith('folder:a', 'acct-home'))
+      expect(oauthApps).toHaveBeenCalledWith('folder:a', 'acct-work')
+      expect(oauthApps).not.toHaveBeenCalledWith('folder:a', 'local')
+      // The grid is not drawn until every account's list settled, so no card arrives late.
+      expect(screen.queryByRole('region', { name: 'Work' })).toBeNull()
+      expect(screen.queryByRole('region', { name: 'Home' })).toBeNull()
+      await act(async () => { answerWork(ok(apps)) })
+      await waitFor(() => expect(newAppIn('Work')).toBeTruthy())
+      expect(newAppIn('Home')).toBeNull()
+      expect(newAppIn('This computer')).toBeNull()
+    })
+
+    it('chooses an application (the first preselected), connects with it, and words the wait by its name', async () => {
+      oauthApps.mockResolvedValue(ok(apps))
+      createOAuth.mockResolvedValue(ok(flow({ type: 'oauth2_app', oauthAppId: 'app-2', provider: 'Other ERP' })))
+      renderModal(vi.fn())
+      await waitFor(() => expect(newAppIn('Work')).toBeTruthy())
+      fireEvent.click(newAppIn('Work')!)
+      expect(screen.getByRole('radiogroup', { name: 'OAuth application' })).toBeTruthy()
+      expect((screen.getByRole('radio', { name: /My Company Odoo/ }) as HTMLInputElement).checked).toBe(true)
+      expect(screen.getByText('Invoices and CRM')).toBeTruthy()
+      expect(screen.getByText('Will be named “My Company Odoo”')).toBeTruthy()
+      fireEvent.click(screen.getByRole('radio', { name: /Other ERP/ }))
+      expect(screen.getByText('Will be named “Other ERP”')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+      expect(createOAuth).toHaveBeenCalledWith('folder:a', 'acct-work', 'oauth2_app', 'app-2')
+      expect(await screen.findByText('Finish in your browser')).toBeTruthy()
+      expect(screen.getByText(/Sign in to Other ERP and allow it for this Cinna account/)).toBeTruthy()
+    })
+
+    it('says so in the chooser when the list turned empty after the card showed', async () => {
+      oauthApps.mockResolvedValue(ok(apps))
+      const { client } = renderModal(vi.fn())
+      await waitFor(() => expect(newAppIn('Work')).toBeTruthy())
+      fireEvent.click(newAppIn('Work')!)
+      oauthApps.mockResolvedValue(ok([]))
+      await act(async () => { await client.invalidateQueries({ queryKey: ['service-credential-oauth-apps'] }) })
+      expect(await screen.findByText('No OAuth application is set up on Cinna yet. Ask an administrator to register one.')).toBeTruthy()
+      expect((screen.getByRole('button', { name: 'Connect' }) as HTMLButtonElement).disabled).toBe(true)
+    })
+
+    it('goes Back from a failed flow to the chooser on its application, and retries with it', async () => {
+      oauthApps.mockResolvedValue(ok(apps))
+      const failed = flow({ type: 'oauth2_app', oauthAppId: 'app-2', provider: 'Other ERP', state: 'failed', error: { code: 'timeout', message: 'x' } })
+      oauthFlow.mockResolvedValue(ok(failed))
+      createOAuth.mockResolvedValue(ok(failed))
+      renderModal(vi.fn(), vi.fn(), failed)
+      expect(await screen.findByText('Could not connect Other ERP')).toBeTruthy()
+      expect(screen.getByText('Other ERP sign-in was not finished in time.')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(createOAuth).toHaveBeenCalledWith('folder:a', 'acct-work', 'oauth2_app', 'app-2'))
+      oauthFlow.mockResolvedValue(ok(null))
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+      expect((await screen.findByRole('radio', { name: /Other ERP/ }) as HTMLInputElement).checked).toBe(true)
+    })
   })
 })

@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react'
-import { ArrowLeft, CalendarDays, Database, FileKey, FileLock2, HardDrive, KeyRound, ListTodo, Mail, PlugZap, Search, Send, Video, type LucideIcon } from 'lucide-react'
+import { AppWindow, ArrowLeft, CalendarDays, Database, FileKey, FileLock2, HardDrive, KeyRound, ListTodo, Mail, PlugZap, Search, Send, Video, type LucideIcon } from 'lucide-react'
 import type { LocalCredentialType, ServiceCredentialDto, ServiceCredentialFileInfo } from '../../../../shared/serviceCredentials'
 import { credentialResult } from '../../hooks/useServiceCredentials'
 import { unwrapIpcError } from '../../utils/ipcError'
@@ -26,13 +26,19 @@ const cloudCredentialTypes: { type: string; name: string; icon: LucideIcon }[] =
   { type: 'gcalendar_oauth_readonly', name: 'Google Calendar (read-only)', icon: CalendarDays },
   { type: 'gmeet_oauth', name: 'Google Meet', icon: Video },
   { type: 'gmeet_oauth_readonly', name: 'Google Meet (read-only)', icon: Video },
-  { type: 'gtasks_oauth', name: 'Google Tasks', icon: ListTodo }
+  { type: 'gtasks_oauth', name: 'Google Tasks', icon: ListTodo },
+  // An OAuth Application an administrator registered on Cinna (e.g. a company Odoo); its name comes with a delivery.
+  { type: 'oauth2_app', name: 'OAuth application', icon: AppWindow }
 ]
 const typeEntry = (type: string) => credentialTypes.find(c => c.type === type) ?? cloudCredentialTypes.find(c => c.type === type)
 export const credentialTypeName = (type: string) => typeEntry(type)?.name ?? type.replaceAll('_', ' ')
-/** The type name with the record's facts, for the badge and icon tooltip: "Agent API key for CRM agent". */
-export const credentialTypeTitle = (c: Pick<ServiceCredentialDto, 'type' | 'agentApi'>) =>
-  c.type === 'agent_api' && c.agentApi?.producerName ? `${credentialTypeName(c.type)} for ${c.agentApi.producerName}` : credentialTypeName(c.type)
+/**
+ * The type name with the record's facts, for the badge and icon tooltip: "Agent API key for CRM agent", or
+ * "OAuth application · My Company Odoo" when the record's own name does not already say which application.
+ */
+export const credentialTypeTitle = (c: Pick<ServiceCredentialDto, 'type' | 'agentApi'> & Partial<Pick<ServiceCredentialDto, 'name' | 'oauthAppName'>>) =>
+  c.type === 'agent_api' && c.agentApi?.producerName ? `${credentialTypeName(c.type)} for ${c.agentApi.producerName}`
+    : c.type === 'oauth2_app' && c.oauthAppName && c.oauthAppName !== c.name ? `${credentialTypeName(c.type)} · ${c.oauthAppName}` : credentialTypeName(c.type)
 /** The type's icon; other cloud-only types fall back to a generic key. */
 export const credentialTypeIcon = (type: string): LucideIcon => typeEntry(type)?.icon ?? KeyRound
 export const serviceUriHelp = 'A non-secret identifier for the service, such as slack.com or work-mail. Agents use it together with the credential type to match the correct credential to a required slot. Use the same Service URI on the credential and the agent’s requirement.'

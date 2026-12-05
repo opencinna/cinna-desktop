@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, Circle, Loader2, ShieldCheck } from 'lucide-react'
-import type { CredentialSetupOption, CredentialSetupSkillSlot, CredentialSetupSlot, LocalCredentialType, ServiceCredentialDto, SlotOAuthAction, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
+import type { CredentialSetupOption, CredentialSetupSkillSlot, CredentialSetupSlot, LocalCredentialType, OAuthAppDto, ServiceCredentialDto, SlotOAuthAction, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
 import type { ProtectedCredentialDto } from '../../../../../shared/credentialsLock'
 import { unwrapLocalAgentOutcome } from '../../../../../shared/localAgents'
-import { credentialResult, useCredentialSetup } from '../../../hooks/useServiceCredentials'
+import { credentialResult, useCredentialSetup, useOAuthApps } from '../../../hooks/useServiceCredentials'
 import { useSlotAuthorize, type SlotAuthorizeState } from '../../../hooks/useSlotAuthorize'
 import { LOCAL_AGENTS_KEY, localAgentKey } from '../../../hooks/useLocalAgents'
 import { autoAttachedKey, useFinishSetupStore } from '../../../stores/finishSetup.store'
@@ -50,7 +50,7 @@ import { isLocalProtectedRow, ProtectedValuesList } from './security/ProtectedVa
  * every `.env` name keeps its row (a saved one reads Set); and while anything
  * typed is unsaved, only the footer's buttons close it.
  *
- * A missing Google OAuth slot (agent or skill) ends in an authorize line of
+ * A missing OAuth slot (Google or `oauth2_app`, agent or skill) ends in an authorize line of
  * its own, one height in every state: Authorize (or Reconnect) starts main's
  * `authorizeSlot`, the line then waits for the browser with Reopen browser and
  * Cancel, and a failure's reason goes under it, last in the card. The slot
@@ -110,9 +110,12 @@ function asSlotRow(slot: CredentialSetupSkillSlot): CredentialSetupSlot {
   return { name: slot.slot, type: slot.type, optional: false, envPrefix: null, state: slot.state, attached: slot.attached, expectedKeys: [], presentKeys: [], options: slot.options, notReady: slot.notReady, account: slot.account, oauth: slot.oauth }
 }
 
-/** A not-ready record that fits a Google slot and that only its owner can reconnect: its note stays beside Authorize. */
+/**
+ * A not-ready record that fits an OAuth slot and that Authorize cannot renew: one only its owner can reconnect, or
+ * one whose OAuth application is turned off. Its note stays beside Authorize.
+ */
 function sharedNotReadyNote(dto: ServiceCredentialDto | null): string | null {
-  return dto && dto.relation === 'shared' ? notReadyNote(dto) : null
+  return dto && (dto.relation === 'shared' || dto.oauthStatus === 'app_disabled') ? notReadyNote(dto) : null
 }
 
 /** What an agent slot's row says when nothing usable is offered; null when Authorize says it instead. */
@@ -132,7 +135,11 @@ function neededBy(slot: CredentialSetupSkillSlot): string {
  */
 export function notReadyNote(dto: ServiceCredentialDto | null): string | null {
   if (!dto) return null
-  if (dto.oauthStatus === 'pending_authorization' || dto.oauthStatus === 'reauth_required') return `${dto.name} fits it, but its Google access has to be reconnected first.`
+  if (dto.oauthStatus === 'app_disabled') return `${dto.name} fits it, but its OAuth application is turned off on Cinna.`
+  if (dto.oauthStatus === 'pending_authorization' || dto.oauthStatus === 'reauth_required') {
+    const provider = dto.type === 'oauth2_app' ? dto.oauthAppName : 'Google'
+    return provider ? `${dto.name} fits it, but its ${provider} access has to be reconnected first.` : `${dto.name} fits it, but its access has to be reconnected first.`
+  }
   if (dto.keyBlocked) return `${dto.name} fits it, but this computer refused its address as unsafe.`
   return dto.origin === 'local'
     ? `${dto.name} fits it, but some of its values are missing. Fill them in Settings → Credentials.`
@@ -494,6 +501,16 @@ export function FinishSetupDialog({
   const oauthAccount = setup.data?.oauthAccount ?? false
   const slots = setup.data?.slots ?? []
   const skillSlots = setup.data?.skillSlots ?? []
+  // An `oauth2_app` slot to create a record for names no application: the account's list decides what its line offers.
+  const appSlot = [...slots, ...skillSlots].some((slot) => slot.type === 'oauth2_app' && slot.oauth === 'authorize')
+  const appsQuery = useOAuthApps(agentId, appSlot && oauthAccount)
+  const oauthApps: AuthorizeApps = appsQuery.isLoading ? { loading: true, list: [] } : { loading: false, list: appsQuery.isError ? null : appsQuery.data ?? [] }
+  /** An OAuth slot's authorize line: the slot's key (`skill:<slot>` for a skill slot) and the record a Reconnect renews. */
+  const authorizeOf = (slot: Pick<CredentialSetupSlot, 'type' | 'oauth' | 'attached' | 'notReady'>, key: string): AuthorizeProps | null => slot.oauth ? {
+    action: slot.oauth, account: oauthAccount, state: google.stateOf(key), type: slot.type, apps: slot.type === 'oauth2_app' ? oauthApps : null,
+    renews: slot.oauth === 'reconnect' ? (slot.attached?.credential ?? slot.notReady) : null,
+    onAuthorize: (oauthAppId) => google.authorize(key, oauthAppId), onReopen: () => google.reopen(key), onCancel: () => google.cancel(key)
+  } : null
   // Credentials Lock on: what is saved here goes into the lock, and a slot it fills reads Protected.
   const locked = !!useCredentialsLockStatus(agentId).data?.enabled
   // The lock's local rows: a protected slot's attached record is drawn by its row, with its actions.
@@ -561,8 +578,7 @@ export function FinishSetupDialog({
             key={slot.name}
             slot={slot}
             emptyNote={agentSlotNote(slot)}
-            authorize={slot.oauth ? { action: slot.oauth, account: oauthAccount, state: google.stateOf(slot.name),
-              onAuthorize: () => google.authorize(slot.name), onReopen: () => google.reopen(slot.name), onCancel: () => google.cancel(slot.name) } : null}
+            authorize={authorizeOf(slot, slot.name)}
             status={finishSetupStatus(slot, autoAttached, locked)}
             protectedSlot={isProtectedSlot(slot, locked)}
             protectedRow={protectedRowOf(slot)}
@@ -596,8 +612,7 @@ export function FinishSetupDialog({
                 detail={neededBy(skillSlot)}
                 emptyNote={skillSlotNote(skillSlot)}
                 slot={asSlotRow(skillSlot)}
-                authorize={skillSlot.oauth ? { action: skillSlot.oauth, account: oauthAccount, state: google.stateOf(`skill:${skillSlot.slot}`),
-                  onAuthorize: () => google.authorize(`skill:${skillSlot.slot}`), onReopen: () => google.reopen(`skill:${skillSlot.slot}`), onCancel: () => google.cancel(`skill:${skillSlot.slot}`) } : null}
+                authorize={authorizeOf(skillSlot, `skill:${skillSlot.slot}`)}
                 status={skillSlotStatus(skillSlot, autoAttached)}
                 protectedRow={skillSlot.state === 'other_build' ? protectedRowOf(skillSlot) : null}
                 locked={locked}
@@ -658,13 +673,25 @@ function KeyName({ name, prefix }: { name: string; prefix: string | null }): Rea
   )
 }
 
-/** A missing Google OAuth slot's authorize line, as the dialog wires it. */
+/**
+ * The account's OAuth applications, for an `oauth2_app` slot's line: `list` null when they could not be read
+ * (Authorize then asks main, which answers why).
+ */
+interface AuthorizeApps { loading: boolean; list: OAuthAppDto[] | null }
+/** A missing OAuth slot's authorize line, as the dialog wires it. */
 interface AuthorizeProps {
   action: SlotOAuthAction
   /** The active profile has a Cinna account to create the record in. */
   account: boolean
   state: SlotAuthorizeState
-  onAuthorize: () => void
+  /** The slot's type: Google's lines name Google, an `oauth2_app` one its application. */
+  type: string
+  /** `oauth2_app` only: the applications a new record can sign in with; null for any other type. */
+  apps: AuthorizeApps | null
+  /** A Reconnect's record, for naming what expired; null for an Authorize. */
+  renews: ServiceCredentialDto | null
+  /** `oauthAppId`: the application chosen in the line's picker (several applications). */
+  onAuthorize: (oauthAppId?: string | null) => void
   onReopen: () => void
   onCancel: () => void
 }
@@ -675,7 +702,10 @@ interface AuthorizeProps {
  * so the card keeps its height through the change (rule 1). Set at 14px so `1.5em` is that line.
  */
 const AUTHORIZE_LINE = 'flex h-[calc(1.25rem+1.5em+2px)] items-center gap-2 text-[14px]'
-const BLOCKED = 'Finish the other Google sign-in first.'
+const BLOCKED = 'Finish the other sign-in first.'
+/** The line's application picker: a compact select, as tall as the Authorize button beside it. */
+const APP_SELECT = 'min-w-0 max-w-[12rem] shrink truncate rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1 text-[13px] text-[var(--color-text)] focus:border-[var(--color-accent)] focus:outline-none disabled:opacity-60'
+const NO_OAUTH_APPS = 'No OAuth application is set up on Cinna yet. Ask an administrator to register one.'
 
 /**
  * One line, one height in every state, so the row never changes height while the sign-in runs (rule 1):
@@ -684,8 +714,12 @@ const BLOCKED = 'Finish the other Google sign-in first.'
  * Authorize that follows a Cancel lands where Reopen browser was and a double click on Cancel restarts nothing.
  */
 function AuthorizeLine({ authorize, offered }: { authorize: AuthorizeProps; offered: boolean }): React.JSX.Element {
-  const { action, account, state } = authorize
+  const { action, account, state, apps } = authorize
   const label = action === 'reconnect' ? 'Reconnect' : 'Authorize'
+  // An `oauth2_app` Authorize picks its application here when the account has several (the first preselected).
+  const [picked, setPicked] = useState<string | null>(null)
+  const appList = action === 'authorize' && apps ? apps.list : null
+  const chosen = appList?.find((app) => app.id === picked) ?? appList?.[0] ?? null
   if (!account) {
     return (
       <div data-testid="authorize-line" className={`${AUTHORIZE_LINE} text-[var(--color-text-muted)]`}>
@@ -706,22 +740,48 @@ function AuthorizeLine({ authorize, offered }: { authorize: AuthorizeProps; offe
     )
   }
   const blocked = state.phase === 'blocked'
-  const sentence = blocked ? BLOCKED : offered ? 'or connect another Google account'
-    : action === 'reconnect' ? 'Its Google access expired. Sign in again to reconnect it.' : 'Sign in with Google to connect it.'
+  const google = authorize.type !== 'oauth2_app'
+  // An `oauth2_app` Authorize: nothing to sign in with yet says so, and offers no button.
+  if (!blocked && apps && action === 'authorize' && !apps.loading && appList?.length === 0) {
+    return (
+      <div data-testid="authorize-line" className={AUTHORIZE_LINE}>
+        <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-text-muted)]" title={NO_OAUTH_APPS}>{NO_OAUTH_APPS}</span>
+      </div>
+    )
+  }
+  const several = !blocked && !!appList && appList.length > 1
+  const renewed = authorize.renews?.oauthAppName || authorize.renews?.name
+  const sentence = blocked ? BLOCKED
+    : google ? (offered ? 'or connect another Google account' : action === 'reconnect' ? 'Its Google access expired. Sign in again to reconnect it.' : 'Sign in with Google to connect it.')
+    : several ? (offered ? 'or connect another account with' : 'Sign in with')
+    : offered ? 'or connect another account'
+    : action === 'reconnect' ? (renewed ? `Its ${renewed} access expired. Sign in again to reconnect it.` : 'Its access expired. Sign in again to reconnect it.')
+    : appList?.length === 1 ? `Sign in with ${appList[0].name} to connect it.` : 'Sign in to connect it.'
+  // While the applications load, the line already reads as it will; only Authorize waits.
+  const waitingForApps = !!apps && action === 'authorize' && apps.loading
+  const inert = blocked || state.phase === 'starting' || waitingForApps
   return (
     <div data-testid="authorize-line" className={AUTHORIZE_LINE}>
-      <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-text-muted)]" title={sentence}>{sentence}</span>
-      <button
+      <span className={`min-w-0 truncate text-[13px] text-[var(--color-text-muted)] ${several ? '' : 'flex-1'}`} title={sentence}>{sentence}</span>
+      {several && (
+        <span className="flex min-w-0 flex-1">
+          <select aria-label="OAuth application" className={APP_SELECT} value={chosen?.id ?? ''} disabled={state.phase === 'starting'} onChange={(event) => setPicked(event.target.value)}>
+            {appList!.map((app) => <option key={app.id} value={app.id}>{app.name}</option>)}
+          </select>
+        </span>
+      )}
+      {/* While the applications load there is no button: it would vanish from under the pointer if the list is empty. */}
+      {!waitingForApps && <button
         type="button"
         className={`${SECONDARY} min-w-[5.5rem] !py-1 ${blocked ? 'cursor-not-allowed opacity-50' : ''}`}
-        aria-disabled={blocked || state.phase === 'starting' || undefined}
+        aria-disabled={inert || undefined}
         title={blocked ? BLOCKED : undefined}
         onClick={() => {
-          if (!blocked && state.phase !== 'starting') authorize.onAuthorize()
+          if (!inert) authorize.onAuthorize(chosen?.id ?? null)
         }}
       >
         {state.phase === 'starting' ? <Loader2 size={13} className="animate-spin" aria-label="Opening the browser" /> : label}
-      </button>
+      </button>}
     </div>
   )
 }
@@ -797,7 +857,7 @@ function SlotRow({
   detail?: string
   /** What a missing slot with nothing to offer says; defaults to the agent slot's sentence, and null says nothing. */
   emptyNote?: string | null
-  /** A missing Google OAuth slot's authorize line; null for any other slot. */
+  /** A missing OAuth slot's authorize line; null for any other slot. */
   authorize?: AuthorizeProps | null
   status: FinishSetupStatus
   /** Filled by a local record Credentials Lock keeps: that record is drawn by its lock row. */

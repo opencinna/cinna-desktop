@@ -114,7 +114,7 @@ describe('Protected values', () => {
     const real = service.attachments.bind(service)
     const cloudDto = { id: 'row-cloud-1', origin: 'cloud' as const, cloudId: 'cloud-1', name: 'Vendor API', type: 'api_token', serviceUri: null, notes: null, status: 'active',
       isPlaceholder: false, relation: 'shared' as const, ownerEmail: 'boss@example.com', localUseAllowed: true, revision: '1', hasValues: true, expiresAt: null,
-      keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null }
+      keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null }
     const keyDto = { ...cloudDto, id: 'row-cloud-2', cloudId: 'cloud-2', name: 'gcp-key', type: 'file', relation: 'owned' as const, ownerEmail: null,
       file: { filename: 'gcp.json', size: 120, sha256: 'ab'.repeat(32), mimeType: 'application/json', text: true } }
     vi.spyOn(service, 'attachments').mockImplementation((id: string) => [...real(id),

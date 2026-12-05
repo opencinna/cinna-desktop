@@ -15,7 +15,7 @@ export function credentialDto(row: ServiceCredentialRow): ServiceCredentialDto {
   // `keyBlocked` (a delivery Desktop refused to store) is not secret and is what the row shows.
   // `fileListed` (a Secret file's facts taken from Core's list, not a delivery) is main-only bookkeeping.
   const { keyStub: _stub, fileListed: _listed, ...metadata } = JSON.parse(row.metadata) as ServiceCredentialDto & { keyStub?: unknown; fileListed?: unknown }
-  return { ...metadata, keyStatus: metadata.keyStatus ?? null, agentApi: metadata.agentApi ?? null, keyBlocked: metadata.keyBlocked ?? null, oauthStatus: metadata.oauthStatus ?? null, grantedUserEmail: metadata.grantedUserEmail ?? null, id: row.id, origin: row.origin, cloudId: row.cloud_id,
+  return { ...metadata, keyStatus: metadata.keyStatus ?? null, agentApi: metadata.agentApi ?? null, keyBlocked: metadata.keyBlocked ?? null, oauthStatus: metadata.oauthStatus ?? null, grantedUserEmail: metadata.grantedUserEmail ?? null, oauthAppName: metadata.oauthAppName ?? null, grantedUserName: metadata.grantedUserName ?? null, id: row.id, origin: row.origin, cloudId: row.cloud_id,
     hasValues: !!row.payload_enc, expiresAt: row.expires_at }
 }
 export const serviceCredentialRepo = {

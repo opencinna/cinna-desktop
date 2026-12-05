@@ -10,11 +10,11 @@ desktop agent. The differences:
   call (environment included); with the variable unset there is no file and
   every slot is ``not_linked``. Desktop unsets it when nothing is attached.
 - :meth:`_Credentials.access_token` asks Desktop, not the platform, for a new
-  Google access token: ``POST {CINNA_CREDENTIALS_TOKEN_URL}/{id}/access-token``
+  OAuth access token (Google or an OAuth application credential): ``POST {CINNA_CREDENTIALS_TOKEN_URL}/{id}/access-token``
   with the bearer ``CINNA_CREDENTIALS_TOKEN``. Desktop forwards it to Cinna,
   which holds the refresh token, rewrites the credentials file and answers
   exactly as the platform's env endpoint does (same body, same error codes).
-  The variables are set only while a Google credential is attached, and the
+  The variables are set only while an OAuth credential is attached, and the
   bearer works only while the agent's turn, kit command or scheduled run is
   live. Without them it answers the synced token while it has ``min_ttl``
   left, otherwise raises :class:`CredentialRefreshError` (``unavailable``, or
@@ -112,15 +112,16 @@ def _credentials_path() -> Path | None:
 
 
 #: Human words for an entry synced token-less (its ``unavailable_reason``):
-#: an issued agent_api key, or a Google OAuth credential Cinna has not
-#: authorized (yet, or any more).
+#: an issued agent_api key, or an OAuth credential (Google or an OAuth
+#: application) Cinna has not authorized (yet, or any more).
 _UNAVAILABLE_REASON_WORDS = {
     "key_revoked": "the key was revoked by its issuer or its producer is gone",
     "key_expired": "the key has expired",
     "key_paused": "the producer has paused API access",
-    "pending_authorization": "the Google account has not been connected yet",
-    "reauthorization_required": "Google needs the account reconnected",
-    "token_unavailable": "Google did not issue a token just now",
+    "pending_authorization": "the account has not been connected yet",
+    "reauthorization_required": "the OAuth provider needs the account reconnected",
+    "token_unavailable": "the OAuth provider did not issue a token just now",
+    "oauth_app_disabled": "an administrator disabled this OAuth application",
     # Credentials Lock (Desktop): a record sealed to a lock key this delivery could not use.
     "sealed_other_build": "it is sealed by Credentials Lock with another Cinna build's key",
     "sealed": "it is sealed by Credentials Lock",
@@ -130,12 +131,13 @@ _UNAVAILABLE_REASON_FIXES = {
     "key_revoked": "ask the producer's owner for a new key.",
     "key_expired": "ask the producer's owner for a new key.",
     "key_paused": "it works again by itself once the producer's owner resumes access.",
+    "oauth_app_disabled": "it works again once an administrator enables the application.",
     "pending_authorization": (
-        "ask the user to finish connecting the Google account from the agent's "
+        "ask the user to finish connecting the account from the agent's "
         "Credentials tab in Cinna Desktop."
     ),
     "reauthorization_required": (
-        "ask the user to reconnect the Google account from the agent's "
+        "ask the user to reconnect the account from the agent's "
         "Credentials tab in Cinna Desktop."
     ),
     "token_unavailable": "try again in a minute.",
@@ -437,26 +439,31 @@ _REFRESH_ERROR_MESSAGES = {
         "the agent's Credentials tab in Cinna Desktop and check it."
     ),
     "not_refreshable": (
-        "credential '{cid}' is not a Google OAuth credential, so it has no "
+        "credential '{cid}' is not an OAuth credential, so it has no "
         "access token to fetch."
     ),
     "pending_authorization": (
-        "the Google account for credential '{cid}' has not been connected yet. "
+        "the account for credential '{cid}' has not been connected yet. "
         "Fix: ask the user to finish connecting it from the agent's Credentials "
         "tab in Cinna Desktop."
     ),
     "reauthorization_required": (
-        "Google no longer accepts the authorization for credential '{cid}'. "
+        "the OAuth provider no longer accepts the authorization for credential '{cid}'. "
         "Fix: ask the user to reconnect it from the agent's Credentials tab in "
         "Cinna Desktop."
     ),
     "provider_error": (
-        "Google could not issue a new access token for credential '{cid}' right "
+        "the OAuth provider could not issue a new access token for credential '{cid}' right "
         "now. Try again in a minute."
     ),
     "oauth_not_configured": (
         "Google OAuth is not configured on the user's Cinna server, so the token "
         "for credential '{cid}' cannot be refreshed. Ask its administrator."
+    ),
+    "oauth_app_disabled": (
+        "the OAuth application behind credential '{cid}' is disabled by an "
+        "administrator, so no access token can be issued. Tell the user; it "
+        "works again once an administrator re-enables the application."
     ),
     "refresh_in_progress": (
         "another refresh of credential '{cid}' is in progress and the synced "
@@ -489,7 +496,7 @@ class CredentialRefreshError(Exception):
     ``code`` is one of ``credential_not_linked``, ``credential_not_found``,
     ``not_refreshable``, ``pending_authorization``,
     ``reauthorization_required``, ``provider_error``, ``refresh_in_progress``,
-    ``oauth_not_configured``, ``unauthorized`` or ``unavailable``.
+    ``oauth_not_configured``, ``oauth_app_disabled``, ``unauthorized`` or ``unavailable``.
     ``str(exc)`` is written for a person: relay it verbatim.
     """
 
@@ -642,7 +649,7 @@ class _Credentials:
 
     def access_token(self, credential_id: str, *, min_ttl: int = 300) -> str:
         """
-        Return a Google OAuth access token valid for at least ``min_ttl`` seconds.
+        Return an OAuth access token (Google or an OAuth Application) valid for at least ``min_ttl`` seconds.
 
         Uses the synced token when it has enough life left (no network);
         otherwise asks Cinna Desktop's token endpoint (see the module note),

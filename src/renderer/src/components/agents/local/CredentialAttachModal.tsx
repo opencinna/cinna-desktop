@@ -1,14 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, ExternalLink, Loader2, Plus, Search, X } from 'lucide-react'
-import type { GoogleOAuthType, OAuthConnectFlow, ServiceCredentialAttachGroup } from '../../../../../shared/serviceCredentials'
-import { credentialResult, oauthFlowKey, useCredentialAttachOptions, useOAuthConnectFlow } from '../../../hooks/useServiceCredentials'
+import { useQueries, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, AppWindow, Check, ExternalLink, Loader2, Plus, Search, X } from 'lucide-react'
+import type { GoogleOAuthType, OAuthAppDto, OAuthAuthorizableType, OAuthConnectFlow, ServiceCredentialAttachGroup } from '../../../../../shared/serviceCredentials'
+import { credentialResult, oauthFlowKey, oauthAppsQueryOptions, useCredentialAttachOptions, useOAuthApps, useOAuthConnectFlow } from '../../../hooks/useServiceCredentials'
 import { unwrapIpcError } from '../../../utils/ipcError'
+import { useAuthStore } from '../../../stores/auth.store'
 import { credentialTypeIcon, credentialTypeName, credentialTypeTitle } from '../../settings/LocalCredentialForm'
 import { cloudErrors } from '../../settings/ServiceCredentialsSection'
 import { CredentialOwnershipGlyph, CredentialStatusGlyph } from '../../settings/CredentialRow'
-import { credentialHealth, credentialOwnership, oauthFlowErrorText } from '../../settings/credentialPresentation'
+import { credentialHealth, credentialOwnership, oauthAccountLabel, oauthFlowErrorText } from '../../settings/credentialPresentation'
 import { switchThumbClass, switchTrackClass } from '../../ui/SwitchTrack'
 
 type Item = ServiceCredentialAttachGroup['items'][number]
@@ -16,7 +17,7 @@ type Item = ServiceCredentialAttachGroup['items'][number]
 function matches(item: Item, query: string): boolean {
   if (!query) return true
   const q = query.toLowerCase()
-  return [item.name, credentialTypeName(item.type), item.serviceUri, item.ownerEmail, item.grantedUserEmail].some(v => !!v && v.toLowerCase().includes(q))
+  return [item.name, credentialTypeName(item.type), item.serviceUri, item.ownerEmail, item.grantedUserEmail, item.grantedUserName, item.oauthAppName].some(v => !!v && v.toLowerCase().includes(q))
 }
 
 /** The Google services New offers; each comes as a full and a read-only type, except those in `noReadOnly`. */
@@ -50,14 +51,54 @@ function AccountLine({ group, center = false }: { group: { label: string; detail
   </div>
 }
 
+/** A New card's look: dashed, as tall as a credential card (the Attach line is there, unseen). */
+const newCardClass = 'flex flex-col p-3 rounded-lg border border-dashed border-[var(--color-border)] text-left transition-colors hover:border-[var(--color-accent)] hover:bg-[var(--color-bg-hover)]'
+function NewCard({ title, detail, onClick }: { title: string; detail: string; onClick: () => void }): React.JSX.Element {
+  return <button type="button" onClick={onClick} className={newCardClass}>
+    <span className="flex items-center gap-2">
+      <span className="shrink-0 w-7 h-7 rounded-md flex items-center justify-center bg-[var(--color-bg)] text-[var(--color-accent)]"><Plus size={14} aria-hidden /></span>
+      <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--color-accent)]">{title}</span>
+    </span>
+    <span title={detail} className="mt-1.5 text-[10px] truncate text-[var(--color-text-muted)]">{detail}</span>
+    {/* The Attach button's line, unseen, so this card is as tall as a credential card. */}
+    <span aria-hidden className="invisible mt-2 px-2 py-1 text-[11px] font-medium">Attach</span>
+  </button>
+}
+
+/**
+ * New OAuth app credential, for one account: shown only once the account's list came back with at least
+ * one application (nothing while it loads, nothing when there are none — this modal has no slot to explain).
+ */
+function NewOAuthAppCard({ agentId, group, onNew }: { agentId: string; group: string; onNew: () => void }): React.JSX.Element | null {
+  const apps = useOAuthApps(agentId, true, group)
+  if (!apps.data?.length) return null
+  return <NewCard title="New OAuth app credential" detail={apps.data.map(app => app.name).join(', ')} onClick={onNew} />
+}
+
+/** The applications of the chooser, in the Google service chooser's shell: one radio each, its description muted under the name. */
+function OAuthAppRadios({ apps, chosen, busy, onChoose }: { apps: OAuthAppDto[]; chosen: string | null; busy: boolean; onChoose: (id: string) => void }): React.JSX.Element {
+  return <>{apps.map(app => {
+    const checked = chosen === app.id
+    return <label key={app.id} className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border cursor-pointer transition-colors bg-[var(--color-bg-secondary)] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--color-accent)] has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-[var(--color-bg)] ${checked ? 'border-[var(--color-accent)]' : 'border-[var(--color-border)] hover:bg-[var(--color-bg-hover)]'}`}>
+      <input type="radio" name="oauth-app" className="sr-only" checked={checked} disabled={busy} onChange={() => onChoose(app.id)} />
+      <span className="shrink-0 w-7 h-7 rounded-md flex items-center justify-center bg-[var(--color-bg)] text-[var(--color-accent)]"><AppWindow size={14} aria-hidden /></span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs font-medium text-[var(--color-text)]">{app.name}</span>
+        {app.description && <span title={app.description} className="block truncate text-[11px] text-[var(--color-text-muted)]">{app.description}</span>}
+      </span>
+      {checked && <Check size={13} aria-hidden className="shrink-0 text-[var(--color-accent)]" />}
+    </label>
+  })}</>
+}
+
 /**
  * Picks credentials to attach to one local agent, grouped by where they live:
  * this computer, then each signed-in account. Attaching keeps the modal open
  * and the card in place (it turns into a disabled "Attached"); the attach
  * itself is owned by the caller, so it survives the modal closing.
  *
- * Each account also offers New Google credential: a chooser, then a waiting
- * view while the consent runs in the browser. That connect flow is main's
+ * Each account also offers New Google credential, and New OAuth app credential when its
+ * Cinna has an OAuth application: a chooser, then a waiting view while the consent runs in the browser. That connect flow is main's
  * (`oauthFlow`), so closing the modal does not cancel it, and opening the
  * modal while one is waiting or failed shows it again.
  */
@@ -76,6 +117,9 @@ export function CredentialAttachModal({ open, agentId, onClose, onAttach }: {
   const [attached, setAttached] = useState<Set<string>>(new Set())
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [choosing, setChoosing] = useState<{ group: string; service: GoogleService; readOnly: boolean } | null>(null)
+  /** New OAuth app credential's chooser: the account, and the application picked (null: the first listed). */
+  const [choosingApp, setChoosingApp] = useState<{ group: string; appId: string | null } | null>(null)
+  const appsQuery = useOAuthApps(agentId, open && !!choosingApp, choosingApp?.group ?? null)
   /** The Read-only switch as last set, for Back from a flow whose type cannot say it (Google Tasks has no read-only type). */
   const readOnlyChoice = useRef(false)
   const readOnlyHintId = useId()
@@ -92,7 +136,7 @@ export function CredentialAttachModal({ open, agentId, onClose, onAttach }: {
 
   useEffect(() => {
     if (!open) { closedAt.current = Date.now(); return }
-    setQuery(''); setErrors({}); setAttached(new Set()); setChoosing(null); setFlowError('')
+    setQuery(''); setErrors({}); setAttached(new Set()); setChoosing(null); setChoosingApp(null); setFlowError('')
     seen.current = null
     const t = window.setTimeout(() => inputRef.current?.focus(), 0)
     return () => window.clearTimeout(t)
@@ -126,7 +170,7 @@ export function CredentialAttachModal({ open, agentId, onClose, onAttach }: {
 
   // A flow that failed to load reads as none: the list is still usable.
   const flow = flowQuery.data && flowQuery.data.state !== 'attached' ? flowQuery.data : null
-  const view = flow ? flow.state : choosing ? 'choose' : 'list'
+  const view = flow ? flow.state : choosing ? 'choose' : choosingApp ? 'choose-app' : 'list'
   // Swapping views unmounts the focused button: focus the new view's first move once it is usable
   // (Reopen browser, Retry, the chosen service). The search box gets it on open from the effect above.
   const viewKey = flow ? `${flow.state}:${flow.id}` : view
@@ -136,10 +180,16 @@ export function CredentialAttachModal({ open, agentId, onClose, onAttach }: {
     const first = focusedView.current === null
     focusedView.current = viewKey
     const target = view === 'list' ? (first ? null : inputRef.current)
-      : view === 'choose' ? radiosRef.current?.querySelector<HTMLInputElement>('input:checked')
+      : view === 'choose' || view === 'choose-app' ? radiosRef.current?.querySelector<HTMLInputElement>('input:checked')
       : view === 'waiting' ? reopenRef.current : retryRef.current
     target?.focus()
   })
+  // The grid is drawn once: every account's application list settles first (an error: no New OAuth app card), so a card
+  // arriving late cannot push the sections below it down (rule 1).
+  const userId = useAuthStore(s => s.currentUser?.id)
+  const appQueries = useQueries({ queries: (options.data?.groups ?? []).filter(group => group.key !== 'local').map(group => oauthAppsQueryOptions(userId, agentId, open, group.key)) })
+  const appsSettling = appQueries.some(q => q.isLoading)
+
   if (!open) return null
 
   const cardKey = (group: string, ref: string) => `${group}:${ref}`
@@ -163,10 +213,14 @@ export function CredentialAttachModal({ open, agentId, onClose, onAttach }: {
       const next = await action()
       queryClient.setQueryData(oauthFlowKey(agentId), next)
       after?.()
-    } catch (error) { setFlowError(unwrapIpcError(error)) } finally { setBusy(false) }
+    } catch (error) {
+      setFlowError(unwrapIpcError(error))
+      // A refused start may mean the app list was stale: fetch it again.
+      void queryClient.invalidateQueries({ queryKey: ['service-credential-oauth-apps'] })
+    } finally { setBusy(false) }
   }
   const sc = window.api.serviceCredentials
-  const connect = (group: string, type: GoogleOAuthType) => run(async () => credentialResult(await sc.createOAuth(agentId, group, type)), () => setChoosing(null))
+  const connect = (group: string, type: OAuthAuthorizableType, oauthAppId: string | null = null) => run(async () => credentialResult(await sc.createOAuth(agentId, group, type, oauthAppId)), () => { setChoosing(null); setChoosingApp(null) })
   const cancel = (flow: OAuthConnectFlow, after?: () => void) => run(async () => { credentialResult(await sc.cancelOAuth(agentId, flow.id)); return null }, after)
   const reopen = async (flow: OAuthConnectFlow) => {
     setBusy(true); setFlowError('')
@@ -174,14 +228,15 @@ export function CredentialAttachModal({ open, agentId, onClose, onAttach }: {
   }
   const retry = (flow: OAuthConnectFlow) => run(async () => credentialResult(flow.reconnect && flow.credentialId
     ? await sc.reconnectOAuth(agentId, flow.group, flow.credentialId)
-    : await sc.createOAuth(agentId, flow.group, flow.type)))
+    : await sc.createOAuth(agentId, flow.group, flow.type, flow.oauthAppId)))
   const newCredential = (group: string) => { setFlowError(''); setChoosing({ group, service: 'gmail', readOnly: false }) }
+  const newAppCredential = (group: string) => { setFlowError(''); setChoosingApp({ group, appId: null }) }
 
   const searching = query.trim() !== ''
   const noMatches = searching && groups.every(group => group.visible.length === 0)
   const groupOf = (key: string) => groups.find(group => group.key === key)
 
-  const list = options.isLoading ? <div className="h-full flex items-center justify-center text-xs text-[var(--color-text-muted)]"><Loader2 size={14} className="animate-spin" /></div>
+  const list = options.isLoading || appsSettling ? <div className="h-full flex items-center justify-center text-xs text-[var(--color-text-muted)]"><Loader2 size={14} className="animate-spin" /></div>
     : options.error ? <p role="alert" className="text-xs text-[var(--color-danger)]">{unwrapIpcError(options.error)}</p>
     : noMatches ? <div className="h-full flex items-center justify-center text-xs text-[var(--color-text-muted)]">No credentials match</div>
     : <div className="space-y-3">
@@ -202,9 +257,10 @@ export function CredentialAttachModal({ open, agentId, onClose, onAttach }: {
               // Only a problem is shown: a check on every healthy card would be noise.
               const health = credentialHealth(item)
               const typeName = credentialTypeName(item.type), typeTitle = credentialTypeTitle(item), titled = typeTitle !== typeName, isKey = item.type === 'agent_api'
-              // A record named after its type (Core's Google records) says the granted account here instead of the type twice.
-              const subLine = item.name === typeName ? item.grantedUserEmail ?? ''
-                : `${typeName}${item.serviceUri ? ` · ${item.serviceUri}` : ''}${item.grantedUserEmail ? ` · ${item.grantedUserEmail}` : ''}`
+              // A record named after its type (Core's Google records) or its OAuth application says the granted account here instead of the type twice.
+              const account = oauthAccountLabel(item)
+              const subLine = item.name === typeName || (item.type === 'oauth2_app' && item.name === item.oauthAppName) ? account ?? ''
+                : `${typeName}${item.serviceUri ? ` · ${item.serviceUri}` : ''}${account ? ` · ${account}` : ''}`
               return <div key={key} data-testid={`credential-card-${ref}`} className="flex flex-col p-3 rounded-lg border bg-[var(--color-bg-secondary)] border-[var(--color-border)]">
                 <div className="flex items-center gap-2">
                   <div role={titled ? 'img' : undefined} aria-label={titled ? typeTitle : undefined} title={titled ? typeTitle : undefined} className="shrink-0 w-7 h-7 rounded-md flex items-center justify-center bg-[var(--color-bg)] text-[var(--color-accent)]"><Icon size={14} aria-hidden /></div>
@@ -224,16 +280,8 @@ export function CredentialAttachModal({ open, agentId, onClose, onAttach }: {
                 {error && <p role="alert" className="mt-1.5 text-[10px] text-[var(--color-danger)]">{error}</p>}
               </div>
             })}
-            {group.key !== 'local' && !searching && <button type="button" onClick={() => newCredential(group.key)}
-              className="flex flex-col p-3 rounded-lg border border-dashed border-[var(--color-border)] text-left transition-colors hover:border-[var(--color-accent)] hover:bg-[var(--color-bg-hover)]">
-              <span className="flex items-center gap-2">
-                <span className="shrink-0 w-7 h-7 rounded-md flex items-center justify-center bg-[var(--color-bg)] text-[var(--color-accent)]"><Plus size={14} aria-hidden /></span>
-                <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--color-accent)]">New Google credential</span>
-              </span>
-              <span className="mt-1.5 text-[10px] truncate text-[var(--color-text-muted)]">Gmail, Drive, Calendar, Meet or Tasks</span>
-              {/* The Attach button's line, unseen, so this card is as tall as a credential card. */}
-              <span aria-hidden className="invisible mt-2 px-2 py-1 text-[11px] font-medium">Attach</span>
-            </button>}
+            {group.key !== 'local' && !searching && <NewCard title="New Google credential" detail="Gmail, Drive, Calendar, Meet or Tasks" onClick={() => newCredential(group.key)} />}
+            {group.key !== 'local' && !searching && <NewOAuthAppCard agentId={agentId} group={group.key} onNew={() => newAppCredential(group.key)} />}
           </div>}
       </section>)}
     </div>
@@ -274,8 +322,31 @@ export function CredentialAttachModal({ open, agentId, onClose, onAttach }: {
         {flowError && <p role="alert" className="mt-2 text-right text-[11px] text-[var(--color-danger)]">{flowError}</p>}
       </div>
     </div>
+  } else if (view === 'choose-app' && choosingApp) {
+    const apps = appsQuery.data ?? []
+    const chosen = apps.find(app => app.id === choosingApp.appId) ?? apps[0] ?? null
+    body = <div className="flex flex-col">
+      <div className="text-xs font-medium text-[var(--color-text)]">New OAuth app credential</div>
+      <AccountLine group={groupOf(choosingApp.group)} />
+      <div ref={radiosRef} role="radiogroup" aria-label="OAuth application" className="mt-3 space-y-1.5">
+        {appsQuery.isLoading ? <div className="flex items-center justify-center py-3 text-[var(--color-text-muted)]"><Loader2 size={14} className="animate-spin" /></div>
+          : appsQuery.error ? <p role="alert" className="text-[11px] text-[var(--color-danger)]">{unwrapIpcError(appsQuery.error)}</p>
+          : apps.length === 0 ? <p className="text-[11px] text-[var(--color-text-muted)]">No OAuth application is set up on Cinna yet. Ask an administrator to register one.</p>
+          : <OAuthAppRadios apps={apps} chosen={chosen?.id ?? null} busy={busy} onChoose={(appId) => setChoosingApp({ ...choosingApp, appId })} />}
+      </div>
+      <p className="mt-3 text-[11px] text-[var(--color-text-muted)]">{chosen ? `Will be named “${chosen.name}”` : '\u00a0'}</p>
+      {/* In flow, not pinned to the bottom: a refusal then lands below the buttons and moves nothing (rule 1). */}
+      <div className="pt-4">
+        <div className="flex justify-end gap-2">
+          <button type="button" disabled={busy} onClick={() => { setChoosingApp(null); setFlowError('') }} className={secondaryButton}>Back</button>
+          <button type="button" aria-label="Connect" aria-busy={busy} disabled={busy || !chosen} onClick={() => { if (chosen) void connect(choosingApp.group, 'oauth2_app', chosen.id) }} className={primaryButton}><BusyLabel busy={busy}>Connect</BusyLabel></button>
+        </div>
+        {flowError && <p role="alert" className="mt-2 text-right text-[11px] text-[var(--color-danger)]">{flowError}</p>}
+      </div>
+    </div>
   } else if (flow) {
-    const service = credentialTypeName(flow.type), failed = flow.state === 'failed'
+    const app = flow.type === 'oauth2_app'
+    const service = app ? flow.provider : credentialTypeName(flow.type), failed = flow.state === 'failed'
     body = <div className="flex flex-col items-center pt-12 text-center">
       <div className={`w-9 h-9 rounded-lg flex items-center justify-center bg-[var(--color-bg)] ${failed ? 'text-[var(--color-danger)]' : 'text-[var(--color-accent)]'}`}>
         {failed ? <AlertTriangle size={16} aria-hidden /> : <ExternalLink size={16} aria-hidden />}
@@ -283,15 +354,18 @@ export function CredentialAttachModal({ open, agentId, onClose, onAttach }: {
       {failed ? <>
         <div className="mt-3 text-sm font-medium text-[var(--color-text)]">{flow.reconnect ? `Could not reconnect ${service}` : `Could not connect ${service}`}</div>
         <AccountLine group={groupOf(flow.group)} center />
-        <p role="alert" className="mt-1 max-w-sm text-[11px] text-[var(--color-text-secondary)]">{oauthFlowErrorText(flow.error)}</p>
+        <p role="alert" className="mt-1 max-w-sm text-[11px] text-[var(--color-text-secondary)]">{oauthFlowErrorText(flow.error, flow.provider)}</p>
         <div className="mt-4 flex gap-2">
-          <button type="button" disabled={busy} onClick={() => void cancel(flow, flow.reconnect ? undefined : () => { const { service, readOnly } = splitGoogleType(flow.type); setChoosing({ group: flow.group, service, readOnly: noReadOnly.has(service) ? readOnlyChoice.current : readOnly }) })} className={secondaryButton}>Back</button>
+          <button type="button" disabled={busy} onClick={() => void cancel(flow, flow.reconnect ? undefined : app ? () => setChoosingApp({ group: flow.group, appId: flow.oauthAppId })
+            : () => { const { service, readOnly } = splitGoogleType(flow.type as GoogleOAuthType); setChoosing({ group: flow.group, service, readOnly: noReadOnly.has(service) ? readOnlyChoice.current : readOnly }) })} className={secondaryButton}>Back</button>
           <button ref={retryRef} type="button" aria-label="Retry" aria-busy={busy} disabled={busy} onClick={() => void retry(flow)} className={primaryButton}><BusyLabel busy={busy}>Retry</BusyLabel></button>
         </div>
       </> : <>
         <div className="mt-3 text-sm font-medium text-[var(--color-text)]">Finish in your browser</div>
         <AccountLine group={groupOf(flow.group)} center />
-        <p className="mt-1 max-w-sm text-[11px] text-[var(--color-text-muted)]">Sign in to Google and allow {service} for this Cinna account. This closes by itself once Google confirms.</p>
+        <p className="mt-1 max-w-sm text-[11px] text-[var(--color-text-muted)]">{app
+          ? `Sign in to ${service} and allow it for this Cinna account. This closes by itself once ${service} confirms.`
+          : `Sign in to Google and allow ${service} for this Cinna account. This closes by itself once Google confirms.`}</p>
         <div className="mt-4 flex gap-2">
           <button ref={reopenRef} type="button" disabled={busy} onClick={() => void reopen(flow)} className={secondaryButton}>Reopen browser</button>
           <button type="button" disabled={busy} onClick={() => void cancel(flow)} className={secondaryButton}>Cancel</button>

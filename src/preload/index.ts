@@ -1,4 +1,4 @@
-import type { AgentCredentialAccounts, AutoAttachedCredential, CredentialSetupDto, GoogleOAuthType, OAuthConnectFlow, ServiceCredentialsChangedPayload, ServiceCredentialDto, ServiceCredentialInput, ServiceCredentialAttachmentDto, ServiceCredentialAttachOptions, ServiceCredentialResult } from '../shared/serviceCredentials'
+import type { AgentCredentialAccounts, AutoAttachedCredential, CredentialSetupDto, OAuthAppDto, OAuthAuthorizableType, OAuthConnectFlow, ServiceCredentialsChangedPayload, ServiceCredentialDto, ServiceCredentialInput, ServiceCredentialAttachmentDto, ServiceCredentialAttachOptions, ServiceCredentialResult } from '../shared/serviceCredentials'
 import type { RuntimeModelCatalog, RuntimeModelCatalogRefresh } from '../shared/runtimeModelCatalog'
 import type { AiFunctionsBackendStatus } from '../shared/aiFunctions'
 import type { ChatModeRuntime } from '../shared/chatModeRuntime'
@@ -775,18 +775,22 @@ const api = {
     /** Fill the agent's skill slots exactly one record fits, after `provision-local` (Finish setup opening). Answers what it attached. */
     setupSkills: (id: string): Promise<ServiceCredentialResult<AutoAttachedCredential[]>> => ipcRenderer.invoke('service-credentials:setup-skills', id),
     /**
-     * New in Attach credential: create a Google OAuth record of `type` in account `group` on Core, open Google's consent
+     * New in Attach credential: create an OAuth record of `type` in account `group` on Core, open the provider's consent
      * page in the browser, and attach the record to the agent once Core reports it ready. Replaces the agent's previous flow.
+     * An `oauth2_app` record needs `oauthAppId` (one of `oauthApps`); a Google one ignores it.
      */
-    createOAuth: (id: string, group: string, type: GoogleOAuthType): Promise<ServiceCredentialResult<OAuthConnectFlow>> => ipcRenderer.invoke('service-credentials:create-oauth', id, group, type),
+    createOAuth: (id: string, group: string, type: OAuthAuthorizableType, oauthAppId?: string | null): Promise<ServiceCredentialResult<OAuthConnectFlow>> => ipcRenderer.invoke('service-credentials:create-oauth', id, group, type, oauthAppId ?? null),
+    /** The enabled OAuth applications of account `group` (default: the active profile's account), cached in main for a minute. */
+    oauthApps: (id: string, group?: string | null): Promise<ServiceCredentialResult<OAuthAppDto[]>> => ipcRenderer.invoke('service-credentials:oauth-apps', id, group ?? null),
     /** Reconnect an attached Google OAuth record (`ref` = Core id) whose grant is pending or rejected; same flow as `createOAuth`. */
     reconnectOAuth: (id: string, group: string, ref: string): Promise<ServiceCredentialResult<OAuthConnectFlow>> => ipcRenderer.invoke('service-credentials:reconnect-oauth', id, group, ref),
     /**
-     * Authorize one missing Google OAuth slot (`slotKey`: an agent slot's name, or `skill:<slot>`): main reads the
+     * Authorize one missing OAuth slot (`slotKey`: an agent slot's name, or `skill:<slot>`): main reads the
      * type and Service URI from its own scan, reconnects an owned record that fits it or creates one, opens the
      * consent page, and attaches the record once Core reports it ready. Same one-per-agent flow as `createOAuth`.
+     * `oauthAppId`: an `oauth2_app` slot's chosen application when the account has several (ignored on a reconnect).
      */
-    authorizeSlot: (id: string, slotKey: string): Promise<ServiceCredentialResult<OAuthConnectFlow>> => ipcRenderer.invoke('service-credentials:authorize-slot', id, slotKey),
+    authorizeSlot: (id: string, slotKey: string, oauthAppId?: string | null): Promise<ServiceCredentialResult<OAuthConnectFlow>> => ipcRenderer.invoke('service-credentials:authorize-slot', id, slotKey, oauthAppId ?? null),
     /** The agent's current connect flow, or null. Changes are announced through `onChanged`. */
     oauthFlow: (id: string): Promise<ServiceCredentialResult<OAuthConnectFlow | null>> => ipcRenderer.invoke('service-credentials:oauth-flow', id),
     /** Open the flow's consent page again (`waiting` only). */

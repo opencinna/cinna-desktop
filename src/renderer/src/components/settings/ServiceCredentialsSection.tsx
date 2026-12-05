@@ -8,7 +8,7 @@ import { AnimatedCollapse } from '../ui/AnimatedCollapse'
 import { SettingsAddButton, SettingsButton, SettingsIconButton, SettingsInfoTip, SettingsRefreshButton, SettingsSection } from './SettingsLayout'
 import { CredentialTypePicker, LocalCredentialForm, credentialTypeTitle } from './LocalCredentialForm'
 import { AccountReferenceLabel, CredentialRow, ManageCredentialButton, openExternalUrl } from './CredentialRow'
-import { credentialHealth, credentialManageUrl, credentialOwnership, profileReference } from './credentialPresentation'
+import { credentialHealth, credentialManageUrl, credentialOwnership, oauthAccountLabel, profileReference } from './credentialPresentation'
 
 export const cloudErrors: Record<string, string> = {
   reauth_required: 'Sign in again to sync credentials.',
@@ -66,7 +66,7 @@ export function ServiceCredentialsSection({ cloud = false }: { cloud?: boolean }
   </div> : undefined}>
     {reference && <p className="flex text-[13px] text-[var(--color-text-muted)]"><AccountReferenceLabel reference={reference} onError={setError} /></p>}
     {items.map(c => cloud
-      ? <CredentialRow key={c.id} name={c.name} type={c.type} serviceUri={c.serviceUri} file={c.file} account={c.grantedUserEmail} typeTitle={credentialTypeTitle(c)} health={credentialHealth(c)} ownership={credentialOwnership(c)}
+      ? <CredentialRow key={c.id} name={c.name} type={c.type} serviceUri={c.serviceUri} file={c.file} account={oauthAccountLabel(c)} typeTitle={credentialTypeTitle(c)} health={credentialHealth(c)} ownership={credentialOwnership(c)}
         actions={(() => { const url = credentialManageUrl(c.cloudId, profile?.cinnaServerUrl); return url ? <ManageCredentialButton name={c.name} url={url} onError={setError} /> : null })()} />
       : <CredentialRow key={c.id} name={c.name} type={c.type} serviceUri={c.serviceUri} file={c.file} health={credentialHealth(c)} ownership={credentialOwnership(c)}
         expandable={{ expanded: open?.id === c.id, onToggle: () => openRow(c.id, 'edit'), disabled: formOpen && open?.id !== c.id }}
