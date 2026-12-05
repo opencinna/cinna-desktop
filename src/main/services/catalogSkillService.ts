@@ -66,7 +66,7 @@ import {
 import { LOCAL_AGENT_CHANGED_CHANNEL, type LocalAgentDto } from '../../shared/localAgents'
 import type { CatalogSkillPin, CinnaAgentManifest } from '../../shared/kit/manifest'
 import type { CatalogItem } from '../../shared/catalogItems'
-import { SERVICE_CREDENTIALS_CHANGED, type AutoAttachedCredential, type ServiceCredentialsChangedPayload } from '../../shared/serviceCredentials'
+import { pluginSettleKey, SERVICE_CREDENTIALS_CHANGED, type AutoAttachedCredential, type ServiceCredentialsChangedPayload } from '../../shared/serviceCredentials'
 import type {
   CatalogSkillEnsureFailure,
   CatalogSkillEnsureResult,
@@ -511,7 +511,13 @@ export async function skillCredentials(agentId: string, options: { onBusy?: () =
   let named = skill !== undefined ? [skill] : []
   if (deliverableFor !== undefined && !refused) {
     // Read after the fill: the skills fetched in the background are on this computer now.
-    try { named = (localAgentService.get(deliverableFor, agentId).skills ?? []).filter((row) => row.deliverable).map((row) => row.name) }
+    try {
+      const agent = localAgentService.get(deliverableFor, agentId)
+      named = [
+        ...(agent.skills ?? []).filter((row) => row.deliverable).map((row) => row.name),
+        ...(agent.pluginCredentials ?? []).map((p) => pluginSettleKey(p.plugin))
+      ]
+    }
     catch (err) { logger.warn('the agent’s skills could not be read after a Get', { agentId, error: err instanceof Error ? err.message : String(err) }) }
   }
   const payload: ServiceCredentialsChangedPayload = {

@@ -657,6 +657,18 @@ describe('after a team library Get', () => {
     } finally { get.mockRestore() }
   })
 
+  it('names a plugin as plugin:<name> in the settle after a Get', async () => {
+    const { localAgentService } = await import('./localAgents/localAgentService')
+    const get = vi.spyOn(localAgentService, 'get').mockReturnValue({ rootId: 'root-1', path: located.dir, skills: [{ name: 'mail-digest', deliverable: true }], pluginCredentials: [{ plugin: 'erp', entryUuid: 'u-1', problem: null, credentials: [] }] } as never)
+    autoAttachSkills.mockClear()
+    publishEvent.mockClear()
+    try {
+      await skillCredentialsAfterGet(USER, AGENT_ID, [])
+      expect(publishEvent.mock.calls.filter(([channel]) => channel === SERVICE_CREDENTIALS_CHANGED).map(([, payload]) => payload))
+        .toEqual([{ skillSlotsSettled: { agentId: AGENT_ID, skills: ['mail-digest', 'plugin:erp'] } }])
+    } finally { get.mockRestore() }
+  })
+
   it('names the skills only after the real fill when a turn refused the first one', async () => {
     const { localAgentService } = await import('./localAgents/localAgentService')
     const get = vi.spyOn(localAgentService, 'get').mockReturnValue({ rootId: 'root-1', path: located.dir, skills: [{ name: 'mail-digest', deliverable: true }] } as never)

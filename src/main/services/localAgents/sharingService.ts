@@ -1819,8 +1819,7 @@ export const sharingService = {
     void catalogLocalInstalls.reportInstalled(profile, entry, status?.headSha ?? null)
     // Every catalog skill the agent pins, fetched in the background (U7); a refusal is an issue on its row, never a failed Get.
     // Then one fill of the skills' slots, which names every deliverable skill so the composer asks for what is still missing.
-    void skillCredentialsAfterGet(userId, agentId, [catalogSkillService.ensurePinned(userId, agentId), marketplaceSkillService.ensurePinned(userId, agentId)])
-    marketplacePluginService.ensurePinnedInBackground(userId, agentId)
+    void skillCredentialsAfterGet(userId, agentId, [catalogSkillService.ensurePinned(userId, agentId), marketplaceSkillService.ensurePinned(userId, agentId), marketplacePluginService.ensurePinned(userId, agentId)])
     return { ...result({ done: true, refusal: null }, status, agentId), ...setup }
   },
 

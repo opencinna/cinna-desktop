@@ -1999,6 +1999,9 @@ async function githubEndpointFor(a: LocalAgentDto): Promise<{ url: string; token
   }
 }
 
+/** Agents whose unused-attachment detach a holder refused, waiting for the agent to be free. */
+const detachRetryPending = new Set<string>()
+
 export const serviceCredentialService = {
   /**
    * What the scanner judges a folder's slots by: every available attachment with its state, and each
@@ -2315,7 +2318,10 @@ export const serviceCredentialService = {
       // Service URI two skills declare with different types gets one record, not one per type.
       const appended = await appendWithoutWaiting(id, account, [...picks.keys()], (ref, soFar) => {
         const slot = picks.get(ref)!.slot
-        return !slotClaimed(slot, claimed(a)) && !soFar.some(other => picks.get(other)!.slot.slot === slot.slot)
+        // The agent is read again under the lock: a slot removed meanwhile (Add then Remove) is not attached.
+        const now = agent(id)
+        const declared = collectSkillSlots(now.skills, now.pluginCredentials).some(open => open.slot === slot.slot && open.type === slot.type)
+        return declared && !slotClaimed(slot, claimed(now)) && !soFar.some(other => picks.get(other)!.slot.slot === slot.slot)
       }, ref => ({ slot: picks.get(ref)!.slot.slot }))
       if (!appended.length) return []
       logger.info('Attached matching credentials for skill slots', { agentId: id, count: appended.length })
@@ -2335,7 +2341,7 @@ export const serviceCredentialService = {
    * again under the agent's lock, on the fresh state; never waits for a running turn (one holding the
    * agent leaves everything attached) and never throws. Answers what was detached.
    */
-  async detachUnusedAutoAttachments(id: string): Promise<{ group: string; ref: string; slot: string }[]> {
+  async detachUnusedAutoAttachments(id: string, options?: { retry?: boolean }): Promise<{ group: string; ref: string; slot: string }[]> {
     const detached: { group: string; ref: string; slot: string }[] = []
     try {
       const first = unusedAutoEntries(agent(id))
@@ -2354,7 +2360,17 @@ export const serviceCredentialService = {
       if (detached.length) logger.info('Detached credentials no skill slot uses any more', { agentId: id, count: detached.length })
       return detached
     } catch (error) {
-      if ((error as { code?: string }).code === 'turn_in_progress') logger.info('Did not detach unused skill credentials: a turn holds the agent', { agentId: id })
+      if ((error as { code?: string }).code === 'turn_in_progress') {
+        logger.info('Did not detach unused skill credentials: a turn holds the agent', { agentId: id })
+        // Tried once more when the agent's last holder leaves; one pending retry per agent, and the retry does not arm another.
+        if (!detachRetryPending.has(id) && !options?.retry) {
+          detachRetryPending.add(id)
+          turnLock.whenFree(id, () => {
+            detachRetryPending.delete(id)
+            void serviceCredentialService.detachUnusedAutoAttachments(id, { retry: true })
+          })
+        }
+      }
       else logger.warn('Could not detach unused skill credentials', { agentId: id, error: error instanceof Error ? error.message : String(error) })
       return detached
     }
@@ -2617,6 +2633,11 @@ export const serviceCredentialService = {
     const needsApp = renew ? appless(renew) : target.type === OAUTH_APP_TYPE
     const matched = needsApp && (oauthAppId === undefined || oauthAppId === null) && slotKey.startsWith('skill:') && target.type === OAUTH_APP_TYPE
       ? await matchedOAuthApp(account, target.serviceUri) : undefined
+    // A choice the caller made must be one Core matches to the slot (when Core matches; an older core keeps any choice).
+    if (needsApp && typeof oauthAppId === 'string' && slotKey.startsWith('skill:') && target.type === OAUTH_APP_TYPE) {
+      const serving = await oauthAppsMatching(account, target.serviceUri, true)
+      if (serving !== null && !serving.some(v => v.id === oauthAppId)) throw coded('oauth_app_choice', 'That OAuth application does not serve this credential. Choose another.')
+    }
     const oauthApp = needsApp ? matched ?? await chooseOAuthApp(account, oauthAppId) : undefined
     const app = oauthApp ? { oauthApp } : {}
     if (renew) return startFlow(id, account.key, null, renew.cloudId!, { slot: slotKey, unattached: true, ...app })

@@ -1142,6 +1142,32 @@ describe('skill slots: auto-attach, provision-local and the Finish setup state',
     expect(onBusy).toHaveBeenCalledOnce()
   })
 
+  it('does not attach a slot the agent no longer declares when the decide runs under the lock', async () => {
+    const a = skillAgent([skill('erp-orders', [{ slot: 'erp-api' }])])
+    world.metadata = [rec('erp-1', 'ERP', 'erp-api')]
+    await login('account-b')
+    // The skill is removed after the slots were read for the attach, before the lock's decide: reads past the second see none.
+    const declared = a.skills; let reads = 0
+    Object.defineProperty(a, 'skills', { configurable: true, get: () => (++reads <= 2 ? declared : []) })
+    const out = await service.autoAttachSkills(a.id)
+    expect(out).toEqual([])
+    expect(group(a, 'account-b')).toEqual([])
+  })
+
+  it('arms one retry of the detach when a turn holds the agent, and runs it once the agent is free', async () => {
+    const a = skillAgent([skill('erp-orders', [{ slot: 'erp-api' }])])
+    world.metadata = [rec('erp-1', 'ERP', 'erp-api')]
+    await login('account-b')
+    expect(await service.autoAttachSkills(a.id)).toHaveLength(1)
+    a.skills = []
+    const turn = turnLock.acquireShared(a.id, 'turn')
+    expect(await service.detachUnusedAutoAttachments(a.id)).toEqual([])
+    expect(await service.detachUnusedAutoAttachments(a.id)).toEqual([])
+    expect(group(a, 'account-b')).toEqual(['erp-1'])
+    turn.release()
+    await vi.waitFor(() => expect(group(a, 'account-b')).toEqual([]))
+  })
+
   it('never attaches or offers a placeholder for a skill slot, and names it as notReady', async () => {
     const a = skillAgent([skill('erp-orders', [{ slot: 'erp-api' }])])
     world.metadata = [rec('erp-1', 'ERP', 'erp-api', { is_placeholder: true })]
@@ -1382,9 +1408,10 @@ except CredentialMissing as e:
       const lock = turnLock.acquireShared(a.id, 'turn')
       expect(await service.detachUnusedAutoAttachments(a.id)).toEqual([])
       expect(group(a, 'account-b')).toEqual(['erp-1', 'crm-1', 'notes'])
-      lock.release(); await sleep()
-      expect((await service.detachUnusedAutoAttachments(a.id)).map(v => v.ref)).toEqual(['erp-1', 'crm-1'])
-      expect(group(a, 'account-b')).toEqual(['notes'])
+      // The refused detach armed a retry: the agent's last holder leaving runs it.
+      lock.release()
+      await vi.waitFor(() => expect(group(a, 'account-b')).toEqual(['notes']))
+      expect(await service.detachUnusedAutoAttachments(a.id)).toEqual([])
     })
 
     it('treats a marketplace skill’s slot as in use, and keeps everything while a marketplace pin is not on this computer', async () => {
@@ -2355,10 +2382,23 @@ except CredentialRefreshError as e:
         await expect(service.authorizeSlot(a.id, SLOT)).rejects.toMatchObject({ code: 'oauth_app_choice' })
         // Every Authorize read the match fresh.
         expect(world.oauthAppsMatch).toHaveBeenCalledTimes(3)
-        // An explicit choice is checked against the account's apps, as today, and never matched.
+        // An explicit choice is checked against the account's apps, and against Core's match when Core matches.
+        world.oauthAppsMatch.mockResolvedValue({ status: 200, ok: true, body: null, apps: [{ id: 'app-1', name: 'Other ERP', description: null }] })
         expect(await service.authorizeSlot(a.id, SLOT, 'app-1')).toMatchObject({ oauthAppId: 'app-1', provider: 'Other ERP' })
-        expect(world.oauthAppsMatch).toHaveBeenCalledTimes(3)
+        expect(world.oauthAppsMatch).toHaveBeenCalledTimes(4)
         expect(world.oauthCreate).toHaveBeenCalledTimes(2)
+      })
+
+      it('refuses an explicit application Core does not match to the slot; an older Core keeps any choice', async () => {
+        const a = await pluginSlotAgent()
+        world.oauthApps.mockResolvedValue(apps('Other ERP', 'Matched ERP'))
+        world.oauthAppsMatch.mockResolvedValue({ status: 200, ok: true, body: null, apps: [{ id: 'app-2', name: 'Matched ERP', description: null }] })
+        await expect(service.authorizeSlot(a.id, SLOT, 'app-1')).rejects.toMatchObject({ code: 'oauth_app_choice', message: 'That OAuth application does not serve this credential. Choose another.' })
+        expect(world.oauthCreate).not.toHaveBeenCalled()
+        world.oauthCreate.mockResolvedValue(authorized('o-new'))
+        expect(await service.authorizeSlot(a.id, SLOT, 'app-2')).toMatchObject({ oauthAppId: 'app-2' })
+        world.oauthAppsMatch.mockResolvedValue({ status: 404, ok: false, body: { detail: 'Not Found' }, apps: null })
+        expect(await service.authorizeSlot(a.id, SLOT, 'app-1')).toMatchObject({ oauthAppId: 'app-1' })
       })
     })
   })
