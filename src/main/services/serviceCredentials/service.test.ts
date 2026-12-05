@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import type { ServiceCredentialRow } from '../../db/serviceCredentials'
-const world = vi.hoisted(() => ({ user: '__default__', home: '', secure: true, agents: [] as any[], rows: new Map<string, any>(), metadata: [] as any[], byUser: {} as Record<string, any[]>, identity: false, users: new Map<string, any>(), unlocked: new Set<string>(), token: 'fixture-cloud-token-123', allowed: true, fetch: vi.fn(), list: vi.fn(), provision: vi.fn(), open: vi.fn(), oauthCreate: vi.fn(), oauthAuthorize: vi.fn(), accessToken: vi.fn(), oauthApps: vi.fn(), recorded: new Map<string, any>(), refs: new Map<string, Map<string, any>>(), noTokens: new Set<string>(), roots: [] as { exists: boolean; listable?: boolean }[], hold: new Map<string, Promise<void>>() }))
+const world = vi.hoisted(() => ({ user: '__default__', home: '', secure: true, agents: [] as any[], rows: new Map<string, any>(), metadata: [] as any[], byUser: {} as Record<string, any[]>, identity: false, users: new Map<string, any>(), unlocked: new Set<string>(), token: 'fixture-cloud-token-123', allowed: true, fetch: vi.fn(), list: vi.fn(), provision: vi.fn(), open: vi.fn(), oauthCreate: vi.fn(), oauthAuthorize: vi.fn(), accessToken: vi.fn(), oauthApps: vi.fn(), oauthAppsMatch: vi.fn(), pluginsOff: new Set<string>(), recorded: new Map<string, any>(), refs: new Map<string, Map<string, any>>(), noTokens: new Set<string>(), roots: [] as { exists: boolean; listable?: boolean }[], hold: new Map<string, Promise<void>>() }))
 vi.mock('../../host/runtimeHost', () => ({ runtimeHost: { getPath: () => world.home, shell: { openExternal: (url: string) => world.open(url) }, keystore: {
   isEncryptionAvailable: () => true,
   isSecureStorageAvailable: () => world.secure,
@@ -26,7 +26,8 @@ vi.mock('../localAgents/localAgentService', () => ({ localAgentService: { list: 
 vi.mock('../localAgents/scannerService', () => ({ markAllRootsDirty() {} }))
 vi.mock('../../shell/env', () => ({ getShellEnv: async () => process.env, usableTool: async (bin: string) => bin }))
 vi.mock('./cloud', () => ({ serviceCredentialCloud: { list: (...args: unknown[]) => world.list(...args), materialize: (...args: unknown[]) => world.fetch(...args), provisionLocal: (...args: unknown[]) => world.provision(...args),
-  createOAuth: (...args: unknown[]) => world.oauthCreate(...args), authorizeOAuth: (...args: unknown[]) => world.oauthAuthorize(...args), accessToken: (...args: unknown[]) => world.accessToken(...args), oauthApps: (...args: unknown[]) => world.oauthApps(...args) } }))
+  createOAuth: (...args: unknown[]) => world.oauthCreate(...args), authorizeOAuth: (...args: unknown[]) => world.oauthAuthorize(...args), accessToken: (...args: unknown[]) => world.accessToken(...args), oauthApps: (...args: unknown[]) => world.oauthApps(...args), oauthAppsMatch: (...args: unknown[]) => world.oauthAppsMatch(...args) } }))
+vi.mock('../../db/agentAddonOff', () => ({ pluginsOffFor: () => world.pluginsOff }))
 import { keyApiUrl, oauthFlowTiming, tokenTiming, serviceCredentialService as service } from './service'
 import { publishEvent } from '../../host/events'
 import { SERVICE_CREDENTIALS_CHANGED } from '../../../shared/serviceCredentials'
@@ -43,7 +44,7 @@ import { localAgentService } from '../localAgents/localAgentService'
 import { credentialAccountRepo } from '../../db/credentialAccounts'
 const sleep = () => new Promise(resolve => setTimeout(resolve, 30))
 beforeEach(async () => {
-  world.home = mkdtempSync(join(tmpdir(), 'cinna-credentials-')); world.user = '__default__'; world.rows.clear(); world.secure = true; world.agents = []; world.metadata = []; world.byUser = {}; world.identity = false; world.users.clear(); world.unlocked.clear(); world.allowed = true; world.recorded.clear(); world.refs.clear(); world.noTokens.clear(); world.roots = []; world.hold.clear()
+  world.home = mkdtempSync(join(tmpdir(), 'cinna-credentials-')); world.user = '__default__'; world.rows.clear(); world.secure = true; world.agents = []; world.metadata = []; world.byUser = {}; world.identity = false; world.users.clear(); world.unlocked.clear(); world.allowed = true; world.recorded.clear(); world.refs.clear(); world.noTokens.clear(); world.roots = []; world.hold.clear(); world.pluginsOff = new Set()
   world.list.mockImplementation(async (user: string) => ({ items: world.byUser[user] ?? world.metadata }))
   world.provision.mockReset(); world.provision.mockResolvedValue({ slots: [] })
   world.fetch.mockImplementation(async (user: string, ids: string[]) => ({ items: world.allowed ? ids.map(id => ({ id, revision: 'r1', entry: { id, name: 'Cloud', type: 'api_token', notes: null, service_uri: 'api', is_placeholder: false, credential_data: { http_header_name: 'Authorization', http_header_value: `Bearer ${world.token}` } }, service_account_file: null, ssh_key: null })) : [], refused: world.allowed ? [] : ids.map(id => ({ id, reason: 'no_access' })),
@@ -1403,6 +1404,49 @@ except CredentialMissing as e:
       expect(group(a, 'account-b')).toEqual(['notes'])
     })
   })
+
+  describe('marketplace plugin slots', () => {
+    const pinOf = (name: string) => ({ entry_uuid: '1a2b3c4d-0000-4000-8000-000000000001', marketplace_uuid: '1a2b3c4d-0000-4000-8000-0000000000aa', marketplace_name: 'Team', name, archive_sha256: 'b'.repeat(64) })
+    const plugin = (name: string, declared: Declared[]) => ({ plugin: name, entryUuid: pinOf(name).entry_uuid, problem: null,
+      credentials: declared.map(d => ({ slot: d.slot, type: d.type ?? 'api_token', description: null })) })
+    /** A kit agent with a crm skill and the plugin `erp` pinned and delivered, declaring erp-api. */
+    function pluginAgent() {
+      const a = skillAgent([skill('crm-sync', [{ slot: 'crm' }])])
+      a.manifest = { marketplace_plugins: [pinOf('erp')] }
+      a.pluginCredentials = [plugin('erp', [{ slot: 'erp-api' }])]
+      return a
+    }
+
+    it('fills a plugin’s slot exactly one record fits, and lists it in Finish setup with the plugin', async () => {
+      const a = pluginAgent()
+      world.metadata = [rec('erp-1', 'ERP', 'erp-api'), rec('crm-1', 'CRM', 'crm'), rec('other', 'Other', 'erp-api', { type: 'odoo' })]
+      await login('account-b')
+      expect(await service.autoAttachSkills(a.id)).toEqual([{ slot: 'crm', credentialName: 'CRM', skill: true }, { slot: 'erp-api', credentialName: 'ERP', skill: true }])
+      expect(group(a, 'account-b')).toEqual(['crm-1', 'erp-1'])
+      expect(service.setupState(a.id).skillSlots.map(v => [v.slot, v.skills, v.plugins, v.state])).toEqual([['crm', ['crm-sync'], [], 'connected'], ['erp-api', [], ['erp'], 'connected']])
+    })
+
+    it('keeps a plugin’s auto-attached record while the plugin is not on this computer, and detaches it once off or removed', async () => {
+      const a = pluginAgent()
+      world.metadata = [rec('erp-1', 'ERP', 'erp-api'), rec('crm-1', 'CRM', 'crm')]
+      await login('account-b')
+      expect((await service.autoAttachSkills(a.id)).map(v => v.slot)).toEqual(['crm', 'erp-api'])
+      expect(await service.detachUnusedAutoAttachments(a.id)).toEqual([])
+      // Pinned and on, but not delivered (a download pending): its slots cannot be read, so nothing goes.
+      a.pluginCredentials = []
+      expect(await service.detachUnusedAutoAttachments(a.id)).toEqual([])
+      expect(group(a, 'account-b')).toEqual(['crm-1', 'erp-1'])
+      // Turned off for the agent: its slot is no one's.
+      world.pluginsOff = new Set(['erp'])
+      expect(await service.detachUnusedAutoAttachments(a.id)).toEqual([{ group: key('account-b'), ref: 'erp-1', slot: 'erp-api' }])
+      // Back on and filled again; then removed (no pin, no slots).
+      world.pluginsOff = new Set(); a.pluginCredentials = [plugin('erp', [{ slot: 'erp-api' }])]
+      expect((await service.autoAttachSkills(a.id)).map(v => v.slot)).toEqual(['erp-api'])
+      a.manifest = { marketplace_plugins: [] }; a.pluginCredentials = []
+      expect(await service.detachUnusedAutoAttachments(a.id)).toEqual([{ group: key('account-b'), ref: 'erp-1', slot: 'erp-api' }])
+      expect(group(a, 'account-b')).toEqual(['crm-1'])
+    })
+  })
 })
 
 describe('Google OAuth credentials (core-brokered)', () => {
@@ -2253,6 +2297,69 @@ except CredentialRefreshError as e:
       world.oauthApps.mockResolvedValue({ status: 403, ok: false, body: { detail: { code: 'permission_denied', message: 'No.' } }, apps: null })
       await expect(service.createOAuth(a.id, acc, 'oauth2_app', 'app-1')).rejects.toMatchObject({ code: 'permission_denied' })
       await expect(service.oauthApps(a.id, 'nope')).rejects.toMatchObject({ code: 'account_unavailable' })
+    })
+
+    describe('a plugin or skill slot’s application, matched by its Service URI', () => {
+      const URI = 'https://erp.example.com'
+      const SLOT = `skill:${URI}`
+      async function pluginSlotAgent() {
+        const a = await slotAgent([])
+        a.pluginCredentials = [{ plugin: 'erp', entryUuid: 'u-1', problem: null, credentials: [{ slot: URI, type: 'oauth2_app', description: null, filled: false, attachment: null }] }]
+        return a
+      }
+      beforeEach(() => { world.oauthAppsMatch.mockReset() })
+
+      it('offers Core’s matches in its order, cached per account and URI; else the whole list', async () => {
+        const a = await pluginSlotAgent()
+        world.oauthAppsMatch.mockResolvedValue(apps('Longest prefix', 'Shorter prefix'))
+        world.oauthApps.mockResolvedValue(apps('A', 'B', 'C'))
+        expect(await service.slotOAuthApps(a.id, SLOT)).toEqual({ matched: true, apps: [{ id: 'app-1', name: 'Longest prefix', description: null }, { id: 'app-2', name: 'Shorter prefix', description: null }] })
+        expect(await service.slotOAuthApps(a.id, SLOT)).toMatchObject({ matched: true })
+        expect(world.oauthAppsMatch).toHaveBeenCalledTimes(1)
+        expect(world.oauthAppsMatch.mock.calls[0].slice(0, 2)).toEqual(['account-a', URI])
+        // None serves it: still matched, with no apps.
+        world.oauthAppsMatch.mockResolvedValue(apps())
+        expect(await service.slotOAuthApps(a.id, SLOT)).toEqual({ matched: true, apps: [{ id: 'app-1', name: 'Longest prefix', description: null }, { id: 'app-2', name: 'Shorter prefix', description: null }] })
+        // An agent slot is never matched: the whole list.
+        expect(await service.slotOAuthApps(a.id, 'erp')).toEqual({ matched: false, apps: apps('A', 'B', 'C').apps })
+        expect(world.oauthAppsMatch).toHaveBeenCalledTimes(1)
+      })
+
+      it('falls back to the whole list on a Core that cannot match (404) or refuses the URI (422)', async () => {
+        const a = await pluginSlotAgent()
+        world.oauthApps.mockResolvedValue(apps('A', 'B'))
+        world.oauthAppsMatch.mockResolvedValue({ status: 404, ok: false, body: { detail: 'Not Found' }, apps: null })
+        expect(await service.slotOAuthApps(a.id, SLOT)).toEqual({ matched: false, apps: apps('A', 'B').apps })
+        // Old Core: Authorize chooses as for any slot.
+        await expect(service.authorizeSlot(a.id, SLOT)).rejects.toMatchObject({ code: 'oauth_app_choice' })
+        world.oauthAppsMatch.mockResolvedValue({ status: 422, ok: false, body: { detail: { code: 'invalid_service_uri', message: 'Bad.' } }, apps: null })
+        world.oauthApps.mockResolvedValue(apps('Only'))
+        world.oauthCreate.mockResolvedValue(authorized('o-new'))
+        expect(await service.authorizeSlot(a.id, SLOT)).toMatchObject({ oauthAppId: 'app-1', provider: 'Only' })
+        world.oauthAppsMatch.mockResolvedValue({ status: 403, ok: false, body: { detail: { code: 'permission_denied', message: 'No.' } }, apps: null })
+        await expect(service.authorizeSlot(a.id, SLOT)).rejects.toMatchObject({ code: 'permission_denied' })
+      })
+
+      it('Authorize takes the one matched app, refuses none with no_matching_oauth_app and several with oauth_app_choice', async () => {
+        const a = await pluginSlotAgent()
+        // The account has several apps; Core matches one of them to the slot.
+        world.oauthApps.mockResolvedValue(apps('Other ERP', 'Matched ERP'))
+        world.oauthAppsMatch.mockResolvedValue({ status: 200, ok: true, body: null, apps: [{ id: 'app-2', name: 'Matched ERP', description: null }] })
+        world.oauthCreate.mockResolvedValue(authorized('o-new'))
+        expect(await service.authorizeSlot(a.id, SLOT)).toMatchObject({ type: 'oauth2_app', oauthAppId: 'app-2', provider: 'Matched ERP', slot: SLOT })
+        expect(world.oauthCreate.mock.calls.map(([, type, , options]) => [type, options])).toEqual([['oauth2_app', { serviceUri: URI, oauthAppId: 'app-2' }]])
+        expect(world.oauthApps).not.toHaveBeenCalled()
+        world.oauthAppsMatch.mockResolvedValue(apps())
+        await expect(service.authorizeSlot(a.id, SLOT)).rejects.toMatchObject({ code: 'no_matching_oauth_app', message: `No OAuth application on this Cinna server serves ${URI}. Ask an administrator.` })
+        world.oauthAppsMatch.mockResolvedValue(apps('One', 'Two'))
+        await expect(service.authorizeSlot(a.id, SLOT)).rejects.toMatchObject({ code: 'oauth_app_choice' })
+        // Every Authorize read the match fresh.
+        expect(world.oauthAppsMatch).toHaveBeenCalledTimes(3)
+        // An explicit choice is checked against the account's apps, as today, and never matched.
+        expect(await service.authorizeSlot(a.id, SLOT, 'app-1')).toMatchObject({ oauthAppId: 'app-1', provider: 'Other ERP' })
+        expect(world.oauthAppsMatch).toHaveBeenCalledTimes(3)
+        expect(world.oauthCreate).toHaveBeenCalledTimes(2)
+      })
     })
   })
 })

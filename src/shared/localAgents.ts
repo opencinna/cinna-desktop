@@ -489,6 +489,23 @@ export interface LocalAgentSkillCredential {
   attachment?: { credentialId: string; state: string } | null
 }
 
+/**
+ * The credential slots one **delivered** marketplace plugin of a kit agent declares (cached,
+ * unmodified, not turned off for the agent): its `.cinna-plugin/plugin.json` slots first, then
+ * the `credentials:` of its delivered skills (one turned off with `disabled.skills`, or skipped
+ * for a name clash, contributes nothing), one entry per `(type, slot)` — the file's description
+ * wins. Judged like a skill row's (`filled`, `attachment`). Never decides readiness.
+ */
+export interface LocalAgentPluginCredentials {
+  /** The pin's `name`. */
+  plugin: string
+  /** The pin's `entry_uuid`. */
+  entryUuid: string
+  credentials: LocalAgentSkillCredential[]
+  /** Why `.cinna-plugin/plugin.json` declares nothing although it is there (a warning); null otherwise. */
+  problem: string | null
+}
+
 /** One skill of a kit agent, as the Addons tab lists it. */
 export interface LocalAgentSkill {
   /**
@@ -678,6 +695,13 @@ export interface LocalAgentDto {
    * Claude plugin ask whether it is there rather than what kind the agent is.
    */
   skills?: LocalAgentSkill[]
+  /**
+   * A kit agent's delivered marketplace plugins with the credential slots each declares
+   * ({@link LocalAgentPluginCredentials}), in pin order; `[]` when it has none. Absent for a
+   * bare or vault agent. The slots join the skill slots under the same `skill:<slot>` key
+   * (Finish setup, auto-attach, Authorize); plugin skills never become `skills` rows.
+   */
+  pluginCredentials?: LocalAgentPluginCredentials[]
   status: LocalAgentStatusSummary | null
   validation: LocalAgentValidation
   /**

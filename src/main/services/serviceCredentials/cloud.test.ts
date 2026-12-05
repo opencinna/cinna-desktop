@@ -89,3 +89,18 @@ it('answers a refused or malformed OAuth application list as data with no apps',
   expect(await serviceCredentialCloud.oauthApps('local-core')).toMatchObject({ ok: true, apps: null })
   expect(oauthAppsOf({ data: [] })).toEqual([])
 })
+it('matches OAuth applications by a slot’s Service URI, keeping Core’s order, and answers 404 and 422 as data', async () => {
+  world.fetch.mockImplementationOnce(async () => new Response(JSON.stringify({ count: 3, data: [
+    { id: 'app-long', name: 'Longest prefix', description: null, api_base_url: 'https://erp.example.com', match_uris: ['https://erp.example.com/api'] },
+    { id: 'app-short', name: 'Shorter prefix', description: 'x', match_uris: ['https://erp.example.com'] },
+    { id: 'bad id!', name: 'Dropped' }
+  ] }), { headers: { 'content-type': 'application/json' } }))
+  const answer = await serviceCredentialCloud.oauthAppsMatch('local-core', 'https://erp.example.com/api?x=1&y')
+  expect(world.fetch.mock.calls[0][0]).toBe('https://local-core.example.test/api/v1/oauth-apps/match?service_uri=https%3A%2F%2Ferp.example.com%2Fapi%3Fx%3D1%26y')
+  expect(world.fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer fixture-token')
+  expect(answer.apps).toEqual([{ id: 'app-long', name: 'Longest prefix', description: null }, { id: 'app-short', name: 'Shorter prefix', description: 'x' }])
+  world.fetch.mockImplementationOnce(async () => new Response(JSON.stringify({ detail: 'Not Found' }), { status: 404, headers: { 'content-type': 'application/json' } }))
+  expect(await serviceCredentialCloud.oauthAppsMatch('local-core', 'https://erp.example.com')).toMatchObject({ ok: false, status: 404, apps: null })
+  world.fetch.mockImplementationOnce(async () => new Response(JSON.stringify({ detail: { code: 'invalid_service_uri', message: 'Bad.' } }), { status: 422, headers: { 'content-type': 'application/json' } }))
+  expect(await serviceCredentialCloud.oauthAppsMatch('local-core', 'not a uri')).toMatchObject({ ok: false, status: 422, apps: null })
+})

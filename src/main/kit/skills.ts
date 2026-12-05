@@ -317,10 +317,13 @@ function isMapping(value: FrontmatterValue): value is Mapping {
 
 /**
  * Core's `parse_credential_declarations`: the declarations, or the first
- * problem as a short phrase (and then no declarations).
+ * problem as a short phrase (and then no declarations). `file` names where
+ * the declarations are written, for the "quote it in …" hints: `SKILL.md`
+ * (Core's wording) unless a plugin's `.cinna-plugin/plugin.json`.
  */
 export function parseCredentialDeclarations(
-  raw: FrontmatterValue | undefined
+  raw: FrontmatterValue | undefined,
+  file = 'SKILL.md'
 ): { credentials: LocalAgentSkillCredential[]; problem: string | null } {
   const fail = (problem: string): { credentials: LocalAgentSkillCredential[]; problem: string } => ({ credentials: [], problem })
   if (raw === undefined || raw === null || raw === '') return { credentials: [], problem: null }
@@ -334,7 +337,7 @@ export function parseCredentialDeclarations(
     if (!isMapping(item)) return fail(`entry ${position} is not a mapping with a slot and a type`)
 
     const rawSlot = item.slot
-    if ('slot' in item && typeof rawSlot !== 'string') return fail(`entry ${position}: slot must be text; quote it in SKILL.md`)
+    if ('slot' in item && typeof rawSlot !== 'string') return fail(`entry ${position}: slot must be text; quote it in ${file}`)
     if (typeof rawSlot !== 'string' || !pyStrip(rawSlot)) return fail(`entry ${position} has no slot`)
     const slot = pyStrip(rawSlot)
     if (slot.length > MAX_SLOT_LENGTH) {
@@ -347,7 +350,7 @@ export function parseCredentialDeclarations(
 
     const rawType = item.type
     if ('type' in item && typeof rawType !== 'string') {
-      return fail(`the type of the slot '${bounded(slot)}' must be text; quote it in SKILL.md`)
+      return fail(`the type of the slot '${bounded(slot)}' must be text; quote it in ${file}`)
     }
     if (typeof rawType !== 'string' || !pyStrip(rawType)) return fail(`the slot '${bounded(slot)}' has no type`)
     const type = pyStrip(rawType)
@@ -360,7 +363,7 @@ export function parseCredentialDeclarations(
 
     const rawDescription = item.description
     if (rawDescription !== undefined && rawDescription !== null && typeof rawDescription !== 'string') {
-      return fail(`the description of the slot '${bounded(slot)}' must be text; quote it in SKILL.md`)
+      return fail(`the description of the slot '${bounded(slot)}' must be text; quote it in ${file}`)
     }
     const description = typeof rawDescription === 'string' ? pyStrip(rawDescription) || null : null
     if (description !== null && description.length > MAX_DESCRIPTION_LENGTH) {

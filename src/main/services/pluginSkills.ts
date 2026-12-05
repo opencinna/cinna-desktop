@@ -28,7 +28,7 @@ import {
   verifyPluginTree
 } from './marketplacePluginCache'
 import { readPluginTree, type PluginTree } from './pluginTree'
-import type { LocalAgentSkill } from '../../shared/localAgents'
+import type { LocalAgentPluginCredentials, LocalAgentSkill, LocalAgentSkillCredential } from '../../shared/localAgents'
 import type { MarketplacePluginDisabled, MarketplacePluginPin } from '../../shared/kit/manifest'
 
 /** Why a plugin skill was not delivered. */
@@ -149,4 +149,30 @@ export function deliveredSkillRows(agentDir: string, manifest: unknown, pluginsO
   if (plugins.length === 0) return rows
   const { rows: fromPlugins } = pluginSkillRows(plugins, new Set(rows.map((row) => row.name)))
   return [...rows, ...fromPlugins]
+}
+
+/**
+ * The credential slots each delivered plugin declares (plugin credential slots, D1): its
+ * `.cinna-plugin/plugin.json` slots first, then its delivered, deliverable skills' `credentials:`
+ * (`pluginSkillRows` after `taken`: a skill turned off or skipped for a clash contributes nothing),
+ * one per `(type, slot)` — the first wins, so the file's description does, and a later one only
+ * fills a description the first lacks (core's `merged_credential_slots`). A plugin not on this
+ * computer (not cached, modified) is left out; pass `cachedPlugins(manifest, pluginsOff)`.
+ * Unjudged: `filled` and `attachment` are the caller's.
+ */
+export function pluginCredentialsOf(plugins: readonly CachedPlugin[], taken: ReadonlySet<string>): LocalAgentPluginCredentials[] {
+  const delivered = plugins.filter((plugin) => plugin.dir && plugin.tree)
+  if (delivered.length === 0) return []
+  const { rows } = pluginSkillRows(delivered, taken)
+  return delivered.map((plugin) => {
+    const merged: LocalAgentSkillCredential[] = []
+    const add = (declared: LocalAgentSkillCredential): void => {
+      const kept = merged.find((v) => v.type === declared.type && v.slot === declared.slot)
+      if (!kept) merged.push({ slot: declared.slot, type: declared.type, description: declared.description })
+      else if (!kept.description && declared.description) kept.description = declared.description
+    }
+    plugin.tree!.credentials.forEach(add)
+    for (const row of rows) if (row.pluginName === plugin.pin.name && row.deliverable) row.credentials.forEach(add)
+    return { plugin: plugin.pin.name, entryUuid: plugin.pin.entry_uuid, credentials: merged, problem: plugin.tree!.credentialsProblem }
+  })
 }

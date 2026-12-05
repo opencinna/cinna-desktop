@@ -30,7 +30,9 @@ import { getLayoutView, resolveContract } from '../../kit/contractStore'
 import type { LayoutView } from '../../kit/layout'
 import { manifestPath, readStamp, readWithStamp } from '../../kit/manifestIo'
 import { agentSkillRows } from '../../kit/skills'
-import { judgeSkillRows } from '../serviceCredentials/skillSlots'
+import { judgePluginCredentials, judgeSkillRows } from '../serviceCredentials/skillSlots'
+import { cachedPlugins, pluginCredentialsOf, pluginPinsOf } from '../pluginSkills'
+import { pluginsOffFor } from '../../db/agentAddonOff'
 import { catalogSkillCache } from '../catalogSkillCache'
 import { marketplaceSkillCache } from '../marketplaceSkillCache'
 import {
@@ -562,11 +564,16 @@ export const scannerService = {
     const manifestId = typeof manifest.id === 'string' && manifest.id !== '' ? manifest.id : ''
     const identity: LocalAgentIdentity = manifestId === '' ? 'legacy' : 'manifest'
 
+    const id = identity === 'legacy' ? legacyFolderAgentId(root.id, folderName) : folderAgentId(manifestId)
+    const ownSkills = agentSkillRows(agentDir, manifest, catalogSkillCache.resolverFor(desktop.shared_remote?.kind === 'cinna'), marketplaceSkillCache.resolve)
+    // The delivered plugins' slots (cached and verified, not turned off here), judged like the skills':
+    // their skills take names after the agent's own, as every engine is given them.
+    const pluginCredentials = pluginPinsOf(manifest).length > 0
+      ? judgePluginCredentials(pluginCredentialsOf(cachedPlugins(manifest, pluginsOffFor(id)), new Set(ownSkills.map((row) => row.name))), attached)
+      : []
+
     return {
-      id:
-        identity === 'legacy'
-          ? legacyFolderAgentId(root.id, folderName)
-          : folderAgentId(manifestId),
+      id,
       manifestId,
       identity,
       kind: 'kit',
@@ -598,10 +605,8 @@ export const scannerService = {
       // A pin refused as not available (404) is worded by this agent's own tracked state: a
       // `shared_remote` link to a Cinna team agent reads "update to the team's version", any
       // other "access withdrawn" (`catalogSkillCache.resolverFor`).
-      skills: judgeSkillRows(
-        agentSkillRows(agentDir, manifest, catalogSkillCache.resolverFor(desktop.shared_remote?.kind === 'cinna'), marketplaceSkillCache.resolve),
-        attached
-      ),
+      skills: judgeSkillRows(ownSkills, attached),
+      pluginCredentials,
       status: readStatus(agentDir, layout.layout.agent.status_file),
       validation: toValidation(report),
       unbuilt: isUnbuiltKitAgent({

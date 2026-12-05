@@ -42,7 +42,8 @@ import { cinnaFetch, cinnaFetchBytes } from './cinna-http'
 import { libraryService } from './libraryService'
 import { instanceKey } from './pinnedSkillCache'
 import { activeListing } from './catalogSkillUpdates'
-import { changeability, locateKit, pinnedKeys, settle, type KitTarget } from './catalogSkillService'
+import { changeability, detachUnusedCredentials, locateKit, pinnedKeys, settle, skillCredentials, skillCredentialsInBackground, type KitTarget } from './catalogSkillService'
+import { pluginSettleKey } from '../../shared/serviceCredentials'
 import { manifestPath, readManifest, readWithStamp, writeIfUnchanged } from '../kit/manifestIo'
 import { MAX_ARCHIVE_BYTES, readPluginArchive, SkillArchiveError } from '../kit/skillArchive'
 import { isCatalogPinName } from '../kit/skills'
@@ -760,6 +761,15 @@ async function agentEngine(dir: string, manifest: CinnaAgentManifest): Promise<A
   }
 }
 
+/**
+ * After an Add or an Update of the plugin `name` (plugin credential slots, D4): in the background, detach what
+ * auto-attach put there for slots nothing declares any more, then fill the slots exactly one record fits, and
+ * settle with `plugin:<name>` so the composer prompts for what the plugin still lacks. Never blocks or fails the verb.
+ */
+function fillPluginSlots(agentId: string, name: string): void {
+  void detachUnusedCredentials(agentId).then(() => skillCredentials(agentId, { skill: pluginSettleKey(name) }))
+}
+
 /** {@link marketplacePluginService.ensurePinned}'s work, inside the agent's chain. */
 async function ensurePinnedNow(
   userId: string,
@@ -877,6 +887,7 @@ export const marketplacePluginService = {
       const outcomes = await syncServers(userId, agentId, kit.dir)
       // Its connectors start now, not at the first turn: a cold `npx -y` download outlasts a turn's wait.
       const starting = await agentMcpService.connectAfterAdd(userId, agentId, readyToStart(outcomes, pin.entry_uuid))
+      fillPluginSlots(agentId, pin.name)
       return {
         ok: true as const,
         name: pin.name,
@@ -917,6 +928,7 @@ export const marketplacePluginService = {
         if (!restored.ok) return restored
         settle(kit.rootId, agentId)
         const outcomes = await syncServers(userId, agentId, kit.dir)
+        fillPluginSlots(agentId, name)
         return { ok: true as const, name, archiveSha256: latest, next: nextOf(outcomes, current.entry_uuid) }
       }
       const fetched = phrased(await fetchSnapshot(who.profile, who.host, target))
@@ -935,6 +947,7 @@ export const marketplacePluginService = {
       const outcomes = await syncServers(userId, agentId, kit.dir)
       await releaseUnreferenced(userId)
       pruneWorkCopies()
+      fillPluginSlots(agentId, name)
       return { ok: true as const, name, archiveSha256: latest, next: nextOf(outcomes, current.entry_uuid) }
     }))
   },
@@ -972,6 +985,8 @@ export const marketplacePluginService = {
       await releaseUnreferenced(userId)
       pruneWorkCopies()
       logger.info('marketplace plugin removed', { agentId, name })
+      // What auto-attach put there for its slots goes, unless something else still declares them.
+      void detachUnusedCredentials(agentId)
       return { ok: true as const, name, archiveSha256: typeof pin?.archive_sha256 === 'string' ? pin.archive_sha256 : '', next: null }
     }))
   },
@@ -1020,6 +1035,8 @@ export const marketplacePluginService = {
       // A server turned back on starts now, as after an Add: turning it off disconnected it, and
       // nothing else would until the agent's next turn (one already up or connecting is left alone).
       const starting = await agentMcpService.connectAfterAdd(userId, agentId, readyToStart(outcomes, entryUuid))
+      // A skill turned off takes its slots with it, one turned back on brings them: no prompt either way.
+      void detachUnusedCredentials(agentId).then(() => skillCredentials(agentId))
       return { ok: true as const, name, archiveSha256: sha, next: nextOf(outcomes, entryUuid), ...(starting.length > 0 ? { starting } : {}) }
     }))
   },
@@ -1059,6 +1076,8 @@ export const marketplacePluginService = {
       }
       logger.info(off ? 'marketplace plugin turned off for agent' : 'marketplace plugin turned on for agent', { agentId, name })
       const starting = off ? [] : await agentMcpService.connectAfterAdd(userId, agentId, readyToStart(outcomes, pin.entry_uuid))
+      // Off, its slots are no one's: detached. Back on, they fill where one record fits, without a prompt.
+      void (off ? detachUnusedCredentials(agentId) : skillCredentials(agentId))
       return { ok: true as const, starting }
     }))
   },
@@ -1200,7 +1219,10 @@ export const marketplacePluginService = {
 
   /** {@link ensurePinned} in the background, never awaited and never failing the caller. */
   ensurePinnedInBackground(userId: string, agentId: string): void {
-    void marketplacePluginService.ensurePinned(userId, agentId).catch(() => undefined)
+    // A plugin fetched now declares its slots now: they fill where one record fits, without a prompt.
+    void marketplacePluginService.ensurePinned(userId, agentId)
+      .then((outcome) => (outcome.ok && outcome.fetched.length > 0 ? skillCredentialsInBackground(agentId) : undefined))
+      .catch(() => undefined)
   },
 
   /**

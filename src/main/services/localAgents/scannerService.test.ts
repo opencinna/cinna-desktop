@@ -77,7 +77,22 @@ vi.mock('./externalScan', async (importOriginal) => {
   }
 })
 
+/** Plugin folders the cache reads as ready and unmodified, by pin name (the scan's delivered plugins). */
+const pluginDirs = vi.hoisted(() => ({ byName: {} as Record<string, string> }))
+vi.mock('../marketplacePluginCache', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../marketplacePluginCache')>()
+  return {
+    ...actual,
+    marketplacePluginCache: {
+      ...actual.marketplacePluginCache,
+      resolve: (ref: { name: string }) => pluginDirs.byName[ref.name] ? { state: 'ready', dir: pluginDirs.byName[ref.name] } : { state: 'missing' }
+    },
+    verifyPluginTree: (dir: string) => Object.values(pluginDirs.byName).includes(dir)
+  }
+})
+
 const { agentRepo } = await import('../../db/agents')
+const { agentAddonOffRepo } = await import('../../db/agentAddonOff')
 const { agentRootRepo } = await import('../../db/agentRoots')
 const { clearContractCache, getLayoutView } = await import('../../kit/contractStore')
 const { manifestPath, readManifest, writeManifest } = await import('../../kit/manifestIo')
@@ -336,6 +351,41 @@ describe('scanning a workshop', () => {
       expect.arrayContaining(['manifest.catalog_skills.archive_sha256', 'manifest.catalog_skills.name.authored_clash'])
     )
     expect(agent.readiness).toBe('ok')
+  })
+
+  it('lists each delivered plugin’s credential slots, judged like a skill’s, and none of a plugin turned off', () => {
+    const dir = scaffold('alpha', 'Alpha')
+    const pluginDir = join(workshop, '.plugin-cache', 'erp')
+    mkdirSync(join(pluginDir, '.cinna-plugin'), { recursive: true })
+    writeFileSync(join(pluginDir, '.cinna-plugin', 'plugin.json'), JSON.stringify({ schema: 1, credentials: [{ slot: 'https://erp.example.com', type: 'oauth2_app', description: 'Sign in to the ERP' }] }))
+    mkdirSync(join(pluginDir, 'skills', 'orders'), { recursive: true })
+    writeFileSync(join(pluginDir, 'skills', 'orders', 'SKILL.md'), '---\nname: orders\ndescription: Orders.\ncredentials:\n  - slot: erp-api\n    type: api_token\n---\n\nBody.\n')
+    pluginDirs.byName = { erp: pluginDir }
+    const manifest = readManifest(manifestPath(dir))
+    manifest.marketplace_plugins = [
+      { entry_uuid: '1a2b3c4d-0000-4000-8000-000000000001', marketplace_uuid: '1a2b3c4d-0000-4000-8000-0000000000aa', marketplace_name: 'Team', name: 'erp', archive_sha256: 'b'.repeat(64) },
+      // Pinned but not on this computer: no entry.
+      { entry_uuid: '1a2b3c4d-0000-4000-8000-000000000002', marketplace_uuid: '1a2b3c4d-0000-4000-8000-0000000000aa', marketplace_name: 'Team', name: 'later', archive_sha256: 'c'.repeat(64) }
+    ]
+    writeManifest(manifestPath(dir), manifest)
+    installCredentialReadiness(() => [{ id: 'cred-erp', type: 'oauth2_app', serviceUri: 'https://erp.example.com', state: 'ready' } as unknown as ReturnType<Parameters<typeof installCredentialReadiness>[0]>[number]])
+
+    const [agent] = scannerService.scanRoot(USER, root).agents
+    expect(agent.pluginCredentials).toEqual([{
+      plugin: 'erp', entryUuid: '1a2b3c4d-0000-4000-8000-000000000001', problem: null,
+      credentials: [
+        { slot: 'https://erp.example.com', type: 'oauth2_app', description: 'Sign in to the ERP', filled: true, attachment: { credentialId: 'cred-erp', state: 'ready' } },
+        { slot: 'erp-api', type: 'api_token', description: null, filled: false, attachment: null }
+      ]
+    }])
+    // Plugin skills are not skill rows.
+    expect(agent.skills?.some((skill) => skill.name === 'orders')).toBe(false)
+    expect(agent.readiness).toBe('ok')
+
+    agentAddonOffRepo.set(agent.id, 'plugin:erp', true)
+    scannerService.markAllRootsDirty()
+    expect(scannerService.scanRoot(USER, root).agents[0].pluginCredentials).toEqual([])
+    pluginDirs.byName = {}
   })
 
   it('follows a manifest edited on disk', () => {

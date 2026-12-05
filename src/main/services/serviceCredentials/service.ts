@@ -26,9 +26,11 @@ import type { CinnaSendResult } from '../cinna-http'
 import { listedFileFacts, localBundle, localFieldsOf, secretFileInfo, secretFileOf, secretFilesOverTotal, secretFilesTotalRefusal, validateLocal } from './transforms'
 import { autoMatch, isDeadKey, slotCandidates, type SlotSpec } from './slotMatch'
 import { collectSkillSlots, judgeSkillSlot, skillSlotSpec, slotClaimed, type SkillSlot } from './skillSlots'
-import { AGENT_API_KEY_PAUSED_STATUSES, SERVICE_CREDENTIALS_CHANGED, OAUTH_APP_TYPE, isGoogleOAuthType, isOAuthAuthorizableType, type OAuthAppDto, type OAuthConnectFlow, type OAuthCredentialStatus, type SlotOAuthAction, type AutoAttachedCredential, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type SkillProvisionOutcome, type UnavailableCredentialAccount, type SkillProvisionSlot, type ServiceCredentialAttachOptions, type ServiceCredentialAttachments, type ServiceCredentialAttachmentRef, type ServiceCredentialAttachmentDto, type ServiceCredentialBundle, type ServiceCredentialDto, type ServiceCredentialEntry, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
+import { AGENT_API_KEY_PAUSED_STATUSES, NO_MATCHING_OAUTH_APP, SERVICE_CREDENTIALS_CHANGED, OAUTH_APP_TYPE, type SlotOAuthAppsDto, isGoogleOAuthType, isOAuthAuthorizableType, type OAuthAppDto, type OAuthConnectFlow, type OAuthCredentialStatus, type SlotOAuthAction, type AutoAttachedCredential, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type SkillProvisionOutcome, type UnavailableCredentialAccount, type SkillProvisionSlot, type ServiceCredentialAttachOptions, type ServiceCredentialAttachments, type ServiceCredentialAttachmentRef, type ServiceCredentialAttachmentDto, type ServiceCredentialBundle, type ServiceCredentialDto, type ServiceCredentialEntry, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
 import { ACCOUNT_UNAVAILABLE, missingCredentialSlots, type LocalAgentCredentialState, type LocalAgentDto } from '../../../shared/localAgents'
 import { refuseVaultAgent } from '../../vault/isVaultAgent'
+import { pluginPinsOf } from '../pluginSkills'
+import { pluginsOffFor } from '../../db/agentAddonOff'
 
 const LOCAL = '__default__', SHARED_TTL = 7 * 86400_000
 const CHANGED_ERROR = 'The account changed. Start the turn again.'
@@ -1396,15 +1398,30 @@ async function appendWithoutWaiting(id: string, account: Account, added: string[
   return appended
 }
 /**
+ * Whether a marketplace plugin pinned and on for `a` is not delivered (not on this computer yet, or
+ * its cached copy was changed): its slots cannot be read, and one of them may be the slot.
+ */
+function pluginSlotsUnknown(a: LocalAgentDto): boolean {
+  const pins = pluginPinsOf(a.manifest)
+  if (!pins.length) return false
+  const off = pluginsOffFor(a.id), delivered = new Set((a.pluginCredentials ?? []).map(p => p.plugin))
+  return pins.some(pin => !off.has(pin.name) && !delivered.has(pin.name))
+}
+/**
  * The auto-attached entries of `a` (account groups only; only `autoAttachSkills` marks) that nothing
- * uses any more: no skill on the agent declares their slot, and no agent credential slot is judged by
- * their record. Null when the agent's skill slots cannot be known: a pinned catalog or marketplace skill not
- * on this computer declares slots nobody can read, and one of them may be the slot.
+ * uses any more: no skill and no delivered marketplace plugin on the agent declares their slot (a plugin
+ * removed, turned off, or one whose skill was turned off), and no agent credential slot is judged by
+ * their record. Null when the agent's skill slots cannot be known: a pinned catalog or marketplace skill,
+ * or a pinned plugin, not on this computer declares slots nobody can read, and one of them may be the slot.
  */
 function unusedAutoEntries(a: LocalAgentDto): Map<string, Set<string>> | null {
   if ((a.skills ?? []).some(skill => (skill.source === 'catalog' || skill.source === 'marketplace') && skill.path === '')) return null
+  if (pluginSlotsUnknown(a)) return null
   // Every declared slot, deliverable or not: a skill held back by a clash may still be fixed, and keeping is the safe side.
-  const declared = new Set((a.skills ?? []).flatMap(skill => skill.credentials.map(c => c.slot)))
+  const declared = new Set([
+    ...(a.skills ?? []).flatMap(skill => skill.credentials.map(c => c.slot)),
+    ...(a.pluginCredentials ?? []).flatMap(plugin => plugin.credentials.map(c => c.slot))
+  ])
   const judged = new Set(a.credentials.flatMap(slot => slot.attachment ? [slot.attachment.credentialId] : []))
   const resolved = resolve(a)
   const out = new Map<string, Set<string>>()
@@ -1619,7 +1636,7 @@ async function requestFlow(agentId: string, group: string, account: Account, kin
   if (!answer.ok) {
     const r = refusalOf(answer)
     // The application list this choice came from is stale.
-    if (r.code === 'oauth_app_disabled' || r.code === 'oauth_app_not_found') oauthAppsCache.delete(account.key)
+    if (r.code === 'oauth_app_disabled' || r.code === 'oauth_app_not_found') forgetOAuthApps(account)
     throw coded(r.code, r.message)
   }
   const auth = authorizationOf(answer.body)
@@ -1665,6 +1682,52 @@ async function oauthAppsOfAccount(account: Account, fresh = false): Promise<OAut
   if (!answer.apps) throw coded('request_failed', 'Cinna sent an answer this app cannot use.')
   oauthAppsCache.set(account.key, { account, epoch, at: Date.now(), apps: answer.apps })
   return answer.apps.map(v => ({ ...v }))
+}
+/** Each account's matches per Service URI (`account.key` + `\n` + URI), as {@link oauthAppsCache}; `apps: null` = Core does not match. */
+const oauthAppsMatchCache = new Map<string, { account: Account; epoch: number; at: number; apps: OAuthAppDto[] | null }>()
+/** Drop the account's cached application lists (a refusal said one is stale). */
+function forgetOAuthApps(account: Account): void {
+  oauthAppsCache.delete(account.key)
+  for (const key of [...oauthAppsMatchCache.keys()]) if (key.startsWith(`${account.key}\n`)) oauthAppsMatchCache.delete(key)
+}
+/**
+ * The account's enabled OAuth applications that serve `serviceUri` (Core's match, longest prefix first, kept in its
+ * order), cached like {@link oauthAppsOfAccount}; `fresh` bypasses the cache (an Authorize decides with it). Null when
+ * Core cannot match: one that predates the call (404) or refuses the URI (422) — the caller falls back to the whole
+ * list. Other refusals are thrown coded.
+ */
+async function oauthAppsMatching(account: Account, serviceUri: string, fresh = false): Promise<OAuthAppDto[] | null> {
+  const key = `${account.key}\n${serviceUri}`
+  const hit = oauthAppsMatchCache.get(key)
+  if (!fresh && hit && hit.account === account && hit.epoch === account.epoch && Date.now() - hit.at < OAUTH_APPS_TTL) return hit.apps ? hit.apps.map(v => ({ ...v })) : null
+  const epoch = account.epoch
+  let answer: Awaited<ReturnType<typeof serviceCredentialCloud.oauthAppsMatch>>
+  try { answer = await serviceCredentialCloud.oauthAppsMatch(account.userId, serviceUri, signal(account)) }
+  catch (error) {
+    const code = (error as { code?: unknown }).code
+    throw coded(code === 'reauth_required' ? 'reauth_required' : 'request_failed', code === 'reauth_required' ? REAUTH_REQUIRED.message : 'Cinna could not be reached. Try again.')
+  }
+  if (accounts.get(account.key) !== account || account.epoch !== epoch) throw coded(ACCOUNT_CHANGED.code, ACCOUNT_CHANGED.message)
+  let apps: OAuthAppDto[] | null
+  if (!answer.ok && (answer.status === 404 || answer.status === 422)) apps = null
+  else if (!answer.ok) { const r = refusalOf(answer); throw coded(r.code, r.message) }
+  else if (!answer.apps) throw coded('request_failed', 'Cinna sent an answer this app cannot use.')
+  else apps = answer.apps
+  if (apps === null) logger.info('Cinna does not match OAuth applications by Service URI; offering every application', { status: answer.status })
+  oauthAppsMatchCache.set(key, { account, epoch, at: Date.now(), apps })
+  return apps ? apps.map(v => ({ ...v })) : null
+}
+/**
+ * The OAuth application for an `oauth2_app` skill or plugin slot when the caller chose none (D5): the only one Core
+ * matches to the slot's Service URI; none is refused with `no_matching_oauth_app`, several with `oauth_app_choice`.
+ * Undefined when Core cannot match: the caller chooses as for any slot. Read fresh.
+ */
+async function matchedOAuthApp(account: Account, serviceUri: string): Promise<OAuthAppDto | undefined> {
+  const matched = await oauthAppsMatching(account, serviceUri, true)
+  if (matched === null) return undefined
+  if (matched.length === 1) return matched[0]
+  if (!matched.length) throw coded(NO_MATCHING_OAUTH_APP, `No OAuth application on this Cinna server serves ${serviceUri}. Ask an administrator.`)
+  throw coded('oauth_app_choice', 'Choose which OAuth application to sign in with.')
 }
 /** The OAuth application to sign in with: the caller's choice, else the only enabled one. Read fresh. */
 async function chooseOAuthApp(account: Account, oauthAppId: string | null | undefined, several = 'Choose which OAuth application to sign in with.'): Promise<OAuthAppDto> {
@@ -2223,7 +2286,7 @@ export const serviceCredentialService = {
       const claimed = (a: LocalAgentDto) => [...attachedMetadata(a), ...heldRecords(a).map(h => h.dto)]
       const open = (): SkillSlot[] => {
         const a = agent(id), attached = claimed(a)
-        return collectSkillSlots(a.skills).filter(slot => !slotClaimed(slot, attached))
+        return collectSkillSlots(a.skills, a.pluginCredentials).filter(slot => !slotClaimed(slot, attached))
       }
       const wanted = open()
       if (!wanted.length) return []
@@ -2349,7 +2412,7 @@ export const serviceCredentialService = {
       }
     })
     const attached = attachedMetadata(a)
-    const skillSlots: CredentialSetupSkillSlot[] = collectSkillSlots(a.skills).map(slot => {
+    const skillSlots: CredentialSetupSkillSlot[] = collectSkillSlots(a.skills, a.pluginCredentials).map(slot => {
       const judgedSkill = judgeSkillSlot(slot, [...attached, ...held.map(h => h.dto)])
       const heldSkill = judgedSkill.attachment?.state === ACCOUNT_UNAVAILABLE ? heldBy(judgedSkill.attachment.id) : null
       const { filled, typeMismatch } = judgedSkill, attachment = heldSkill ? null : judgedSkill.attachment
@@ -2360,7 +2423,7 @@ export const serviceCredentialService = {
       const renew = renewable(account, [attachment ? withoutState(attachment) : null, notReady])
       const oauth = slotOAuth(slot.type, !filled && !otherBuild, renew)
       return {
-        slot: slot.slot, type: slot.type, skills: slot.skills, description: slot.description,
+        slot: slot.slot, type: slot.type, skills: slot.skills, plugins: slot.plugins, description: slot.description,
         // Sealed by another build: set, so never missing (nothing attaches a second record), as an agent slot.
         state: filled ? 'connected' : heldSkill ? ACCOUNT_UNAVAILABLE : otherBuild ? 'other_build' : 'missing',
         attached: attachment ? { credential: withoutState(attachment), state: attachment.state, ...sealedByOf(attachment.state) } : null,
@@ -2503,6 +2566,23 @@ export const serviceCredentialService = {
     if (!account) throw coded('account_unavailable', 'Sign in to Cinna to see its OAuth applications.')
     return oauthAppsOfAccount(account)
   },
+  /**
+   * The OAuth applications to offer for one slot of the agent (`slotKey` as `authorizeSlot` takes it), in the active
+   * profile's account: for an `oauth2_app` skill or plugin slot (`skill:<slot>`), those Core matches to its Service URI
+   * (`matched: true`, possibly none); otherwise, or when Core cannot match, the account's whole list (`matched: false`).
+   * Cached per account and Service URI for a minute, as `oauthApps`.
+   */
+  async slotOAuthApps(id: string, slotKey: string): Promise<SlotOAuthAppsDto> {
+    const a = agent(id)
+    const account = activeAccount()
+    if (!account) throw coded('account_unavailable', 'Sign in to Cinna to see its OAuth applications.')
+    const target = typeof slotKey === 'string' && slotKey.startsWith('skill:') ? slotTarget(a, this.setupState(id), slotKey) : null
+    if (target?.type === OAUTH_APP_TYPE) {
+      const matched = await oauthAppsMatching(account, target.serviceUri)
+      if (matched !== null) return { apps: matched, matched: true }
+    }
+    return { apps: await oauthAppsOfAccount(account), matched: false }
+  },
   /** Reconnect an attached OAuth record (`ref` = Core id) of the group. */
   async reconnectOAuth(id: string, group: string, ref: string): Promise<OAuthConnectFlow> {
     const account = accounts.get(group)
@@ -2533,7 +2613,11 @@ export const serviceCredentialService = {
     const renew = renewable(account, target.judged)
     // A record that has its application keeps it (`oauthAppId` is not read). A kit slot names none, and neither
     // does a record without one: the caller's choice, else the only one there is.
-    const oauthApp = (renew ? appless(renew) : target.type === OAUTH_APP_TYPE) ? await chooseOAuthApp(account, oauthAppId) : undefined
+    // A skill or plugin slot with no choice: the application Core matches to its Service URI, when Core matches.
+    const needsApp = renew ? appless(renew) : target.type === OAUTH_APP_TYPE
+    const matched = needsApp && (oauthAppId === undefined || oauthAppId === null) && slotKey.startsWith('skill:') && target.type === OAUTH_APP_TYPE
+      ? await matchedOAuthApp(account, target.serviceUri) : undefined
+    const oauthApp = needsApp ? matched ?? await chooseOAuthApp(account, oauthAppId) : undefined
     const app = oauthApp ? { oauthApp } : {}
     if (renew) return startFlow(id, account.key, null, renew.cloudId!, { slot: slotKey, unattached: true, ...app })
     return startFlow(id, account.key, target.type, null, { slot: slotKey, serviceUri: target.serviceUri, ...app })

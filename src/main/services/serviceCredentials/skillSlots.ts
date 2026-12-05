@@ -1,6 +1,7 @@
 /**
- * Credential slots a kit agent's skills declare (catalog U11), apart from the
- * agent's own manifest slots.
+ * Credential slots a kit agent's skills and delivered marketplace plugins
+ * declare (catalog U11; a plugin's `.cinna-plugin/plugin.json` and its skills,
+ * `LocalAgentDto.pluginCredentials`), apart from the agent's own manifest slots.
  *
  * A skill names its credential by **slot**, which is a Service URI, and finds
  * it at run time with Core's `credentials.require_slot(slot)` (the
@@ -14,7 +15,7 @@
  *
  * Pure: skill rows and attachment metadata in, states out. No values.
  */
-import { ACCOUNT_UNAVAILABLE, type LocalAgentSkill, type LocalAgentSkillCredential } from '../../../shared/localAgents'
+import { ACCOUNT_UNAVAILABLE, type LocalAgentPluginCredentials, type LocalAgentSkill, type LocalAgentSkillCredential } from '../../../shared/localAgents'
 import type { ServiceCredentialDto } from '../../../shared/serviceCredentials'
 import type { SlotSpec } from './slotMatch'
 
@@ -24,6 +25,8 @@ export interface SkillSlot {
   type: string
   /** The declaring skills, in row order. */
   skills: string[]
+  /** The declaring plugins (pin names), in pin order. */
+  plugins: string[]
   description: string | null
   /** The pinned catalog revisions among the declaring skills, for `provision-local`. */
   catalog: { packageUuid: string; revisionNumber: number }[]
@@ -33,27 +36,37 @@ export interface SkillSlot {
 export type AttachedMetadata = Pick<ServiceCredentialDto, 'id' | 'type' | 'serviceUri'> & { state: string }
 
 /**
- * Every slot the agent's **deliverable** skills declare, own and catalog, one
- * entry per `(slot, type)` in first-seen order. A skill that is not given to
- * any engine needs no credential.
+ * Every slot the agent's **deliverable** skills declare, own and catalog, then its delivered
+ * plugins' (`pluginCredentials`), one entry per `(slot, type)` in first-seen order. A skill that is
+ * not given to any engine needs no credential.
  */
-export function collectSkillSlots(skills: readonly LocalAgentSkill[] | undefined): SkillSlot[] {
+export function collectSkillSlots(skills: readonly LocalAgentSkill[] | undefined, pluginCredentials?: readonly LocalAgentPluginCredentials[]): SkillSlot[] {
   const out = new Map<string, SkillSlot>()
+  const entryOf = (declared: LocalAgentSkillCredential): SkillSlot => {
+    const key = `${declared.type}\n${declared.slot}`
+    let entry = out.get(key)
+    if (!entry) {
+      entry = { slot: declared.slot, type: declared.type, skills: [], plugins: [], description: declared.description, catalog: [] }
+      out.set(key, entry)
+    }
+    if (entry.description === null) entry.description = declared.description
+    return entry
+  }
   for (const skill of skills ?? []) {
     if (!skill.deliverable) continue
     for (const declared of skill.credentials) {
-      const key = `${declared.type}\n${declared.slot}`
-      let entry = out.get(key)
-      if (!entry) {
-        entry = { slot: declared.slot, type: declared.type, skills: [], description: declared.description, catalog: [] }
-        out.set(key, entry)
-      }
+      const entry = entryOf(declared)
       if (!entry.skills.includes(skill.name)) entry.skills.push(skill.name)
-      if (entry.description === null) entry.description = declared.description
       if (skill.source === 'catalog' && skill.packageUuid && typeof skill.revisionNumber === 'number'
         && !entry.catalog.some((c) => c.packageUuid === skill.packageUuid && c.revisionNumber === skill.revisionNumber)) {
         entry.catalog.push({ packageUuid: skill.packageUuid, revisionNumber: skill.revisionNumber })
       }
+    }
+  }
+  for (const plugin of pluginCredentials ?? []) {
+    for (const declared of plugin.credentials) {
+      const entry = entryOf(declared)
+      if (!entry.plugins.includes(plugin.plugin)) entry.plugins.push(plugin.plugin)
     }
   }
   return [...out.values()]
@@ -107,4 +120,15 @@ export function judgeSkillRows(skills: LocalAgentSkill[], attached: readonly Att
     })
   }
   return skills
+}
+
+/** Each delivered plugin's declared slots judged against the attachments, as {@link judgeSkillRows} does a skill's. */
+export function judgePluginCredentials(plugins: LocalAgentPluginCredentials[], attached: readonly AttachedMetadata[]): LocalAgentPluginCredentials[] {
+  for (const plugin of plugins) {
+    plugin.credentials = plugin.credentials.map((declared) => {
+      const { attachment, filled } = judgeSkillSlot(declared, attached)
+      return { ...declared, filled, attachment: attachment ? { credentialId: attachment.id, state: attachment.state } : null }
+    })
+  }
+  return plugins
 }

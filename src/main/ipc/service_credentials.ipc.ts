@@ -35,6 +35,8 @@ export function registerServiceCredentialHandlers(): void {
   ipcHandle('service-credentials:create-oauth', (_, id: string, group: string, type: string, oauthAppId?: string | null) => outcome(() => service.createOAuth(id, group, type, oauthAppId)))
   // The account's enabled OAuth applications (New OAuth application credential, Finish setup's picker).
   ipcHandle('service-credentials:oauth-apps', (_, id: string, group?: string | null) => outcome(() => service.oauthApps(id, group)))
+  // One slot's applications: Core's match for an `oauth2_app` skill or plugin slot, else the account's whole list (`matched: false`).
+  ipcHandle('service-credentials:slot-oauth-apps', (_, id: string, slotKey: string) => outcome(() => service.slotOAuthApps(id, slotKey)))
   ipcHandle('service-credentials:reconnect-oauth', (_, id: string, group: string, ref: string) => outcome(() => service.reconnectOAuth(id, group, ref)))
   // Authorize one missing OAuth slot (Finish setup, the composer): main reads its type and Service URI from its own scan.
   ipcHandle('service-credentials:authorize-slot', (_, id: string, slotKey: string, oauthAppId?: string | null) => outcome(() => service.authorizeSlot(id, slotKey, oauthAppId)))

@@ -99,6 +99,15 @@ export const serviceCredentialCloud = {
     const answer = await cinnaSend(userId, '/api/v1/oauth-apps', { method: 'GET', signal: within(30_000, signal) })
     return { ...answer, apps: answer.ok ? oauthAppsOf(answer.body) : null }
   },
+  /**
+   * The enabled OAuth Applications whose `match_uris` cover a slot's Service URI (`GET /api/v1/oauth-apps/match?service_uri=`),
+   * longest prefix first: `apps` keeps Core's order, validated as `oauthAppsOf` (`match_uris` is not kept). A refusal comes back as
+   * data: a Core that predates the call answers 404, a malformed Service URI 422.
+   */
+  oauthAppsMatch: async (userId: string, serviceUri: string, signal?: AbortSignal): Promise<CinnaSendResult & { apps: OAuthAppDto[] | null }> => {
+    const answer = await cinnaSend(userId, `/api/v1/oauth-apps/match?service_uri=${encodeURIComponent(serviceUri)}`, { method: 'GET', signal: within(30_000, signal) })
+    return { ...answer, apps: answer.ok ? oauthAppsOf(answer.body) : null }
+  },
   /** `oauthAppId`: only for an `oauth2_app` record with no application yet; no body otherwise. */
   authorizeOAuth: (userId: string, id: string, signal?: AbortSignal, oauthAppId?: string) => cinnaSend(userId, `/api/v1/external/credentials/${encodeURIComponent(id)}/oauth/authorize`, {
     method: 'POST', ...(oauthAppId ? { json: { oauth_app_id: oauthAppId } } : {}), signal: within(30_000, signal)

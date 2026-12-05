@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sha256Of, tgzOf, type TarMember } from '../kit/testSupport/skillTar'
+import { publishEvent } from '../host/events'
 
 /**
  * Marketplace plugins in local agents, against a fake core: add (the batch
@@ -59,7 +60,8 @@ vi.mock('./localAgents/localAgentService', () => ({
 vi.mock('./localAgents/scannerService', () => ({
   scannerService: { markAllRootsDirty: () => {}, scanRootCached: () => ({ agents: located.dir ? [located.dir, ...located.others].map((path) => ({ path, skills: [] })) : [] }) }
 }))
-vi.mock('./serviceCredentials/service', () => ({ serviceCredentialService: { autoAttachSkills: async () => [], detachUnusedAutoAttachments: async () => [] } }))
+const creds = vi.hoisted(() => ({ fill: vi.fn(async (..._args: unknown[]) => [] as unknown[]), detach: vi.fn(async (..._args: unknown[]) => [] as unknown[]) }))
+vi.mock('./serviceCredentials/service', () => ({ serviceCredentialService: { autoAttachSkills: creds.fill, detachUnusedAutoAttachments: creds.detach } }))
 vi.mock('../db/agents', () => ({ agentRepo: { listFolder: () => [] } }))
 vi.mock('../db/agentRoots', () => ({ agentRootRepo: { list: () => [{ id: 'root-1' }] } }))
 vi.mock('./localAgents/gitService', () => ({ gitService: { readShareRemote: async () => ({ ...remote, refusal: null }) } }))
@@ -487,6 +489,35 @@ describe('setDisabled and remove', () => {
     expect(tables.links).toEqual([])
     expect(existsSync(work)).toBe(false)
     expect(existsSync(`${work}.source`)).toBe(false)
+  })
+})
+
+describe('the credential slots after each verb', () => {
+  /** The background passes so far, in call order: `detach` and `fill`. */
+  const passes = (): string[] =>
+    [...creds.detach.mock.invocationCallOrder.map((at) => [at, 'detach'] as const), ...creds.fill.mock.invocationCallOrder.map((at) => [at, 'fill'] as const)]
+      .sort((a, b) => a[0] - b[0]).map(([, name]) => name)
+  const settled = () => vi.mocked(publishEvent).mock.calls.filter(([, payload]) => (payload as { skillSlotsSettled?: unknown }).skillSlotsSettled).map(([, payload]) => payload)
+
+  it('add detaches then fills and settles as plugin:<name>; off detaches, on and per-part switches fill without a prompt, remove detaches', async () => {
+    creds.fill.mockClear(); creds.detach.mockClear(); vi.mocked(publishEvent).mockClear()
+    const archive = pluginTgz()
+    serve([entry(archive)], [archive])
+    expect(await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)).toMatchObject({ ok: true })
+    await vi.waitFor(() => expect(passes()).toEqual(['detach', 'fill']))
+    expect(creds.fill).toHaveBeenCalledWith(AGENT_ID)
+    await vi.waitFor(() => expect(settled()).toEqual([{ skillSlotsSettled: { agentId: AGENT_ID, skills: ['plugin:carbone'] } }]))
+
+    await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', true)
+    await vi.waitFor(() => expect(passes()).toEqual(['detach', 'fill', 'detach']))
+    await marketplacePluginService.setAgentOff(USER, AGENT_ID, 'carbone', false)
+    await vi.waitFor(() => expect(passes()).toEqual(['detach', 'fill', 'detach', 'fill']))
+    await marketplacePluginService.setDisabled(USER, AGENT_ID, 'carbone', { skills: ['report'] })
+    await vi.waitFor(() => expect(passes()).toEqual(['detach', 'fill', 'detach', 'fill', 'detach', 'fill']))
+    await marketplacePluginService.remove(USER, AGENT_ID, 'carbone')
+    await vi.waitFor(() => expect(passes()).toEqual(['detach', 'fill', 'detach', 'fill', 'detach', 'fill', 'detach']))
+    // Only the add prompted.
+    expect(settled()).toHaveLength(1)
   })
 })
 

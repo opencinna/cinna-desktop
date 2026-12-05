@@ -53,6 +53,15 @@ export const isOAuthAuthorizableType = (type: string): type is OAuthAuthorizable
 export type OAuthCredentialStatus = 'pending_authorization' | 'ready' | 'reauth_required' | 'app_disabled'
 /** One enabled OAuth Application on the account's Cinna server (`GET /api/v1/oauth-apps`). */
 export interface OAuthAppDto { id: string; name: string; description: string | null }
+/**
+ * The OAuth applications for one `oauth2_app` slot (`slotOAuthApps`). `matched`: `apps` are the enabled applications
+ * whose match URIs cover the slot's Service URI, in Core's order (longest prefix first), possibly none — a plugin or
+ * skill slot (`skill:<slot>`) on a Core that matches. Otherwise (an agent slot, another type, a Core that predates
+ * matching or refused the URI) `apps` is the account's whole list, as `oauthApps`, and the user picks.
+ */
+export interface SlotOAuthAppsDto { apps: OAuthAppDto[]; matched: boolean }
+/** `authorizeSlot`'s refusal when the account's Cinna serves no OAuth application for the slot's Service URI. */
+export const NO_MATCHING_OAUTH_APP = 'no_matching_oauth_app'
 /** Status of an issued Agent API key, as Core computes it. Only `active` delivers a token. */
 export const AGENT_API_KEY_STATUSES = ['active', 'revoked_by_issuer', 'producer_removed', 'issuer_removed', 'expired', 'api_disabled', 'external_access_paused'] as const
 export type AgentApiKeyStatus = typeof AGENT_API_KEY_STATUSES[number]
@@ -267,7 +276,12 @@ export interface CredentialSetupSkillSlot {
   type: string
   /** The skills that declare it, by name. */
   skills: string[]
-  /** The first declaring skill's description of it, if any. */
+  /**
+   * The delivered marketplace plugins that declare it (their `.cinna-plugin/plugin.json` or one of
+   * their skills), by pin name; `[]` when only the agent's skills do.
+   */
+  plugins: string[]
+  /** The first declaring skill's (else plugin's) description of it, if any. */
   description: string | null
   /** `connected`: a strictly matching attachment is ready; `account_unavailable`: held, and `other_build`: sealed by another build, as `CredentialSetupSlot.state`. */
   state: 'connected' | 'account_unavailable' | 'other_build' | 'missing'
@@ -357,10 +371,15 @@ export interface ServiceCredentialsChangedPayload {
   error?: string | null
   autoAttached?: { agentId: string; items: AutoAttachedCredential[] }
   /**
-   * After Add to agent or Update of a skill: main's background fill of the agent's skill slots has
-   * settled (attached something, nothing, or was refused). The renderer reads what is still missing
-   * from the agent's own DTO; main only names the skills to prompt for.
+   * After Add to agent or Update of a skill or a marketplace plugin: main's background fill of the
+   * agent's skill slots has settled (attached something, nothing, or was refused). The renderer
+   * reads what is still missing from the agent's own DTO; main only names what to prompt for —
+   * skill names, or `plugin:<pin name>` for a plugin (its `LocalAgentDto.pluginCredentials` entry).
+   * A skill name never holds a `:`, so the two cannot collide.
    */
   skillSlotsSettled?: { agentId: string; skills: string[] }
 }
+/** `skillSlotsSettled.skills`' name for a marketplace plugin: `plugin:<pin name>`. */
+export const PLUGIN_SETTLE_PREFIX = 'plugin:'
+export function pluginSettleKey(pluginName: string): string { return `${PLUGIN_SETTLE_PREFIX}${pluginName}` }
 export type ServiceCredentialResult<T> = { ok: true; value: T } | { ok: false; code: string; message: string }

@@ -135,3 +135,60 @@ describe('readPluginCommand', () => {
     expect(readPluginCommand(join(dir, 'commands/e.md'))).toEqual({ template: 'No frontmatter', description: null, argumentHint: null, args: [] })
   })
 })
+
+describe('.cinna-plugin/plugin.json', () => {
+  const slot = { slot: 'https://erp.example.com', type: 'oauth2_app', description: 'The ERP the reports read' }
+
+  it('reads the declared slots in file order, ignoring unknown keys at both levels', () => {
+    write('.cinna-plugin/plugin.json', JSON.stringify({
+      schema: 1, future: { anything: true },
+      credentials: [{ ...slot, extra: 1 }, { slot: 'https://api.example.com', type: 'api_token' }]
+    }))
+    expect(readPluginTree(dir)).toMatchObject({
+      credentials: [slot, { slot: 'https://api.example.com', type: 'api_token', description: null }],
+      credentialsProblem: null
+    })
+  })
+
+  it('declares nothing and has no problem when the file is absent, or has no credentials key', () => {
+    expect(readPluginTree(dir)).toMatchObject({ credentials: [], credentialsProblem: null })
+    write('.cinna-plugin/plugin.json', JSON.stringify({ schema: 1 }))
+    expect(readPluginTree(dir)).toMatchObject({ credentials: [], credentialsProblem: null })
+  })
+
+  it('declares nothing and says why for an invalid file, never naming SKILL.md', () => {
+    const cases: Array<[string, string]> = [
+      ['{not json', '.cinna-plugin/plugin.json is not a readable JSON object'],
+      ['[1]', '.cinna-plugin/plugin.json is not a readable JSON object'],
+      [JSON.stringify({ credentials: [slot] }), ".cinna-plugin/plugin.json needs an integer 'schema'"],
+      [JSON.stringify({ schema: true, credentials: [slot] }), ".cinna-plugin/plugin.json needs an integer 'schema'"],
+      [JSON.stringify({ schema: 0, credentials: [slot] }), '.cinna-plugin/plugin.json schema must be 1'],
+      [JSON.stringify({ schema: 1, credentials: null }), 'The credentials in .cinna-plugin/plugin.json are invalid: it must be a list of entries, each with a slot and a type'],
+      [JSON.stringify({ schema: 1, credentials: [slot, slot] }), "The credentials in .cinna-plugin/plugin.json are invalid: the slot 'https://erp.example.com' is declared twice"],
+      [JSON.stringify({ schema: 1, credentials: [{ slot: 5, type: 'api_token' }] }), 'The credentials in .cinna-plugin/plugin.json are invalid: entry 1: slot must be text; quote it in .cinna-plugin/plugin.json'],
+      [JSON.stringify({ schema: 1, credentials: [{ slot: 'x', type: 'mcp_provider' }] }), "The credentials in .cinna-plugin/plugin.json are invalid: the slot 'x' has type 'mcp_provider', which a skill cannot declare"]
+    ]
+    for (const [body, problem] of cases) {
+      write('.cinna-plugin/plugin.json', body)
+      const tree = readPluginTree(dir)
+      expect(tree.credentials).toEqual([])
+      expect(tree.credentialsProblem).toBe(problem)
+      expect(tree.credentialsProblem).not.toContain('SKILL.md')
+    }
+  })
+
+  it('ignores a file of a newer schema, with a problem naming it', () => {
+    write('.cinna-plugin/plugin.json', JSON.stringify({ schema: 2, credentials: [slot] }))
+    expect(readPluginTree(dir)).toMatchObject({
+      credentials: [],
+      credentialsProblem: '.cinna-plugin/plugin.json schema 2 is not supported (this version of Cinna reads schema 1)'
+    })
+  })
+
+  it('reads a linked declaration file as unreadable', () => {
+    write('elsewhere.json', JSON.stringify({ schema: 1, credentials: [slot] }))
+    mkdirSync(join(dir, '.cinna-plugin'), { recursive: true })
+    symlinkSync(join(dir, 'elsewhere.json'), join(dir, '.cinna-plugin', 'plugin.json'))
+    expect(readPluginTree(dir)).toMatchObject({ credentials: [], credentialsProblem: '.cinna-plugin/plugin.json is not a readable JSON object' })
+  })
+})

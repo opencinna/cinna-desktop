@@ -1,4 +1,4 @@
-import type { AgentCredentialAccounts, AutoAttachedCredential, CredentialSetupDto, OAuthAppDto, OAuthAuthorizableType, OAuthConnectFlow, ServiceCredentialsChangedPayload, ServiceCredentialDto, ServiceCredentialInput, ServiceCredentialAttachmentDto, ServiceCredentialAttachOptions, ServiceCredentialResult } from '../shared/serviceCredentials'
+import type { AgentCredentialAccounts, AutoAttachedCredential, CredentialSetupDto, OAuthAppDto, SlotOAuthAppsDto, OAuthAuthorizableType, OAuthConnectFlow, ServiceCredentialsChangedPayload, ServiceCredentialDto, ServiceCredentialInput, ServiceCredentialAttachmentDto, ServiceCredentialAttachOptions, ServiceCredentialResult } from '../shared/serviceCredentials'
 import type { RuntimeModelCatalog, RuntimeModelCatalogRefresh } from '../shared/runtimeModelCatalog'
 import type { AiFunctionsBackendStatus } from '../shared/aiFunctions'
 import type { ChatModeRuntime } from '../shared/chatModeRuntime'
@@ -782,6 +782,12 @@ const api = {
     createOAuth: (id: string, group: string, type: OAuthAuthorizableType, oauthAppId?: string | null): Promise<ServiceCredentialResult<OAuthConnectFlow>> => ipcRenderer.invoke('service-credentials:create-oauth', id, group, type, oauthAppId ?? null),
     /** The enabled OAuth applications of account `group` (default: the active profile's account), cached in main for a minute. */
     oauthApps: (id: string, group?: string | null): Promise<ServiceCredentialResult<OAuthAppDto[]>> => ipcRenderer.invoke('service-credentials:oauth-apps', id, group ?? null),
+    /**
+     * The OAuth applications for one slot (`slotKey` as `authorizeSlot` takes it), in the active profile's account: for an
+     * `oauth2_app` skill or plugin slot (`skill:<slot>`) those Core matches to its Service URI, in Core's order (`matched: true`,
+     * possibly none); otherwise, or on a Core that cannot match, the account's whole list (`matched: false`). Cached for a minute.
+     */
+    slotOAuthApps: (id: string, slotKey: string): Promise<ServiceCredentialResult<SlotOAuthAppsDto>> => ipcRenderer.invoke('service-credentials:slot-oauth-apps', id, slotKey),
     /** Reconnect an attached Google OAuth record (`ref` = Core id) whose grant is pending or rejected; same flow as `createOAuth`. */
     reconnectOAuth: (id: string, group: string, ref: string): Promise<ServiceCredentialResult<OAuthConnectFlow>> => ipcRenderer.invoke('service-credentials:reconnect-oauth', id, group, ref),
     /**
@@ -789,6 +795,8 @@ const api = {
      * type and Service URI from its own scan, reconnects an owned record that fits it or creates one, opens the
      * consent page, and attaches the record once Core reports it ready. Same one-per-agent flow as `createOAuth`.
      * `oauthAppId`: an `oauth2_app` slot's chosen application when the account has several (ignored on a reconnect).
+     * Without one, an `oauth2_app` skill or plugin slot takes the only application Core matches to its Service URI, and
+     * is refused with `no_matching_oauth_app` when none serves it (`oauth_app_choice` when several do).
      */
     authorizeSlot: (id: string, slotKey: string, oauthAppId?: string | null): Promise<ServiceCredentialResult<OAuthConnectFlow>> => ipcRenderer.invoke('service-credentials:authorize-slot', id, slotKey, oauthAppId ?? null),
     /** The agent's current connect flow, or null. Changes are announced through `onChanged`. */

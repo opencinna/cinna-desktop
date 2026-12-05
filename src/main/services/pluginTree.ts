@@ -14,15 +14,26 @@
  * command, args and env of each MCP server are read here, from the bytes the
  * pin's digest names.
  *
+ * Cinna's own declaration file, `.cinna-plugin/plugin.json` (kit contract
+ * 1.35.0, `schema/cinna-plugin.schema.json`), names the credential slots the
+ * plugin needs; it is read by core's rules (`_cinna_manifest`): an invalid
+ * file, or one of a newer `schema`, declares nothing and is a problem
+ * sentence, never a failure of the plugin.
+ *
  * Read-only and defensive: a file that is missing, unreadable or not the
  * shape expected reads as absent; nothing here throws. Never follows a link
  * (the cache holds none: the archive reader refuses them).
  *
- * Core: `node:` builtins only.
+ * Core: no Electron.
  */
 
 import { lstatSync, readdirSync, readFileSync, type Dirent } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { parseCredentialDeclarations, type FrontmatterValue } from '../kit/skills'
+import { createLogger } from '../logger/logger'
+import type { LocalAgentSkillCredential } from '../../shared/localAgents'
+
+const logger = createLogger('plugin-tree')
 
 /** One MCP server as the plugin declares it (`.mcp.json` shape). */
 export interface PluginMcpServerSpec {
@@ -71,6 +82,10 @@ export interface PluginTree {
    * for Claude (`agentPluginWrappers.ts`).
    */
   declared: { commands: string[]; agents: string[]; hooks: string[]; lspServers: string[] }
+  /** The credential slots `.cinna-plugin/plugin.json` declares, in file order; empty when it has none or is invalid. */
+  credentials: LocalAgentSkillCredential[]
+  /** Why `.cinna-plugin/plugin.json` declares nothing although it is there (invalid, or a newer `schema`); null otherwise. */
+  credentialsProblem: string | null
 }
 
 type Json = Record<string, unknown>
@@ -337,6 +352,57 @@ function declaredInside(dir: string, value: unknown, defaultPath: string): strin
   })
 }
 
+/** Where Cinna's declaration file sits in a plugin, relative to its root. */
+export const CINNA_PLUGIN_FILE = '.cinna-plugin/plugin.json'
+/** The `schema` of `.cinna-plugin/plugin.json` this build reads. */
+export const CINNA_PLUGIN_SCHEMA = 1
+/** Folders whose newer-schema file was logged already: a scan reads it again and again. */
+const loggedNewerSchema = new Set<string>()
+
+/**
+ * The credential slots of `.cinna-plugin/plugin.json` (core's `_cinna_manifest`): none and no problem
+ * when the file is absent; none and a problem sentence when it is not a JSON object, its `schema` is
+ * not 1 (a newer one is logged too) or its `credentials` do not parse. Other top-level keys, and
+ * unknown keys of an entry, are ignored. Never throws.
+ */
+export function readCinnaPluginCredentials(dir: string): { credentials: LocalAgentSkillCredential[]; problem: string | null } {
+  const path = join(dir, '.cinna-plugin', 'plugin.json')
+  let exists = false
+  try {
+    lstatSync(path)
+    exists = true
+  } catch {
+    exists = false
+  }
+  if (!exists) return { credentials: [], problem: null }
+  const none = (problem: string): { credentials: LocalAgentSkillCredential[]; problem: string } => ({ credentials: [], problem })
+  let data: Json | null = null
+  if (realFile(path)) {
+    try {
+      data = rec(JSON.parse(readFileSync(path, 'utf8')))
+    } catch {
+      data = null
+    }
+  }
+  if (!data) return none(`${CINNA_PLUGIN_FILE} is not a readable JSON object`)
+  const schema = data.schema
+  if (typeof schema !== 'number' || !Number.isInteger(schema)) return none(`${CINNA_PLUGIN_FILE} needs an integer 'schema'`)
+  if (schema > CINNA_PLUGIN_SCHEMA) {
+    if (!loggedNewerSchema.has(dir)) {
+      loggedNewerSchema.add(dir)
+      logger.info('Ignoring a plugin declaration file of a newer schema', { path, schema, reads: CINNA_PLUGIN_SCHEMA })
+    }
+    return none(`${CINNA_PLUGIN_FILE} schema ${schema} is not supported (this version of Cinna reads schema ${CINNA_PLUGIN_SCHEMA})`)
+  }
+  if (schema < CINNA_PLUGIN_SCHEMA) return none(`${CINNA_PLUGIN_FILE} schema must be ${CINNA_PLUGIN_SCHEMA}`)
+  // The schema types `credentials` as an array: a present null is invalid here, though SKILL.md takes it.
+  const parsed = 'credentials' in data && data.credentials === null
+    ? { credentials: [], problem: 'it must be a list of entries, each with a slot and a type' }
+    : parseCredentialDeclarations(data.credentials as FrontmatterValue | undefined, CINNA_PLUGIN_FILE)
+  if (parsed.problem !== null) return none(`The credentials in ${CINNA_PLUGIN_FILE} are invalid: ${parsed.problem}`)
+  return { credentials: parsed.credentials, problem: null }
+}
+
 /** What a cached plugin folder holds. */
 export function readPluginTree(dir: string): PluginTree {
   const manifest = readManifest(dir)
@@ -374,7 +440,11 @@ export function readPluginTree(dir: string): PluginTree {
       agents: declaredInside(dir, manifest?.agents, 'agents'),
       hooks: declaredInside(dir, manifest?.hooks, join('hooks', 'hooks.json')),
       lspServers: declaredInside(dir, manifest?.lspServers, '.lsp.json')
-    }
+    },
+    ...(() => {
+      const cinna = readCinnaPluginCredentials(dir)
+      return { credentials: cinna.credentials, credentialsProblem: cinna.problem }
+    })()
   }
 }
 

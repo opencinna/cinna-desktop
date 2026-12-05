@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { LocalAgentSkill } from '../../../shared/localAgents'
 import { autoMatch, slotCandidates } from './slotMatch'
-import { collectSkillSlots, judgeSkillRows, judgeSkillSlot, skillSlotSpec, slotClaimed } from './skillSlots'
+import { collectSkillSlots, judgePluginCredentials, judgeSkillRows, judgeSkillSlot, skillSlotSpec, slotClaimed } from './skillSlots'
 
 const skill = (name: string, credentials: { slot: string; type?: string; description?: string | null }[], over: Partial<LocalAgentSkill> = {}): LocalAgentSkill => ({
   name, description: '', version: null, source: 'authored', path: '', deliverable: true, issues: [],
@@ -21,10 +21,25 @@ describe('collecting skill slots', () => {
       skill('unpinned', [{ slot: 'erp-api' }], { source: 'catalog', packageUuid: 'p9', revisionNumber: null })
     ])
     expect(slots).toEqual([
-      { slot: 'erp-api', type: 'api_token', skills: ['a', 'b', 'c', 'unpinned'], description: 'ERP read key', catalog: [{ packageUuid: 'p1', revisionNumber: 2 }] },
-      { slot: 'erp-api', type: 'odoo', skills: ['a'], description: null, catalog: [] }
+      { slot: 'erp-api', type: 'api_token', skills: ['a', 'b', 'c', 'unpinned'], plugins: [], description: 'ERP read key', catalog: [{ packageUuid: 'p1', revisionNumber: 2 }] },
+      { slot: 'erp-api', type: 'odoo', skills: ['a'], plugins: [], description: null, catalog: [] }
     ])
     expect(collectSkillSlots(undefined)).toEqual([])
+  })
+
+  it('folds the delivered plugins’ slots in after the skills’, naming the plugins', () => {
+    const plugins = [
+      { plugin: 'erp', entryUuid: 'u1', problem: null, credentials: [
+        { slot: 'erp-api', type: 'api_token', description: 'From the plugin' },
+        { slot: 'https://erp.example.com', type: 'oauth2_app', description: 'Sign in to the ERP' }
+      ] },
+      { plugin: 'reports', entryUuid: 'u2', problem: null, credentials: [{ slot: 'https://erp.example.com', type: 'oauth2_app', description: null }] }
+    ]
+    expect(collectSkillSlots([skill('a', [{ slot: 'erp-api' }])], plugins)).toEqual([
+      { slot: 'erp-api', type: 'api_token', skills: ['a'], plugins: ['erp'], description: 'From the plugin', catalog: [] },
+      { slot: 'https://erp.example.com', type: 'oauth2_app', skills: [], plugins: ['erp', 'reports'], description: 'Sign in to the ERP', catalog: [] }
+    ])
+    expect(collectSkillSlots(undefined, plugins).map((s) => s.slot)).toEqual(['erp-api', 'https://erp.example.com'])
   })
 })
 
@@ -62,6 +77,19 @@ describe('the strict match', () => {
     expect(rows[0].credentials).toEqual([
       { slot: 'erp-api', type: 'api_token', description: null, filled: true, attachment: { credentialId: 'x', state: 'ready' } },
       { slot: 'crm', type: 'odoo', description: null, filled: false, attachment: null }
+    ])
+  })
+})
+
+describe('judging plugin slots', () => {
+  it('marks each plugin slot filled or not, with the attachment it was judged by', () => {
+    const plugins = [{ plugin: 'erp', entryUuid: 'u1', problem: null, credentials: [
+      { slot: 'https://erp.example.com', type: 'oauth2_app', description: null },
+      { slot: 'erp-api', type: 'api_token', description: null }
+    ] }]
+    expect(judgePluginCredentials(plugins, [attached('r', 'oauth2_app', 'https://erp.example.com'), attached('w', 'odoo', 'erp-api')])[0].credentials).toEqual([
+      { slot: 'https://erp.example.com', type: 'oauth2_app', description: null, filled: true, attachment: { credentialId: 'r', state: 'ready' } },
+      { slot: 'erp-api', type: 'api_token', description: null, filled: false, attachment: null }
     ])
   })
 })
