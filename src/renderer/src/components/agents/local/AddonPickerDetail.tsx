@@ -132,7 +132,8 @@ const specString = (spec: Record<string, unknown>, ...keys: string[]): string | 
 /**
  * Where one credential the entry declares (`requires.credentials`: `type`, `slot`, and for an `oauth2_app` slot Core's
  * `oauth_app` — the application that serves it, `null` when none on this server does, absent on a Core that predates
- * matching) stands for this account: a usable record of its type and Service URI is Connected; otherwise what happens
+ * matching) stands for this account. Core resolves `oauth_app` for marketplace rows only (their items carry a string
+ * `source`, `plugin` or `skill:<name>`); a catalog item serialises `null` unresolved, which says nothing. A usable record of its type and Service URI is Connected; otherwise what happens
  * after Add — a sign-in (named after the application when Core matched one), nothing to sign in with, or a prompt.
  */
 export function credentialNeedStatus(spec: Record<string, unknown>, records: readonly ServiceCredentialDto[] | undefined, added = false): string {
@@ -147,7 +148,7 @@ export function credentialNeed(spec: Record<string, unknown>, records: readonly 
   if (type && slot && records?.filter((record) => record.origin === 'cloud' && record.type === type && record.serviceUri === slot && credentialHealth(record).tone === 'ok').length === 1) {
     return { kind: 'connected', text: CREDENTIAL_NEED_TEXT.connected }
   }
-  if (type === 'oauth2_app' && spec.oauth_app === null) return { kind: 'no_app', text: noMatchingOAuthAppText() }
+  if (type === 'oauth2_app' && spec.oauth_app === null && typeof spec.source === 'string') return { kind: 'no_app', text: noMatchingOAuthAppText() }
   // Already added: nothing is left to happen "after Add", so say where it stands.
   if (added) return { kind: 'text', text: CREDENTIAL_NEED_TEXT.notYet }
   if (type && isOAuthAuthorizableType(type)) {

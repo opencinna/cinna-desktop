@@ -464,6 +464,17 @@ describe('cinnaCore provider over core’s /addons/directory (U4)', () => {
     expect(byId.get('pkg-1')).toMatchObject({ digest: `sha256:${SHA}`, install: { archivePath: '/api/v1/catalog/pkg-1/archive' } })
   })
 
+  it('keeps each credential’s `source`: only a marketplace item’s `oauth_app: null` means no application', async () => {
+    const credentials = [
+      { slot: 'erp.example.com', type: 'oauth2_app', source: 'plugin', oauth_app: null },
+      { slot: 'crm.example.com', type: 'oauth2_app', source: 'skill:crm', oauth_app: null },
+      { slot: 'wiki.example.com', type: 'oauth2_app', source: null, oauth_app: null }
+    ]
+    const r = reads([{ status: 200, body: { data: [{ ref: { source: 'core-marketplace', id: 'e' }, kind: 'skill', name: 'docx', requires: { credentials } }], policy: POLICY, etag: '"v1"' } }])
+    const listing = await createCinnaCoreProvider(r).list(CTX)
+    expect(listing.entries[0].requires.credentials).toEqual(credentials)
+  })
+
   it('asks again with If-None-Match after the TTL or on a refresh, and reuses the cached index on a 304', async () => {
     const r = reads([
       { status: 200, body: { data: rows.slice(0, 1), policy: POLICY, etag: '"v1"' } },

@@ -18,6 +18,8 @@ const record = (over: Partial<ServiceCredentialDto>): ServiceCredentialDto => ({
 
 describe('credentialNeedStatus', () => {
   const erp = { type: 'oauth2_app', slot: 'erp.example.com' }
+  /** A marketplace row's item: the only kind Core resolves `oauth_app` on. */
+  const market = { ...erp, source: 'skill:erp' }
 
   it('is Connected when the account has a usable record of that type and Service URI', () => {
     expect(credentialNeedStatus({ ...erp, oauth_app: null }, [record({})])).toBe('Connected')
@@ -41,7 +43,11 @@ describe('credentialNeedStatus', () => {
 
   it('names the application Core matched, and says only an admin can help when it matched none', () => {
     expect(credentialNeedStatus({ ...erp, oauth_app: { id: 'app-1', name: 'Company ERP' } }, [])).toBe('Signs in with Company ERP after Add')
-    expect(credentialNeedStatus({ ...erp, oauth_app: null }, [])).toBe('No OAuth application on this Cinna server serves it. Ask an admin.')
+    expect(credentialNeedStatus({ ...market, oauth_app: null }, [])).toBe('No OAuth application on this Cinna server serves it. Ask an admin.')
+    expect(credentialNeedStatus({ ...erp, source: 'plugin', oauth_app: null }, [])).toContain('Ask an admin')
+    // A catalog item: Core serialises `oauth_app: null` without resolving it.
+    expect(credentialNeedStatus({ ...erp, source: null, oauth_app: null }, [])).toBe('Asks you to sign in after Add')
+    expect(credentialNeed({ ...erp, oauth_app: null }, []).kind).toBe('text')
     // Absent: a Core that predates matching — a sign-in, as before.
     expect(credentialNeedStatus(erp, undefined)).toBe('Asks you to sign in after Add')
   })
@@ -59,10 +65,10 @@ describe('credentialNeedStatus', () => {
     expect(credentialNeedStatus({ ...erp, oauth_app: { id: 'app-1', name: 'Company ERP' } }, [], true)).toBe(notYet)
     expect(credentialNeedStatus({ type: 'api_token', slot: 'mail.example.com' }, [], true)).toBe(notYet)
     // Connected and the admin refusal hold either way.
-    expect(credentialNeedStatus({ ...erp, oauth_app: null }, [], true)).toContain('Ask an admin')
+    expect(credentialNeedStatus({ ...market, oauth_app: null }, [], true)).toContain('Ask an admin')
     expect(credentialNeedStatus(erp, [record({})], true)).toBe('Connected')
     expect(credentialNeed(erp, [record({})]).kind).toBe('connected')
-    expect(credentialNeed({ ...erp, oauth_app: null }, []).kind).toBe('no_app')
+    expect(credentialNeed({ ...market, oauth_app: null }, []).kind).toBe('no_app')
     expect(credentialNeed(erp, []).kind).toBe('text')
   })
 })
