@@ -2557,7 +2557,7 @@ export const localAgentService = {
     if (next && !current) {
       const { credentialHelper } = await import('../serviceCredentials/helper')
       if (credentialHelper.predatesBroker(agentId)) {
-        return { ok: false, code: 'helper_outdated', message: 'Update credential helper first: this agent’s helper cannot read locked credentials.' }
+        return { ok: false, code: 'helper_outdated', message: 'Update helper first: this agent’s credential helper cannot read locked credentials.' }
       }
     }
     if (current?.lockAfterMs === next?.lockAfterMs && !!current === !!next) return { ok: true }

@@ -223,7 +223,7 @@ describe('Credentials Lock delivery', () => {
     await lockOn(a)
     const helper = join(a.path, 'scripts', 'cinna_credentials.py')
     writeFileSync(helper, readFileSync(helper, 'utf8').replace(/^HELPER_VERSION = .*$/m, 'HELPER_VERSION = "1.23.0"'))
-    await expect(prepare(a.id)).rejects.toThrow(/Update credential helper/)
+    await expect(prepare(a.id)).rejects.toThrow(/Update helper in its Security tab/)
     noFiles(a)
   })
 
@@ -237,7 +237,7 @@ describe('Credentials Lock delivery', () => {
     expect(credentialHelper.predatesBroker(a.id)).toBe(true)
     await localToken(a)
     await lockOn(a)
-    await expect(prepare(a.id)).rejects.toThrow(/Update credential helper/)
+    await expect(prepare(a.id)).rejects.toThrow(/Update helper in its Security tab/)
     noFiles(a)
   })
 

@@ -266,11 +266,11 @@ describe('CredentialsLockSection', () => {
   })
 
   it('another refusal shows main’s sentence; a denied longer window is said under Lock after', async () => {
-    setResult = { ok: false, code: 'helper_outdated', message: 'Update credential helper first: this agent’s helper cannot read locked credentials.' }
+    setResult = { ok: false, code: 'helper_outdated', message: 'Update helper first: this agent’s credential helper cannot read locked credentials.' }
     renderSection()
     await waitFor(() => expect(lockSwitch().disabled).toBe(false))
     fireEvent.click(lockSwitch())
-    expect((await screen.findByRole('alert')).textContent).toMatch(/Update credential helper first/)
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Update helper first/)
     cleanup()
 
     status = { ...OFF, enabled: true }

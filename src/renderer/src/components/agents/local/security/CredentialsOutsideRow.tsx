@@ -6,7 +6,7 @@ import { SettingsStatusRow } from '../../../settings/SettingsLayout'
 /**
  * What stays in `credentials/` outside the lock (round 2), in one warning line (rule 12): how
  * many, with each name and why in the line's `title`. A file the old credential helper cannot
- * serve (P4) puts **Update credential helper** on the line, the fact beside its fix (rule 12).
+ * serve (P4) puts **Update helper** on the line, the fact beside its fix (rule 12).
  * Shown on the agent's Credentials tab under the Credentials card (round 3, R3-1), only while
  * something stays outside (rule 2).
  */

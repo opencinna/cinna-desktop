@@ -1961,7 +1961,7 @@ async function brokerRoute(agentId: string, _body: Record<string, unknown>, requ
 async function brokerFor(a: LocalAgentDto): Promise<{ url: string; token: string; scratch: string }> {
   const setting = lockSetting(a)
   if (credentialHelper.predatesBroker(a.id)) {
-    throw new Error('Credentials Lock needs a newer credential helper in this agent. Update credential helper in its Security tab, or turn Credentials Lock off.')
+    throw new Error('Credentials Lock needs a newer credential helper in this agent. Use Update helper in its Security tab, or turn Credentials Lock off.')
   }
   let origin: string
   try { origin = await tokenServer.start() }

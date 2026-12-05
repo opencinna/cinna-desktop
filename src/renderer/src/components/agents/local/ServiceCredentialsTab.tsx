@@ -153,7 +153,7 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
     <SettingsSection title="Attached Credentials" info={<SettingsInfoTip label="About attached credentials">
         <p>Cinna generates a credentials file from everything attached here{agent.kind === 'bare'
           ? ', kept in Cinna’s storage outside this folder'
-          : <> — <code>credentials/credentials.json</code> in this agent’s folder</>}. The agent’s scripts find it through <code>CINNA_CREDENTIALS_PATH</code>; values never go into environment variables or the prompt, which lists only names, types, Service URIs and availability.</p>
+          : <> — <code>credentials/credentials.json</code> in this agent’s folder</>}. The agent’s scripts find it through <code>CINNA_SLOTS_FILE</code> (older helpers read <code>CINNA_CREDENTIALS_PATH</code>); values never go into environment variables or the prompt, which lists only names, types, Service URIs and availability.</p>
         <p className="mt-2">Attach credentials stored on this computer or shared from a signed-in Cinna account. Values in the file are readable by the executing agent{agent.kind === 'kit' && <>, and attached credentials take precedence over matching fields in <code>.env</code></>}.</p>
         <p className="mt-2">Detach removes a credential from the generated file; the credential itself remains.</p>
       </SettingsInfoTip>} action={<SettingsButton disabled={pending || rowEditing} onClick={() => setPicking(true)}><Plus size={14} />Attach</SettingsButton>}>

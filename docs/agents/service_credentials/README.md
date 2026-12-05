@@ -279,7 +279,7 @@ Desktop sets, and drops, each credential variable under two names carrying the s
 | `CINNA_SLOTS_BROKER_URL` | `CINNA_CREDENTIALS_URL` | the Credentials Lock broker |
 | `CINNA_SLOTS_SCRATCH` | `CINNA_CREDENTIALS_SCRATCH` | the locked agent's scratch directory |
 
-Readers take the neutral name first, and an empty value counts as unset. The reason is Claude Code's subprocess environment scrub in API Token mode: it removes names containing words such as `CREDENTIAL` or `TOKEN`, and skills then found no credential. A neutral name must carry none of those words. The legacy names stay for skills and kit helpers written before. The Agent Vault guest is separate and sets only `CINNA_CREDENTIALS_PATH`.
+Readers take the neutral name first, and an empty value counts as unset. The reason is Claude Code's subprocess environment scrub in API Token mode: it removes names containing words such as `CREDENTIAL` or `TOKEN`, and skills then found no credential. A neutral name must carry none of those words. The legacy names stay for skills and kit helpers written before. The Agent Vault guest sets the file under both names (`CINNA_SLOTS_FILE` and `CINNA_CREDENTIALS_PATH`) and nothing else: no refresh URL, bearer or broker reaches a vault.
 
 ### Delivery
 
