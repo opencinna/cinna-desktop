@@ -23,7 +23,9 @@ import { fakeSkill, sha256, skillArchive, skillItem, type FakeSkill } from '../f
  * For a skill slot the same fake also serves the catalog listing and a skill's
  * revision archive, so a real `catalogSkills.add` pins the skill and raises the
  * composer's skill prompt the way Add to agent does. Reconnect is
- * `POST /external/credentials/<id>/oauth/authorize`, recorded per id.
+ * `POST /external/credentials/<id>/oauth/authorize`, recorded per id with its raw
+ * body. An `oauth2_app` record with no application (listed `oauth_app_id: null`)
+ * is refused 422 `oauth_app_required` without `oauth_app_id`, and keeps the one sent.
  *
  * Not covered: the skill prompt after a team library Get (D5). A Get clones the
  * agent over git from Core, and no scripted spec has a git smart-HTTP remote fake;
@@ -40,8 +42,10 @@ const GOOGLE_NAMES: Record<string, string> = {
 interface FakeGoogle {
   id: string; type: string; name: string; serviceUri: string | null
   oauthStatus: 'pending_authorization' | 'reauth_required' | 'app_disabled' | 'ready'; revision: string; grantedUserEmail: string | null; accessToken: string
-  /** `oauth2_app` only: the OAuth Application the record is bound to. */
+  /** `oauth2_app` only: the OAuth Application the record is bound to; absent: none yet. */
   appId?: string
+  /** `oauth2_app` only: the signed-in user's name, as the list answers it once ready. */
+  userName?: string
 }
 
 /** An admin-registered OAuth Application on the fake Core (`GET /oauth-apps` lists these). */
@@ -53,7 +57,7 @@ async function startFakeGoogleCore(options: { records?: FakeGoogle[]; skills?: F
   const google: FakeGoogle[] = [...(options.records ?? [])]
   const skills = options.skills ?? []
   const apps = options.apps ?? []
-  const seen = { list: 0, oauthCreate: [] as unknown[], reauthorize: [] as string[] }
+  const seen = { list: 0, oauthCreate: [] as unknown[], reauthorize: [] as string[], reauthorizeBodies: [] as string[] }
   let base = ''
   let seq = 0
   const server = createServer((req, res) => {
@@ -67,7 +71,8 @@ async function startFakeGoogleCore(options: { records?: FakeGoogle[]; skills?: F
     if (req.method === 'GET' && url.pathname === '/api/v1/external/credentials') {
       seen.list++
       return json(200, { items: google.map((g) => ({
-        id: g.id, name: g.name, type: g.type, notes: null, service_uri: g.serviceUri, status: g.oauthStatus === 'ready' ? 'complete' : 'incomplete', is_placeholder: false,
+        id: g.id, name: g.name, type: g.type, notes: null, service_uri: g.serviceUri, status: g.oauthStatus === 'ready' ? 'complete' : 'incomplete', is_placeholder: g.type === 'oauth2_app' && !g.appId,
+        ...(g.type === 'oauth2_app' ? { oauth_app_id: g.appId ?? null, oauth_app_name: apps.find((a) => a.id === g.appId)?.name ?? null, granted_user_name: g.oauthStatus === 'ready' ? g.userName ?? 'Olga Odoo' : null } : {}),
         relation: 'owned', category: 'mine', owner_email: null, local_use_allowed: true, revision: g.revision, key_status: null, expires_at: null, agent_api: null,
         oauth_status: g.oauthStatus, granted_user_email: g.oauthStatus === 'ready' ? g.grantedUserEmail : null
       })) })
@@ -103,10 +108,19 @@ async function startFakeGoogleCore(options: { records?: FakeGoogle[]; skills?: F
     }
     const reauthorize = /^\/api\/v1\/external\/credentials\/([0-9a-f-]{36})\/oauth\/authorize$/.exec(url.pathname)
     if (req.method === 'POST' && reauthorize) {
-      return readBody(() => {
+      let raw = ''
+      req.on('data', (c) => { raw += c })
+      return void req.on('end', () => {
         seen.reauthorize.push(reauthorize[1])
+        seen.reauthorizeBodies.push(raw)
         const g = google.find((x) => x.id === reauthorize[1])
         if (!g) return json(404, { detail: { code: 'not_found', message: 'No such credential.' } })
+        if (g.type === 'oauth2_app' && !g.appId) {
+          const sent = (JSON.parse(raw || '{}') as { oauth_app_id?: string }).oauth_app_id
+          if (!sent) return json(422, { detail: { code: 'oauth_app_required', message: 'Choose an OAuth application first.' } })
+          if (!apps.some((a) => a.id === sent)) return json(422, { detail: { code: 'oauth_app_not_found', message: 'No such OAuth application.' } })
+          g.appId = sent
+        }
         json(200, { credential_id: g.id, authorization_url: `${base}/fake-google/consent?credential=${g.id}`, expires_at: Math.floor(Date.now() / 1000) + 600, service_uri: g.serviceUri })
       })
     }
@@ -453,6 +467,7 @@ test('an owned, attached Google record whose access expired: Finish setup reads 
       await gmail.getByRole('button', { name: 'Reconnect', exact: true }).click()
       await expect(gmail.getByText('Finish in your browser…', { exact: true })).toBeVisible()
       expect(core.seen.reauthorize).toEqual([expiredId])
+      expect(core.seen.reauthorizeBodies).toEqual([''])
       expect(core.seen.oauthCreate).toEqual([])
       expect(core.google.map((g) => g.id)).toEqual([expiredId])
       await expect.poll(opened).toEqual([`${core.url}/fake-google/consent?credential=${expiredId}`])
@@ -568,5 +583,127 @@ test('an attached oauth2_app record whose application is turned off: the row say
     await expect(attached.getByRole('img', { name: 'Its OAuth application is turned off on Cinna. Ask an administrator to turn it back on.', exact: true })).toBeVisible()
     await expect(attached.getByRole('button', { name: /Reconnect|Sign in/ })).toHaveCount(0)
     await shot(cinna, attached, 'app-disabled-row.png')
+  } finally { await core.close() }
+})
+
+const PLACEHOLDER_ID = '9e0f1a2b-0000-4000-8000-0000000001bb'
+/** What Core makes before anyone chose an application: pending, no app, filling the slot's Service URI. */
+const placeholder = (extra: Partial<FakeGoogle> = {}): FakeGoogle => ({
+  id: PLACEHOLDER_ID, type: 'oauth2_app', name: 'Odoo login', serviceUri: 'odoo', oauthStatus: 'pending_authorization',
+  revision: 'a-rev-1', grantedUserEmail: 'olga@odoo.example', accessToken: 'odoo-fake-access-token', ...extra
+})
+
+/** Syncs the account's list and attaches one of its records to the agent by id: a pending one is neither offered nor picked by main. */
+async function attachRecord(cinna: CinnaApp, input: { agentId: string; ref: string; userId: string; url: string }): Promise<void> {
+  const attached = await cinna.page.evaluate(async ({ agentId, ref, userId, url }) => {
+    await window.api.serviceCredentials.list(userId, url)
+    const options = await window.api.serviceCredentials.attachOptions(agentId)
+    if (!options.ok) return options.message
+    if (options.value.groups.some((g) => g.items.some((item) => item.cloudId === ref))) return 'a pending record is offered'
+    const group = options.value.groups.find((g) => g.key !== 'local')
+    if (!group) return 'no account group'
+    const result = await window.api.serviceCredentials.attach(agentId, group.key, ref)
+    return result.ok ? 'ok' : result.message
+  }, input)
+  expect(attached).toBe('ok')
+}
+
+test('an attached oauth2_app record with no application, two applications: the picker’s choice goes to that record’s authorize', async ({ cinna }) => {
+  // The second record is never attached, so never delivered: its names can only come from Core's list.
+  const listedOnly = placeholder({ id: '9e0f1a2b-0000-4000-8000-0000000001cc', name: 'Warehouse login', serviceUri: 'warehouse', appId: APP_ONE.id, userName: 'Lena Listed', grantedUserEmail: 'lena@odoo.example', oauthStatus: 'ready' })
+  const core = await startFakeGoogleCore({ apps: [APP_ONE, APP_TWO], records: [placeholder(), listedOnly] })
+  try {
+    const name = 'Odoo placeholder'
+    const { agent, opened, userId } = await arrange(cinna, core.url, name, ODOO_SLOT)
+    await attachRecord(cinna, { agentId: agent.id, ref: PLACEHOLDER_ID, userId, url: core.url })
+    const page = cinna.page
+    const panel = page.getByRole('status', { name: 'Agent status' })
+    const dialog = page.getByRole('dialog', { name: `Finish setting up ${name}` })
+    const slot = dialog.getByTestId('finish-setup-slot-Odoo')
+    const line = slot.getByTestId('authorize-line')
+
+    await test.step('the composer defers to Finish setup, whose line has the picker', async () => {
+      await expect(panel.getByRole('button', { name: 'Finish setup', exact: true })).toBeVisible()
+      await expect(panel.getByRole('button', { name: 'Authorize', exact: true })).toHaveCount(0)
+      await shot(cinna, panel, 'appless-composer.png')
+      await panel.getByRole('button', { name: 'Finish setup', exact: true }).click()
+      await expect(line.getByText('Sign in with', { exact: true })).toBeVisible()
+      const select = line.getByRole('combobox', { name: 'OAuth application' })
+      await expect(select.locator('option')).toHaveText(['My Company Odoo', 'Partner Odoo'])
+      await select.selectOption({ label: 'Partner Odoo' })
+      await shot(cinna, dialog, 'appless-picker-dialog.png')
+    })
+
+    await test.step('Authorize sends the chosen application to that record and creates none', async () => {
+      await line.getByRole('button', { name: 'Authorize', exact: true }).click()
+      await expect(line.getByText('Finish in your browser…', { exact: true })).toBeVisible()
+      await shot(cinna, dialog, 'appless-waiting-dialog.png')
+      expect(core.seen.reauthorize).toEqual([PLACEHOLDER_ID])
+      expect(core.seen.reauthorizeBodies.map((b) => JSON.parse(b))).toEqual([{ oauth_app_id: APP_TWO.id }])
+      expect(core.seen.oauthCreate).toEqual([])
+      expect(core.google.map((g) => [g.id, g.appId])).toEqual([[PLACEHOLDER_ID, APP_TWO.id], [listedOnly.id, APP_ONE.id]])
+      await expect.poll(opened).toEqual([`${core.url}/fake-google/consent?credential=${PLACEHOLDER_ID}`])
+    })
+
+    await test.step('consent, then cinna://oauth-done: the slot reads Connected', async () => {
+      Object.assign(core.google[0], { oauthStatus: 'ready', revision: 'a-rev-2' })
+      await deliverLink(cinna, `cinna://oauth-done?credential_id=${PLACEHOLDER_ID}`)
+      await expect(slot.getByText('Connected', { exact: true })).toBeVisible({ timeout: 10_000 })
+      await expect(line).toHaveCount(0)
+      expect(await attachedOf(cinna, agent.id)).toEqual([{ ref: PLACEHOLDER_ID, state: 'ready' }])
+      await dialog.getByRole('button', { name: 'Done', exact: true }).click()
+    })
+
+    await test.step('the agent’s Credentials row shows the application and the user', async () => {
+      await page.getByRole('button', { name: 'Settings', exact: true }).click()
+      await page.getByRole('tab', { name: 'Credentials', exact: true }).click()
+      const row = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Detach Odoo login', exact: true }) })
+      await expect(row).toHaveCount(1)
+      await expect(row).toContainText('Olga Odoo <olga@odoo.example>')
+      await expect(row.getByTitle(/Partner Odoo/).first()).toBeVisible()
+      await shot(cinna, row, 'appless-ready-row.png')
+    })
+
+    await test.step('a record never delivered shows both from the list alone', async () => {
+      const listed = await page.evaluate(async ({ userId, url, ref }) => {
+        const r = await window.api.serviceCredentials.list(userId, url)
+        const row = (r.ok ? r.value.items : []).find((c) => c.cloudId === ref)
+        return row ? [row.oauthAppName, row.grantedUserName] : r
+      }, { userId, url: core.url, ref: listedOnly.id })
+      expect(listed).toEqual(['My Company Odoo', 'Lena Listed'])
+    })
+  } finally { await core.close() }
+})
+
+test('an attached oauth2_app record with no application, one application: the composer row authorizes it with that id', async ({ cinna }) => {
+  const core = await startFakeGoogleCore({ apps: [APP_ONE], records: [placeholder()] })
+  try {
+    const { agent, userId } = await arrange(cinna, core.url, 'Odoo single', ODOO_SLOT)
+    await attachRecord(cinna, { agentId: agent.id, ref: PLACEHOLDER_ID, userId, url: core.url })
+    const panel = cinna.page.getByRole('status', { name: 'Agent status' })
+    const row = panel.getByRole('listitem').filter({ has: cinna.page.getByRole('button', { name: /^(Authorize|Reopen)$/ }) })
+    await expect(row.getByRole('paragraph')).toHaveText('My Company Odoo isn’t connected.')
+    await shot(cinna, panel, 'appless-one-app-composer.png')
+    await row.getByRole('button', { name: 'Authorize', exact: true }).click()
+    await expect(row.getByRole('paragraph')).toHaveText('Finish in your browser.')
+    expect(core.seen.reauthorize).toEqual([PLACEHOLDER_ID])
+    expect(core.seen.reauthorizeBodies.map((b) => JSON.parse(b))).toEqual([{ oauth_app_id: APP_ONE.id }])
+    expect(core.seen.oauthCreate).toEqual([])
+  } finally { await core.close() }
+})
+
+test('an attached pending oauth2_app record with its application, two applications: no picker and no body', async ({ cinna }) => {
+  const core = await startFakeGoogleCore({ apps: [APP_ONE, APP_TWO], records: [placeholder({ appId: APP_TWO.id })] })
+  try {
+    const { agent, userId } = await arrange(cinna, core.url, 'Odoo bound', ODOO_SLOT)
+    await attachRecord(cinna, { agentId: agent.id, ref: PLACEHOLDER_ID, userId, url: core.url })
+    const panel = cinna.page.getByRole('status', { name: 'Agent status' })
+    const row = panel.getByRole('listitem').filter({ has: cinna.page.getByRole('button', { name: /^(Authorize|Reopen)$/ }) })
+    await expect(row.getByRole('paragraph')).toHaveText('Partner Odoo isn’t connected.')
+    await row.getByRole('button', { name: 'Authorize', exact: true }).click()
+    await expect(row.getByRole('paragraph')).toHaveText('Finish in your browser.')
+    expect(core.seen.reauthorize).toEqual([PLACEHOLDER_ID])
+    expect(core.seen.reauthorizeBodies).toEqual([''])
+    expect(core.seen.oauthCreate).toEqual([])
   } finally { await core.close() }
 })
