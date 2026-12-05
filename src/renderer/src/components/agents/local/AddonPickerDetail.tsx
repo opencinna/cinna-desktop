@@ -136,7 +136,8 @@ const specString = (spec: Record<string, unknown>, ...keys: string[]): string | 
 export function credentialNeedStatus(spec: Record<string, unknown>, records: readonly ServiceCredentialDto[] | undefined): string {
   const type = specString(spec, 'type')
   const slot = specString(spec, 'slot', 'service_uri', 'serviceUri')
-  if (type && slot && records?.some((record) => record.type === type && record.serviceUri === slot && credentialHealth(record).tone === 'ok')) {
+  // Connected is what auto-attach would take: exactly one usable cloud record of the type and Service URI.
+  if (type && slot && records?.filter((record) => record.origin === 'cloud' && record.type === type && record.serviceUri === slot && credentialHealth(record).tone === 'ok').length === 1) {
     return CREDENTIAL_NEED_TEXT.connected
   }
   if (type === 'oauth2_app' && spec.oauth_app === null) return noMatchingOAuthAppText()

@@ -126,7 +126,7 @@ export function LocalAgentPage(): React.JSX.Element {
   const { data: agent, isLoading, error } = useLocalAgent(activeLocalAgentId)
   // From the vault for a vault agent: its grants are not in a host file.
   const { query: { data: grants }, locked: grantsLocked } = useAgentGrants(agent ?? null)
-  const addons = useAddonsBadge(activeLocalAgentId, agent?.skills)
+  const addons = useAddonsBadge(activeLocalAgentId, agent?.skills, agent?.pluginCredentials)
   const tasksBadge = useTasksTabBadge(activeLocalAgentId)
   // From the statuses list the sidebar already holds, so whether the Sharing
   // tab and the chat header's badge exist is decided at first paint.

@@ -125,10 +125,11 @@ export function pluginFact(plugin: PluginPinStatus): string | null {
  * needs a step, is blocked, or failed to connect. Partly compatible is a fact of the engine, not
  * something to fix, and does not count.
  */
-export function pluginHasProblem(plugin: PluginPinStatus, providers?: readonly McpProviderData[]): boolean {
+export function pluginHasProblem(plugin: PluginPinStatus, providers?: readonly McpProviderData[], credentials?: LocalAgentPluginCredentials | null): boolean {
   // Turned off for the agent: nothing of it runs, so nothing of it needs attention.
   if (plugin.off) return false
   return (
+    pluginMissingCredentials(credentials).length > 0 ||
     plugin.availability === 'unavailable' ||
     plugin.cache === 'failed' ||
     plugin.mcpServers.some((server) => !server.disabled && (!!server.blocked || !!server.setup || connectorFailure(server, providers) !== null))
@@ -136,9 +137,9 @@ export function pluginHasProblem(plugin: PluginPinStatus, providers?: readonly M
 }
 
 /** Whether the row goes to the top of the list: a problem, or an Update waiting. */
-export function pluginNeedsAttention(plugin: PluginPinStatus, providers?: readonly McpProviderData[]): boolean {
+export function pluginNeedsAttention(plugin: PluginPinStatus, providers?: readonly McpProviderData[], credentials?: LocalAgentPluginCredentials | null): boolean {
   if (plugin.off) return false
-  return plugin.availability === 'update_available' || pluginHasProblem(plugin, providers)
+  return plugin.availability === 'update_available' || pluginHasProblem(plugin, providers, credentials)
 }
 
 function pluginHealth(issues: readonly PluginIssue[], plugin: PluginPinStatus): CredentialHealth {
@@ -464,7 +465,7 @@ export function PluginRow({
                 />
                 {missing.length === 1 ? (
                   <>
-                    <span className="shrink-0 text-[var(--color-text-muted)]">{PLUGIN_ROW_TEXT.needsCredential}</span>
+                    <span className="shrink-0 text-[var(--color-text-muted)]">{PLUGIN_ROW_TEXT.needsCredential}{' '}</span>
                     <code className="min-w-0 truncate rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]">
                       {missing[0].slot}
                     </code>

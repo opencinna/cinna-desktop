@@ -12,7 +12,7 @@ import type { LocalAgentPluginCredentials } from '../../../../../shared/localAge
  */
 
 window.api = {} as never
-const { PluginRow, pluginMissingCredentials } = await import('./PluginRow')
+const { PluginRow, pluginMissingCredentials, pluginHasProblem, pluginNeedsAttention } = await import('./PluginRow')
 
 const pin = (over: Partial<PluginPinStatus> = {}): PluginPinStatus => ({
   name: 'erp-suite', title: 'erp-suite', entryUuid: 'e-1', marketplaceName: 'Acme Plugins', version: '1.0.0', archiveSha256: 'abc',
@@ -41,12 +41,22 @@ describe('PluginRow credential lines', () => {
     expect(pluginMissingCredentials(null)).toEqual([])
   })
 
+  it('counts an unfilled slot toward the badge and attention, as a skill does; a held or filled one does not', () => {
+    expect(pluginHasProblem(pin(), [], creds([cred('a', false)]))).toBe(true)
+    expect(pluginNeedsAttention(pin(), [], creds([cred('a', false)]))).toBe(true)
+    expect(pluginHasProblem(pin(), [], creds([cred('a', true), cred('d', false, { credentialId: 'x', state: 'account_unavailable' })]))).toBe(false)
+    expect(pluginHasProblem(pin(), [], null)).toBe(false)
+    expect(pluginHasProblem(pin({ off: true }), [], creds([cred('a', false)]))).toBe(false)
+  })
+
   it('names the one slot nothing fills, with Finish setup', () => {
     const finish = vi.fn()
     renderRow(creds([cred('erp.example.com', false), cred('mail.example.com', true)]), finish)
     const line = row().querySelector<HTMLElement>('[data-plugin-credentials]')!
     expect(within(line).getByText('Needs a credential:')).toBeTruthy()
     expect(within(line).getByText('erp.example.com').tagName).toBe('CODE')
+    // A real space between the label and the slot in the text, not only the flex gap.
+    expect(line.textContent).toContain('Needs a credential: erp.example.com')
     fireEvent.click(within(line).getByRole('button', { name: 'Finish setup' }))
     expect(finish).toHaveBeenCalledTimes(1)
   })

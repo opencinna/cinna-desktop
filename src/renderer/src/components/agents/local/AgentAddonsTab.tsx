@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
-import type { LocalAgentDto, LocalAgentSkill } from '../../../../../shared/localAgents'
+import type { LocalAgentDto, LocalAgentPluginCredentials, LocalAgentSkill } from '../../../../../shared/localAgents'
 import type { AddonKind } from '../../../../../shared/addons/directory'
 import type { McpProviderData } from '../../../../../preload'
 import { useAgentMcpProviders, useAttachAgentMcp, useDetachAgentMcp, useMcpProviders } from '../../../hooks/useMcp'
@@ -117,9 +117,9 @@ export function connectorOff(item: AddonListItem, off: ReadonlySet<string> | und
 }
 
 /** Whether a row counts toward the tab badge's problems: a connector sessions run without, a skill with an issue, a plugin with a problem — never one turned off for the agent. */
-function isProblem(item: AddonListItem, providers: readonly McpProviderData[] | undefined, off: ReadonlySet<string> | undefined): boolean {
+function isProblem(item: AddonListItem, providers: readonly McpProviderData[] | undefined, off: ReadonlySet<string> | undefined, pluginCredentials?: readonly LocalAgentPluginCredentials[]): boolean {
   if (item.kind === 'requirement') return true
-  if (item.kind === 'plugin') return pluginHasProblem(item.plugin, providers)
+  if (item.kind === 'plugin') return pluginHasProblem(item.plugin, providers, pluginCredentials?.find((entry) => entry.entryUuid === item.plugin.entryUuid))
   if (connectorOff(item, off)) return false
   return item.kind === 'mcp' ? mcpProblem(item.provider) !== null : needsAttention(item.skill)
 }
@@ -139,7 +139,8 @@ function pluginsOf(result: ReturnType<typeof useAddonPluginStatus>['data']): Plu
  */
 export function useAddonsBadge(
   agentId: string | null,
-  agentSkills?: readonly LocalAgentSkill[]
+  agentSkills?: readonly LocalAgentSkill[],
+  pluginCredentials?: readonly LocalAgentPluginCredentials[]
 ): { count: number; problems: number; skills: number } {
   const { data: ids } = useAgentMcpProviders(agentId)
   const { data: providers } = useMcpProviders()
@@ -150,7 +151,7 @@ export function useAddonsBadge(
   const items = addonListItems(ids, providers, agentSkills, pluginsOf(pluginStatus), requirements?.items)
   return {
     count: items.length,
-    problems: items.filter((item) => isProblem(item, providers, off)).length,
+    problems: items.filter((item) => isProblem(item, providers, off, pluginCredentials)).length,
     skills: items.filter((item) => item.kind === 'skill').length
   }
 }
@@ -542,7 +543,7 @@ export function AgentAddonsTab({
     // Turned off for the agent: nothing of it runs, so it does not need attention.
     if (connectorOff(item, offKeys)) return false
     if (item.kind === 'mcp') return mcpProblem(item.provider) !== null
-    if (item.kind === 'plugin') return pluginNeedsAttention(item.plugin, providers)
+    if (item.kind === 'plugin') return pluginNeedsAttention(item.plugin, providers, agent.pluginCredentials?.find((entry) => entry.entryUuid === item.plugin.entryUuid))
     const skill = item.skill
     if (needsAttention(skill) || skill.updatable) return true
     const status = skill.source === 'marketplace' ? statusOf(skill) : null

@@ -24,6 +24,11 @@ describe('credentialNeedStatus', () => {
     expect(credentialNeedStatus({ type: 'api_token', slot: 'mail.example.com' }, [record({ type: 'api_token', serviceUri: 'mail.example.com', oauthStatus: null })])).toBe('Connected')
   })
 
+  it('is not Connected for a local-only record or when two cloud records fit', () => {
+    expect(credentialNeedStatus(erp, [record({ origin: 'local', cloudId: null })])).toBe('Asks you to sign in after Add')
+    expect(credentialNeedStatus(erp, [record({ id: 'a', cloudId: 'a' }), record({ id: 'b', cloudId: 'b' })])).toBe('Asks you to sign in after Add')
+  })
+
   it('does not count a record of another type or URI, or one that is not usable', () => {
     const others = [
       record({ type: 'api_token', oauthStatus: null }),
