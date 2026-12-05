@@ -52,6 +52,8 @@ export const CREDENTIALS_LOCK_TEXT = {
   scheduled: 'Scheduled runs will wait for you to unlock',
   helperOutdated: 'Update the credential helper first',
   helperOutdatedDetail: 'This agent’s helper is too old to read locked credentials.',
+  helperOutdatedOn: 'Update the credential helper',
+  helperOutdatedOnDetail: 'It’s too old for the lock, so turns and commands don’t start.',
   approval: 'Waiting for your confirmation…',
   lockOnTitle: 'Turn on Credentials Lock?',
   lockOnConfirm: 'Turn on',
@@ -155,7 +157,7 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
   // Only turning it on waits on the helper: a lock already on can always be turned off.
   const switchBlocked = !enabled && helperOutdated
   // A helper_outdated refusal is the helper row's to say, with its button: not said twice.
-  const refusedForHelper = switchBlocked && !!set.data && !set.data.ok && set.data.code === 'helper_outdated'
+  const refusedForHelper = helperOutdated && !!set.data && !set.data.ok && set.data.code === 'helper_outdated'
   // The confirm shows its own refusal beside its button (rule 6); the section says the rest.
   const confirming = moving !== null
   // Each action clears the others' answers first, so at most one of these is set.
@@ -205,13 +207,13 @@ export function CredentialsLockSection({ agent }: { agent: LocalAgentDto }): Rea
             />
           </div>
         </SettingsRow>
-        {switchBlocked && (
+        {helperOutdated && (
           <SettingsRow>
-            {/* Neutral: nothing is wrong with an agent whose lock is off; this is what turning it on needs. */}
+            {/* Off: neutral, nothing is wrong yet; this is what turning it on needs. On: turns and commands are refused. */}
             <SettingsStatusRow
-              tone="neutral"
-              label={CREDENTIALS_LOCK_TEXT.helperOutdated}
-              detail={CREDENTIALS_LOCK_TEXT.helperOutdatedDetail}
+              tone={enabled ? 'warning' : 'neutral'}
+              label={enabled ? CREDENTIALS_LOCK_TEXT.helperOutdatedOn : CREDENTIALS_LOCK_TEXT.helperOutdated}
+              detail={enabled ? CREDENTIALS_LOCK_TEXT.helperOutdatedOnDetail : CREDENTIALS_LOCK_TEXT.helperOutdatedDetail}
               action={<UpdateCredentialHelperButton agentId={agent.id} onStart={clear} onFinish={setHelperError} />}
             />
           </SettingsRow>

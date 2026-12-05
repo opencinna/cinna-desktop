@@ -219,6 +219,24 @@ describe('CredentialsLockSection', () => {
     expect(screen.queryByText('Update the credential helper first')).toBeNull()
   })
 
+  it('helper outdated with the lock on: Update helper is offered, as a warning, and the switch still turns off', async () => {
+    status = { ...OFF, enabled: true, helperOutdated: true }
+    renderSection()
+    const label = await screen.findByText('Update the credential helper')
+    expect(screen.getByText('It’s too old for the lock, so turns and commands don’t start.')).toBeTruthy()
+    expect(screen.queryByText('Update the credential helper first')).toBeNull()
+    expect((label.closest('.flex') as HTMLElement).querySelector('.lucide-triangle-alert, .lucide-alert-triangle')).toBeTruthy()
+    expect(lockSwitch().disabled).toBe(false)
+    const update = screen.getByRole('button', { name: 'Update helper' }) as HTMLButtonElement
+    await waitFor(() => expect(update.disabled).toBe(false))
+    fireEvent.click(lockSwitch())
+    await waitFor(() => expect(credentialsLock.set).toHaveBeenCalledWith('folder:alpha', null))
+    status = { ...OFF, enabled: true }
+    fireEvent.click(update)
+    await waitFor(() => expect(screen.queryByText('Update the credential helper')).toBeNull())
+    expect(serviceCredentials.updateHelper).toHaveBeenCalledWith('folder:alpha', { mtimeMs: 1, size: 2, hash: 'h' })
+  })
+
   it('helper outdated is said in a neutral tone, not as a warning', async () => {
     status = { ...OFF, helperOutdated: true }
     renderSection()
