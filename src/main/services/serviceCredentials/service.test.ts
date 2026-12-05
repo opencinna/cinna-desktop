@@ -1710,7 +1710,7 @@ describe('Google OAuth credentials (core-brokered)', () => {
       await expect(service.reconnectOAuth(a.id, acc, 'g-2')).rejects.toMatchObject({ code: 'not_attached' })
       const flow = await service.reconnectOAuth(a.id, acc, 'g-1')
       expect(flow).toMatchObject({ reconnect: true, credentialId: 'g-1', type: 'gmail_oauth_readonly', state: 'waiting' })
-      expect(world.oauthAuthorize).toHaveBeenCalledWith('account-a', 'g-1', expect.anything())
+      expect(world.oauthAuthorize).toHaveBeenCalledWith('account-a', 'g-1', expect.anything(), undefined)
       world.metadata = [gmail('g-1', { revision: 'g2' })]
       await vi.waitFor(() => expect(flowState(a.id)).toBe('attached'), { timeout: 3000 })
       expect(service.attachments(a.id).map(d => [d.ref, d.state])).toEqual([['g-1', 'ready']])
@@ -1758,7 +1758,7 @@ describe('Google OAuth credentials (core-brokered)', () => {
       world.oauthAuthorize.mockResolvedValue(authorized('g-old'))
       const flow = await service.authorizeSlot(a.id, 'mail')
       expect(flow).toMatchObject({ slot: 'mail', reconnect: true, credentialId: 'g-old' })
-      expect(world.oauthAuthorize).toHaveBeenCalledWith('account-a', 'g-old', expect.anything())
+      expect(world.oauthAuthorize).toHaveBeenCalledWith('account-a', 'g-old', expect.anything(), undefined)
       expect(world.oauthCreate).not.toHaveBeenCalled()
       world.metadata = [plain(), gmail('g-old', { revision: 'g2' })]
       await vi.waitFor(() => expect(flowState(a.id)).toBe('attached'), { timeout: 3000 })
@@ -1956,7 +1956,7 @@ except CredentialRefreshError as e:
           .mockResolvedValueOnce({ status: 200, ok: true, body: { access_token: 'ya29.after-retry-FFF666', token_type: 'Bearer', expires_at: now() + 900, refreshed: true } })
         expect(await python("'g-1', min_ttl=1800", env)).toBe('ya29.after-retry-FFF666')
         world.accessToken.mockResolvedValue({ status: 502, ok: false, body: { detail: { code: 'provider_error', message: 'Google said no' } } })
-        expect(await python("'g-1', min_ttl=1800", env)).toMatch(/^error provider_error provider_error: the OAuth provider could not issue/)
+        expect(await python("'g-1', min_ttl=1800", env)).toMatch(/^error provider_error provider_error: the OAuth provider could not issue.* Cinna said: Google said no$/)
         // Cinna unreachable: the synced token while it lasts.
         world.accessToken.mockRejectedValue(Object.assign(new Error('offline'), { code: 'request_failed' }))
         expect(await python("'g-1', min_ttl=1800", env)).toBe('ya29.after-retry-FFF666')
@@ -2156,6 +2156,75 @@ except CredentialRefreshError as e:
       expect(await service.authorizeSlot(a.id, 'erp', 'app-unknown')).toMatchObject({ reconnect: true, credentialId: 'o-old', oauthAppId: null, provider: 'OAuth application' })
       expect(world.oauthApps).not.toHaveBeenCalled()
       expect(world.oauthCreate).not.toHaveBeenCalled()
+    })
+
+    it('takes the app and user names from the list before any delivery; an app-less null differs from an absent field', async () => {
+      await setup([
+        odoo('o-1', { oauth_status: 'pending_authorization', oauth_app_id: 'app-1', oauth_app_name: 'Listed ERP', granted_user_name: 'Listed User' }),
+        odoo('o-2', { oauth_status: 'pending_authorization', oauth_app_id: null, oauth_app_name: null, granted_user_name: null }),
+        odoo('o-3', { oauth_status: 'pending_authorization' })], [])
+      const by = (id: string) => service.list().find(m => m.cloudId === id)!
+      expect(by('o-1')).toMatchObject({ oauthAppId: 'app-1', oauthAppName: 'Listed ERP', grantedUserName: 'Listed User' })
+      expect(by('o-2')).toMatchObject({ oauthAppId: null, oauthAppName: null, grantedUserName: null })
+      expect('oauthAppId' in by('o-3')).toBe(false)
+    })
+
+    /** The slot judged by an attached record, as the scanner leaves a bundle placeholder or a draft. */
+    async function heldAgent(item: any) {
+      const a = await slotAgent([item], [item.id])
+      a.credentials = [erpSlot({ attachment: { credentialId: service.list().find(m => m.cloudId === item.id)!.id } })]
+      return a
+    }
+    const bare = (extra: Record<string, unknown> = {}) => odoo('o-bare', { oauth_status: 'pending_authorization', is_placeholder: true, status: 'incomplete', oauth_app_id: null, oauth_app_name: null, granted_user_name: null, ...extra })
+
+    it('renews a record with no application by choosing one as for a new record', async () => {
+      const a = await heldAgent(bare())
+      expect(service.setupState(a.id).slots[0]).toMatchObject({ attached: { credential: { cloudId: 'o-bare', oauthAppId: null } }, oauth: 'authorize' })
+      expect(service.setupState(a.id).slots[0].renewsApp).toBeUndefined()
+      world.oauthApps.mockResolvedValue(apps())
+      await expect(service.authorizeSlot(a.id, 'erp')).rejects.toMatchObject({ code: 'no_oauth_apps' })
+      world.oauthApps.mockResolvedValue(apps('My Company Odoo', 'Other ERP'))
+      await expect(service.authorizeSlot(a.id, 'erp')).rejects.toMatchObject({ code: 'oauth_app_choice' })
+      world.oauthAuthorize.mockResolvedValue(authorized('o-bare'))
+      expect(await service.authorizeSlot(a.id, 'erp', 'app-2')).toMatchObject({ reconnect: true, credentialId: 'o-bare', oauthAppId: 'app-2', provider: 'Other ERP' })
+      world.oauthApps.mockResolvedValue(apps('My Company Odoo'))
+      expect(await service.authorizeSlot(a.id, 'erp')).toMatchObject({ oauthAppId: 'app-1', provider: 'My Company Odoo' })
+      expect(world.oauthAuthorize.mock.calls.map(c => [c[1], c[3]])).toEqual([['o-bare', 'app-2'], ['o-bare', 'app-1']])
+      expect(world.oauthCreate).not.toHaveBeenCalled()
+    })
+
+    it('a refused application drops the cached list and leaves the record as it was', async () => {
+      const a = await heldAgent(bare())
+      world.oauthApps.mockResolvedValue(apps('My Company Odoo'))
+      await service.oauthApps(a.id)
+      world.oauthAuthorize.mockResolvedValue({ status: 409, ok: false, body: { detail: { code: 'oauth_app_disabled', message: 'That application is disabled.' } } })
+      await expect(service.authorizeSlot(a.id, 'erp')).rejects.toMatchObject({ code: 'oauth_app_disabled', message: 'That application is disabled.' })
+      const before = world.oauthApps.mock.calls.length
+      await service.oauthApps(a.id)
+      expect(world.oauthApps.mock.calls.length).toBe(before + 1)
+      expect(service.list().find(m => m.cloudId === 'o-bare')!.oauthStatus).toBe('pending_authorization')
+    })
+
+    it('a record with its own application is renewed with no body and named in the setup state', async () => {
+      const a = await heldAgent(odoo('o-own', { oauth_status: 'pending_authorization', oauth_app_id: 'app-5', oauth_app_name: 'Own ERP', granted_user_name: null }))
+      expect(service.setupState(a.id).slots[0]).toMatchObject({ oauth: 'authorize', renewsApp: 'Own ERP' })
+      world.oauthAuthorize.mockResolvedValue(authorized('o-own'))
+      expect(await service.authorizeSlot(a.id, 'erp', 'app-2')).toMatchObject({ oauthAppId: null, provider: 'Own ERP' })
+      expect(world.oauthAuthorize.mock.calls[0][3]).toBeUndefined()
+      expect(world.oauthApps).not.toHaveBeenCalled()
+    })
+
+    it('Reconnect of an attached record with no application sends the only one, and otherwise says where to choose', async () => {
+      const a = await setup([bare()], ['o-bare'])
+      world.oauthApps.mockResolvedValue(apps('My Company Odoo', 'Other ERP'))
+      await expect(service.reconnectOAuth(a.id, acc, 'o-bare')).rejects.toMatchObject({ code: 'oauth_app_choice', message: expect.stringContaining('Finish setup') })
+      world.oauthApps.mockResolvedValue(apps())
+      await expect(service.reconnectOAuth(a.id, acc, 'o-bare')).rejects.toMatchObject({ code: 'no_oauth_apps' })
+      expect(world.oauthAuthorize).not.toHaveBeenCalled()
+      world.oauthApps.mockResolvedValue(apps('My Company Odoo'))
+      world.oauthAuthorize.mockResolvedValue(authorized('o-bare'))
+      expect(await service.reconnectOAuth(a.id, acc, 'o-bare')).toMatchObject({ oauthAppId: 'app-1', provider: 'My Company Odoo' })
+      expect(world.oauthAuthorize.mock.calls[0][3]).toBe('app-1')
     })
 
     it('never reconnects a record whose OAuth application is off: signing in again cannot fix it', async () => {

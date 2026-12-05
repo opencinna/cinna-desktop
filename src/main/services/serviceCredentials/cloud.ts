@@ -20,6 +20,11 @@ export interface CloudCredentialMetadata {
   oauth_status?: string | null
   /** OAuth types only: the account it was authorized for (an `oauth2_app`'s identity email, else its username); null before consent. */
   granted_user_email?: string | null
+  /** `oauth2_app` only (null for other types and for a record with no application yet); all three absent from an older Core. */
+  oauth_app_id?: string | null
+  oauth_app_name?: string | null
+  /** Null before authorization and when local use is not allowed, like `granted_user_email`. */
+  granted_user_name?: string | null
   /**
    * `file` type with content and local use allowed: its file's facts, so a slot's `filename` can
    * match a record before it is delivered. Null otherwise; absent from an older Core. Read through
@@ -94,7 +99,10 @@ export const serviceCredentialCloud = {
     const answer = await cinnaSend(userId, '/api/v1/oauth-apps', { method: 'GET', signal: within(30_000, signal) })
     return { ...answer, apps: answer.ok ? oauthAppsOf(answer.body) : null }
   },
-  authorizeOAuth: (userId: string, id: string, signal?: AbortSignal) => cinnaSend(userId, `/api/v1/external/credentials/${encodeURIComponent(id)}/oauth/authorize`, { method: 'POST', signal: within(30_000, signal) }),
+  /** `oauthAppId`: only for an `oauth2_app` record with no application yet; no body otherwise. */
+  authorizeOAuth: (userId: string, id: string, signal?: AbortSignal, oauthAppId?: string) => cinnaSend(userId, `/api/v1/external/credentials/${encodeURIComponent(id)}/oauth/authorize`, {
+    method: 'POST', ...(oauthAppId ? { json: { oauth_app_id: oauthAppId } } : {}), signal: within(30_000, signal)
+  }),
   accessToken: (userId: string, id: string, body: { min_ttl: number; known_expires_at: number | null }, signal?: AbortSignal) =>
     cinnaSend(userId, `/api/v1/external/credentials/${encodeURIComponent(id)}/access-token`, { method: 'POST', json: body, signal: within(25_000, signal) })
 }

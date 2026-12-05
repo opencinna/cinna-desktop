@@ -571,6 +571,15 @@ describe('Finish setup: OAuth application slots', () => {
     await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'erp', null))
   })
 
+  it('names the application of the record Authorize renews, with no list asked for and none needed', async () => {
+    await openWith([erp({ renewsApp: 'Own ERP', notReady: odooRecord({ oauthStatus: 'pending_authorization' }) })])
+    expect(within(line()).getByText('Sign in with Own ERP to connect it.')).toBeTruthy()
+    expect(within(line()).queryByRole('combobox')).toBeNull()
+    expect(oauthApps).not.toHaveBeenCalled()
+    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'erp', null))
+  })
+
   it('keeps the note of a record whose application is turned off beside Authorize', async () => {
     oauthApps.mockResolvedValue(apps('Other ERP'))
     await openWith([erp({ notReady: odooRecord({ oauthStatus: 'app_disabled' }) })])

@@ -211,6 +211,8 @@ function oauthAppFacts(data: Record<string, unknown> | null | undefined): Pick<S
   const name = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim().slice(0, 255) : null
   return { oauthAppName: name(data?.oauth_app_name), grantedUserName: name(data?.granted_user_name) }
 }
+/** An `oauth2_app` record Core listed with no OAuth application (a placeholder, a draft): authorizing it has to name one. */
+function appless(m: Pick<ServiceCredentialDto, 'type' | 'oauthAppId'>): boolean { return m.type === OAUTH_APP_TYPE && m.oauthAppId === null }
 /** A Google record Core has not authorized (yet, or any more): no token is fetched for it and its entry is token-less. */
 /**
  * A Google record Core holds but nobody has connected (a canceled or timed-out connect leaves one). Never offered
@@ -1180,14 +1182,20 @@ async function syncPass(account: Account, g: Guard, light = false): Promise<void
       const allowed = item.local_use_allowed, usable = allowed && (!keyed || keyStatus === 'active') && (!oauth || oauthStatus === 'ready')
       const facts = keyed && item.agent_api && typeof item.agent_api === 'object' ? item.agent_api : null
       const text = (v: unknown) => typeof v === 'string' ? v : null
+      // `oauth2_app` facts the list carries (id and names; null: none). An older Core sends none of the fields: unknown.
+      const app = item.type === OAUTH_APP_TYPE
+      const listedName = (v: unknown) => oauthAppFacts({ oauth_app_name: v }).oauthAppName
       const sameAccount = (oauth ? text(item.granted_user_email)?.slice(0, 320) ?? null : null) === (previous?.grantedUserEmail ?? null)
       const metadata: StoredMetadata = { id, origin: 'cloud', cloudId: item.id, name: item.name, type: item.type, serviceUri: item.service_uri, notes: item.notes, status: item.status,
         isPlaceholder: item.is_placeholder, relation: item.relation, ownerEmail: item.owner_email, localUseAllowed: allowed, revision: item.revision, hasValues: false, expiresAt: null,
         keyStatus, agentApi: facts ? { producerName: text(facts.producer_name), issuerEmail: text(facts.issuer_email) } : null,
         oauthStatus, grantedUserEmail: oauth ? text(item.granted_user_email)?.slice(0, 320) ?? null : null,
-        // `oauth2_app`: the app's and the user's names come only with a delivery (Core's list carries neither); kept until the next one.
-        // They belong to the account they were delivered for: a listing that names another account drops them.
-        oauthAppName: item.type === OAUTH_APP_TYPE && sameAccount ? previous?.oauthAppName ?? null : null, grantedUserName: item.type === OAUTH_APP_TYPE && sameAccount ? previous?.grantedUserName ?? null : null }
+        // `oauth2_app`: the list's app and user names decide. From an older Core they come only with a delivery and are
+        // kept until the next one; those belong to the account delivered for, so a listing naming another drops them.
+        oauthAppName: !app ? null : item.oauth_app_name !== undefined ? listedName(item.oauth_app_name) : sameAccount ? previous?.oauthAppName ?? null : null,
+        grantedUserName: !app ? null : item.granted_user_name !== undefined ? listedName(item.granted_user_name) : sameAccount ? previous?.grantedUserName ?? null : null,
+        // Absent stays absent: only a listed null says the record has no application.
+        ...(app && (item.oauth_app_id === null || (typeof item.oauth_app_id === 'string' && ID.test(item.oauth_app_id))) ? { oauthAppId: item.oauth_app_id } : {}) }
       // A Secret file's facts: its last delivery's for this revision decide (null: it held no usable
       // file), and the next delivery replaces them. Core's listed `file_facts` stand in before the
       // first delivery and after a change on Core, so a slot's `filename` matches a record not yet
@@ -1584,7 +1592,7 @@ async function startFlow(agentId: string, group: string, type: unknown, ref: str
     if (!row || !isOAuth(stored(row))) throw coded('unsupported_type', 'Only a credential you sign in to can be reconnected.')
     const m = stored(row)
     kind = m.type
-    provider = providerOf(m.type, m.oauthAppName)
+    provider = providerOf(m.type, origin.oauthApp?.name ?? m.oauthAppName)
     start = { status: m.oauthStatus, revision: m.revision }
   }
   // A new flow replaces the agent's previous one at once, whatever Core answers; every exit
@@ -1600,7 +1608,7 @@ async function requestFlow(agentId: string, group: string, account: Account, kin
   let answer: CinnaSendResult
   try {
     answer = ref === null ? await serviceCredentialCloud.createOAuth(account.userId, kind, signal(account), { serviceUri: origin.serviceUri, oauthAppId: kind === OAUTH_APP_TYPE ? origin.oauthApp?.id : undefined })
-      : await serviceCredentialCloud.authorizeOAuth(account.userId, ref, signal(account))
+      : await serviceCredentialCloud.authorizeOAuth(account.userId, ref, signal(account), origin.oauthApp?.id)
   }
   catch (error) {
     const code = (error as { code?: unknown }).code
@@ -1608,7 +1616,12 @@ async function requestFlow(agentId: string, group: string, account: Account, kin
   }
   if (flowStarts.get(agentId) !== seq) throw coded('superseded', 'Another sign-in for this agent started.')
   if (accounts.get(group) !== account || account.epoch !== accountEpoch) throw coded(ACCOUNT_CHANGED.code, ACCOUNT_CHANGED.message)
-  if (!answer.ok) { const r = refusalOf(answer); throw coded(r.code, r.message) }
+  if (!answer.ok) {
+    const r = refusalOf(answer)
+    // The application list this choice came from is stale.
+    if (r.code === 'oauth_app_disabled' || r.code === 'oauth_app_not_found') oauthAppsCache.delete(account.key)
+    throw coded(r.code, r.message)
+  }
   const auth = authorizationOf(answer.body)
   if (!auth || (ref !== null && auth.credentialId !== ref)) throw coded('invalid_response', 'Cinna sent an answer this app cannot use.')
   if (ref === null && origin.serviceUri && auth.serviceUri !== origin.serviceUri) {
@@ -1621,7 +1634,7 @@ async function requestFlow(agentId: string, group: string, account: Account, kin
     const row = repo.list(account.userId).find(r => r.origin === 'cloud' && r.cloud_id === auth.credentialId)
     if (row) start = { status: stored(row).oauthStatus, revision: stored(row).revision }
   }
-  const flow: Flow = { dto: { id: randomUUID(), agentId, group, type: kind as OAuthConnectFlow['type'], oauthAppId: ref === null && kind === OAUTH_APP_TYPE ? origin.oauthApp?.id ?? null : null, provider,
+  const flow: Flow = { dto: { id: randomUUID(), agentId, group, type: kind as OAuthConnectFlow['type'], oauthAppId: kind === OAUTH_APP_TYPE ? origin.oauthApp?.id ?? null : null, provider,
     credentialId: auth.credentialId, reconnect: ref !== null, slot: origin.slot ?? null, state: 'waiting', error: null,
     expiresAt: Math.min(auth.expiresAt, Date.now() + oauthFlowTiming.windowMs) }, account, accountEpoch, url: auth.url, timer: null, start }
   flows.set(agentId, flow)
@@ -1652,6 +1665,22 @@ async function oauthAppsOfAccount(account: Account, fresh = false): Promise<OAut
   if (!answer.apps) throw coded('request_failed', 'Cinna sent an answer this app cannot use.')
   oauthAppsCache.set(account.key, { account, epoch, at: Date.now(), apps: answer.apps })
   return answer.apps.map(v => ({ ...v }))
+}
+/** The OAuth application to sign in with: the caller's choice, else the only enabled one. Read fresh. */
+async function chooseOAuthApp(account: Account, oauthAppId: string | null | undefined, several = 'Choose which OAuth application to sign in with.'): Promise<OAuthAppDto> {
+  const apps = await oauthAppsOfAccount(account, true)
+  if (oauthAppId !== undefined && oauthAppId !== null) {
+    const chosen = apps.find(v => v.id === oauthAppId)
+    if (!chosen) throw coded('oauth_app_not_found', 'That OAuth application is no longer available on Cinna.')
+    return chosen
+  }
+  if (apps.length === 1) return apps[0]
+  if (!apps.length) throw coded('no_oauth_apps', 'No OAuth application is set up on Cinna yet. Ask an administrator to register one.')
+  throw coded('oauth_app_choice', several)
+}
+/** The record's own application, which an Authorize that renews it keeps (see `CredentialSetupSlot.renewsApp`). */
+function renewsApp(oauth: SlotOAuthAction | null, renew: ServiceCredentialDto | null): { renewsApp?: string } {
+  return oauth && renew?.type === OAUTH_APP_TYPE && typeof renew.oauthAppId === 'string' ? { renewsApp: renew.oauthAppName || renew.name } : {}
 }
 /**
  * The record an Authorize for one slot renews rather than creating another: an owned Google record of the
@@ -2305,6 +2334,8 @@ export const serviceCredentialService = {
       const options = verdict === 'connected' ? [] : offered(spec(slot))
       const attachedDto = judged ? credentialDto(judged.row!) : null
       const notReady = verdict === 'connected' || options.length > 0 ? null : notReadyFor(spec(slot))
+      const renew = renewable(account, [attachedDto, notReady])
+      const oauth = slotOAuth(slot.type, verdict === 'missing' || verdict === ACCOUNT_UNAVAILABLE, renew)
       return {
         name: slot.name, type: slot.type, optional: slot.optional, envPrefix: slot.envPrefix,
         state: verdict,
@@ -2314,7 +2345,7 @@ export const serviceCredentialService = {
         notReady,
         account: heldAccountOf,
         // Sealed by another build: its record is entered again (Enter again…), never authorized into a second one.
-        oauth: slotOAuth(slot.type, verdict === 'missing' || verdict === ACCOUNT_UNAVAILABLE, renewable(account, [attachedDto, notReady]))
+        oauth, ...renewsApp(oauth, renew)
       }
     })
     const attached = attachedMetadata(a)
@@ -2326,6 +2357,8 @@ export const serviceCredentialService = {
       const options = filled ? [] : offered(skillSlotSpec(slot))
       const notLocal = filled || options.length > 0 ? null : pool.find(m => m.relation !== 'owned' && m.type === slot.type && m.serviceUri === slot.slot && !m.localUseAllowed) ?? null
       const notReady = filled || options.length > 0 ? null : notReadyFor(skillSlotSpec(slot))
+      const renew = renewable(account, [attachment ? withoutState(attachment) : null, notReady])
+      const oauth = slotOAuth(slot.type, !filled && !otherBuild, renew)
       return {
         slot: slot.slot, type: slot.type, skills: slot.skills, description: slot.description,
         // Sealed by another build: set, so never missing (nothing attaches a second record), as an agent slot.
@@ -2337,7 +2370,7 @@ export const serviceCredentialService = {
         notReady,
         options,
         provision: provisionOf(account, slot),
-        oauth: slotOAuth(slot.type, !filled && !otherBuild, renewable(account, [attachment ? withoutState(attachment) : null, notReady]))
+        oauth, ...renewsApp(oauth, renew)
       }
     })
     // Skill slots never decide setupNeeded: they warn, as in Core, and never open the dialog.
@@ -2471,12 +2504,20 @@ export const serviceCredentialService = {
     return oauthAppsOfAccount(account)
   },
   /** Reconnect an attached OAuth record (`ref` = Core id) of the group. */
-  reconnectOAuth(id: string, group: string, ref: string): Promise<OAuthConnectFlow> { return startFlow(id, group, null, typeof ref === 'string' ? ref : '') },
+  async reconnectOAuth(id: string, group: string, ref: string): Promise<OAuthConnectFlow> {
+    const account = accounts.get(group)
+    const row = account && repo.list(account.userId).find(r => r.origin === 'cloud' && r.cloud_id === ref)
+    // A record with no application takes the only one there is; with several, Finish setup has the picker.
+    const oauthApp = account && row && appless(stored(row)) && (state(agent(id)).accounts[group] ?? []).some(v => v.ref === ref)
+      ? await chooseOAuthApp(account, null, 'This credential has no OAuth application yet. Choose one with Authorize in Finish setup, or on Cinna.') : undefined
+    return startFlow(id, group, null, typeof ref === 'string' ? ref : '', oauthApp ? { oauthApp } : {})
+  },
   /**
    * Authorize one missing Google OAuth slot from Finish setup or the composer (`slotKey`: an agent slot's
    * name, or `skill:<slot>`). The type and Service URI are read from this agent's own scan, never taken from
    * the caller. In the active profile's account: an owned record that fits the slot but whose grant is not
-   * ready is reconnected (and appended once ready when it is not attached); otherwise a record is created with
+   * ready is reconnected (and appended once ready when it is not attached; one with no OAuth application is given
+   * one, chosen as for a new record); otherwise a record is created with
    * the slot's Service URI (a skill slot's slot, the agent slot's declared Service URI, else its name). The
    * attachment it makes counts as made by hand. Same flow, one per agent, as New and Reconnect.
    */
@@ -2490,20 +2531,12 @@ export const serviceCredentialService = {
     const account = activeAccount()
     if (!account) throw coded('account_unavailable', 'Sign in to Cinna to authorize it.')
     const renew = renewable(account, target.judged)
-    // A reconnect's record knows its OAuth application: `oauthAppId` is not read.
-    if (renew) return startFlow(id, account.key, null, renew.cloudId!, { slot: slotKey, unattached: true })
-    let oauthApp: OAuthAppDto | undefined
-    if (target.type === OAUTH_APP_TYPE) {
-      // A kit slot of type `oauth2_app` names no application: the caller's choice, else the only one there is. Read fresh.
-      const apps = await oauthAppsOfAccount(account, true)
-      if (oauthAppId !== undefined && oauthAppId !== null) {
-        oauthApp = apps.find(v => v.id === oauthAppId)
-        if (!oauthApp) throw coded('oauth_app_not_found', 'That OAuth application is no longer available on Cinna.')
-      } else if (apps.length === 1) oauthApp = apps[0]
-      else if (!apps.length) throw coded('no_oauth_apps', 'No OAuth application is set up on Cinna yet. Ask an administrator to register one.')
-      else throw coded('oauth_app_choice', 'Choose which OAuth application to sign in with.')
-    }
-    return startFlow(id, account.key, target.type, null, { slot: slotKey, serviceUri: target.serviceUri, ...(oauthApp ? { oauthApp } : {}) })
+    // A record that has its application keeps it (`oauthAppId` is not read). A kit slot names none, and neither
+    // does a record without one: the caller's choice, else the only one there is.
+    const oauthApp = (renew ? appless(renew) : target.type === OAUTH_APP_TYPE) ? await chooseOAuthApp(account, oauthAppId) : undefined
+    const app = oauthApp ? { oauthApp } : {}
+    if (renew) return startFlow(id, account.key, null, renew.cloudId!, { slot: slotKey, unattached: true, ...app })
+    return startFlow(id, account.key, target.type, null, { slot: slotKey, serviceUri: target.serviceUri, ...app })
   },
   /**
    * `cinna://oauth-done` came back from Core's end page: poll each waiting flow now (only the one for

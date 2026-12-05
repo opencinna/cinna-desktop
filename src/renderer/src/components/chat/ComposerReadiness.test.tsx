@@ -438,6 +438,14 @@ describe('Authorize on a credential row: an OAuth application slot', () => {
     expect(authorize.onAuthorize).toHaveBeenCalledTimes(1)
   })
 
+  it('authorizes a record that has its application from the row, naming it, whatever the account lists', () => {
+    const candidate = folderOAuthSlot(folderOf([slot('erp', 'oauth2_app')]))
+    const setup = { oauthAccount: true, setupNeeded: true, skillSlots: [], slots: [{ name: 'erp', type: 'oauth2_app', oauth: 'authorize', attached: null, notReady: null, renewsApp: 'Own ERP' }] } as never
+    for (const apps of [[], [app('app-1', 'A'), app('app-2', 'B')], undefined]) {
+      expect(directOAuthSlot(candidate, setup, apps)).toEqual({ slot: { slotKey: 'erp', type: 'oauth2_app', provider: 'Own ERP' }, action: 'authorize', appId: null })
+    }
+  })
+
   it('reconnects from the row whatever the applications, by the record’s application name', () => {
     const candidate = folderOAuthSlot(folderOf([slot('erp', 'oauth2_app')]))
     const renews = { name: 'ERP for invoices', oauthAppName: 'My Company Odoo' }

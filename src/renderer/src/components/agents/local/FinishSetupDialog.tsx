@@ -107,7 +107,7 @@ export function skillSlotStatus(slot: CredentialSetupSkillSlot, autoAttached: re
 
 /** A skill slot drawn by the agent slot's row: records only, no `.env` names. */
 function asSlotRow(slot: CredentialSetupSkillSlot): CredentialSetupSlot {
-  return { name: slot.slot, type: slot.type, optional: false, envPrefix: null, state: slot.state, attached: slot.attached, expectedKeys: [], presentKeys: [], options: slot.options, notReady: slot.notReady, account: slot.account, oauth: slot.oauth }
+  return { name: slot.slot, type: slot.type, optional: false, envPrefix: null, state: slot.state, attached: slot.attached, expectedKeys: [], presentKeys: [], options: slot.options, notReady: slot.notReady, account: slot.account, oauth: slot.oauth, renewsApp: slot.renewsApp }
 }
 
 /**
@@ -501,13 +501,13 @@ export function FinishSetupDialog({
   const oauthAccount = setup.data?.oauthAccount ?? false
   const slots = setup.data?.slots ?? []
   const skillSlots = setup.data?.skillSlots ?? []
-  // An `oauth2_app` slot to create a record for names no application: the account's list decides what its line offers.
-  const appSlot = [...slots, ...skillSlots].some((slot) => slot.type === 'oauth2_app' && slot.oauth === 'authorize')
+  // An `oauth2_app` slot with no application of its own (a record to create, or one without): the account's list decides what its line offers.
+  const appSlot = [...slots, ...skillSlots].some((slot) => slot.type === 'oauth2_app' && slot.oauth === 'authorize' && !slot.renewsApp)
   const appsQuery = useOAuthApps(agentId, appSlot && oauthAccount)
   const oauthApps: AuthorizeApps = appsQuery.isLoading ? { loading: true, list: [] } : { loading: false, list: appsQuery.isError ? null : appsQuery.data ?? [] }
   /** An OAuth slot's authorize line: the slot's key (`skill:<slot>` for a skill slot) and the record a Reconnect renews. */
-  const authorizeOf = (slot: Pick<CredentialSetupSlot, 'type' | 'oauth' | 'attached' | 'notReady'>, key: string): AuthorizeProps | null => slot.oauth ? {
-    action: slot.oauth, account: oauthAccount, state: google.stateOf(key), type: slot.type, apps: slot.type === 'oauth2_app' ? oauthApps : null,
+  const authorizeOf = (slot: Pick<CredentialSetupSlot, 'type' | 'oauth' | 'attached' | 'notReady' | 'renewsApp'>, key: string): AuthorizeProps | null => slot.oauth ? {
+    action: slot.oauth, account: oauthAccount, state: google.stateOf(key), type: slot.type, apps: slot.type === 'oauth2_app' && !slot.renewsApp ? oauthApps : null, ownApp: slot.renewsApp ?? null,
     renews: slot.oauth === 'reconnect' ? (slot.attached?.credential ?? slot.notReady) : null,
     onAuthorize: (oauthAppId) => google.authorize(key, oauthAppId), onReopen: () => google.reopen(key), onCancel: () => google.cancel(key)
   } : null
@@ -688,6 +688,8 @@ interface AuthorizeProps {
   type: string
   /** `oauth2_app` only: the applications a new record can sign in with; null for any other type. */
   apps: AuthorizeApps | null
+  /** The application of the record this renews, when it has one: named instead of a choice. */
+  ownApp: string | null
   /** A Reconnect's record, for naming what expired; null for an Authorize. */
   renews: ServiceCredentialDto | null
   /** `oauthAppId`: the application chosen in the line's picker (several applications). */
@@ -756,6 +758,7 @@ function AuthorizeLine({ authorize, offered }: { authorize: AuthorizeProps; offe
     : several ? (offered ? 'or connect another account with' : 'Sign in with')
     : offered ? 'or connect another account'
     : action === 'reconnect' ? (renewed ? `Its ${renewed} access expired. Sign in again to reconnect it.` : 'Its access expired. Sign in again to reconnect it.')
+    : authorize.ownApp ? `Sign in with ${authorize.ownApp} to connect it.`
     : appList?.length === 1 ? `Sign in with ${appList[0].name} to connect it.` : 'Sign in to connect it.'
   // While the applications load, the line already reads as it will; only Authorize waits.
   const waitingForApps = !!apps && action === 'authorize' && apps.loading

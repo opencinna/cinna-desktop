@@ -500,16 +500,18 @@ class CredentialRefreshError(Exception):
     ``str(exc)`` is written for a person: relay it verbatim.
     """
 
-    def __init__(self, code: str, credential_id: str):
-        super().__init__(code, credential_id)
+    def __init__(self, code: str, credential_id: str, said: str | None = None):
+        super().__init__(code, credential_id, said)
         self.code = code
         self.credential_id = credential_id
+        self.said = said
 
     def __str__(self) -> str:
         template = _REFRESH_ERROR_MESSAGES.get(
             self.code, "could not get an access token for credential '{cid}' ({code})."
         )
-        return f"{self.code}: " + template.format(cid=self.credential_id, code=self.code)
+        said = f" Cinna said: {self.said}" if self.said else ""
+        return f"{self.code}: " + template.format(cid=self.credential_id, code=self.code) + said
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -762,10 +764,13 @@ class _Credentials:
                     credential_id, "the user declined or did not unlock Cinna in time")) from None
             if e.code in (401, 403):
                 raise CredentialRefreshError("unauthorized", credential_id) from None
-            code = _error_code(e)
+            code, message = _error_detail(e)
             if code is None:
                 raise _PlatformUnavailable(f"HTTP {e.code}") from None
-            raise CredentialRefreshError(code, credential_id) from None
+            # A provider error's message names the cause (e.g. invalid_client); relayed as it came.
+            raise CredentialRefreshError(
+                code, credential_id, message if code == "provider_error" else None
+            ) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             reason = getattr(e, "reason", e)
             if isinstance(reason, ConnectionRefusedError) or isinstance(e, ConnectionRefusedError):
@@ -1038,15 +1043,20 @@ class _CinnaNotRunning(_PlatformUnavailable):
     """The token endpoint refused the connection: Cinna Desktop is not running (internal)."""
 
 
-def _error_code(error: "urllib.error.HTTPError") -> str | None:
-    """``detail.code`` from an error response, or None."""
+def _error_detail(error: "urllib.error.HTTPError") -> tuple[str | None, str | None]:
+    """``(detail.code, detail.message)`` from an error response, each None when absent."""
     try:
         payload = json.loads(error.read().decode("utf-8"))
     except (OSError, ValueError):
-        return None
+        return None, None
     detail = payload.get("detail") if isinstance(payload, dict) else None
-    code = detail.get("code") if isinstance(detail, dict) else None
-    return code if isinstance(code, str) else None
+    if not isinstance(detail, dict):
+        return None, None
+    code, message = detail.get("code"), detail.get("message")
+    return (
+        code if isinstance(code, str) else None,
+        message if isinstance(message, str) and message else None,
+    )
 
 
 # Singleton accessor — stateless (no caching), safe to import once.

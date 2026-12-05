@@ -474,7 +474,7 @@ export function useFolderFindingsNotice(folder: LocalAgentDto | null): ComposerN
 /**
  * The one OAuth slot (Google, `oauth2_app`) a credential row could authorize directly: `slotKey` as `authorizeSlot`
  * takes it. `provider`, set by `useComposerNotices` for an `oauth2_app` slot: what the row names (the one
- * application an Authorize signs in with, or the record a Reconnect renews).
+ * application an Authorize signs in with, or that of the record it renews).
  */
 export interface OAuthSlot { slotKey: string; type: string; provider?: string }
 
@@ -523,13 +523,20 @@ export function directOAuthSlot(candidate: OAuthSlot | null, setup: CredentialSe
     const renews = oauthSlotRecord(setup, candidate.slotKey)
     return { slot: { ...candidate, provider: renews?.oauthAppName || renews?.name || undefined }, action, appId: null }
   }
+  // The record an Authorize would renew keeps its own application, whatever the account lists.
+  const own = oauthSetupSlot(setup, candidate.slotKey)?.renewsApp
+  if (own) return { slot: { ...candidate, provider: own }, action, appId: null }
   if (apps?.length !== 1) return null
   return { slot: { ...candidate, provider: apps[0].name }, action, appId: apps[0].id }
 }
 
+function oauthSetupSlot(setup: CredentialSetupDto | undefined, slotKey: string) {
+  return slotKey.startsWith('skill:') ? setup?.skillSlots.find((s) => s.slot === slotKey.slice('skill:'.length) && s.oauth) : setup?.slots.find((s) => s.name === slotKey)
+}
+
 /** The record a Reconnect of a slot key renews (its attached one, else the owned one that fits), as main's setup state names it. */
 function oauthSlotRecord(setup: CredentialSetupDto | undefined, slotKey: string) {
-  const slot = slotKey.startsWith('skill:') ? setup?.skillSlots.find((s) => s.slot === slotKey.slice('skill:'.length) && s.oauth) : setup?.slots.find((s) => s.name === slotKey)
+  const slot = oauthSetupSlot(setup, slotKey)
   return slot ? slot.attached?.credential ?? slot.notReady : null
 }
 

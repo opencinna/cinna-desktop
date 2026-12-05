@@ -76,9 +76,11 @@ export interface ServiceCredentialDto {
   oauthStatus: OAuthCredentialStatus | null
   /** The account an OAuth record was authorized for (Google account, or the app's identity email / username); null before consent and for other types. */
   grantedUserEmail: string | null
-  /** `oauth2_app` only: its OAuth application's name, from the last delivery (`credential_data.oauth_app_name`); null until a delivery and for other types. */
+  /** `oauth2_app` only: its OAuth application, from Core's list; null: none chosen yet. Absent: not known (older Core or cache, other types). */
+  oauthAppId?: string | null
+  /** `oauth2_app` only: its OAuth application's name, from Core's list or a delivery (`credential_data.oauth_app_name`); null when unknown and for other types. */
   oauthAppName: string | null
-  /** `oauth2_app` only: the signed-in user's name, from the last delivery (`credential_data.granted_user_name`); null until a delivery and for other types. */
+  /** `oauth2_app` only: the signed-in user's name, from Core's list or a delivery (`credential_data.granted_user_name`); null when unknown and for other types. */
   grantedUserName: string | null
   /** A `file` record: its file's name, size and SHA-256 (never the content); a cloud record's from its last delivery, null when none came. Absent for other types and before a delivery. */
   file?: ServiceCredentialFileInfo | null
@@ -143,7 +145,7 @@ export interface OAuthConnectFlow {
   /** The account key the record lives in (an attach-options group key, never `'local'`). */
   group: string
   type: OAuthAuthorizableType
-  /** The OAuth application an `oauth2_app` flow signs in with (a New; null for a Reconnect, whose record knows it, and for Google). */
+  /** The OAuth application an `oauth2_app` flow chose (a New, or renewing a record that had none; null for a record with its own, and for Google). */
   oauthAppId: string | null
   /** Who the user signs in with, for wording: "Google", or the OAuth application's name ("OAuth application" when unknown). */
   provider: string
@@ -237,6 +239,11 @@ export interface CredentialSetupSlot {
    * slot's Service URI). Null for any other slot, or one that is not missing.
    */
   oauth: SlotOAuthAction | null
+  /**
+   * Set when `authorizeSlot` would renew an `oauth2_app` record that has an application: its name (else the
+   * record's). Nothing is chosen from the account's list then.
+   */
+  renewsApp?: string
 }
 /** What Authorize does for a missing Google OAuth slot (see `CredentialSetupSlot.oauth`). */
 export type SlotOAuthAction = 'authorize' | 'reconnect'
@@ -284,6 +291,8 @@ export interface CredentialSetupSkillSlot {
   options: CredentialSetupOption[]
   /** What the last `provision-local` call this app session answered for this slot, if any. */
   provision: SkillProvisionOutcome | null
+  /** As `CredentialSetupSlot.renewsApp`. */
+  renewsApp?: string
   /** As `CredentialSetupSlot.oauth`, for this skill slot (`authorizeSlot` takes it as `skill:<slot>`). */
   oauth: SlotOAuthAction | null
 }
