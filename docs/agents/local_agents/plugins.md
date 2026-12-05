@@ -14,6 +14,7 @@ A kit agent can add a **plugin** from a plugin marketplace connected to Cinna's 
 - **Wrapper plugin** — Claude's share of a pinned plugin: a folder of Cinna's own that links to the plugin's commands, agents and hooks (below)
 - **Managed connector** — an `mcp_providers` row a plugin snapshot owns for one of its MCP servers ([MCP Connections](../../mcp/connections/connections.md#managed-connectors))
 - **Off for this agent** — the whole plugin switched off on this computer for one agent (`agent_addon_off`, key `plugin:<pin name>`), not in the manifest. Different from a part's switch (the pin's `disabled`, shared with everyone who has the agent): it is local, temporary and works on a team agent shared to use only. See [Agent Addons](addons.md#switching-an-addon-off-for-one-agent)
+- **Plugin credential slot** — a credential the plugin needs, declared in its own `.cinna-plugin/plugin.json` (kit contract 1.35.0) or in a delivered skill's `SKILL.md` `credentials:`. Named by a Service URI and a type, and treated as a [skill credential slot](../service_credentials/README.md#skill-credential-slots): the same strict match, never blocking, filled by the same auto-attach. See [Plugin credential slots](#plugin-credential-slots)
 - **Compatibility** — `compatible`, `partly_compatible` ("Skills and connectors only on Codex") or `incompatible` ("Not for Codex"), judged by one shared matrix against the agent's engine
 
 ## User Stories / Flows
@@ -26,7 +27,8 @@ A kit agent can add a **plugin** from a plugin marketplace connected to Cinna's 
 4. The tab shows the plugin as **one row**: title, version, a marketplace badge and a status glyph, with a line saying what it carries ("1 skill · 1 connector · 1 command"). Its connectors are inside the row, never rows of their own and never listed under Settings → MCP as ordinary connectors
 5. Expanded, the row lists skills, connectors and hooks each with its **own switch**, and commands and agents without one. A switch writes the pin's `disabled`, so it is that agent's choice: the same plugin on another agent keeps its own. A connector line carries its state and, for a value, a key or a switched-off connector, the form in place (the input outlives a collapse)
 6. **Update** (when the marketplace holds a newer snapshot), **Show the files** (the cached copy in the file manager) and **Remove** are icon actions on the row. Remove asks first, inside the row
-7. A plugin that needs Node.js or Docker and finds none on this computer is **blocked with the reason** ("Needs Node.js — install it from nodejs.org"), and the detail offers **Check again**, which looks again without a restart
+7. When the plugin declares credentials the account does not already hold, the composer prompts once after Add (below). Under **What it needs** the picker's detail lists each credential with where it stands: *Connected*, *Asks you to sign in after Add* (naming the application when Core matched one), *No OAuth application on this Cinna server serves it. Ask an admin.*, or *Asks for it after Add*; once the plugin is added, an unfilled one reads *Not connected yet. Finish setup in the composer or on the Addons tab.*
+8. A plugin that needs Node.js or Docker and finds none on this computer is **blocked with the reason** ("Needs Node.js — install it from nodejs.org"), and the detail offers **Check again**, which looks again without a restart
 
 ### What the user sees when it is not fine
 
@@ -35,6 +37,8 @@ A kit agent can add a **plugin** from a plugin marketplace connected to Cinna's 
 - **The cached copy was changed on disk — Update to restore it** — the files no longer match what was unpacked. The plugin is not delivered and its servers are not started until Update downloads it again
 - **Blocked by your admin** — against hooks and local servers when the account's policy forbids them ([Agent Addons](addons.md#the-admins-policy))
 - **Off for this agent** — a muted badge and a muted title line, with the plugin's switch off. Nothing of it is delivered and it needs no attention: it adds nothing to the tab badge's problems, and its parts' switches wait until it is on again
+- **Needs a credential** — the plugin row's Needs line, the one the Skills row has: each unfilled slot as code with its glyph, `+N` for more, and **Finish setup** at the end. It counts toward the Addons tab's badge and is not a banner
+- **Could not read .cinna-plugin/plugin.json: *why*** — the file is there but declares nothing (not a JSON object, a `schema` this build does not read, or invalid `credentials`). A warning on the row; the plugin still works and its skills' own slots still count
 - **Hooks run on Claude only, not on *engine*** — a muted fact of the engine, not a problem: partly compatible is healthy and does not count toward the tab's badge
 
 ## Business Rules
@@ -65,6 +69,17 @@ A kit agent can add a **plugin** from a plugin marketplace connected to Cinna's 
 - **The log names the command, never its text.** Main logs `a plugin command was sent expanded` (`agentId`, `launcherId`, `command`, `midTurn`) and, for each mid-turn message the engine took, `a mid-turn message was steered into the turn`, so a run's log shows how a command reached the engine.
 - **Known limits of the expansion.** A plugin literally named `run` collides with Cinna's `/run:` catalog commands ([Local Agent Commands](commands.md)). Plugins have no Commands switch: only hooks, connectors and skills can be turned off on the pin. The `/` list shows every command of a pin on this computer, including one Claude's wrapper skips (a reserved or duplicate plugin name, `agentPluginWrappers.ts`), so on Claude that entry is listed and does nothing.
 
+### Plugin credential slots
+
+A plugin that needs an account of the user's (a company ERP, a calendar) says so, so that the user is asked once instead of the plugin failing in a tool call. Its slots are exactly [skill credential slots](../service_credentials/README.md#skill-credential-slots) from a second source; everything about matching, attaching, detaching and signing in lives there and is not repeated here.
+
+- **Where they come from.** The plugin's `.cinna-plugin/plugin.json` first, then the `credentials:` of the plugin's delivered skills, one entry per `(type, slot)`; the first wins, so the file's description does. The file is read by core's rules: an invalid one, or one of a newer `schema`, declares nothing and is a problem sentence on the row, never a failure of the plugin. Other keys, and unknown keys of an entry, are ignored, so a plugin may carry more than Cinna reads
+- **Only a delivered plugin declares anything.** Cached, unmodified and not off for the agent: a plugin whose files are not on this computer, or were changed, has slots nobody can read. A skill turned off on the pin, or held back by a name clash, contributes nothing. Reading them from the cache rather than from core's description is the same rule as for everything else of a plugin: the bytes the pin's digest names are what it asks for
+- **They are not skills.** The agent carries them as `pluginCredentials`, beside `skills`; a plugin's skills never become rows of the Skills tab. The plugin row on the Addons tab is where they show
+- **When the user is asked.** After **Add** and **Update** main fills, in the background, every slot exactly one of the account's records fits, and then the composer prompts for those still empty, one row naming the plugin (*<plugin> needs `slot`*, **Finish setup**, or **Authorize** when it is the one OAuth slot left). After a team library **Get**, the answer waits for the agent's plugins to be fetched, like its catalog and marketplace skills, so the prompt comes once and names what is really missing. A plugin fetched in the background by a session fills where one record fits and never prompts: nobody just added it. Turning a plugin or one of its skills off detaches what was attached for it and turning it back on fills again, both without a prompt; **Remove** detaches too
+- **Sign-in.** An `oauth2_app` slot is signed in with the OAuth application an administrator registered *for that Service URI*, not with whichever one the account has: the application is matched by the slot's Service URI, and when none serves it the composer and Finish setup say so and offer no button, because only an administrator can fix it. The record is created when the user presses Authorize, not when the plugin is added, so a plugin added and never signed in leaves nothing behind. See [Service Credentials](../service_credentials/README.md#oauth-applications-oauth2_app)
+- **Provider-generic.** Nothing in the desktop names a service: the slot's Service URI, type and description are the plugin's, and the sentences are built from them
+
 ### Pins, not copies
 
 - **The bytes must equal two digests before anything is unpacked**: the server's `X-Archive-Sha256` and the pin's `archive_sha256`. A mismatch keeps nothing. The plugin archive is read by the safe archive reader (one root folder `<name>/`, links refused, size capped at 16 MB), which is why a downloaded plugin cannot write outside its folder
@@ -73,7 +88,7 @@ A kit agent can add a **plugin** from a plugin marketplace connected to Cinna's 
 - **Who may change pins is the catalog's rule.** A team agent shared to use only keeps the team's plugins; the row hides Update and Remove and the directory says why
 - **Update moves the pin to the entry's current snapshot and keeps its name**, because the wrapper and the commands are called by it. Already current, it does nothing — unless the cached copy was changed on disk, in which case it downloads it again. A managed connector of the new snapshot starts with the values the user gave the same server of the previous one, so an Update asks nothing again
 - **Remove takes the pin and its connectors away; the cached files stay until the next app start**, which sweeps every snapshot no registered agent pins. Never right after a Remove, so a session still reading the folder is not pulled from under
-- **Missing plugins arrive on their own.** A plugin pinned on a computer that does not have it (a team Get or Update, or a manifest from elsewhere) is fetched in the background when a session is built for the agent (once per pin set per app session) and after a team Get, Update or Use. A session never waits for it: it goes without the plugin and the next gets it. Unlike the skill pins, plugins are **not** swept when a profile becomes ready, so a plugin that failed to download for a lapsed sign-in is retried by the next session built after the sign-in, not by the sign-in itself
+- **Missing plugins arrive on their own.** A plugin pinned on a computer that does not have it (a team Get or Update, or a manifest from elsewhere) is fetched in the background when a session is built for the agent (once per pin set per app session) and after a team Get, Update or Use; a plugin fetched there fills its credential slots that one record fits, quietly. A session never waits for it: it goes without the plugin and the next gets it. Unlike the skill pins, plugins are **not** swept when a profile becomes ready, so a plugin that failed to download for a lapsed sign-in is retried by the next session built after the sign-in, not by the sign-in itself
 
 ### Turned off for one agent
 
@@ -117,6 +132,7 @@ a session is built for the agent   (cachedPlugins leaves out the plugins turned 
 
 - [Agent Addons](addons.md): the picker, the directory, the per-agent states, the admin policy and the `mcp_servers[]` requirements
 - [Agent Skills](skills.md): the plugin's skills are delivered with the agent's own, and one name space decides clashes
+- [Service Credentials](../service_credentials/README.md#skill-credential-slots): a plugin's credential slots are skill slots; matching, attaching, Authorize and the OAuth application match are there
 - [Kit Contract](kit_contract.md): `marketplace_plugins[]` and `mcp_servers[]`, contract 1.17.0
 - [MCP Connections](../../mcp/connections/connections.md): managed connectors, their card and their launch gating
 - [The Claude Engine](claude_engine.md) and [OpenCode Interface Contract](contracts/opencode_interface.md): where the wrapper plugins and the commands enter a session
