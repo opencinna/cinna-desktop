@@ -21,13 +21,14 @@ const includesAny = (text: string, names: readonly string[]): boolean => {
 }
 
 /**
- * The calls that ran something against Odoo: a Python command that names the RPC helper or XML-RPC, or any Python
- * command whose output holds one of `known` (a script written to a file first). Reading the skill's own files is not
- * one, so the error names in their text are never judged.
+ * The calls that ran something against Odoo: the RPC helper run with a verb (directly, through Python or `uv run`),
+ * XML-RPC or the helper imported in code, or any Python command whose output holds one of `known` (a script written to
+ * a file first). Reading the skill's own files is not one, so the error names in their text are never judged.
  */
 export function odooCalls(tools: readonly TurnTool[], known: readonly string[]): TurnTool[] {
-  return tools.filter((t) => /\b(python[\d.]*|uv run)\b/.test(t.command) &&
-    (/odoo_rpc(\.py)?["']?\s+(whoami|call)\b|execute_kw|xmlrpc|from odoo_rpc\b|import odoo_rpc\b/.test(t.command) || includesAny(t.result ?? '', known)))
+  return tools.filter((t) =>
+    /odoo_rpc(\.py)?["']?\s+(whoami|call)\b|\.execute_kw\(|ServerProxy\(|from odoo_rpc import\b|import odoo_rpc\b/.test(t.command) ||
+    (/\b(python[\d.]*|uv run)\b/.test(t.command) && includesAny(t.result ?? '', known)))
 }
 
 export function succeeded(call: TurnTool): boolean {

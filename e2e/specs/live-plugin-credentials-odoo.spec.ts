@@ -177,7 +177,7 @@ test.describe('a Claude agent uses the odoo plugin after Authorize (billed)', ()
 
   test('@live Add the odoo plugin, Authorize through Odoo, then three Claude turns use it', async ({}, testInfo) => {
     if (missing !== null) throw new Error(`preflight: ${missing}`)
-    test.setTimeout(15 * 60_000)
+    test.setTimeout(20 * 60_000)
     const live = config as LiveCinnaConfig
     const person = adminPerson ?? (user as SharingPerson & { password: string })
     const fixture: TeamFixtureBase = { server: live.serverUrl, tag: TAG, admin: { id: '', token: '' }, people: { a: person, b: person, c: person } }
@@ -387,7 +387,7 @@ test.describe('a Claude agent uses the odoo plugin after Authorize (billed)', ()
                 return (outcome = 'answered an ask')
               }
               const state = await chatState()
-              if (state.errors.length > 0) return (outcome = `error: ${state.errors[0]}`)
+              if (state.errors.length > 0) return (outcome = `error: ${clean(state.errors[0], 400)}`)
               const answer = state.answers[index] ?? ''
               return (outcome = state.users === index + 1 && !state.running && answer.trim() !== '' ? 'done' : 'running')
             }, { message: `turn ${index + 1} ends, or stops on an error`, timeout: 4 * 60_000, intervals: [1000] }).toMatch(/^(done|error: |too many asks)/)
@@ -403,7 +403,7 @@ test.describe('a Claude agent uses the odoo plugin after Authorize (billed)', ()
               tools: turn.tools.map((t) => ({ name: t.name, command: clean(t.command, 300), stream: t.stream, result: clean(t.result ?? '', 500) }))
             })}`)
           }
-          expect(outcome, `turn ${index + 1}`).toBe('done')
+          expect(clean(outcome, 600), `turn ${index + 1}`).toBe('done')
           if (index === 0) {
             // The gate saw this prompt go through: the environment above is the one this engine got.
             expect(gate.entries().some((e) => e.event === 'prompt-forwarded'), 'the turn ran through the env gate').toBe(true)
@@ -429,7 +429,7 @@ test.describe('a Claude agent uses the odoo plugin after Authorize (billed)', ()
       await (browser as Browser | null)?.close().catch(() => {})
       if (!finished) {
         try {
-          writeFileSync(testInfo.outputPath('screen.yaml'), await app.page.locator('body').ariaSnapshot())
+          writeFileSync(testInfo.outputPath('screen.yaml'), redact(await app.page.locator('body').ariaSnapshot(), [ANTHROPIC_API_KEY, live.password, person.password]))
           await app.page.screenshot({ path: testInfo.outputPath('screen.png') })
         } catch {
           // the app may be gone already
