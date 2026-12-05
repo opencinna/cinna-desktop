@@ -4,7 +4,7 @@ import { StrictMode, createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AutoAttachedCredential, CredentialSetupDto, CredentialSetupSkillSlot, CredentialSetupSlot, OAuthConnectFlow, ServiceCredentialDto } from '../../../../../shared/serviceCredentials'
 import { useFinishSetupStore } from '../../../stores/finishSetup.store'
-import { neededBy, notReadyNote, useFinishSetup } from './FinishSetupDialog'
+import { neededBy, notReadyNote, SIGN_IN_WAIT_NOTE, useFinishSetup } from './FinishSetupDialog'
 
 /**
  * The Finish setup dialog: what each slot row says, the two writes, and that
@@ -440,6 +440,35 @@ describe('Finish setup: Google slots', () => {
     fireEvent.click(within(line()).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(cancelOAuth).toHaveBeenCalledWith(AGENT, 'flow-1'))
     expect(await within(line()).findByRole('button', { name: 'Authorize' })).toBeTruthy()
+  })
+
+  it('stays open while a sign-in waits: Done and Finish later say why under the buttons, Escape and the backdrop close nothing, and Cancel frees it', async () => {
+    flowNow = gflow({})
+    await openWith([mail()])
+    expect(await within(line()).findByText('Finish in your browser…')).toBeTruthy()
+    const done = screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement
+    const later = screen.getByRole('button', { name: 'Finish later' }) as HTMLButtonElement
+    // Focusable, so the reason is reachable by keyboard: aria-disabled, not disabled.
+    expect(done.disabled).toBe(false)
+    expect(done.getAttribute('aria-disabled')).toBe('true')
+    expect(later.getAttribute('aria-disabled')).toBe('true')
+    // Drawn as blocked, like a blocked Authorize, not only said on press.
+    expect(done.className).toContain('aria-disabled:opacity-50')
+    expect(screen.queryByText(SIGN_IN_WAIT_NOTE)).toBeNull()
+    fireEvent.click(done)
+    expect(screen.getByText(SIGN_IN_WAIT_NOTE)).toBeTruthy()
+    fireEvent.click(later)
+    fireEvent.mouseDown(document.body)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(dialog()).toBeTruthy()
+    // Cancel has a button's shell, like Reopen browser: it is the way out.
+    const cancel = within(line()).getByRole('button', { name: 'Cancel' })
+    expect(cancel.className).toBe(within(line()).getByRole('button', { name: 'Reopen browser' }).className)
+    fireEvent.click(cancel)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Done' }).getAttribute('aria-disabled')).toBeNull())
+    expect(screen.queryByText(SIGN_IN_WAIT_NOTE)).toBeNull()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('beside records to use, reads "or connect another Google account" with a secondary button', async () => {

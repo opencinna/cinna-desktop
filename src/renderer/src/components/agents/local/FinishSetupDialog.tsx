@@ -545,7 +545,17 @@ export function FinishSetupDialog({
   const hidden = hiddenKeys(slots, another)
   const allKeys = slots.flatMap(keysOf).filter((key) => !hidden.has(key))
   // Only what is on screen guards Escape: a folded slot's fields are cleared as it folds, and never count.
-  const guarded = editingRow || (unsaved && Object.entries(drafts).some(([key, value]) => value !== '' && !hidden.has(key)))
+  // A sign-in waiting in the browser keeps the dialog open while its line (and so its Cancel, the way out) is on
+  // screen: the same condition the row renders the line on. Done, Finish later, Escape and the backdrop wait.
+  const lineWaiting = (slot: { state: string; oauth: SlotOAuthAction | null }, key: string): boolean =>
+    !!slot.oauth && !!oauthAccount && (slot.state === 'missing' || (slot.state === 'account_unavailable' && !!another[key]))
+    && google.stateOf(key).phase === 'waiting'
+  const signingIn = slots.some((slot) => lineWaiting(slot, slot.name))
+    || skillSlots.some((skillSlot) => lineWaiting(skillSlot, `skill:${skillSlot.slot}`))
+  // Pressing Done or Finish later while it waits says why, under the buttons; gone once the sign-in ends.
+  const [waitNote, setWaitNote] = useState(false)
+  useEffect(() => { if (!signingIn) setWaitNote(false) }, [signingIn])
+  const guarded = editingRow || signingIn || (unsaved && Object.entries(drafts).some(([key, value]) => value !== '' && !hidden.has(key)))
   const editing = mode === 'edit'
   // Edit mode: the asked-for slot's row is scrolled to and its first control focused, once per opening.
   // Here rather than in the row: this runs after the dialog shell focused its first button.
@@ -654,14 +664,14 @@ export function FinishSetupDialog({
         )}
       </div>
       {/* The shared footer: a refusal or notice goes under the buttons, and the scrolling list above gives up the room. */}
-      <DialogFooter error={shownError} notice={notice}>
+      <DialogFooter error={shownError} notice={signingIn && waitNote ? SIGN_IN_WAIT_NOTE : notice}>
         {/* Edit mode: Done alone, which closes (saving a typed draft first); Escape and the backdrop still close. */}
         {!editing && (
-          <button ref={laterRef} type="button" className={CANCEL} disabled={busy} onClick={onLater}>
+          <button ref={laterRef} type="button" className={`${CANCEL} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`} disabled={busy} aria-disabled={signingIn || undefined} onClick={() => { if (signingIn) setWaitNote(true); else onLater() }}>
             Finish later
           </button>
         )}
-        <button ref={doneRef} type="button" className={PRIMARY} disabled={busy} onClick={() => onDone(allKeys)}>
+        <button ref={doneRef} type="button" className={`${PRIMARY} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`} disabled={busy} aria-disabled={signingIn || undefined} onClick={() => { if (signingIn) setWaitNote(true); else onDone(allKeys) }}>
           {finishing ? <Loader2 size={14} className="animate-spin" aria-label="Saving" /> : 'Done'}
         </button>
       </DialogFooter>
@@ -696,6 +706,8 @@ function KeyName({ name, prefix }: { name: string; prefix: string | null }): Rea
  * empty list means none on this server serves it; otherwise they are the account's whole list.
  */
 interface AuthorizeApps { loading: boolean; list: OAuthAppDto[] | null; matched: boolean }
+/** Under the footer's buttons when Done or Finish later is pressed while a sign-in waits. */
+export const SIGN_IN_WAIT_NOTE = 'Finish or cancel the sign-in first: Cancel is beside “Finish in your browser…”.'
 /** A missing OAuth slot's authorize line, as the dialog wires it. */
 interface AuthorizeProps {
   action: SlotOAuthAction
@@ -754,7 +766,8 @@ function AuthorizeLine({ authorize, offered }: { authorize: AuthorizeProps; offe
           <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" />
           <span className="truncate">Finish in your browser…</span>
         </span>
-        <button type="button" className={`${CANCEL} !py-1`} onClick={authorize.onCancel}>Cancel</button>
+        {/* A button's shell like Reopen browser's: while it waits this is the dialog's only way out. */}
+        <button type="button" className={`${SECONDARY} !py-1`} onClick={authorize.onCancel}>Cancel</button>
         <button type="button" className={`${SECONDARY} !py-1`} onClick={authorize.onReopen}>Reopen browser</button>
       </div>
     )
