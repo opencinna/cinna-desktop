@@ -144,3 +144,14 @@ Tests cover:
 - `service-credentials.spec.ts` (E2E, fake Core with `FakeGoogle` records): the New flow through consent played by the test.
 
 **Not covered.** The flow ending when its account leaves the eligible set or the profile is switched has no test that this review found. No test or live run against a real Google consent is recorded; the endpoint is exercised against a fake Core only. No test run is recorded for this section: rerun the files above and `npm run typecheck` before relying on it.
+
+## OAuth applications (`oauth2_app`) — 2026-12-05
+
+Desktop lists, authorizes, delivers and serves tokens for Core's `oauth2_app` records (kit contract 1.34.0, re-synced in 950e8b70) through the Google OAuth path generalised to `isOAuthAuthorizableType`. Written from the working-tree diff before it was committed; **no test run is recorded for this section**: rerun the files below, `npm run typecheck` and `npx electron-vite build` before relying on it.
+
+Tests cover:
+- `cloud.test.ts`: the applications list validated row by row (bad id, name or description dropped, duplicates dropped, null without a `data` array), `createOAuth` sending `oauth_app_id` and `service_uri` only when given;
+- `service.test.ts`: `app_disabled` parsed from the list, written as a token-less `oauth_app_disabled` entry and held after a materialize refusal or an access-token 409; `renewable()` skipping it; `authorizeSlot` for an `oauth2_app` slot (one application used, none `no_oauth_apps`, several without an id `oauth_app_choice`, an id used, an unknown id `oauth_app_not_found`, a reconnect ignoring the applications); `createOAuth` requiring the id; the token endpoint served for an `oauth2_app` record; `oauthAppName` and `grantedUserName` taken from a delivery;
+- renderer: `credentialPresentation.test.ts` (`app_disabled` health, provider-named grant wording, `oauthAccountLabel`), `CredentialAttachModal.test.tsx` (the card absent with no applications, the chooser connecting with the picked one), `FinishSetupDialog.test.tsx` (the none, one and several lines; the select passing its id), `ComposerReadiness.test.tsx` (one application authorizes in the row, several fall back to Finish setup), `ServiceCredentialsTab.test.tsx`, `ServiceCredentialsSection.test.tsx`.
+
+**Not covered.** No E2E spec and no live run against a real OAuth application (an Odoo) exists; Core's answers are faked.
