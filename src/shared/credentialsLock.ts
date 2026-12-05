@@ -242,5 +242,8 @@ export const CREDENTIALS_LOCK_MIN_HELPER_VERSION = '1.35.1'
 /**
  * The oldest kit helper whose agent gets files in `credentials/` protected (contract 1.30.0, P4):
  * an older one has no `credential_file_path`, so a file moved into the lock could not be read.
+ * Not raised to the lock floor: a locked read already needs 1.35.1, and unlocked the helper finds
+ * the delivered file through `credentials/credentials.json` at its default path, not by an env
+ * name the API Token scrub strips.
  */
 export const CREDENTIALS_FILE_MIN_HELPER_VERSION = '1.30.0'

@@ -284,6 +284,14 @@ describe('Credentials Lock: files in credentials/ (P2, P4)', () => {
     expect((await status(a)).outside).toEqual([{ name: 'signing.pem', where: 'file', reason: 'helper_outdated' }])
   })
 
+  it('a 1.30.0 helper, below the 1.35.1 lock floor, still gets its files protected: the file floor stays 1.30.0', async () => {
+    const a = addKitAgent({ helper: '1.30.0' })
+    put(a, 'signing.pem', PEM)
+    await scan(a)
+    expect(existsSync(cred(a, 'signing.pem'))).toBe(false)
+    expect((await status(a)).outside).toEqual([])
+  })
+
   it('a kit agent with no credential helper moves no file either: each is helper_outdated', async () => {
     const a = addKitAgent()
     rmSync(join(a.path, 'scripts', 'cinna_credentials.py'))
