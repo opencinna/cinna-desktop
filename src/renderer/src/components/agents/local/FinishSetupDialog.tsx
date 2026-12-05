@@ -620,7 +620,7 @@ export function FinishSetupDialog({
         {skillSlots.length > 0 && (
           <div className="space-y-2 pt-1">
             <div className={DIALOG_TEXT}>
-              <span className="font-medium text-[var(--color-text)]">{skillSlots.some((slot) => slot.plugins?.length) ? 'Skills and plugins' : 'Skills'}</span> find these by Service URI. A missing one does not stop the agent; the skill fails when it needs it.
+              <span className="font-medium text-[var(--color-text)]">{skillSlots.some((slot) => slot.plugins?.length) ? 'Skills and plugins' : 'Skills'}</span> find these by Service URI. A missing one does not stop the agent; {skillSlots.some((slot) => slot.plugins?.length) ? 'it' : 'the skill'} fails when it needs it.
             </div>
             {skillSlots.map((skillSlot) => (
               <SlotRow

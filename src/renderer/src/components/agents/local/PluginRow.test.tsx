@@ -49,21 +49,23 @@ describe('PluginRow credential lines', () => {
     expect(pluginHasProblem(pin({ off: true }), [], creds([cred('a', false)]))).toBe(false)
   })
 
-  it('names the one slot nothing fills, with Finish setup', () => {
+  it('draws the Skills row’s Needs line: each unfilled slot as code with its own glyph, then Finish setup', () => {
     const finish = vi.fn()
     renderRow(creds([cred('erp.example.com', false), cred('mail.example.com', true)]), finish)
     const line = row().querySelector<HTMLElement>('[data-plugin-credentials]')!
-    expect(within(line).getByText('Needs a credential:')).toBeTruthy()
+    expect(line.firstElementChild!.textContent).toBe('Needs')
     expect(within(line).getByText('erp.example.com').tagName).toBe('CODE')
-    // A real space between the label and the slot in the text, not only the flex gap.
-    expect(line.textContent).toContain('Needs a credential: erp.example.com')
+    expect(within(line).getByLabelText('No credential for erp.example.com is attached yet')).toBeTruthy()
+    expect(within(line).queryByText('mail.example.com')).toBeNull()
     fireEvent.click(within(line).getByRole('button', { name: 'Finish setup' }))
     expect(finish).toHaveBeenCalledTimes(1)
   })
 
-  it('counts several, and says nothing once they are filled', () => {
-    const { unmount } = renderRow(creds([cred('erp.example.com', false), cred('mail.example.com', false)]), vi.fn())
-    expect(within(row()).getByText('Needs 2 credentials')).toBeTruthy()
+  it('shows two slots and +N past the Skills row’s limit, and says nothing once they are filled', () => {
+    const { unmount } = renderRow(creds([cred('a.example.com', false), cred('b.example.com', false), cred('c.example.com', false)]), vi.fn())
+    const line = row().querySelector<HTMLElement>('[data-plugin-credentials]')!
+    expect([...line.querySelectorAll('code')].map((code) => code.textContent)).toEqual(['a.example.com', 'b.example.com'])
+    expect(within(line).getByText('+1')).toBeTruthy()
     unmount()
     renderRow(creds([cred('erp.example.com', true)]), vi.fn())
     expect(row().querySelector('[data-plugin-credentials]')).toBeNull()
@@ -73,6 +75,9 @@ describe('PluginRow credential lines', () => {
   it('warns when its plugin.json could not be read', () => {
     renderRow(creds([], 'credentials[0].type is missing'))
     const issues = row().querySelector<HTMLElement>('[data-plugin-issues]')!
-    expect(within(issues).getByText('Its .cinna-plugin/plugin.json was not read: credentials[0].type is missing').className).toContain('text-[var(--color-warning)]')
+    const item = issues.querySelector('li')!
+    expect(item.textContent).toBe('Could not read .cinna-plugin/plugin.json: credentials[0].type is missing')
+    expect(item.className).toContain('text-[var(--color-warning)]')
+    expect(within(item).getByText('.cinna-plugin/plugin.json').tagName).toBe('CODE')
   })
 })

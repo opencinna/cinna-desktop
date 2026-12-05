@@ -11,6 +11,7 @@ import type { CredentialHealth } from '../../settings/credentialPresentation'
 import { mcpHealth } from '../../settings/mcpPresentation'
 import { SettingsBadge, SettingsButton, SettingsIconButton, SettingsSwitch } from '../../settings/SettingsLayout'
 import { AddonRow, agentSwitchName } from './AddonRow'
+import { SlotNeedsLine } from './SkillRow'
 import { EMPTY_SETUP_DRAFT, SetupStep, type SetupDraft } from './AddonPickerDetail'
 import { ADDONS_KEY } from '../../../hooks/useAddonDirectory'
 import { heldByUnavailableAccount, type LocalAgentPluginCredentials, type LocalAgentSkillCredential } from '../../../../../shared/localAgents'
@@ -39,12 +40,11 @@ export const PLUGIN_ROW_TEXT = {
   } satisfies Record<AddonNextStep, string>,
   connectorNeeds: (server: string, need: string) => `${server}: ${need.charAt(0).toLowerCase()}${need.slice(1)}`,
   /** Its credential slots nothing fills yet: the one named, several counted. */
-  needsCredential: 'Needs a credential:',
-  needsCredentials: (count: number) => `Needs ${count} credentials`,
   finishSetup: 'Finish setup',
   finishSetupTitle: (plugin: string) => `Attach the credentials ${plugin} needs`,
   /** Its `.cinna-plugin/plugin.json` is there but declares nothing: why. */
-  manifestProblem: (problem: string) => `Its .cinna-plugin/plugin.json was not read: ${problem}`,
+  manifestFile: '.cinna-plugin/plugin.json',
+  manifestProblem: (problem: string) => `Could not read .cinna-plugin/plugin.json: ${problem}`,
   ok: 'Every part of it reaches this agent'
 } as const
 
@@ -72,7 +72,21 @@ export function pluginSummary(plugin: PluginPinStatus): string {
 export interface PluginIssue {
   tone: 'error' | 'warning'
   text: string
+  /** A fragment of `text` drawn as code. */
+  code?: string
   part?: boolean
+}
+
+function IssueText({ issue }: { issue: PluginIssue }): React.JSX.Element {
+  const at = issue.code ? issue.text.indexOf(issue.code) : -1
+  if (!issue.code || at < 0) return <>{issue.text}</>
+  return (
+    <>
+      {issue.text.slice(0, at)}
+      <code className="rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px]">{issue.code}</code>
+      {issue.text.slice(at + issue.code.length)}
+    </>
+  )
 }
 
 /**
@@ -369,7 +383,7 @@ export function PluginRow({
   const [setups, setSetups] = useState<Record<string, ConnectorSetup>>({})
   const title = plugin.title || plugin.name
   const problem = credentials?.problem ? PLUGIN_ROW_TEXT.manifestProblem(credentials.problem) : null
-  const issues: PluginIssue[] = [...pluginIssues(plugin, providers), ...(problem ? [{ tone: 'warning' as const, text: problem }] : [])]
+  const issues: PluginIssue[] = [...pluginIssues(plugin, providers), ...(problem ? [{ tone: 'warning' as const, text: problem, code: PLUGIN_ROW_TEXT.manifestFile }] : [])]
   const missing = pluginMissingCredentials(credentials)
   const missingTitle = missing.map((slot) => `${slot.slot} (${slot.type})${slot.description ? ` — ${slot.description}` : ''}`).join('\n')
   // Open, a connector says its own problem on its line: the row does not say it again.
@@ -457,32 +471,15 @@ export function PluginRow({
               </p>
             )}
             {missing.length > 0 && (
-              // The Skills row's Needs line: a slot as code, its warning glyph, and Finish setup at the line's end.
-              <div data-plugin-credentials title={missingTitle} className="flex min-w-0 items-center gap-1.5 text-[12px]">
-                <CredentialStatusGlyph
-                  health={{ tone: 'warning', label: missing.length === 1 ? `No credential for ${missing[0].slot} is attached yet` : `${missing.length} credentials are not attached yet` }}
-                  size={12}
+              // The Skills row's Needs line itself: the slots as code with their glyphs, +N, Finish setup at the end.
+              <div className="-mx-4 -mb-2.5 mt-1">
+                <SlotNeedsLine
+                  dataAttr="data-plugin-credentials"
+                  slots={missing}
+                  title={missingTitle}
+                  onFinishSetup={onFinishSetup}
+                  finishSetupTitle={PLUGIN_ROW_TEXT.finishSetupTitle(title)}
                 />
-                {missing.length === 1 ? (
-                  <>
-                    <span className="shrink-0 text-[var(--color-text-muted)]">{PLUGIN_ROW_TEXT.needsCredential}{' '}</span>
-                    <code className="min-w-0 truncate rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]">
-                      {missing[0].slot}
-                    </code>
-                  </>
-                ) : (
-                  <span className="min-w-0 truncate text-[var(--color-text-muted)]">{PLUGIN_ROW_TEXT.needsCredentials(missing.length)}</span>
-                )}
-                {onFinishSetup && (
-                  <button
-                    type="button"
-                    onClick={onFinishSetup}
-                    title={PLUGIN_ROW_TEXT.finishSetupTitle(title)}
-                    className="ml-auto shrink-0 font-medium text-[var(--color-accent)] underline-offset-2 hover:underline"
-                  >
-                    {PLUGIN_ROW_TEXT.finishSetup}
-                  </button>
-                )}
               </div>
             )}
           </div>
@@ -579,7 +576,7 @@ export function PluginRow({
         <ul data-plugin-issues className="space-y-0.5 border-t border-[var(--color-border)] px-4 py-2 text-[13px]">
           {shownIssues.map((issue) => (
             <li key={issue.text} className={issue.tone === 'error' ? 'text-[var(--color-danger)]' : 'text-[var(--color-warning)]'}>
-              {issue.text}
+              <IssueText issue={issue} />
             </li>
           ))}
         </ul>

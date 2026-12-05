@@ -17,7 +17,6 @@ import { useSlotAuthorize, type SlotAuthorizeState } from '../../hooks/useSlotAu
 import { credentialTypeName } from '../settings/LocalCredentialForm'
 import { isOAuthAuthorizableType, type CredentialSetupDto, type OAuthAppDto, type SlotOAuthAction, type SlotOAuthAppsDto } from '../../../../shared/serviceCredentials'
 import { useCredentialSetup, useOAuthApps, useSlotOAuthApps } from '../../hooks/useServiceCredentials'
-import { noMatchingOAuthAppText } from '../settings/credentialPresentation'
 import { useCredentialsLockStatus } from '../../hooks/useCredentialsLock'
 import { useAccountNotices } from './composerAccountNotices'
 import { useCredentialsLockNotice, useCredentialsProtectionNotice } from './composerCredentialsLockNotice'
@@ -535,6 +534,15 @@ export function directOAuthSlot(candidate: OAuthSlot | null, setup: CredentialSe
 }
 
 /**
+ * Whether a lone `oauth2_app` skill or plugin slot's row must wait: main's setup state or the applications Core matched
+ * have not answered (loading; an error is an answer, and the row falls back to Finish setup). The row then renders
+ * nothing, so it appears once in its final form and a click aimed at Finish setup never lands on Authorize.
+ */
+export function awaitsOAuthAnswer(candidate: OAuthSlot | null, setupLoading: boolean, slotAppsLoading: boolean): boolean {
+  return candidate?.type === 'oauth2_app' && (setupLoading || slotAppsLoading)
+}
+
+/**
  * The `oauth2_app` skill or plugin slot an Authorize would create a record for, when Core matched no application on
  * the account's Cinna to its Service URI (`slotApps.matched` with none): the row then says only an administrator can
  * fix it, and offers no Authorize. Null otherwise — while the answer loads, for a Reconnect or a record with its own
@@ -701,12 +709,13 @@ export function skillCredentialsNotice(
   }
   if (unserved && unserved.slotKey === only) {
     const slot = unserved.slotKey.slice('skill:'.length)
+    const sentence = (slotName: string): string => `${first.name} needs ${slotName}, but no OAuth application on this Cinna server serves it. Ask an admin.`
     return {
       key: 'skill-credentials',
       tone: 'warning',
       icon: KeyRound,
-      text: <FindingText text={noMatchingOAuthAppText(`\`${slot}\``)} />,
-      title: noMatchingOAuthAppText(slot),
+      text: <FindingText text={sentence(`\`${slot}\``)} />,
+      title: sentence(slot),
       singleLine: true,
       onDismiss,
       dismissLabel: 'Dismiss skill credential prompt'
@@ -1031,7 +1040,10 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
     return { slot, action, state: google.stateOf(slot.slotKey), onAuthorize: () => google.authorize(slot.slotKey, appId), onReopen: () => google.reopen(slot.slotKey) }
   }
   const folderGoogle = folderCandidate, skillGoogle = skillCandidate
-  const skillPrompt = folderId
+  // A lone `oauth2_app` slot's row has one final form (Authorize, the admin sentence, or Finish setup): it waits for
+  // main's answers rather than showing Finish setup first and turning into another button under the pointer.
+  const skillRowPending = awaitsOAuthAnswer(skillCandidate, setup.isLoading, slotApps.isLoading)
+  const skillPrompt = folderId && !skillRowPending
     ? skillCredentialsNotice(folder, prompted, finishSetup.open, () => useSkillCredentialPromptStore.getState().dismiss(folderId), authorizeOf(skillGoogle),
       unservedOAuthSlot(skillCandidate, setup.data, slotApps.data))
     : null

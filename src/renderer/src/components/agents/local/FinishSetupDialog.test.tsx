@@ -615,6 +615,8 @@ describe('Finish setup: plugin credential slots', () => {
     slotOAuthApps.mockResolvedValue({ ok: true, value: { matched: true, apps: [app('app-3', 'Other ERP'), app('app-2', 'Company ERP')] } })
     await openWith([erpSlot()])
     expect(within(dialog()).getByText('Skills and plugins')).toBeTruthy()
+    expect(dialog().textContent).toContain('it fails when it needs it.')
+    expect(dialog().textContent).not.toContain('the skill fails')
     expect(within(skillRow()).getByText('Needed by plugin erp-suite · oauth2_app')).toBeTruthy()
     const picker = await within(line()).findByRole('combobox', { name: 'OAuth application' }) as HTMLSelectElement
     expect([...picker.options].map((option) => option.textContent)).toEqual(['Other ERP', 'Company ERP'])

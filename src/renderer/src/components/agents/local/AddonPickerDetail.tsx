@@ -11,7 +11,7 @@ import { engineDetails, type AddonPart } from '../../../../../shared/addons/engi
 import { unwrapIpcError } from '../../../utils/ipcError'
 import { documentMarkdownComponents, remarkStripHtml } from '../../../utils/markdownComponents'
 import { formatEnvVars, parseEnvVars } from '../../../utils/envVars'
-import { openExternalUrl } from '../../settings/CredentialRow'
+import { CredentialStatusGlyph, openExternalUrl } from '../../settings/CredentialRow'
 import { settingsInputClass } from '../../settings/SettingsLayout'
 import { ADDON_KIND } from './AddonRow'
 import { useServiceCredentials } from '../../../hooks/useServiceCredentials'
@@ -116,7 +116,9 @@ export const CREDENTIAL_NEED_TEXT = {
   connected: 'Connected',
   signIn: 'Asks you to sign in after Add',
   signInWith: (app: string) => `Signs in with ${app} after Add`,
-  asks: 'Asks for it after Add'
+  asks: 'Asks for it after Add',
+  /** An entry already added whose slot nothing fills: "after Add" is behind it. */
+  notYet: 'Not connected yet. Finish setup in the composer or on the Addons tab.'
 } as const
 
 const specString = (spec: Record<string, unknown>, ...keys: string[]): string | null => {
@@ -133,38 +135,52 @@ const specString = (spec: Record<string, unknown>, ...keys: string[]): string | 
  * matching) stands for this account: a usable record of its type and Service URI is Connected; otherwise what happens
  * after Add — a sign-in (named after the application when Core matched one), nothing to sign in with, or a prompt.
  */
-export function credentialNeedStatus(spec: Record<string, unknown>, records: readonly ServiceCredentialDto[] | undefined): string {
+export function credentialNeedStatus(spec: Record<string, unknown>, records: readonly ServiceCredentialDto[] | undefined, added = false): string {
+  return credentialNeed(spec, records, added).text
+}
+
+/** {@link credentialNeedStatus} with its kind: Connected and the no-application refusal wear a glyph, the rest are muted text. */
+export function credentialNeed(spec: Record<string, unknown>, records: readonly ServiceCredentialDto[] | undefined, added = false): { kind: 'connected' | 'no_app' | 'text'; text: string } {
   const type = specString(spec, 'type')
   const slot = specString(spec, 'slot', 'service_uri', 'serviceUri')
   // Connected is what auto-attach would take: exactly one usable cloud record of the type and Service URI.
   if (type && slot && records?.filter((record) => record.origin === 'cloud' && record.type === type && record.serviceUri === slot && credentialHealth(record).tone === 'ok').length === 1) {
-    return CREDENTIAL_NEED_TEXT.connected
+    return { kind: 'connected', text: CREDENTIAL_NEED_TEXT.connected }
   }
-  if (type === 'oauth2_app' && spec.oauth_app === null) return noMatchingOAuthAppText()
+  if (type === 'oauth2_app' && spec.oauth_app === null) return { kind: 'no_app', text: noMatchingOAuthAppText() }
+  // Already added: nothing is left to happen "after Add", so say where it stands.
+  if (added) return { kind: 'text', text: CREDENTIAL_NEED_TEXT.notYet }
   if (type && isOAuthAuthorizableType(type)) {
     const app = spec.oauth_app
     const name = type === 'oauth2_app' && app && typeof app === 'object' ? (app as { name?: unknown }).name : null
-    return typeof name === 'string' && name.trim() ? CREDENTIAL_NEED_TEXT.signInWith(name) : CREDENTIAL_NEED_TEXT.signIn
+    return { kind: 'text', text: typeof name === 'string' && name.trim() ? CREDENTIAL_NEED_TEXT.signInWith(name) : CREDENTIAL_NEED_TEXT.signIn }
   }
-  return CREDENTIAL_NEED_TEXT.asks
+  return { kind: 'text', text: CREDENTIAL_NEED_TEXT.asks }
 }
 
 /**
  * The entry's declared credentials under "What it needs": each name as code, then where it stands for this account
  * ({@link credentialNeedStatus}). The status waits for the account's list, so it never says one thing and then another.
  */
-function CredentialNeeds({ credentials }: { credentials: Record<string, unknown>[] }): React.JSX.Element {
+function CredentialNeeds({ credentials, added = false }: { credentials: Record<string, unknown>[]; added?: boolean }): React.JSX.Element {
   const records = useServiceCredentials()
   return (
     <>
       {credentials.map((spec, index) => {
-        const status = records.isLoading ? null : credentialNeedStatus(spec, records.data?.items)
+        const status = records.isLoading ? null : credentialNeed(spec, records.data?.items, added)
         return (
-          <li key={index} data-credential-need={credentialName(spec)}>
-            <code className="rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]">
+          <li key={index} data-credential-need={credentialName(spec)} className="flex min-w-0 items-center gap-1.5">
+            <code className="shrink-0 rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]">
               {credentialName(spec)}
             </code>
-            {status && <span className="ml-1.5 text-[12px] text-[var(--color-text-muted)]">{status}</span>}
+            {status?.kind === 'connected' && <CredentialStatusGlyph health={{ tone: 'ok', label: status.text }} size={12} />}
+            {status?.kind === 'no_app' && (
+              <>
+                <CredentialStatusGlyph health={{ tone: 'warning', label: status.text }} size={12} />
+                <span className="min-w-0 truncate text-[12px] text-[var(--color-text-muted)]" title={status.text}>{status.text}</span>
+              </>
+            )}
+            {status?.kind === 'text' && <span className="min-w-0 truncate text-[12px] text-[var(--color-text-muted)]" title={status.text}>{status.text}</span>}
           </li>
         )
       })}
@@ -521,7 +537,7 @@ export function AddonPickerDetail({
         <section className="mt-4">
           <h4 className={SUBHEADING}>What it needs</h4>
           <ul className="space-y-0.5 text-[13px] text-[var(--color-text)]">
-            {credentials.length > 0 && <CredentialNeeds credentials={credentials} />}
+            {credentials.length > 0 && <CredentialNeeds credentials={credentials} added={state === 'added'} />}
             {needs.map((need) => (
               <li key={need.key}>
                 {need.text}

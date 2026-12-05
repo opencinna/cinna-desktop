@@ -237,7 +237,9 @@ async function openPickerDetail(cinna: CinnaApp, agent: string) {
 async function addFromPicker(cinna: CinnaApp, agent: string, expectedStatus: string) {
   const { picker, detail } = await openPickerDetail(cinna, agent)
   const need = detail.locator(`[data-credential-need="${SLOT}"]`)
-  await expect(need).toContainText(expectedStatus)
+  // Connected is a check glyph whose name is the sentence; the rest is text.
+  if (expectedStatus === 'Connected') await expect(need.getByLabel('Connected')).toBeVisible()
+  else await expect(need).toContainText(expectedStatus)
   await shot(cinna, detail, `picker-detail-${expectedStatus.replace(/[^a-z]+/gi, '-').toLowerCase().slice(0, 40)}`)
   await detail.getByRole('button', { name: `Add to ${agent}` }).click()
   await expect(detail.getByText('Ready in the next chat')).toBeVisible({ timeout: 30_000 })
@@ -260,7 +262,7 @@ test('one matching application: Add prompts "needs <app>" with Authorize, consen
     await test.step('the plugin row names the unfilled slot with Finish setup', async () => {
       const tab = page.getByRole('tabpanel')
       const line = tab.locator('[data-plugin-credentials]')
-      await expect(line).toContainText('Needs a credential:')
+      await expect(line).toContainText('Needs')
       await expect(line.locator('code')).toHaveText(SLOT)
       await expect(line.getByRole('button', { name: 'Finish setup', exact: true })).toBeVisible()
       await shot(cinna, tab, 'plugin-row-needs-credential')
@@ -323,7 +325,7 @@ test('no application serves the slot: the picker and the composer say Ask an adm
   try {
     const agent = await arrange(cinna, core.host, 'ERP no app')
     const page = cinna.page
-    const sentence = `No OAuth application on this Cinna server serves ${SLOT}. Ask an admin.`
+    const sentence = `${PLUGIN} needs ${SLOT}, but no OAuth application on this Cinna server serves it. Ask an admin.`
     await addFromPicker(cinna, 'ERP no app', 'No OAuth application on this Cinna server serves it. Ask an admin.')
     await openAgent(cinna, 'ERP no app')
     const row = composerRow(cinna)

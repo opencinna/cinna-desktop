@@ -128,6 +128,48 @@ function slotHealth(credential: LocalAgentSkillCredential): CredentialHealth | n
 }
 
 /**
+ * The Needs line of a skill or plugin: each declared slot as code with its own glyph once the scan judged it, `+N`
+ * past {@link MAX_SLOT_CHIPS}, and Finish setup at the end when offered. The Plugins row draws it the same way.
+ */
+export function SlotNeedsLine({ slots, title, dataAttr, onFinishSetup, finishSetupTitle }: {
+  slots: readonly LocalAgentSkillCredential[]
+  title: string
+  dataAttr: 'data-skill-slots' | 'data-plugin-credentials'
+  onFinishSetup: (() => void) | null | undefined
+  finishSetupTitle: string
+}): React.JSX.Element {
+  const shown = slots.slice(0, MAX_SLOT_CHIPS)
+  const hidden = slots.length - shown.length
+  return (
+    <div {...{ [dataAttr]: '' }} title={title} className="-mt-1 flex min-w-0 items-center gap-1.5 px-4 pb-2.5 text-[12px]">
+      <span className="shrink-0 text-[var(--color-text-muted)]">Needs</span>
+      {shown.map((credential) => {
+        const health = slotHealth(credential)
+        return (
+          <span key={credential.slot} className="flex min-w-0 items-center gap-1">
+            {health && <CredentialStatusGlyph health={health} size={12} />}
+            <code className="min-w-0 truncate rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]">
+              {credential.slot}
+            </code>
+          </span>
+        )
+      })}
+      {hidden > 0 && <span className="shrink-0 text-[var(--color-text-muted)]">+{hidden}</span>}
+      {onFinishSetup && (
+        <button
+          type="button"
+          onClick={onFinishSetup}
+          title={finishSetupTitle}
+          className="ml-auto shrink-0 font-medium text-[var(--color-accent)] underline-offset-2 hover:underline"
+        >
+          Finish setup
+        </button>
+      )}
+    </div>
+  )
+}
+
+/**
  * One skill: its name, where it came from, its state and a reveal of its
  * `SKILL.md` on the title line; then the description, the credential slots it
  * declares and the issues — each only when there are any — and last a reveal
@@ -233,8 +275,6 @@ export function SkillRow({
     !catalog && skill.shared && (skill.sync === 'behind' || skill.sync === 'diverged') && skill.latest ? skill.latest : null
   const syncDisabled = !syncActions || syncActions.busy || syncActions.locked || syncActions.confirming
   const hasFile = !skill.issues.some((issue) => issue.code === 'missing_skill_md' || issue.code === 'not_a_directory')
-  const shown = skill.credentials.slice(0, MAX_SLOT_CHIPS)
-  const hidden = skill.credentials.length - shown.length
   const slotsTitle = skill.credentials
     .map((credential) => {
       const state = credential.filled === undefined ? '' : credential.filled ? ' · attached' : ' · not attached'
@@ -439,35 +479,13 @@ export function SkillRow({
         </div>
       )}
       {skill.credentials.length > 0 && (
-        <div
-          data-skill-slots
+        <SlotNeedsLine
+          dataAttr="data-skill-slots"
+          slots={skill.credentials}
           title={`Credentials this skill declares:\n${slotsTitle}`}
-          className="-mt-1 flex min-w-0 items-center gap-1.5 px-4 pb-2.5 text-[12px]"
-        >
-          <span className="shrink-0 text-[var(--color-text-muted)]">Needs</span>
-          {shown.map((credential) => {
-            const health = slotHealth(credential)
-            return (
-              <span key={credential.slot} className="flex min-w-0 items-center gap-1">
-                {health && <CredentialStatusGlyph health={health} size={12} />}
-                <code className="min-w-0 truncate rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]">
-                  {credential.slot}
-                </code>
-              </span>
-            )
-          })}
-          {hidden > 0 && <span className="shrink-0 text-[var(--color-text-muted)]">+{hidden}</span>}
-          {finishSetup && (
-            <button
-              type="button"
-              onClick={finishSetup}
-              title={`Attach the credentials ${skill.name} needs`}
-              className="ml-auto shrink-0 font-medium text-[var(--color-accent)] underline-offset-2 hover:underline"
-            >
-              Finish setup
-            </button>
-          )}
-        </div>
+          onFinishSetup={finishSetup}
+          finishSetupTitle={`Attach the credentials ${skill.name} needs`}
+        />
       )}
       {skill.issues.length > 0 && (
         <ul className="space-y-0.5 border-t border-[var(--color-border)] px-4 py-2 text-[13px]">

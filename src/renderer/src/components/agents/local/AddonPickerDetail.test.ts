@@ -8,7 +8,7 @@ import type { ServiceCredentialDto } from '../../../../../shared/serviceCredenti
  */
 
 ;(window as unknown as { api: unknown }).api = {}
-const { credentialNeedStatus } = await import('./AddonPickerDetail')
+const { credentialNeedStatus, credentialNeed } = await import('./AddonPickerDetail')
 
 const record = (over: Partial<ServiceCredentialDto>): ServiceCredentialDto => ({
   id: 'r', origin: 'cloud', cloudId: 'r', name: 'ERP', type: 'oauth2_app', serviceUri: 'erp.example.com', notes: null,
@@ -51,5 +51,18 @@ describe('credentialNeedStatus', () => {
     expect(credentialNeedStatus({ type: 'gmail_oauth', slot: 'gmail', oauth_app: null }, [])).toBe('Asks you to sign in after Add')
     expect(credentialNeedStatus({ type: 'api_token', slot: 'mail.example.com' }, [])).toBe('Asks for it after Add')
     expect(credentialNeedStatus({ name: 'docs.example.com' }, [])).toBe('Asks for it after Add')
+  })
+
+  it('does not say after Add once the entry is added', () => {
+    const notYet = 'Not connected yet. Finish setup in the composer or on the Addons tab.'
+    expect(credentialNeedStatus(erp, [], true)).toBe(notYet)
+    expect(credentialNeedStatus({ ...erp, oauth_app: { id: 'app-1', name: 'Company ERP' } }, [], true)).toBe(notYet)
+    expect(credentialNeedStatus({ type: 'api_token', slot: 'mail.example.com' }, [], true)).toBe(notYet)
+    // Connected and the admin refusal hold either way.
+    expect(credentialNeedStatus({ ...erp, oauth_app: null }, [], true)).toContain('Ask an admin')
+    expect(credentialNeedStatus(erp, [record({})], true)).toBe('Connected')
+    expect(credentialNeed(erp, [record({})]).kind).toBe('connected')
+    expect(credentialNeed({ ...erp, oauth_app: null }, []).kind).toBe('no_app')
+    expect(credentialNeed(erp, []).kind).toBe('text')
   })
 })

@@ -14,7 +14,7 @@ import type { ComposerReadiness } from './ComposerReadiness'
 
 afterEach(() => vi.useRealTimers())
 
-const { isCatalogCommand, RefusableExamplePrompts, readinessNoticeItem, skillCredentialsNotice, credentialRows, useDropSettledPrompts, folderCredentialsNotice, folderOAuthSlot, skillOAuthSlot, slotOAuthAction, directOAuthSlot, unservedOAuthSlot } = await import('./ComposerReadiness')
+const { isCatalogCommand, RefusableExamplePrompts, readinessNoticeItem, skillCredentialsNotice, credentialRows, useDropSettledPrompts, folderCredentialsNotice, folderOAuthSlot, skillOAuthSlot, slotOAuthAction, directOAuthSlot, unservedOAuthSlot, awaitsOAuthAnswer } = await import('./ComposerReadiness')
 const { useSkillCredentialPromptStore } = await import('../../stores/skillCredentialPrompt.store')
 const { ComposerNoticePanel } = await import('./ComposerNoticePanel')
 
@@ -499,12 +499,24 @@ describe('Authorize on a credential row: a plugin’s OAuth application slot', (
     expect(notice).toMatchObject({ key: 'skill-credentials', singleLine: true, text: 'erp-suite needs Company ERP.', dismissLabel: 'Dismiss skill credential prompt' })
   })
 
+  it('waits, with no row at all, until main and Core have answered for a lone oauth2_app slot', () => {
+    const folder = pluginFolder([cred('erp.example.com', 'oauth2_app')])
+    const candidate = skillOAuthSlot(folder, prompted)
+    expect(awaitsOAuthAnswer(candidate, true, false)).toBe(true)
+    expect(awaitsOAuthAnswer(candidate, false, true)).toBe(true)
+    // Answered (or failed): the row is Authorize, the admin sentence, or Finish setup.
+    expect(awaitsOAuthAnswer(candidate, false, false)).toBe(false)
+    // Other slot kinds and no slot never wait.
+    expect(awaitsOAuthAnswer(skillOAuthSlot(pluginFolder([cred('mail.example.com', 'api_token')]), prompted), true, true)).toBe(false)
+    expect(awaitsOAuthAnswer(null, true, true)).toBe(false)
+  })
+
   it('says no application on the server serves the slot, with the slot as code, no action and the × kept', () => {
     const folder = pluginFolder([cred('erp.example.com', 'oauth2_app')])
     const dismiss = vi.fn()
     const unserved = unservedOAuthSlot(skillOAuthSlot(folder, prompted), setupFor(), { matched: true, apps: [] })
     const notice = skillCredentialsNotice(folder, prompted, vi.fn(), dismiss, null, unserved)!
-    expect(notice).toMatchObject({ key: 'skill-credentials', tone: 'warning', singleLine: true, title: 'No OAuth application on this Cinna server serves erp.example.com. Ask an admin.' })
+    expect(notice).toMatchObject({ key: 'skill-credentials', tone: 'warning', singleLine: true, title: 'erp-suite needs erp.example.com, but no OAuth application on this Cinna server serves it. Ask an admin.' })
     expect(notice.action).toBeUndefined()
     render(<ComposerNoticePanel notices={[notice]} />)
     expect(screen.getByText('erp.example.com').tagName).toBe('CODE')
