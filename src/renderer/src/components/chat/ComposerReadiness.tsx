@@ -10,13 +10,14 @@ import { useCheckAgentReadiness } from '../../hooks/useAgents'
 import { useProviders } from '../../hooks/useProviders'
 import { useLocalAgents, useOpenAgentPath } from '../../hooks/useLocalAgents'
 import { isSkillFinding } from '../../../../shared/kit/findings'
-import { folderReadinessBlocksTurn, missingCredentialSlots, missingCredentialsReason, otherBuildCredentialsReason, sealedByOtherBuild, type LocalAgentDto, type LocalAgentSkill, type LocalAgentSkillCredential } from '../../../../shared/localAgents'
+import { folderReadinessBlocksTurn, missingCredentialSlots, missingCredentialsReason, otherBuildCredentialsReason, sealedByOtherBuild, type LocalAgentDto, type LocalAgentSkillCredential } from '../../../../shared/localAgents'
 import { useFinishSetup, type FinishSetupOpenOptions } from '../agents/local/FinishSetupDialog'
 import type { HelperFlavor } from '../../../../shared/vault/protocol'
 import { useSlotAuthorize, type SlotAuthorizeState } from '../../hooks/useSlotAuthorize'
 import { credentialTypeName } from '../settings/LocalCredentialForm'
-import { isOAuthAuthorizableType, type CredentialSetupDto, type OAuthAppDto, type SlotOAuthAction } from '../../../../shared/serviceCredentials'
-import { useCredentialSetup, useOAuthApps } from '../../hooks/useServiceCredentials'
+import { isOAuthAuthorizableType, type CredentialSetupDto, type OAuthAppDto, type SlotOAuthAction, type SlotOAuthAppsDto } from '../../../../shared/serviceCredentials'
+import { useCredentialSetup, useOAuthApps, useSlotOAuthApps } from '../../hooks/useServiceCredentials'
+import { noMatchingOAuthAppText } from '../settings/credentialPresentation'
 import { useCredentialsLockStatus } from '../../hooks/useCredentialsLock'
 import { useAccountNotices } from './composerAccountNotices'
 import { useCredentialsLockNotice, useCredentialsProtectionNotice } from './composerCredentialsLockNotice'
@@ -485,7 +486,7 @@ export function folderOAuthSlot(folder: LocalAgentDto | null): OAuthSlot | null 
   return missing.length === 1 && isOAuthAuthorizableType(missing[0].type) ? { slotKey: missing[0].name, type: missing[0].type } : null
 }
 
-/** The prompted skills' missing slot when it is exactly one, and an OAuth one (`skill:<slot>`); null otherwise. */
+/** The prompted skills' and plugins' missing slot when it is exactly one, and an OAuth one (`skill:<slot>`); null otherwise. */
 export function skillOAuthSlot(folder: LocalAgentDto | null, prompted: readonly string[] | undefined): OAuthSlot | null {
   if (!folder || !prompted?.length) return null
   const slots = new Map<string, string>()
@@ -511,11 +512,13 @@ export function slotOAuthAction(setup: CredentialSetupDto | undefined, slotKey: 
 
 /**
  * Whether a credential row authorizes its one OAuth slot itself, and how: main's verdict (`slotOAuthAction`), and for
- * an `oauth2_app` slot either a Reconnect (its record knows its application) or exactly one application on the
- * account (`apps`; undefined while it loads) — several or none leave the row Finish setup, whose dialog has the
- * picker or the administrator's sentence. `slot.provider` names the application; `appId` is what Authorize sends.
+ * an `oauth2_app` slot either a Reconnect (its record knows its application) or exactly one application (`apps`;
+ * undefined while it loads) — several or none leave the row Finish setup, whose dialog has the picker or the
+ * administrator's sentence. `apps` is the account's list for an agent slot, and for a skill or plugin slot main's
+ * `slotOAuthApps` answer: the applications Core matched to its Service URI, or the account's list where it cannot
+ * match. `slot.provider` names the application; `appId` is what Authorize sends.
  */
-export function directOAuthSlot(candidate: OAuthSlot | null, setup: CredentialSetupDto | undefined, apps: OAuthAppDto[] | undefined): { slot: OAuthSlot; action: SlotOAuthAction; appId: string | null } | null {
+export function directOAuthSlot(candidate: OAuthSlot | null, setup: CredentialSetupDto | undefined, apps: OAuthAppDto[] | SlotOAuthAppsDto | undefined): { slot: OAuthSlot; action: SlotOAuthAction; appId: string | null } | null {
   const action = candidate ? slotOAuthAction(setup, candidate.slotKey) : null
   if (!candidate || !action) return null
   if (candidate.type !== 'oauth2_app') return { slot: candidate, action, appId: null }
@@ -526,8 +529,21 @@ export function directOAuthSlot(candidate: OAuthSlot | null, setup: CredentialSe
   // The record an Authorize would renew keeps its own application, whatever the account lists.
   const own = oauthSetupSlot(setup, candidate.slotKey)?.renewsApp
   if (own) return { slot: { ...candidate, provider: own }, action, appId: null }
-  if (apps?.length !== 1) return null
-  return { slot: { ...candidate, provider: apps[0].name }, action, appId: apps[0].id }
+  const list = Array.isArray(apps) ? apps : apps?.apps
+  if (list?.length !== 1) return null
+  return { slot: { ...candidate, provider: list[0].name }, action, appId: list[0].id }
+}
+
+/**
+ * The `oauth2_app` skill or plugin slot an Authorize would create a record for, when Core matched no application on
+ * the account's Cinna to its Service URI (`slotApps.matched` with none): the row then says only an administrator can
+ * fix it, and offers no Authorize. Null otherwise — while the answer loads, for a Reconnect or a record with its own
+ * application, and where Core could not match (the account's list decides, as for an agent slot).
+ */
+export function unservedOAuthSlot(candidate: OAuthSlot | null, setup: CredentialSetupDto | undefined, slotApps: SlotOAuthAppsDto | undefined): OAuthSlot | null {
+  if (!candidate || candidate.type !== 'oauth2_app' || !candidate.slotKey.startsWith('skill:')) return null
+  if (slotOAuthAction(setup, candidate.slotKey) !== 'authorize' || oauthSetupSlot(setup, candidate.slotKey)?.renewsApp) return null
+  return slotApps?.matched && slotApps.apps.length === 0 ? candidate : null
 }
 
 function oauthSetupSlot(setup: CredentialSetupDto | undefined, slotKey: string) {
@@ -649,43 +665,59 @@ export function folderCredentialsNotice(folder: LocalAgentDto | null, onFinishSe
   }
 }
 
-/** One prompted skill's sentence: the slot named when it is one, counted when several. */
-function skillCredentialSentence(skill: LocalAgentSkill, missing: readonly LocalAgentSkillCredential[], code: boolean): string {
-  // The folder name, as Finish setup names the skill ("Needed by skill invoice-reader").
-  const name = skill.name
+/** One prompted skill's or plugin's sentence: the slot named when it is one, counted when several. */
+function skillCredentialSentence(name: string, missing: readonly LocalAgentSkillCredential[], code: boolean): string {
+  // The folder name, as Finish setup names the skill ("Needed by skill invoice-reader"); a plugin's pin name.
   if (missing.length > 1) return `${name} needs ${missing.length} credentials this agent doesn’t have.`
   const slot = code ? `\`${missing[0].slot}\`` : missing[0].slot
   return `${name} needs a credential this agent doesn’t have: ${slot}.`
 }
 
 /**
- * After Add to agent or Update, the skills main named once its fill of their slots settled
- * (`skill-credential-prompt` store) that still lack a credential, as a row whose action is Finish
- * setup. Read live from the folder's DTO (`skillsLackingCredentials`), so the row goes on its own
+ * After Add to agent or Update, the skills (and marketplace plugins) main named once its fill of
+ * their slots settled (`skill-credential-prompt` store) that still lack a credential, as a row whose
+ * action is Finish setup. Read live from the folder's DTO (`skillsLackingCredentials`), so the row goes on its own
  * once they are filled. One truncated line, Finish setup and a × at its end, the shape of the
  * skill-link offer it follows, so swapping one for the other keeps the panel's height (ux_rules
- * rule 1). Only the × puts the prompt away; Finish setup leaves it until the slots fill.
+ * rule 1). Only the × puts the prompt away; Finish setup leaves it until the slots fill. `unserved`:
+ * the one `oauth2_app` slot no OAuth application on the account's Cinna serves (`unservedOAuthSlot`),
+ * said in the same line with no action, since only an administrator can fix it.
  */
 export function skillCredentialsNotice(
   folder: LocalAgentDto | null,
   prompted: readonly string[] | undefined,
   onFinishSetup: () => void,
   onDismiss: () => void,
-  authorize: ComposerAuthorize | null = null
+  authorize: ComposerAuthorize | null = null,
+  unserved: OAuthSlot | null = null
 ): ComposerNotice | null {
   if (!folder || !prompted?.length) return null
   const lacking = skillsLackingCredentials(folder, prompted)
   if (lacking.length === 0) return null
   const [first] = lacking
-  if (authorize && authorize.slot.slotKey === skillOAuthSlot(folder, prompted)?.slotKey) {
-    return { ...authorizeNotice('skill-credentials', first.skill.name, authorize), onDismiss, dismissLabel: 'Dismiss skill credential prompt' }
+  const only = skillOAuthSlot(folder, prompted)?.slotKey
+  if (authorize && authorize.slot.slotKey === only) {
+    return { ...authorizeNotice('skill-credentials', first.name, authorize), onDismiss, dismissLabel: 'Dismiss skill credential prompt' }
+  }
+  if (unserved && unserved.slotKey === only) {
+    const slot = unserved.slotKey.slice('skill:'.length)
+    return {
+      key: 'skill-credentials',
+      tone: 'warning',
+      icon: KeyRound,
+      text: <FindingText text={noMatchingOAuthAppText(`\`${slot}\``)} />,
+      title: noMatchingOAuthAppText(slot),
+      singleLine: true,
+      onDismiss,
+      dismissLabel: 'Dismiss skill credential prompt'
+    }
   }
   return {
     key: 'skill-credentials',
     tone: 'warning',
     icon: KeyRound,
-    text: <FindingText text={skillCredentialSentence(first.skill, first.missing, true)} />,
-    title: lacking.map(({ skill, missing }) => skillCredentialSentence(skill, missing, false)).join(' '),
+    text: <FindingText text={skillCredentialSentence(first.name, first.missing, true)} />,
+    title: lacking.map(({ name, missing }) => skillCredentialSentence(name, missing, false)).join(' '),
     // The count or slot changes as slots fill; the line never wraps into a second one meanwhile.
     singleLine: true,
     action: <NoticeButton onClick={onFinishSetup}><KeyRound size={12} aria-hidden="true" />Finish setup</NoticeButton>,
@@ -866,13 +898,13 @@ export interface ComposerNotices {
 }
 
 /**
- * Stop prompting for a skill once it is gone from the folder or no slot of it lacks anything, so a
+ * Stop prompting for a skill (or plugin) once it is gone from the folder or no slot of it lacks anything, so a
  * prompt never comes back on its own later (a slot emptied by hand is the Addons row's to say).
  */
 export function useDropSettledPrompts(folder: LocalAgentDto | null, prompted: readonly string[] | undefined): void {
   useEffect(() => {
     if (!folder || !prompted?.length) return
-    const lacking = new Set(skillsLackingCredentials(folder, prompted).map(({ skill }) => skill.name))
+    const lacking = new Set(skillsLackingCredentials(folder, prompted).map(({ key }) => key))
     const done = prompted.filter((name) => !lacking.has(name))
     if (done.length) useSkillCredentialPromptStore.getState().drop(folder.id, done)
   }, [folder, prompted])
@@ -979,24 +1011,29 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   const folderCandidate = folderOAuthSlot(folder)
   const skillCandidate = skillOAuthSlot(folder, prompted)
   const setup = useCredentialSetup(folderId ?? '', folderId !== null && (folderCandidate !== null || skillCandidate !== null))
-  // An `oauth2_app` slot names no application: the row signs in directly only when the account has exactly one
-  // (or for a Reconnect, whose record knows its own); otherwise Finish setup, whose dialog has the picker.
-  const appCandidate = [folderCandidate, skillCandidate].some((slot) => slot?.type === 'oauth2_app')
-  const apps = useOAuthApps(folderId ?? '', folderId !== null && appCandidate && !!setup.data?.oauthAccount)
+  // An `oauth2_app` slot names no application: the row signs in directly only when exactly one serves it (or for a
+  // Reconnect, whose record knows its own); otherwise Finish setup, whose dialog has the picker. An agent slot asks the
+  // account's list; a skill or plugin slot asks which applications Core matches to its Service URI. Until either has
+  // answered the row stays Finish setup, as without an account.
+  const hasAccount = folderId !== null && !!setup.data?.oauthAccount
+  const apps = useOAuthApps(folderId ?? '', hasAccount && folderCandidate?.type === 'oauth2_app')
+  const slotApps = useSlotOAuthApps(folderId ?? '', skillCandidate?.slotKey ?? '', hasAccount && skillCandidate?.type === 'oauth2_app')
   // Followed for any agent with an OAuth slot, not only while one is missing: the flow that just
   // filled it is dismissed by this hook once it attached, after the row has already gone.
   const hasOAuthSlot = !!folder && (folder.credentials.some((slot) => isOAuthAuthorizableType(slot.type))
-    || (folder.skills ?? []).some((skill) => skill.credentials.some((slot) => isOAuthAuthorizableType(slot.type))))
+    || (folder.skills ?? []).some((skill) => skill.credentials.some((slot) => isOAuthAuthorizableType(slot.type)))
+    || (folder.pluginCredentials ?? []).some((plugin) => plugin.credentials.some((slot) => isOAuthAuthorizableType(slot.type))))
   const google = useSlotAuthorize(hasOAuthSlot ? folderId : null)
   const authorizeOf = (candidate: OAuthSlot | null): ComposerAuthorize | null => {
-    const direct = directOAuthSlot(candidate, setup.data, apps.data)
+    const direct = directOAuthSlot(candidate, setup.data, candidate === skillCandidate ? slotApps.data : apps.data)
     if (!direct) return null
     const { slot, action, appId } = direct
     return { slot, action, state: google.stateOf(slot.slotKey), onAuthorize: () => google.authorize(slot.slotKey, appId), onReopen: () => google.reopen(slot.slotKey) }
   }
   const folderGoogle = folderCandidate, skillGoogle = skillCandidate
   const skillPrompt = folderId
-    ? skillCredentialsNotice(folder, prompted, finishSetup.open, () => useSkillCredentialPromptStore.getState().dismiss(folderId), authorizeOf(skillGoogle))
+    ? skillCredentialsNotice(folder, prompted, finishSetup.open, () => useSkillCredentialPromptStore.getState().dismiss(folderId), authorizeOf(skillGoogle),
+      unservedOAuthSlot(skillCandidate, setup.data, slotApps.data))
     : null
   const { credentials, skillCredentials } = credentialRows(folderCredentialsNotice(folder, finishSetup.open, authorizeOf(folderGoogle), !!lockStatus.data?.enabled, lockStatus.data?.sealedBy ?? null), skillPrompt)
   const notices = assembleNoticeRows({

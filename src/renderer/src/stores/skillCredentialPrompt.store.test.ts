@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { useSkillCredentialPromptStore } from './skillCredentialPrompt.store'
+import { skillsLackingCredentials, useSkillCredentialPromptStore } from './skillCredentialPrompt.store'
+import { pluginSettleKey } from '../../../shared/serviceCredentials'
 
 describe('skillCredentialPrompt.store', () => {
   beforeEach(() => useSkillCredentialPromptStore.setState({ prompts: {}, settled: {} }))
@@ -50,5 +51,29 @@ describe('skillCredentialPrompt.store', () => {
     expect(useSkillCredentialPromptStore.getState().prompts).toEqual({ 'folder:a': ['crm'] })
     drop('folder:a', ['crm'])
     expect(useSkillCredentialPromptStore.getState().prompts).toEqual({})
+  })
+})
+
+describe('skillsLackingCredentials', () => {
+  const cred = (slot: string, filled: boolean | undefined, attachment: { credentialId: string; state: string } | null = null) =>
+    ({ slot, type: 'oauth2_app', description: null, ...(filled === undefined ? {} : { filled }), attachment })
+  const folder = {
+    skills: [{ name: 'erp-orders', description: '', version: null, source: 'catalog', path: '', deliverable: true, issues: [], credentials: [cred('erp.example.com', false)] }],
+    pluginCredentials: [
+      { plugin: 'erp-suite', entryUuid: 'e-1', problem: null, credentials: [cred('erp.example.com', false), cred('mail.example.com', true), cred('held.example.com', false, { credentialId: 'c', state: 'account_unavailable' })] },
+      { plugin: 'done', entryUuid: 'e-2', problem: null, credentials: [cred('a.example.com', true), cred('b.example.com', undefined)] }
+    ]
+  } as never
+
+  it('resolves a plugin:<name> key from the agent’s plugin credentials, beside skill names, in the order named', () => {
+    expect(skillsLackingCredentials(folder, [pluginSettleKey('erp-suite'), 'erp-orders'])).toEqual([
+      { key: 'plugin:erp-suite', name: 'erp-suite', kind: 'plugin', missing: [cred('erp.example.com', false)] },
+      { key: 'erp-orders', name: 'erp-orders', kind: 'skill', missing: [cred('erp.example.com', false)] }
+    ])
+  })
+
+  it('drops a plugin whose slots are filled or not judged, one not delivered, and never reads a skill named like the key', () => {
+    expect(skillsLackingCredentials(folder, [pluginSettleKey('done'), pluginSettleKey('gone'), 'erp-suite'])).toEqual([])
+    expect(skillsLackingCredentials({ skills: [] } as never, [pluginSettleKey('erp-suite')])).toEqual([])
   })
 })

@@ -68,4 +68,16 @@ describe('useSkillCredentialsWatch', () => {
     expect(get).toHaveBeenCalledWith('folder:kit')
     expect(useSkillCredentialPromptStore.getState().prompts).toEqual({})
   })
+
+  it('raises a marketplace plugin by its plugin:<name> key while one of its slots lacks a credential', async () => {
+    let push: (payload: ServiceCredentialsChangedPayload) => void = () => {}
+    const plugin = (name: string, filled: boolean) => ({ plugin: name, entryUuid: `e-${name}`, problem: null, credentials: [cred(`${name}.example.com`, filled)] })
+    const get = vi.fn(async () => ({ ok: true, value: { id: 'folder:kit', skills: [], pluginCredentials: [plugin('erp-suite', false), plugin('mail-suite', true)] } }))
+    window.api = { serviceCredentials: { onChanged: (cb: typeof push) => { push = cb; return () => {} } }, localAgents: { get } } as never
+    useSkillCredentialPromptStore.setState({ prompts: {}, settled: {} })
+    renderHook(() => useSkillCredentialsWatch(), { wrapper: wrapper() })
+    act(() => push({ skillSlotsSettled: { agentId: 'folder:kit', skills: ['plugin:erp-suite', 'plugin:mail-suite'] } }))
+    await waitFor(() => expect(useSkillCredentialPromptStore.getState().settled).toEqual({ 'folder:kit': 1 }))
+    expect(useSkillCredentialPromptStore.getState().prompts).toEqual({ 'folder:kit': ['plugin:erp-suite'] })
+  })
 })

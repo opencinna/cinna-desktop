@@ -119,7 +119,9 @@ beforeEach(() => {
   window.api = {
     addons: { directory, search, entry: vi.fn(), add, remove },
     mcp: { list: vi.fn(async () => providers), onStatusChanged: () => () => {}, connect, upsert },
-    system: { openExternal: vi.fn(async () => ({ success: true })) }
+    system: { openExternal: vi.fn(async () => ({ success: true })) },
+    // "What it needs" reads the account's credentials; no profile is signed in here, so it is never asked.
+    serviceCredentials: { list: vi.fn(), onChanged: () => () => {} }
   } as never
 })
 
@@ -211,6 +213,8 @@ describe('AddonPicker', () => {
     expect(view.getByRole('heading', { name: 'Reads PDFs' }).tagName).toBe('H3')
     expect(view.getByText('text').tagName).toBe('STRONG')
     expect(view.getByText('docs.example.com').tagName).toBe('CODE')
+    // Where it stands follows its name: an API credential is asked for after Add.
+    expect(view.getByText('Asks for it after Add')).toBeTruthy()
     expect(view.getByText('Runs code on this computer')).toBeTruthy()
     expect(view.getByText('Anthropic')).toBeTruthy()
     fireEvent.click(view.getByRole('link', { name: /Catalog/ }))

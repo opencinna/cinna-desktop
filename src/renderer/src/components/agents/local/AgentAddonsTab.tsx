@@ -652,6 +652,8 @@ export function AgentAddonsTab({
                     providers={providers}
                     actions={pluginActionsFor(item.plugin)}
                     estimate={estimateOf(pluginOffKey(item.plugin.name))}
+                    credentials={agent.pluginCredentials?.find((entry) => entry.entryUuid === item.plugin.entryUuid) ?? null}
+                    onFinishSetup={onFinishSetup}
                   />
                 ) : item.kind === 'requirement' ? (
                   <RequirementRow requirement={item.requirement} actions={requirementActionsFor(item.requirement)} />

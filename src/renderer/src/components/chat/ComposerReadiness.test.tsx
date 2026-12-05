@@ -14,7 +14,7 @@ import type { ComposerReadiness } from './ComposerReadiness'
 
 afterEach(() => vi.useRealTimers())
 
-const { isCatalogCommand, RefusableExamplePrompts, readinessNoticeItem, skillCredentialsNotice, credentialRows, useDropSettledPrompts, folderCredentialsNotice, folderOAuthSlot, skillOAuthSlot, slotOAuthAction, directOAuthSlot } = await import('./ComposerReadiness')
+const { isCatalogCommand, RefusableExamplePrompts, readinessNoticeItem, skillCredentialsNotice, credentialRows, useDropSettledPrompts, folderCredentialsNotice, folderOAuthSlot, skillOAuthSlot, slotOAuthAction, directOAuthSlot, unservedOAuthSlot } = await import('./ComposerReadiness')
 const { useSkillCredentialPromptStore } = await import('../../stores/skillCredentialPrompt.store')
 const { ComposerNoticePanel } = await import('./ComposerNoticePanel')
 
@@ -455,6 +455,74 @@ describe('Authorize on a credential row: an OAuth application slot', () => {
   })
 })
 
+describe('Authorize on a credential row: a plugin’s OAuth application slot', () => {
+  const cred = (slot: string, type: string, filled = false) => ({ slot, type, description: null, filled })
+  const pluginFolder = (credentials: ReturnType<typeof cred>[], skills: unknown[] = []) =>
+    ({ id: 'folder:kit', readiness: 'ready', readinessReason: null, credentials: [], skills, pluginCredentials: [{ plugin: 'erp-suite', entryUuid: 'e-1', problem: null, credentials }] }) as never
+  const setupFor = (over: Record<string, unknown> = {}) =>
+    ({ oauthAccount: true, setupNeeded: true, slots: [], skillSlots: [{ slot: 'erp.example.com', type: 'oauth2_app', skills: [], plugins: ['erp-suite'], oauth: 'authorize', attached: null, notReady: null, ...over }] }) as never
+  const app = (id: string, name: string) => ({ id, name, description: null })
+  const prompted = ['plugin:erp-suite']
+
+  it('takes a prompted plugin’s one OAuth slot as skill:<slot>', () => {
+    expect(skillOAuthSlot(pluginFolder([cred('erp.example.com', 'oauth2_app')]), prompted)).toEqual({ slotKey: 'skill:erp.example.com', type: 'oauth2_app' })
+  })
+
+  it('lets the applications Core matched decide: one signs in with it, several or none stay off the row, unmatched falls back to the account’s list', () => {
+    const candidate = { slotKey: 'skill:erp.example.com', type: 'oauth2_app' }
+    expect(directOAuthSlot(candidate, setupFor(), { matched: true, apps: [app('app-2', 'Company ERP')] }))
+      .toEqual({ slot: { ...candidate, provider: 'Company ERP' }, action: 'authorize', appId: 'app-2' })
+    expect(directOAuthSlot(candidate, setupFor(), { matched: true, apps: [app('app-2', 'Company ERP'), app('app-3', 'Other ERP')] })).toBeNull()
+    expect(directOAuthSlot(candidate, setupFor(), { matched: true, apps: [] })).toBeNull()
+    expect(directOAuthSlot(candidate, setupFor(), undefined)).toBeNull()
+    // A Core that cannot match: the account's whole list, as today.
+    expect(directOAuthSlot(candidate, setupFor(), { matched: false, apps: [app('app-1', 'Only app')] })?.appId).toBe('app-1')
+    expect(directOAuthSlot(candidate, setupFor(), { matched: false, apps: [app('app-1', 'A'), app('app-2', 'B')] })).toBeNull()
+  })
+
+  it('calls a slot unserved only when Core matched none to it, for a new record', () => {
+    const candidate = { slotKey: 'skill:erp.example.com', type: 'oauth2_app' }
+    expect(unservedOAuthSlot(candidate, setupFor(), { matched: true, apps: [] })).toEqual(candidate)
+    expect(unservedOAuthSlot(candidate, setupFor(), { matched: false, apps: [] })).toBeNull()
+    expect(unservedOAuthSlot(candidate, setupFor(), { matched: true, apps: [app('app-1', 'A')] })).toBeNull()
+    expect(unservedOAuthSlot(candidate, setupFor(), undefined)).toBeNull()
+    expect(unservedOAuthSlot(candidate, setupFor({ oauth: 'reconnect' }), { matched: true, apps: [] })).toBeNull()
+    expect(unservedOAuthSlot(candidate, setupFor({ renewsApp: 'Own ERP' }), { matched: true, apps: [] })).toBeNull()
+    expect(unservedOAuthSlot({ slotKey: 'erp', type: 'oauth2_app' }, setupFor(), { matched: true, apps: [] })).toBeNull()
+  })
+
+  it('names the plugin and the application on the Authorize row, keeping the ×', () => {
+    const folder = pluginFolder([cred('erp.example.com', 'oauth2_app')])
+    const direct = directOAuthSlot(skillOAuthSlot(folder, prompted), setupFor(), { matched: true, apps: [app('app-2', 'Company ERP')] })!
+    const authorize = { ...direct, state: { phase: 'idle' as const, error: null }, onAuthorize: vi.fn(), onReopen: vi.fn() }
+    const notice = skillCredentialsNotice(folder, prompted, vi.fn(), vi.fn(), authorize)!
+    expect(notice).toMatchObject({ key: 'skill-credentials', singleLine: true, text: 'erp-suite needs Company ERP.', dismissLabel: 'Dismiss skill credential prompt' })
+  })
+
+  it('says no application on the server serves the slot, with the slot as code, no action and the × kept', () => {
+    const folder = pluginFolder([cred('erp.example.com', 'oauth2_app')])
+    const dismiss = vi.fn()
+    const unserved = unservedOAuthSlot(skillOAuthSlot(folder, prompted), setupFor(), { matched: true, apps: [] })
+    const notice = skillCredentialsNotice(folder, prompted, vi.fn(), dismiss, null, unserved)!
+    expect(notice).toMatchObject({ key: 'skill-credentials', tone: 'warning', singleLine: true, title: 'No OAuth application on this Cinna server serves erp.example.com. Ask an admin.' })
+    expect(notice.action).toBeUndefined()
+    render(<ComposerNoticePanel notices={[notice]} />)
+    expect(screen.getByText('erp.example.com').tagName).toBe('CODE')
+    expect(screen.queryByRole('button', { name: 'Authorize' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Finish setup' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss skill credential prompt' }))
+    expect(dismiss).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a plugin’s missing slots by its name, with Finish setup, as a skill’s', () => {
+    const folder = pluginFolder([cred('erp.example.com', 'oauth2_app'), cred('mail.example.com', 'api_token')])
+    const notice = skillCredentialsNotice(folder, prompted, vi.fn(), vi.fn())!
+    expect(notice.title).toBe('erp-suite needs 2 credentials this agent doesn’t have.')
+    render(<ComposerNoticePanel notices={[notice]} />)
+    expect(screen.getByRole('button', { name: 'Finish setup' })).toBeTruthy()
+  })
+})
+
 describe('useDropSettledPrompts', () => {
   const cred = (slot: string, filled: boolean) => ({ slot, type: 'api_token', description: null, filled })
   const skill = (name: string, credentials: ReturnType<typeof cred>[]) =>
@@ -471,6 +539,13 @@ describe('useDropSettledPrompts', () => {
     // Filled later (by hand, or Finish setup): the prompt goes with it, and nothing raises it again.
     rerender({ folder: agent([skill('erp', [cred('erp-api', true)])]) })
     expect(useSkillCredentialPromptStore.getState().prompts).toEqual({})
+  })
+
+  it('drops a plugin’s prompt once its slots are filled, keeping one still lacking', () => {
+    const plugin = (name: string, filled: boolean) => ({ plugin: name, entryUuid: name, problem: null, credentials: [cred(`${name}.example.com`, filled)] })
+    useSkillCredentialPromptStore.setState({ prompts: { 'folder:kit': ['plugin:erp', 'plugin:crm'] }, settled: {} })
+    renderHook(() => useDropSettledPrompts({ id: 'folder:kit', skills: [], pluginCredentials: [plugin('erp', false), plugin('crm', true)] } as never, ['plugin:erp', 'plugin:crm']))
+    expect(useSkillCredentialPromptStore.getState().prompts).toEqual({ 'folder:kit': ['plugin:erp'] })
   })
 
   it('leaves the prompt alone while the folder is not known', () => {

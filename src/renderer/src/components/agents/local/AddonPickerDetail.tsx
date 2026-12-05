@@ -14,6 +14,9 @@ import { formatEnvVars, parseEnvVars } from '../../../utils/envVars'
 import { openExternalUrl } from '../../settings/CredentialRow'
 import { settingsInputClass } from '../../settings/SettingsLayout'
 import { ADDON_KIND } from './AddonRow'
+import { useServiceCredentials } from '../../../hooks/useServiceCredentials'
+import { credentialHealth, noMatchingOAuthAppText } from '../../settings/credentialPresentation'
+import { isOAuthAuthorizableType, type ServiceCredentialDto } from '../../../../../shared/serviceCredentials'
 
 export const PICKER_PRIMARY =
   'inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium bg-[var(--color-accent)] text-white ' +
@@ -106,6 +109,66 @@ function credentialName(spec: Record<string, unknown>): string {
     if (typeof value === 'string' && value.trim()) return value
   }
   return 'A credential'
+}
+
+/** What a credential spec under "What it needs" says after its name. */
+export const CREDENTIAL_NEED_TEXT = {
+  connected: 'Connected',
+  signIn: 'Asks you to sign in after Add',
+  signInWith: (app: string) => `Signs in with ${app} after Add`,
+  asks: 'Asks for it after Add'
+} as const
+
+const specString = (spec: Record<string, unknown>, ...keys: string[]): string | null => {
+  for (const key of keys) {
+    const value = spec[key]
+    if (typeof value === 'string' && value.trim()) return value
+  }
+  return null
+}
+
+/**
+ * Where one credential the entry declares (`requires.credentials`: `type`, `slot`, and for an `oauth2_app` slot Core's
+ * `oauth_app` — the application that serves it, `null` when none on this server does, absent on a Core that predates
+ * matching) stands for this account: a usable record of its type and Service URI is Connected; otherwise what happens
+ * after Add — a sign-in (named after the application when Core matched one), nothing to sign in with, or a prompt.
+ */
+export function credentialNeedStatus(spec: Record<string, unknown>, records: readonly ServiceCredentialDto[] | undefined): string {
+  const type = specString(spec, 'type')
+  const slot = specString(spec, 'slot', 'service_uri', 'serviceUri')
+  if (type && slot && records?.some((record) => record.type === type && record.serviceUri === slot && credentialHealth(record).tone === 'ok')) {
+    return CREDENTIAL_NEED_TEXT.connected
+  }
+  if (type === 'oauth2_app' && spec.oauth_app === null) return noMatchingOAuthAppText()
+  if (type && isOAuthAuthorizableType(type)) {
+    const app = spec.oauth_app
+    const name = type === 'oauth2_app' && app && typeof app === 'object' ? (app as { name?: unknown }).name : null
+    return typeof name === 'string' && name.trim() ? CREDENTIAL_NEED_TEXT.signInWith(name) : CREDENTIAL_NEED_TEXT.signIn
+  }
+  return CREDENTIAL_NEED_TEXT.asks
+}
+
+/**
+ * The entry's declared credentials under "What it needs": each name as code, then where it stands for this account
+ * ({@link credentialNeedStatus}). The status waits for the account's list, so it never says one thing and then another.
+ */
+function CredentialNeeds({ credentials }: { credentials: Record<string, unknown>[] }): React.JSX.Element {
+  const records = useServiceCredentials()
+  return (
+    <>
+      {credentials.map((spec, index) => {
+        const status = records.isLoading ? null : credentialNeedStatus(spec, records.data?.items)
+        return (
+          <li key={index} data-credential-need={credentialName(spec)}>
+            <code className="rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]">
+              {credentialName(spec)}
+            </code>
+            {status && <span className="ml-1.5 text-[12px] text-[var(--color-text-muted)]">{status}</span>}
+          </li>
+        )
+      })}
+    </>
+  )
 }
 
 const RUNTIME_LABEL = { node: 'Node.js', python: 'Python', docker: 'Docker' } as const
@@ -457,13 +520,7 @@ export function AddonPickerDetail({
         <section className="mt-4">
           <h4 className={SUBHEADING}>What it needs</h4>
           <ul className="space-y-0.5 text-[13px] text-[var(--color-text)]">
-            {credentials.map((spec, index) => (
-              <li key={index}>
-                <code className="rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]">
-                  {credentialName(spec)}
-                </code>
-              </li>
-            ))}
+            {credentials.length > 0 && <CredentialNeeds credentials={credentials} />}
             {needs.map((need) => (
               <li key={need.key}>
                 {need.text}

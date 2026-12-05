@@ -70,6 +70,14 @@ function grantHealth(state: 'pending_authorization' | 'reauth_required', dto: Gr
   return { tone: 'warning', label: shared ? `Waiting for ${owner} to finish ${signIn}` : `Waiting for ${signIn}` }
 }
 
+/**
+ * An `oauth2_app` skill or plugin slot that no OAuth application on the account's Cinna serves (Core matched none to its
+ * Service URI): only an administrator can add one. `slot` names it where nothing around the sentence does.
+ */
+export function noMatchingOAuthAppText(slot?: string): string {
+  return `No OAuth application on this Cinna server serves ${slot ?? 'it'}. Ask an admin.`
+}
+
 /** A failed connect flow's reason in the user's words; main's message for anything else. `provider`: who it signed in with. */
 export const oauthFlowErrorText = (error: OAuthConnectFlow['error'], provider = 'Google'): string => {
   if (!error) return `${provider} sign-in did not finish.`

@@ -48,7 +48,7 @@ export function useSkillCredentialsWatch(): void {
         const outcome = await window.api.localAgents.get(agentId).catch(() => null)
         folder = outcome?.ok ? outcome.value : null
       }
-      useSkillCredentialPromptStore.getState().settle(agentId, folder ? skillsLackingCredentials(folder, skills).map(({ skill }) => skill.name) : [])
+      useSkillCredentialPromptStore.getState().settle(agentId, folder ? skillsLackingCredentials(folder, skills).map(({ key }) => key) : [])
     })()
   }), [queryClient])
 }
@@ -140,4 +140,18 @@ export function oauthAppsQueryOptions(userId: string | undefined, agentId: strin
 export function useOAuthApps(agentId: string, enabled = true, group: string | null = null) {
   const userId = useAuthStore(s => s.currentUser?.id)
   return useQuery(oauthAppsQueryOptions(userId, agentId, enabled, group))
+}
+/**
+ * The OAuth applications for one `oauth2_app` slot of an agent (`slotKey` as `authorizeSlot` takes it): for a skill or
+ * plugin slot (`skill:<slot>`) those the account's Cinna matches to its Service URI (`matched`, possibly none); otherwise,
+ * or on a Core that cannot match, the account's whole list (`matched: false`). Keyed under the same prefix as
+ * {@link useOAuthApps}, so whatever refreshes the account's list (a refused Authorize, the attach modal) refreshes this.
+ */
+export function slotOAuthAppsQueryOptions(userId: string | undefined, agentId: string, slotKey: string, enabled: boolean) {
+  return { queryKey: ['service-credential-oauth-apps', userId, agentId, 'slot', slotKey], enabled: enabled && !!agentId && !!slotKey, staleTime: 60_000, retry: false,
+    queryFn: async () => credentialResult(await window.api.serviceCredentials.slotOAuthApps(agentId, slotKey)) }
+}
+export function useSlotOAuthApps(agentId: string, slotKey: string, enabled = true) {
+  const userId = useAuthStore(s => s.currentUser?.id)
+  return useQuery(slotOAuthAppsQueryOptions(userId, agentId, slotKey, enabled))
 }

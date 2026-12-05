@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, Circle, Loader2, ShieldCheck } from 'lucide-react'
 import type { CredentialSetupOption, CredentialSetupSkillSlot, CredentialSetupSlot, LocalCredentialType, OAuthAppDto, ServiceCredentialDto, SlotOAuthAction, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
 import type { ProtectedCredentialDto } from '../../../../../shared/credentialsLock'
 import { unwrapLocalAgentOutcome } from '../../../../../shared/localAgents'
-import { credentialResult, useCredentialSetup, useOAuthApps } from '../../../hooks/useServiceCredentials'
+import { credentialResult, slotOAuthAppsQueryOptions, useCredentialSetup, useOAuthApps } from '../../../hooks/useServiceCredentials'
+import { useAuthStore } from '../../../stores/auth.store'
 import { useSlotAuthorize, type SlotAuthorizeState } from '../../../hooks/useSlotAuthorize'
 import { LOCAL_AGENTS_KEY, localAgentKey } from '../../../hooks/useLocalAgents'
 import { autoAttachedKey, useFinishSetupStore } from '../../../stores/finishSetup.store'
@@ -18,7 +19,7 @@ import {
 import { AccountReferenceLabel, CredentialRow } from '../../settings/CredentialRow'
 import { LocalCredentialForm } from '../../settings/LocalCredentialForm'
 import { AnimatedCollapse } from '../../ui/AnimatedCollapse'
-import { attachmentDtoHealth, credentialHealth, credentialOwnership } from '../../settings/credentialPresentation'
+import { attachmentDtoHealth, credentialHealth, credentialOwnership, noMatchingOAuthAppText } from '../../settings/credentialPresentation'
 import { CANCEL, DIALOG_TEXT, DialogFooter, DialogShell, FIELD_BASE, PRIMARY, SECONDARY } from './sharing/ShareDialogs'
 import { isLocalProtectedRow, ProtectedValuesList } from './security/ProtectedValuesList'
 
@@ -123,10 +124,14 @@ function agentSlotNote(slot: CredentialSetupSlot): string | null | undefined {
   return slot.oauth ? sharedNotReadyNote(slot.notReady) : notReadyNote(slot.notReady) ?? undefined
 }
 
-/** Who needs a skill slot, in one line. */
-function neededBy(slot: CredentialSetupSkillSlot): string {
-  const names = slot.skills.join(', ')
-  return `Needed by ${slot.skills.length === 1 ? 'skill' : 'skills'} ${names} · ${slot.type}`
+/** Who needs a skill slot, in one line: its skills, then the marketplace plugins that declare it, and its type. */
+export function neededBy(slot: Pick<CredentialSetupSkillSlot, 'skills' | 'plugins' | 'type'>): string {
+  const plugins = slot.plugins ?? []
+  const who = [
+    slot.skills.length ? `${slot.skills.length === 1 ? 'skill' : 'skills'} ${slot.skills.join(', ')}` : null,
+    plugins.length ? `${plugins.length === 1 ? 'plugin' : 'plugins'} ${plugins.join(', ')}` : null
+  ].filter(Boolean)
+  return `Needed by ${who.join(' and ')} · ${slot.type}`
 }
 
 /**
@@ -501,13 +506,25 @@ export function FinishSetupDialog({
   const oauthAccount = setup.data?.oauthAccount ?? false
   const slots = setup.data?.slots ?? []
   const skillSlots = setup.data?.skillSlots ?? []
-  // An `oauth2_app` slot with no application of its own (a record to create, or one without): the account's list decides what its line offers.
-  const appSlot = [...slots, ...skillSlots].some((slot) => slot.type === 'oauth2_app' && slot.oauth === 'authorize' && !slot.renewsApp)
-  const appsQuery = useOAuthApps(agentId, appSlot && oauthAccount)
-  const oauthApps: AuthorizeApps = appsQuery.isLoading ? { loading: true, list: [] } : { loading: false, list: appsQuery.isError ? null : appsQuery.data ?? [] }
+  // An `oauth2_app` slot with no application of its own (a record to create, or one without) offers what its line lists:
+  // for an agent slot the account's applications; for a skill or plugin slot those Core matches to its Service URI
+  // (`slotOAuthApps`, in Core's order), or the account's list where Core cannot match.
+  const needsApp = (slot: Pick<CredentialSetupSlot, 'type' | 'oauth' | 'renewsApp'>): boolean => slot.type === 'oauth2_app' && slot.oauth === 'authorize' && !slot.renewsApp
+  const appsQuery = useOAuthApps(agentId, slots.some(needsApp) && oauthAccount)
+  const oauthApps: AuthorizeApps = appsQuery.isLoading ? { loading: true, list: [], matched: false } : { loading: false, list: appsQuery.isError ? null : appsQuery.data ?? [], matched: false }
+  const userId = useAuthStore((s) => s.currentUser?.id)
+  const appSkillSlots = oauthAccount ? skillSlots.filter(needsApp).map((slot) => `skill:${slot.slot}`) : []
+  const slotAppQueries = useQueries({ queries: appSkillSlots.map((key) => slotOAuthAppsQueryOptions(userId, agentId, key, true)) })
+  const slotAppsOf = (key: string): AuthorizeApps => {
+    const query = slotAppQueries[appSkillSlots.indexOf(key)]
+    if (!query || query.isLoading) return { loading: true, list: [], matched: false }
+    if (query.isError || !query.data) return { loading: false, list: null, matched: false }
+    return { loading: false, list: query.data.apps, matched: query.data.matched }
+  }
   /** An OAuth slot's authorize line: the slot's key (`skill:<slot>` for a skill slot) and the record a Reconnect renews. */
   const authorizeOf = (slot: Pick<CredentialSetupSlot, 'type' | 'oauth' | 'attached' | 'notReady' | 'renewsApp'>, key: string): AuthorizeProps | null => slot.oauth ? {
-    action: slot.oauth, account: oauthAccount, state: google.stateOf(key), type: slot.type, apps: slot.type === 'oauth2_app' && !slot.renewsApp ? oauthApps : null, ownApp: slot.renewsApp ?? null,
+    action: slot.oauth, account: oauthAccount, state: google.stateOf(key), type: slot.type,
+    apps: slot.type === 'oauth2_app' && !slot.renewsApp ? (key.startsWith('skill:') ? slotAppsOf(key) : oauthApps) : null, ownApp: slot.renewsApp ?? null,
     renews: slot.oauth === 'reconnect' ? (slot.attached?.credential ?? slot.notReady) : null,
     onAuthorize: (oauthAppId) => google.authorize(key, oauthAppId), onReopen: () => google.reopen(key), onCancel: () => google.cancel(key)
   } : null
@@ -603,7 +620,7 @@ export function FinishSetupDialog({
         {skillSlots.length > 0 && (
           <div className="space-y-2 pt-1">
             <div className={DIALOG_TEXT}>
-              <span className="font-medium text-[var(--color-text)]">Skills</span> find these by Service URI. A missing one does not stop the agent; the skill fails when it needs it.
+              <span className="font-medium text-[var(--color-text)]">{skillSlots.some((slot) => slot.plugins?.length) ? 'Skills and plugins' : 'Skills'}</span> find these by Service URI. A missing one does not stop the agent; the skill fails when it needs it.
             </div>
             {skillSlots.map((skillSlot) => (
               <SlotRow
@@ -674,10 +691,11 @@ function KeyName({ name, prefix }: { name: string; prefix: string | null }): Rea
 }
 
 /**
- * The account's OAuth applications, for an `oauth2_app` slot's line: `list` null when they could not be read
- * (Authorize then asks main, which answers why).
+ * The OAuth applications an `oauth2_app` slot's line offers: `list` null when they could not be read (Authorize then
+ * asks main, which answers why). `matched`: Core matched them to the slot's Service URI (a skill or plugin slot), so an
+ * empty list means none on this server serves it; otherwise they are the account's whole list.
  */
-interface AuthorizeApps { loading: boolean; list: OAuthAppDto[] | null }
+interface AuthorizeApps { loading: boolean; list: OAuthAppDto[] | null; matched: boolean }
 /** A missing OAuth slot's authorize line, as the dialog wires it. */
 interface AuthorizeProps {
   action: SlotOAuthAction
@@ -745,9 +763,10 @@ function AuthorizeLine({ authorize, offered }: { authorize: AuthorizeProps; offe
   const google = authorize.type !== 'oauth2_app'
   // An `oauth2_app` Authorize: nothing to sign in with yet says so, and offers no button.
   if (!blocked && apps && action === 'authorize' && !apps.loading && appList?.length === 0) {
+    const none = apps.matched ? noMatchingOAuthAppText() : NO_OAUTH_APPS
     return (
       <div data-testid="authorize-line" className={AUTHORIZE_LINE}>
-        <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-text-muted)]" title={NO_OAUTH_APPS}>{NO_OAUTH_APPS}</span>
+        <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-text-muted)]" title={none}>{none}</span>
       </div>
     )
   }

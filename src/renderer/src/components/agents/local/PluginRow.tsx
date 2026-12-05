@@ -13,6 +13,7 @@ import { SettingsBadge, SettingsButton, SettingsIconButton, SettingsSwitch } fro
 import { AddonRow, agentSwitchName } from './AddonRow'
 import { EMPTY_SETUP_DRAFT, SetupStep, type SetupDraft } from './AddonPickerDetail'
 import { ADDONS_KEY } from '../../../hooks/useAddonDirectory'
+import { heldByUnavailableAccount, type LocalAgentPluginCredentials, type LocalAgentSkillCredential } from '../../../../../shared/localAgents'
 
 export const PLUGIN_ROW_TEXT = {
   unavailable: 'No longer available to you',
@@ -37,6 +38,13 @@ export const PLUGIN_ROW_TEXT = {
     enable: 'Turned off on this computer'
   } satisfies Record<AddonNextStep, string>,
   connectorNeeds: (server: string, need: string) => `${server}: ${need.charAt(0).toLowerCase()}${need.slice(1)}`,
+  /** Its credential slots nothing fills yet: the one named, several counted. */
+  needsCredential: 'Needs a credential:',
+  needsCredentials: (count: number) => `Needs ${count} credentials`,
+  finishSetup: 'Finish setup',
+  finishSetupTitle: (plugin: string) => `Attach the credentials ${plugin} needs`,
+  /** Its `.cinna-plugin/plugin.json` is there but declares nothing: why. */
+  manifestProblem: (problem: string) => `Its .cinna-plugin/plugin.json was not read: ${problem}`,
   ok: 'Every part of it reaches this agent'
 } as const
 
@@ -96,6 +104,14 @@ function connectorFailure(server: PluginPinStatus['mcpServers'][number], provide
   if (!provider) return null
   const health = mcpHealth(provider)
   return health.tone === 'error' ? health.label : null
+}
+
+/**
+ * The plugin's credential slots that nothing fills (`filled === false`; not judged is not missing), without those an
+ * unavailable account holds — the composer's account row tells those.
+ */
+export function pluginMissingCredentials(credentials: LocalAgentPluginCredentials | null | undefined): LocalAgentSkillCredential[] {
+  return credentials?.credentials.filter((slot) => slot.filled === false && !heldByUnavailableAccount(slot)) ?? []
 }
 
 /** What this engine leaves out of a partly compatible plugin, as a muted fact; null otherwise. */
@@ -333,7 +349,9 @@ export function PluginRow({
   plugin,
   providers,
   actions,
-  estimate
+  estimate,
+  credentials,
+  onFinishSetup
 }: {
   plugin: PluginPinStatus
   /** Settings → MCP's connectors, for each managed connector's live state. */
@@ -341,11 +359,18 @@ export function PluginRow({
   actions: PluginRowActions
   /** What it puts in front of the model up front, on the title line; nothing when unknown. */
   estimate?: { label: string; tooltip: string | null } | null
+  /** Its entry in the agent's `pluginCredentials` (delivered plugins only); absent otherwise. */
+  credentials?: LocalAgentPluginCredentials | null
+  /** Opens the agent's Finish setting up dialog; offered beside a credential slot nothing fills. */
+  onFinishSetup?: () => void
 }): React.JSX.Element {
   const [expanded, setExpanded] = useState(false)
   const [setups, setSetups] = useState<Record<string, ConnectorSetup>>({})
   const title = plugin.title || plugin.name
-  const issues = pluginIssues(plugin, providers)
+  const problem = credentials?.problem ? PLUGIN_ROW_TEXT.manifestProblem(credentials.problem) : null
+  const issues: PluginIssue[] = [...pluginIssues(plugin, providers), ...(problem ? [{ tone: 'warning' as const, text: problem }] : [])]
+  const missing = pluginMissingCredentials(credentials)
+  const missingTitle = missing.map((slot) => `${slot.slot} (${slot.type})${slot.description ? ` — ${slot.description}` : ''}`).join('\n')
   // Open, a connector says its own problem on its line: the row does not say it again.
   const shownIssues = expanded ? issues.filter((issue) => !issue.part) : issues
   const fact = pluginFact(plugin)
@@ -418,7 +443,7 @@ export function PluginRow({
       }
       subline={
         // Off for the agent is the title line's badge, not this line: toggling never grows or shrinks the row.
-        (summary || fact) && (
+        (summary || fact || missing.length > 0) && (
           <div className="-mt-1 px-4 pb-2.5">
             {summary && (
               <p data-plugin-summary className="truncate text-[13px] text-[var(--color-text-secondary)]">
@@ -429,6 +454,35 @@ export function PluginRow({
               <p data-plugin-fact className="truncate text-[13px] text-[var(--color-text-muted)]" title={fact}>
                 {fact}
               </p>
+            )}
+            {missing.length > 0 && (
+              // The Skills row's Needs line: a slot as code, its warning glyph, and Finish setup at the line's end.
+              <div data-plugin-credentials title={missingTitle} className="flex min-w-0 items-center gap-1.5 text-[12px]">
+                <CredentialStatusGlyph
+                  health={{ tone: 'warning', label: missing.length === 1 ? `No credential for ${missing[0].slot} is attached yet` : `${missing.length} credentials are not attached yet` }}
+                  size={12}
+                />
+                {missing.length === 1 ? (
+                  <>
+                    <span className="shrink-0 text-[var(--color-text-muted)]">{PLUGIN_ROW_TEXT.needsCredential}</span>
+                    <code className="min-w-0 truncate rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]">
+                      {missing[0].slot}
+                    </code>
+                  </>
+                ) : (
+                  <span className="min-w-0 truncate text-[var(--color-text-muted)]">{PLUGIN_ROW_TEXT.needsCredentials(missing.length)}</span>
+                )}
+                {onFinishSetup && (
+                  <button
+                    type="button"
+                    onClick={onFinishSetup}
+                    title={PLUGIN_ROW_TEXT.finishSetupTitle(title)}
+                    className="ml-auto shrink-0 font-medium text-[var(--color-accent)] underline-offset-2 hover:underline"
+                  >
+                    {PLUGIN_ROW_TEXT.finishSetup}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )

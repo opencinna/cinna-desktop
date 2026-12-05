@@ -4,7 +4,7 @@ import { StrictMode, createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AutoAttachedCredential, CredentialSetupDto, CredentialSetupSkillSlot, CredentialSetupSlot, OAuthConnectFlow, ServiceCredentialDto } from '../../../../../shared/serviceCredentials'
 import { useFinishSetupStore } from '../../../stores/finishSetup.store'
-import { notReadyNote, useFinishSetup } from './FinishSetupDialog'
+import { neededBy, notReadyNote, useFinishSetup } from './FinishSetupDialog'
 
 /**
  * The Finish setup dialog: what each slot row says, the two writes, and that
@@ -27,7 +27,7 @@ const attach = vi.fn(async () => ({ ok: true, value: [] }))
 let skillAttached: AutoAttachedCredential[] = []
 const setupSkills = vi.fn(async () => ({ ok: true, value: skillAttached }))
 const skillSlot = (over: Partial<CredentialSetupSkillSlot>): CredentialSetupSkillSlot => ({
-  slot: 'erp-api', type: 'api_token', skills: ['erp-orders'], description: null, state: 'missing', attached: null,
+  slot: 'erp-api', type: 'api_token', skills: ['erp-orders'], plugins: [], description: null, state: 'missing', attached: null,
   typeMismatch: null, account: null, notLocal: null, notReady: null, options: [], provision: null, oauth: null, ...over
 })
 const openCredentials = vi.fn(async (): Promise<unknown> => ({ created: false, revealed: false }))
@@ -42,12 +42,13 @@ const authorizeSlot = vi.fn(async (_id: string, slotKey: string): Promise<unknow
 const reopenOAuth = vi.fn(async () => ({ ok: true, value: undefined }))
 const cancelOAuth = vi.fn(async () => ({ ok: true, value: undefined }))
 const oauthApps = vi.fn(async (): Promise<unknown> => ({ ok: true, value: [] }))
+const slotOAuthApps = vi.fn(async (): Promise<unknown> => ({ ok: true, value: { matched: false, apps: [] } }))
 const gflow = (over: Partial<OAuthConnectFlow>): OAuthConnectFlow => ({ id: 'flow-1', agentId: AGENT, group: 'acct', type: 'gmail_oauth_readonly', oauthAppId: null, provider: 'Google', credentialId: 'g-1',
   reconnect: false, slot: 'mail', state: 'waiting', error: null, expiresAt: Date.now() + 600_000, ...over })
 const listUsers = vi.fn(async () => [{ id: 'account-a', type: 'cinna_user', username: 'alice@corp.com', displayName: 'alice', hasPassword: false, cinnaServerUrl: 'https://core.corp' }])
 const login = vi.fn(async (_data: { userId: string }): Promise<unknown> => ({ success: false, error: 'The profile could not be opened here.' }))
 window.api = {
-  serviceCredentials: { setupState, attach, setupSkills, oauthFlow, authorizeSlot, reopenOAuth, cancelOAuth, oauthApps, onChanged: () => () => {} },
+  serviceCredentials: { setupState, attach, setupSkills, oauthFlow, authorizeSlot, reopenOAuth, cancelOAuth, oauthApps, slotOAuthApps, onChanged: () => () => {} },
   localAgents: { setEnvValues, openCredentials },
   auth: { listUsers, login }
 } as never
@@ -68,6 +69,7 @@ const field = (name: string, key: string) => within(row(name)).getByLabelText(ke
 beforeEach(() => {
   setupState.mockClear(); attach.mockClear(); setEnvValues.mockClear(); openCredentials.mockClear(); setupSkills.mockClear()
   oauthFlow.mockClear(); authorizeSlot.mockClear(); reopenOAuth.mockClear(); cancelOAuth.mockClear(); oauthApps.mockReset(); oauthApps.mockResolvedValue({ ok: true, value: [] }); flowNow = null
+  slotOAuthApps.mockReset(); slotOAuthApps.mockResolvedValue({ ok: true, value: { matched: false, apps: [] } })
   skillAttached = []
   useFinishSetupStore.setState({ pending: [], autoAttached: {} })
   setup = {
@@ -585,6 +587,71 @@ describe('Finish setup: OAuth application slots', () => {
     await openWith([erp({ notReady: odooRecord({ oauthStatus: 'app_disabled' }) })])
     expect(within(row('erp')).getByText('ERP for invoices fits it, but its OAuth application is turned off on Cinna.')).toBeTruthy()
     expect(await within(line()).findByText('Sign in with Other ERP to connect it.')).toBeTruthy()
+  })
+})
+
+describe('Finish setup: plugin credential slots', () => {
+  const app = (id: string, name: string) => ({ id, name, description: null })
+  const erpSlot = (over: Partial<CredentialSetupSkillSlot> = {}) => skillSlot({ slot: 'erp.example.com', type: 'oauth2_app', skills: [], plugins: ['erp-suite'], oauth: 'authorize', ...over })
+  const skillRow = () => screen.getByTestId('finish-setup-skill-slot-erp.example.com')
+  async function openWith(skillSlots: CredentialSetupSkillSlot[]) {
+    setup = { oauthAccount: true, setupNeeded: true, slots: [], skillSlots }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await screen.findByTestId('finish-setup-skill-slot-erp.example.com')
+    await waitFor(() => expect(oauthFlow).toHaveBeenCalled())
+  }
+  const line = () => within(skillRow()).getByTestId('authorize-line')
+
+  it('names the skills and plugins that need a slot', () => {
+    expect(neededBy({ skills: ['a'], plugins: [], type: 'api_token' })).toBe('Needed by skill a · api_token')
+    expect(neededBy({ skills: [], plugins: ['erp-suite'], type: 'oauth2_app' })).toBe('Needed by plugin erp-suite · oauth2_app')
+    expect(neededBy({ skills: ['a'], plugins: ['erp-suite'], type: 'oauth2_app' })).toBe('Needed by skill a and plugin erp-suite · oauth2_app')
+    expect(neededBy({ skills: ['a', 'b'], plugins: ['x', 'y'], type: 'api_token' })).toBe('Needed by skills a, b and plugins x, y · api_token')
+  })
+
+  it('heads the list Skills and plugins, and offers only the applications Core matched to the slot, in its order', async () => {
+    oauthApps.mockResolvedValue({ ok: true, value: [app('app-1', 'Unrelated'), app('app-2', 'Company ERP'), app('app-3', 'Other ERP')] })
+    slotOAuthApps.mockResolvedValue({ ok: true, value: { matched: true, apps: [app('app-3', 'Other ERP'), app('app-2', 'Company ERP')] } })
+    await openWith([erpSlot()])
+    expect(within(dialog()).getByText('Skills and plugins')).toBeTruthy()
+    expect(within(skillRow()).getByText('Needed by plugin erp-suite · oauth2_app')).toBeTruthy()
+    const picker = await within(line()).findByRole('combobox', { name: 'OAuth application' }) as HTMLSelectElement
+    expect([...picker.options].map((option) => option.textContent)).toEqual(['Other ERP', 'Company ERP'])
+    expect(picker.value).toBe('app-3')
+    expect(slotOAuthApps).toHaveBeenCalledWith(AGENT, 'skill:erp.example.com')
+    // The account's list is for agent slots only.
+    expect(oauthApps).not.toHaveBeenCalled()
+    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'skill:erp.example.com', 'app-3'))
+  })
+
+  it('names the one matched application and signs in with it', async () => {
+    slotOAuthApps.mockResolvedValue({ ok: true, value: { matched: true, apps: [app('app-2', 'Company ERP')] } })
+    await openWith([erpSlot()])
+    expect(await within(line()).findByText('Sign in with Company ERP to connect it.')).toBeTruthy()
+    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'skill:erp.example.com', 'app-2'))
+  })
+
+  it('says only an admin can help when Core matched none, with no Authorize', async () => {
+    slotOAuthApps.mockResolvedValue({ ok: true, value: { matched: true, apps: [] } })
+    await openWith([erpSlot()])
+    expect(await within(line()).findByText('No OAuth application on this Cinna server serves it. Ask an admin.')).toBeTruthy()
+    expect(within(line()).queryByRole('button')).toBeNull()
+  })
+
+  it('keeps today’s sentence when Core cannot match and the account has none', async () => {
+    await openWith([erpSlot()])
+    expect(await within(line()).findByText('No OAuth application is set up on Cinna yet. Ask an administrator to register one.')).toBeTruthy()
+  })
+
+  it('shows main’s refusal under the slot when no application serves it after all', async () => {
+    slotOAuthApps.mockResolvedValue({ ok: true, value: { matched: false, apps: [app('app-1', 'Only app')] } })
+    authorizeSlot.mockResolvedValueOnce({ ok: false, code: 'no_matching_oauth_app', message: 'No OAuth application on this Cinna server serves erp.example.com. Ask an administrator.' })
+    await openWith([erpSlot()])
+    fireEvent.click(await within(line()).findByRole('button', { name: 'Authorize' }))
+    expect(await within(skillRow()).findByRole('alert')).toHaveProperty('textContent', 'No OAuth application on this Cinna server serves erp.example.com. Ask an administrator.')
   })
 })
 
