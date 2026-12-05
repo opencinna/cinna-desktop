@@ -2529,7 +2529,7 @@ export const localAgentService = {
    * longer window (Until Cinna quits counts as the longest), asks for the user's presence
    * first. Refused for a vault agent (its credentials are inside the VM) and, when turning
    * it on, for a kit agent whose credential helper needs an update (an older helper
-   * cannot read the broker safely, below 1.29.1). Codes come back as data, never thrown: a thrown code does not
+   * cannot read the broker safely, below 1.35.1). Codes come back as data, never thrown: a thrown code does not
    * reach the renderer.
    *
    * Kept in the `userData` sidecar beside the delegation permissions (never in the

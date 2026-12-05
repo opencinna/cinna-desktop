@@ -45,6 +45,7 @@ import { agentCredentialKey } from './files'
 import { secretFileValues } from './transforms'
 import { autoMatch } from './slotMatch'
 import { credentialHelper } from './helper'
+import { compareVersionStrings } from '../../../shared/kit/contractVersion'
 import { clearCredentialRedaction, redactCredentialText } from '../../security/serviceCredentialRedaction'
 
 const run = promisify(execFile)
@@ -78,7 +79,7 @@ afterEach(async () => {
 
 function addAgent(kind: 'kit' | 'bare') {
   const path = join(world.home, kind); mkdirSync(path)
-  // A kit agent carries the bundled helper (1.29.1, the broker floor); `skills` marks it kit.
+  // A kit agent carries the bundled helper (at or above the broker floor); `skills` marks it kit.
   if (kind === 'kit') { mkdirSync(join(path, 'scripts')); copyFileSync(join(kitScripts, 'cinna_credentials.py'), join(path, 'scripts', 'cinna_credentials.py')) }
   const a = { id: `folder:${kind}`, kind, path, name: kind === 'kit' ? 'Ledger' : 'Bare', ...(kind === 'kit' ? { skills: [] } : {}) }
   world.agents.push(a); return a
@@ -226,12 +227,13 @@ describe('Credentials Lock delivery', () => {
     noFiles(a)
   })
 
-  it('1.29.0 is below the floor (it recreates scratch after a lock); the bundled helper is not', async () => {
+  it('1.35.0 is below the floor (it may state that version without reading CINNA_SLOTS_*); the bundled helper is not', async () => {
     const a = addAgent('kit')
     const helper = join(a.path, 'scripts', 'cinna_credentials.py')
-    expect(readFileSync(helper, 'utf8')).toMatch(/^HELPER_VERSION = "1\.(29\.[1-9]|[3-9]\d\.\d+)"$/m)
+    const bundled = /^HELPER_VERSION = "([^"]+)"$/m.exec(readFileSync(helper, 'utf8'))?.[1] ?? ''
+    expect(compareVersionStrings(bundled, '1.35.1')).toBeGreaterThanOrEqual(0)
     expect(credentialHelper.predatesBroker(a.id)).toBe(false)
-    writeFileSync(helper, readFileSync(helper, 'utf8').replace(/^HELPER_VERSION = .*$/m, 'HELPER_VERSION = "1.29.0"'))
+    writeFileSync(helper, readFileSync(helper, 'utf8').replace(/^HELPER_VERSION = .*$/m, 'HELPER_VERSION = "1.35.0"'))
     expect(credentialHelper.predatesBroker(a.id)).toBe(true)
     await localToken(a)
     await lockOn(a)

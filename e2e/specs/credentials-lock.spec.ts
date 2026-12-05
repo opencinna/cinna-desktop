@@ -72,7 +72,8 @@ import { MANIFEST_FILE } from '../../src/shared/kit/manifest'
  *     read it with credential_file_path("signing.pem")` appear, and a script reading it through the
  *     kit reader (path and bytes) gets the same SHA-256, its scratch copy gone at exit. A service-
  *     account JSON fills the declared `google_service_account` slot. A 2 MiB file, a symlink and a
- *     file under a 1.29.1 helper stay with their outside reasons; Update helper then protects it.
+ *     file under a helper too old to serve files (1.29.1) stay with their outside reasons; Update helper
+ *     then installs the bundled one, at or above the lock's floor, and protects it.
  *   - W7 files (Credentials tab since round 3): Replace… from the fake open dialog (the next read gets the new bytes), Reveal of a
  *     text file (approved: shown then hidden; refused: nothing), a binary file's size + SHA-256 and
  *     Save a copy… through the fake save dialog (same bytes), Remove.
@@ -915,11 +916,14 @@ test('W6 files outside the lock: a 2 MiB file and a symlink stay with their reas
     expect(readFileSync(target, 'utf8')).toBe(PEM_TEXT)
   })
 
-  await test.step('under a 1.29.1 helper a new file stays, and Update helper then protects it', async () => {
+  await test.step('under a helper too old for files (1.29.1) a new file stays, and Update helper then protects it', async () => {
     const helperPath = join(arranged.agent.path, 'scripts', 'cinna_credentials.py')
     const bundled = readFileSync(helperPath, 'utf8')
-    expect(bundled).toMatch(/^HELPER_VERSION = "1\.30\.0"$/m)
-    writeFileSync(helperPath, bundled.replace(/^HELPER_VERSION = "1\.30\.0"$/m, 'HELPER_VERSION = "1.29.1"'))
+    // Whatever version the bundle carries: a replace that matched nothing would test nothing.
+    const versionLine = /^HELPER_VERSION = "\d+\.\d+\.\d+"$/m
+    expect(bundled).toMatch(versionLine)
+    writeFileSync(helperPath, bundled.replace(versionLine, 'HELPER_VERSION = "1.29.1"'))
+    expect(readFileSync(helperPath, 'utf8')).toMatch(/^HELPER_VERSION = "1\.29\.1"$/m)
     writeFileSync(join(credentialsDir, PEM), PEM_TEXT)
     await expect(outside).toHaveText(`${PEM} is outside the Credentials Lock: the credential helper is too old to serve files, so it stays a plain file in credentials/.`, { timeout: 15_000 })
     const update = cinna.page.getByRole('button', { name: 'Update helper', exact: true })

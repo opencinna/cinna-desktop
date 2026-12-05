@@ -48,7 +48,7 @@ export interface CredentialsLockStatusDto {
   method: CredentialsLockMethod
   /** Reads waiting for the user right now: the credentials they asked for, and since when. */
   pending: { credentialNames: string[]; since: number } | null
-  /** A kit agent whose credential helper predates the broker floor (< 1.29.1): it cannot run locked. */
+  /** A kit agent whose credential helper predates the broker floor (< 1.35.1): it cannot run locked. */
   helperOutdated: boolean
   /**
    * What is in a kit agent's `credentials/` and stays outside the lock, computed from the
@@ -233,10 +233,12 @@ export const CREDENTIALS_LOCK_CHANGED = 'credentials-lock:changed'
 export interface CredentialsLockChangedEvent { agentId: string }
 
 /**
- * The oldest kit helper a locked agent may run (contract 1.29.1). 1.29.0 first read the broker, but
- * it recreated the scratch directory after a lock, so it could write a key file once locked.
+ * The oldest kit helper a locked agent may run: the first that reads the `CINNA_SLOTS_*` names.
+ * An older one reads only `CINNA_CREDENTIALS_*`, which an engine may scrub, so it can miss the
+ * broker and report a slot as missing instead of locked. (Contract 1.29.0 first read the broker;
+ * 1.29.1 stopped it recreating the scratch directory after a lock.)
  */
-export const CREDENTIALS_LOCK_MIN_HELPER_VERSION = '1.29.1'
+export const CREDENTIALS_LOCK_MIN_HELPER_VERSION = '1.35.1'
 /**
  * The oldest kit helper whose agent gets files in `credentials/` protected (contract 1.30.0, P4):
  * an older one has no `credential_file_path`, so a file moved into the lock could not be read.
