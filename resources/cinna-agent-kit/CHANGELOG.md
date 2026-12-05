@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `1a28e7f9ae447b12`.
+Your current kit is version `a1b97ef3471a11d0`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,19 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.34.0 — OAuth2 Application credentials
+
+Additive. Every 1.x folder stays valid; existing agents need no action.
+
+New credential type `oauth2_app`: a user's grant on an OAuth application an
+administrator registered on the platform (any provider, for example Odoo). It is
+accepted as a slot type in `cinna-agent.json` and in a skill's `credentials`. The
+agent sees `access_token`, `token_type`, `expires_at`, `scope`, `granted_user_email`,
+`granted_user_name`, `api_base_url`, `agent_params`, `oauth_app_name` and `identity`,
+never `refresh_token`; read the token with `credentials.access_token(...)`. Refusals:
+`pending_authorization`, `reauthorization_required`, `token_unavailable` and the new
+`oauth_app_disabled` (the entry has no `access_token`). Guide 04 documents it.
 
 ## 1.33.0 — agent roles and the on-request review
 

@@ -128,6 +128,7 @@ const KNOWN_CREDENTIAL_TYPES = new Set([
   'gmeet_oauth',
   'gmeet_oauth_readonly',
   'gtasks_oauth',
+  'oauth2_app',
   'google_service_account',
   'api_token',
   'ssh_key',

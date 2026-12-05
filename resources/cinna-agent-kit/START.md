@@ -160,4 +160,4 @@ It compares `.cinna-kit/VERSION` against `https://opencinna.io/api/agent-start/v
 
 ---
 
-Kit version 1a28e7f9ae447b12 · https://opencinna.io/agent-start · human-readable page: https://opencinna.io/agent-start?format=html
+Kit version a1b97ef3471a11d0 · https://opencinna.io/agent-start · human-readable page: https://opencinna.io/agent-start?format=html
