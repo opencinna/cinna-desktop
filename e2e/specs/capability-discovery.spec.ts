@@ -145,7 +145,7 @@ async function fakeCore(options: { apps: App[]; match: App[]; records?: FakeReco
       }
       if (kinds.includes('agent')) {
         rows.push({ ...base, publisher: null, ref: `agent:${OWN_AGENT.id}`, kind: 'agent', name: 'finance-planner', title: OWN_AGENT.title, summary: 'Plans the finance calendar.',
-          source: { type: 'own_agents', id: 'core-own-agents', name: 'Your agents', trust: 'catalog' }, actions: ['delegate'],
+          source: { type: 'own_agents', id: 'core-own-agents', name: 'Your agents', trust: 'own' }, actions: ['delegate'],
           agent: { sub_kind: 'own_agent', agent_id: OWN_AGENT.id, bundle_id: null, connector_id: null }, web_url: `${host}/agent/${OWN_AGENT.id}` })
       }
       return rows

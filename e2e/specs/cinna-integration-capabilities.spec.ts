@@ -76,10 +76,10 @@ test.describe('capability discovery against a real cinna-core', () => {
     if (!coreRow) missing = `core's capability search answers no plugin for "${QUERY}"`
   })
 
-  async function scenario(upTo: 'search' | 'propose' | 'knowledge'): Promise<void> {
+  async function scenario(upTo: 'search' | 'propose' | 'knowledge' | 'agent'): Promise<void> {
     const live = config as LiveCinnaConfig
     const row = coreRow as Row
-    if (upTo !== 'knowledge') expect(row.source.id, 'core names its marketplace by id').toMatch(CORE_SOURCE_ID)
+    if (upTo !== 'knowledge' && upTo !== 'agent') expect(row.source.id, 'core names its marketplace by id').toMatch(CORE_SOURCE_ID)
     const fixture: TeamFixtureBase = { server: live.serverUrl, tag: TAG, admin: { id: '', token: '' }, people: { a: person!, b: person!, c: person! } }
     const app = new PersonApp('a', person!, makeSandbox(), fixture, {}, [join(repoRoot, 'e2e', 'fixtures', 'openExternalRecorder.cjs')])
     const fake = await scriptAcpEngine()
@@ -106,6 +106,21 @@ test.describe('capability discovery against a real cinna-core', () => {
       await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(1)
       await expect(app.page.locator('[data-cinna-notice="building_mode"]')).toHaveCount(0)
 
+      if (upTo === 'agent') {
+        // Own agents cost no embedding: core's own row (`own_agents`, trust `own`) must reach the agent, not be dropped as an unknown trust.
+        fake.calls[0].release({ tools: [{ name: 'capabilities_search', args: { q: process.env.CINNA_E2E_AGENT_QUERY || 'agent', kinds: ['agent'] } }] })
+        await expect.poll(() => fake.tools.length, { timeout: 60_000 }).toBe(1)
+        const answer = jsonOf(fake.tools[0])
+        expect(answer.status, JSON.stringify(answer)).not.toBe('refused')
+        const hits = ((answer.data ?? []) as Row[]).filter((r) => r.kind === 'agent')
+        test.skip(hits.length === 0, `this account has no agent the search answers (warnings: ${JSON.stringify(answer.warnings ?? null)})`)
+        const own = hits.find((r) => r.source.type === 'own_agents')
+        test.skip(!own, `no own-agent row among: ${hits.map((r) => r.source.type).join(', ')}`)
+        expect(own!.source.trust).toBe('own')
+        fake.tools[0].release({ text: 'Found.' })
+        expect(fake.unexpected).toEqual([])
+        return
+      }
       if (upTo === 'knowledge') {
         // The one knowledge search of this spec: core's own row (`source.type` knowledge_source) through main, not the addon fallback.
         fake.calls[0].release({ tools: [{ name: 'capabilities_search', args: { q: KNOWLEDGE_QUERY, kinds: ['knowledge'] } }] })
@@ -185,6 +200,11 @@ test.describe('capability discovery against a real cinna-core', () => {
     test.skip(KNOWLEDGE_QUERY === '', 'set CINNA_E2E_KNOWLEDGE_QUERY (each knowledge search costs core a paid embedding)')
     test.setTimeout(4 * 60_000)
     await scenario('knowledge')
+  })
+
+  test('an own-agent search is answered by core with trust own', async () => {
+    test.setTimeout(4 * 60_000)
+    await scenario('agent')
   })
 
   test('the ref core returned proposes: a card whose trusted item carries core’s marketplace source id', async () => {
