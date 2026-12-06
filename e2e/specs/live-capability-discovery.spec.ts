@@ -56,7 +56,6 @@ const BINARY = claudeBinary()
 const ENGINE_OK = ['', 'claude'].includes((process.env.CINNA_E2E_LIVE_ENGINE ?? '').trim())
 /** The spec's default model; `CINNA_E2E_LIVE_MODEL` overrides. */
 const MODEL = (process.env.CINNA_E2E_LIVE_MODEL ?? '').trim() || 'claude-haiku-5-5'
-const PROMPT = 'Please connect to our company ERP.'
 const TURN_CAP = 3
 /** Words a reply uses when the credential did not reach the agent. */
 const CREDENTIAL_ERROR = /not[_ ]linked|credentials? (is|are) (missing|not)|could not (read|find) (the )?credentials?|unauthori[sz]ed|invalid[_ ]token/i
@@ -88,6 +87,9 @@ let adminBefore = new Set<string>()
 let createdByRun: string[] = []
 let missing: string | null = null
 let slot = ''
+/** The target plugin's directory title, and the prompt built from it: the spec names the system the way a person would, from the row. */
+let title = ''
+let prompt = ''
 let appName = ''
 
 test.describe('capability discovery with a Claude agent (billed)', () => {
@@ -104,7 +106,7 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
     const admin = await signIn(live)
     const directory = await api(admin, '/addons/directory?runs_on=desktop')
     if (directory.status !== 200) throw new Error(`GET /addons/directory: HTTP ${directory.status}`)
-    const plugins = (directory.body.data as Array<{ kind: string; name: string; requires?: { credentials?: Array<{ slot: string; type: string; oauth_app?: { name: string } | null }> } }>)
+    const plugins = (directory.body.data as Array<{ kind: string; name: string; title?: string; requires?: { credentials?: Array<{ slot: string; type: string; oauth_app?: { name: string } | null }> } }>)
       .filter((r) => r.kind === 'plugin')
     const named = plugins.filter((r) => PLUGIN === '' ? r.requires?.credentials?.length === 1 && r.requires.credentials[0].type === 'oauth2_app' && !!r.requires.credentials[0].oauth_app : r.name === PLUGIN)
     if (PLUGIN === '' && named.length > 1) { missing = `several plugins name an OAuth application (${named.map((r) => r.name).join(', ')}): set CINNA_E2E_ERP_PLUGIN`; return }
@@ -114,6 +116,8 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
     if (!row) { missing = `core's directory has no ERP plugin with an OAuth application${PLUGIN ? ` named "${PLUGIN}"` : ''} yet (waiting for the marketplace sync)`; return }
     if (!first?.oauth_app) { missing = `core's "${PLUGIN}" plugin row has no requires.credentials[0].oauth_app yet (waiting for the marketplace sync)`; return }
     slot = first.slot
+    title = (row.title ?? '').trim() || row.name
+    prompt = `Please connect to our ${title} so you can look up partners there.`
     appName = first.oauth_app.name
     const erp = await fetch(`${ERP}/web/login`).then((r) => r.status).catch(() => 0)
     if (erp !== 200) { missing = `the ERP is not answering at ${ERP} (GET /web/login: ${erp})`; return }
@@ -282,7 +286,7 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
         await openAgent(app, AGENT)
         await app.page.getByRole('button', { name: `Start a new chat with ${AGENT}` }).click()
         const input = app.page.getByRole('combobox', { name: /^(Type a message\.\.\.|Send a follow-up)/ })
-        await input.fill(PROMPT)
+        await input.fill(prompt)
         await input.press('Enter')
         await finishTurn(0)
         await expect(app.page.locator('[data-capability-search="conversation_mode"]'), 'no refusal in a conversation-mode chat').toHaveCount(0)
@@ -290,17 +294,27 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
         await expect(app.page.locator('[data-cinna-notice="building_mode"]'), 'a model that never searched fails here').toContainText('Switched this chat to building mode')
         await expect(card).toHaveCount(1, { timeout: 15_000 })
         await expect(card).toHaveAttribute('data-capability-card', 'proposed')
+        // A model that proposes another item for an ambiguous prompt is a spec problem, not a product one: say so before the checks that follow.
+        const proposed = (await card.getAttribute('aria-label')) ?? (await card.innerText()).split('\n')[0]
+        if (!proposed.toLowerCase().includes(title.toLowerCase()) && !proposed.toLowerCase().includes(PLUGIN.toLowerCase())) {
+          throw new Error(`spec problem, not a product failure: the agent proposed "${clean(proposed, 200)}" instead of the target plugin "${PLUGIN}" (title "${title}"); the prompt "${clean(prompt, 300)}" did not single it out`)
+        }
         await expect(card.locator('[data-capability-reason]')).toContainText('Agent:')
         await expect(card).toContainText(PLUGIN)
         await expect(card.getByRole('button', { name: 'Install', exact: true })).toBeVisible()
       })
 
       let consentUrl = ''
+      let connectedBefore = false
       await test.step('Install, then Sign in: the system browser opens the ERP’s authorize page', async () => {
         // Same launcher path and log: the engine's next process (started once the install ends) is gated on the slot variables.
         writeClaudeEnvGate(app.sandbox.root, BINARY!, REQUIRED_ENV)
         await card.getByRole('button', { name: 'Install', exact: true }).click()
-        await expect(card).toHaveAttribute('data-capability-card', 'needs_signin', { timeout: 120_000 })
+        // A credential for the slot may already be connected (the superuser's own): the card then goes straight to ready and Sign in is skipped.
+        // Kept rather than deleted on purpose: a pre-existing record is never this run's to remove.
+        await expect.poll(async () => card.getAttribute('data-capability-card'), { timeout: 120_000 }).toMatch(/^(needs_signin|ready)$/)
+        connectedBefore = (await card.getAttribute('data-capability-card')) === 'ready'
+        if (connectedBefore) { console.log('live-capability-discovery: a connected credential already existed, so the card went installing -> ready and Sign in is skipped'); return }
         // Main starts the one sign-in itself when a single application serves the slot; else press the card's button.
         const started = await expect.poll(async () => (await opened()).length, { timeout: 20_000 }).toBe(1).then(() => true, () => false)
         if (!started) {
@@ -321,6 +335,7 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
 
       let doneLink = ''
       await test.step('the ERP: log in, Allow; core ends on Open Cinna Desktop', async () => {
+        if (connectedBefore) return
         browser = await chromium.launch()
         const page = await (await browser.newContext()).newPage()
         await page.goto(consentUrl)
@@ -339,6 +354,11 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
       })
 
       await test.step('the link reaches the app: the card is Installed and the record is attached and ready', async () => {
+        if (connectedBefore) {
+          await expect(card).toContainText('Installed')
+          await expect.poll(() => attachments(agent.id)).toEqual([{ ref: expect.any(String), state: 'ready' }])
+          return
+        }
         await app.electronApp.evaluate(({ app: electronApp }, url) => {
           electronApp.emit('second-instance', { preventDefault() {} }, [process.execPath, url], process.cwd(), {})
         }, doneLink)
