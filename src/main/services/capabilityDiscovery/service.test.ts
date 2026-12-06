@@ -902,7 +902,7 @@ const KNOWLEDGE_ROW = {
 }
 const OWN_AGENT_ROW = {
   ref: 'agent:a-1', kind: 'agent', name: 'invoice-bot', title: 'Invoice Bot', summary: 'Books invoices',
-  source: { type: 'own_agents', id: 'core-own-agents', name: 'My agents', trust: 'admin' }, adds: [], requires: { credentials: [] }, runs_code: false,
+  source: { type: 'own_agents', id: 'core-own-agents', name: 'Your agents', trust: 'own' }, adds: [], requires: { credentials: [] }, runs_code: false,
   installed_state: null, actions: ['delegate', 'open'], agent: { sub_kind: 'own_agent', agent_id: 'a-1', bundle_id: null, connector_id: null }, web_url: `${WEB}/agents/a-1`
 }
 const CONNECTOR_ROW = {
@@ -1126,6 +1126,14 @@ describe('phase 2: the card’s actions', () => {
     expect(w.posted[1].content).toMatch(/\n--- article ([0-9a-f]{8}) ---\nBack\.\n--- end of article \1 ---$/)
   })
 
+  it('an older core’s plain 404 on the article route hides Use in this chat and fails nothing', async () => {
+    article = { status: 404, body: { detail: 'Not Found' } }
+    const id = idOf(await proposeWith(KNOWLEDGE_ROW.ref))
+    expect(await service.act(scope, id, 'use_in_chat')).toMatchObject({ ok: true, proposal: { state: 'proposed', actions: ['open'] } })
+    await settle()
+    expect(w.posted).toHaveLength(0)
+  })
+
   it('a server not reached leaves the card as it was and says so', async () => {
     const id = idOf(await proposeWith(KNOWLEDGE_ROW.ref))
     article = new Error('ECONNREFUSED')
@@ -1292,6 +1300,11 @@ describe('D13a: what may be remembered', () => {
     expect(canRememberSource(policy, item([{ type: 'mcp_server', name: 'a', transport: null }]), null)).toBe(false)
     expect(canRememberSource(policy, item([{ type: 'mcp_server', name: 'a' }]), null)).toBe(false)
     expect(canRememberSource(policy, item([{ type: 'skill', name: 's' }]), null)).toBe(true)
+  })
+
+  it('never remembers an own-trust source', () => {
+    const own = { ...item([{ type: 'skill', name: 's' }]), source: { type: 'own_agents', id: 'core-own-agents', name: 'Your agents', trust: 'own' as const } }
+    expect(canRememberSource(policy, own, null)).toBe(false)
   })
 })
 

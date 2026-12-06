@@ -72,7 +72,8 @@ const ADD_WORD: Record<CapabilityAddType, string> = { skill: 'Skill', command: '
 const TRUST: Record<CapabilitySourceTrust, { icon: LucideIcon; text: string }> = {
   admin: { icon: ShieldCheck, text: 'Curated by your administrator' },
   catalog: { icon: Library, text: "Published to this server's skills catalog" },
-  public: { icon: Globe, text: 'From a public directory, not reviewed on this server' }
+  public: { icon: Globe, text: 'From a public directory, not reviewed on this server' },
+  own: { icon: Bot, text: 'One of your own agents' }
 }
 const CATALOG_AGENT_TRUST = { icon: Library, text: "Published to this instance's agent catalog" }
 

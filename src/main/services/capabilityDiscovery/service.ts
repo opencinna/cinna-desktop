@@ -261,7 +261,7 @@ function coreRow(raw: unknown): CapabilityRow | null {
   const agent = kind === 'agent' ? agentInfoOf(row.agent) : null
   if (kind === 'agent' && !agent) return null
   const source = row.source && typeof row.source === 'object' ? (row.source as Record<string, unknown>) : null
-  const trust = source?.trust === 'admin' || source?.trust === 'catalog' || source?.trust === 'public' ? source.trust : null
+  const trust = source?.trust === 'admin' || source?.trust === 'catalog' || source?.trust === 'public' || source?.trust === 'own' ? source.trust : null
   if (!source || !trust || typeof source.id !== 'string') return null
   const text = (value: unknown, fallback = ''): string => (typeof value === 'string' ? value : fallback)
   const publisher = row.publisher && typeof row.publisher === 'object' ? (row.publisher as Record<string, unknown>) : null
@@ -388,7 +388,7 @@ export function createCapabilityService(deps: CapabilityDeps) {
       case 'mcp':
         return ['connect']
       case 'knowledge':
-        return ['use_in_chat', ...open]
+        return articleRouteMissing.has(row.profileUserId) ? open : ['use_in_chat', ...open]
       case 'agent':
         if (item.agent?.sub_kind === 'own_agent' && item.agent.agent_id) return ['delegate', ...open]
         if (item.agent?.sub_kind === 'catalog_agent' && item.agent.bundle_id) return ['install_agent', ...open]
@@ -592,6 +592,8 @@ export function createCapabilityService(deps: CapabilityDeps) {
 
   /** Profiles whose server answered "no such route" to a trust write: the option is hidden for them. */
   const trustUnsupported = new Set<string>()
+  /** Profiles whose server answered the article route with a plain 404 (an older core): Use in this chat is hidden for them. */
+  const articleRouteMissing = new Set<string>()
   /** Per profile: whether its server lists `local_agent` in `supported_scopes` (D13b); unknown until it answered once. */
   const localAgentSupported = new Map<string, boolean>()
   const TRUST_PATH = '/api/v1/capabilities/trusted-sources'
@@ -834,6 +836,12 @@ export function createCapabilityService(deps: CapabilityDeps) {
       deps.log('warn', 'core did not answer the knowledge article', { proposalId: row.id, error: errorText(err) })
       return REQUEST_FAILED
     }
+    // A 404 without core's coded detail is an older core with no such route: nothing to fail, the card just cannot share.
+    if (got.status === 404 && routeMissing(got.status, got.body)) {
+      articleRouteMissing.add(scope.profileUserId)
+      publish(row, scope.settingsUserId)
+      return answer(row, scope)
+    }
     if (got.status === 404) {
       const error = { code: 'not_found', message: 'This article is gone or no longer shared with you.' }
       // A retry that finds it still gone changes nothing: its failure was already reported.
@@ -1016,7 +1024,9 @@ export function createCapabilityService(deps: CapabilityDeps) {
           // A core before contract 1.37 refuses the new kinds (422): ask again for the addons, and remember it.
           if (answer.status === 422 && sent.some((kind) => NEW_KINDS.has(kind))) {
             // Remembered only when core's complaint is about the kinds; any other 422 is this call's.
-            if (JSON.stringify((answer.body as { detail?: unknown } | null)?.detail ?? answer.body ?? '').toLowerCase().includes('kind')) {
+            const detail = (answer.body as { detail?: unknown } | null)?.detail
+            const coded = detail && typeof detail === 'object' ? (detail as { code?: unknown }).code : undefined
+            if (coded === 'invalid_input' || JSON.stringify(detail ?? answer.body ?? '').toLowerCase().includes('kind')) {
               coreLacksNewKinds.add(profileUserId)
             }
             sent = addonOnly(sent)
@@ -1027,6 +1037,8 @@ export function createCapabilityService(deps: CapabilityDeps) {
           deps.log('warn', 'core capability search did not answer; using the addon directory', { error: errorText(err) })
         }
         if (answer && answer.status >= 200 && answer.status < 300) {
+          // Whether "For this agent" can be offered is learnt here, before any card exists (the flag is memory only).
+          if (!localAgentSupported.has(profileUserId)) void coreTrusts(profileUserId, {})
           const body = answer.body && typeof answer.body === 'object' ? (answer.body as { data?: unknown; warnings?: unknown }) : {}
           const data = body.data
           const rows = (Array.isArray(data) ? data : []).flatMap((raw): CapabilityRow[] => {

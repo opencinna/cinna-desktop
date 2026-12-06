@@ -70,7 +70,7 @@ export function agentProposalsOf(raw: unknown): AgentProposalsPolicy {
 }
 
 /** Who curates a source. Only `admin` may be trusted for auto-install (Q6). */
-export type CapabilitySourceTrust = 'admin' | 'catalog' | 'public'
+export type CapabilitySourceTrust = 'admin' | 'catalog' | 'public' | 'own'
 
 export type CapabilityAddType = 'skill' | 'command' | 'agent' | 'mcp_server' | 'hooks'
 export type CapabilityInstalledState = 'not_installed' | 'installed' | 'installed_needs_setup'
