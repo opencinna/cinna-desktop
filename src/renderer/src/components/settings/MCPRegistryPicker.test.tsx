@@ -70,8 +70,9 @@ it('keeps the policy’s sentence on its row, offers no Connect while the policy
   expect(connect(1).disabled).toBe(true)
   expect(screen.getAllByRole('alert')[0].textContent).toBe(sentence)
   // The admin allows them again: Connect is back on every row and the refusal is gone.
+  // TanStack tells its observers on a timer, which `act` does not wait for.
   await act(async () => { client.setQueryData(addonPolicyKey(null), ALLOWED) })
-  expect(connect(0).disabled).toBe(false)
+  await waitFor(() => expect(connect(0).disabled).toBe(false))
   expect(connect(1).disabled).toBe(false)
   expect(screen.queryByText(sentence)).toBeNull()
 })
