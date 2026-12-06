@@ -266,7 +266,7 @@ test.describe('a Claude agent uses the odoo plugin after Authorize (billed)', ()
         await openAgent(app, AGENT)
         const panel = app.page.getByRole('status', { name: 'Agent status' })
         await expect(panel.getByText(`${PLUGIN} needs ${appName}.`, { exact: true })).toBeVisible({ timeout: 30_000 })
-        await panel.getByRole('button', { name: 'Authorize', exact: true }).click()
+        await panel.getByRole('button', { name: 'Sign in', exact: true }).click()
         await expect(panel.getByText('Finish in your browser.', { exact: true })).toBeVisible()
         await expect.poll(async () => (await opened()).length).toBe(1)
         consentUrl = (await opened())[0]

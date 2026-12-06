@@ -255,7 +255,7 @@ test.describe('plugin credential slots against a real cinna-core and Odoo', () =
         await openAgent(app, AGENT)
         const panel = app.page.getByRole('status', { name: 'Agent status' })
         await expect(panel.getByText(`${PLUGIN} needs ${appName}.`, { exact: true })).toBeVisible({ timeout: 30_000 })
-        await panel.getByRole('button', { name: 'Authorize', exact: true }).click()
+        await panel.getByRole('button', { name: 'Sign in', exact: true }).click()
         await expect(panel.getByText('Finish in your browser.', { exact: true })).toBeVisible()
         await expect.poll(async () => (await opened()).length).toBe(1)
         consentUrl = (await opened())[0]
@@ -361,7 +361,7 @@ test.describe('plugin credential slots against a real cinna-core and Odoo', () =
         expect(await app.page.evaluate(({ id, ref }) => window.api.addons.add(id, ref), { id: agent.id, ref: entry! })).toMatchObject({ ok: true })
         await expect.poll(() => attachments(agent.id), { timeout: 60_000 }).toEqual([{ ref: credentialId, state: 'ready' }])
         await openAgent(app, AGENT)
-        await expect(app.page.getByRole('status', { name: 'Agent status' }).getByRole('button', { name: 'Authorize', exact: true })).toHaveCount(0)
+        await expect(app.page.getByRole('status', { name: 'Agent status' }).getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0)
         expect(await remove()).toMatchObject({ ok: true })
         await expect.poll(() => attachments(agent.id), { timeout: 30_000 }).toEqual([])
       })

@@ -747,7 +747,7 @@ const NO_OAUTH_APPS = 'No OAuth application is set up on Cinna yet. Ask an admin
  */
 function AuthorizeLine({ authorize, offered }: { authorize: AuthorizeProps; offered: boolean }): React.JSX.Element {
   const { action, account, state, apps } = authorize
-  const label = action === 'reconnect' ? 'Reconnect' : 'Authorize'
+  const label = action === 'reconnect' ? 'Reconnect' : 'Sign in'
   // An `oauth2_app` Authorize picks its application here when the account has several (the first preselected).
   const [picked, setPicked] = useState<string | null>(null)
   const appList = action === 'authorize' && apps ? apps.list : null

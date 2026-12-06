@@ -597,7 +597,7 @@ function AuthorizeNoticeButton({ authorize }: { authorize: ComposerAuthorize }):
       else authorize.onAuthorize()
     }}>
     <span className="grid">
-      {cell('authorize', <>{start}Authorize</>)}
+      {cell('authorize', <>{start}Sign in</>)}
       {cell('reconnect', <>{start}Reconnect</>)}
       {cell('retry', <><RefreshCw size={12} aria-hidden="true" />Try again</>)}
       {cell('reopen', <><ExternalLink size={12} aria-hidden="true" />Reopen</>)}

@@ -381,7 +381,7 @@ test.describe('credentials from an unavailable Cinna account (real cinna-core)',
       await expectRows(cinna, [`${FIRST} is signed out: 1 credential comes from that account.`])
       await expect(panel.getByRole('button', { name: `Switch to ${FIRST}`, exact: true })).toBeVisible()
       await expect(panel.getByRole('button', { name: 'Finish setup' })).toHaveCount(0)
-      await expect(panel.getByRole('button', { name: 'Authorize' })).toHaveCount(0)
+      await expect(panel.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0)
       await expect(panel).not.toContainText('needs a credential')
       await expect(cinna.page.locator('body')).not.toContainText(c.name)
     })

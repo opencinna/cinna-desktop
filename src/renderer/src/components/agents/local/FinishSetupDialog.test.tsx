@@ -426,7 +426,7 @@ describe('Finish setup: Google slots', () => {
     await openWith([mail()])
     expect(within(line()).getByText('Sign in with Google to connect it.')).toBeTruthy()
     expect(within(row('mail')).queryByText(/None of your credentials/)).toBeNull()
-    const button = within(line()).getByRole('button', { name: 'Authorize' })
+    const button = within(line()).getByRole('button', { name: 'Sign in' })
     // Done is the dialog's one primary.
     expect(button.className).not.toContain('bg-[var(--color-accent)]')
     fireEvent.click(button)
@@ -439,7 +439,7 @@ describe('Finish setup: Google slots', () => {
     await waitFor(() => expect(reopenOAuth).toHaveBeenCalledWith(AGENT, 'flow-1'))
     fireEvent.click(within(line()).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(cancelOAuth).toHaveBeenCalledWith(AGENT, 'flow-1'))
-    expect(await within(line()).findByRole('button', { name: 'Authorize' })).toBeTruthy()
+    expect(await within(line()).findByRole('button', { name: 'Sign in' })).toBeTruthy()
   })
 
   it('stays open while a sign-in waits: Done and Finish later say why under the buttons, Escape and the backdrop close nothing, and Cancel frees it', async () => {
@@ -474,7 +474,7 @@ describe('Finish setup: Google slots', () => {
   it('beside records to use, reads "or connect another Google account" with a secondary button', async () => {
     await openWith([mail({ options: [{ group: 'acct', ref: 'g-2', credential: gmailRecord({ id: 'g-2', cloudId: 'g-2', oauthStatus: 'ready' }) }] })])
     expect(within(line()).getByText('or connect another Google account')).toBeTruthy()
-    expect(within(line()).getByRole('button', { name: 'Authorize' }).className).not.toContain('bg-[var(--color-accent)]')
+    expect(within(line()).getByRole('button', { name: 'Sign in' }).className).not.toContain('bg-[var(--color-accent)]')
   })
 
   it('reads Reconnect for an owned record whose access expired, and replaces its note', async () => {
@@ -486,7 +486,7 @@ describe('Finish setup: Google slots', () => {
   it('keeps a shared record’s note, since only its owner can reconnect it', async () => {
     await openWith([mail({ notReady: gmailRecord({ relation: 'shared', ownerEmail: 'boss@example.test', oauthStatus: 'reauth_required' }) })])
     expect(within(row('mail')).getByText('Gmail (read-only) fits it, but its Google access has to be reconnected first.')).toBeTruthy()
-    expect(within(line()).getByRole('button', { name: 'Authorize' })).toBeTruthy()
+    expect(within(line()).getByRole('button', { name: 'Sign in' })).toBeTruthy()
   })
 
   it('after a failure, offers Authorize again with the reason under it, last in the card', async () => {
@@ -495,21 +495,21 @@ describe('Finish setup: Google slots', () => {
     const alert = await within(row('mail')).findByRole('alert')
     expect(alert.textContent).toBe('Google sign-in was not finished in time.')
     expect(row('mail').lastElementChild).toBe(alert)
-    expect(within(line()).getByRole('button', { name: 'Authorize' })).toBeTruthy()
+    expect(within(line()).getByRole('button', { name: 'Sign in' })).toBeTruthy()
   })
 
   it('shows a refused start under the row, and nothing else moves', async () => {
     authorizeSlot.mockResolvedValueOnce({ ok: false, code: 'account_unavailable', message: 'Sign in to Cinna to authorize it.' })
     await openWith([mail()])
-    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    fireEvent.click(within(line()).getByRole('button', { name: 'Sign in' }))
     expect((await within(row('mail')).findByRole('alert')).textContent).toBe('Sign in to Cinna to authorize it.')
-    expect(within(line()).getByRole('button', { name: 'Authorize' })).toBeTruthy()
+    expect(within(line()).getByRole('button', { name: 'Sign in' })).toBeTruthy()
   })
 
   it('holds a row’s Authorize while another slot’s sign-in waits', async () => {
     flowNow = gflow({ slot: 'skill:drive' })
     await openWith([mail()])
-    const button = await within(line()).findByRole('button', { name: 'Authorize' })
+    const button = await within(line()).findByRole('button', { name: 'Sign in' })
     await waitFor(() => expect(button.getAttribute('aria-disabled')).toBe('true'))
     expect(button.title).toBe('Finish the other sign-in first.')
     expect(button.className).toContain('opacity-50')
@@ -539,7 +539,7 @@ describe('Finish setup: Google slots', () => {
     fireEvent.click(screen.getByText('open'))
     const skillRow = await screen.findByTestId('finish-setup-skill-slot-gmail')
     expect(within(skillRow).queryByText(/None of your credentials/)).toBeNull()
-    fireEvent.click(within(skillRow).getByRole('button', { name: 'Authorize' }))
+    fireEvent.click(within(skillRow).getByRole('button', { name: 'Sign in' }))
     await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'skill:gmail', null))
   })
 })
@@ -577,7 +577,7 @@ describe('Finish setup: OAuth application slots', () => {
     await openWith([erp()])
     expect(await within(line()).findByText('Sign in with My Company Odoo to connect it.')).toBeTruthy()
     expect(within(line()).queryByRole('combobox')).toBeNull()
-    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    fireEvent.click(within(line()).getByRole('button', { name: 'Sign in' }))
     await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'erp', 'app-1'))
   })
 
@@ -590,7 +590,7 @@ describe('Finish setup: OAuth application slots', () => {
     // As tall as the line's button: the picker never grows the row (rule 1).
     expect(line().className).toContain('h-[calc(1.25rem+1.5em+2px)]')
     fireEvent.change(picker, { target: { value: 'app-2' } })
-    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    fireEvent.click(within(line()).getByRole('button', { name: 'Sign in' }))
     await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'erp', 'app-2'))
   })
 
@@ -607,7 +607,7 @@ describe('Finish setup: OAuth application slots', () => {
     expect(within(line()).getByText('Sign in with Own ERP to connect it.')).toBeTruthy()
     expect(within(line()).queryByRole('combobox')).toBeNull()
     expect(oauthApps).not.toHaveBeenCalled()
-    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    fireEvent.click(within(line()).getByRole('button', { name: 'Sign in' }))
     await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'erp', null))
   })
 
@@ -653,7 +653,7 @@ describe('Finish setup: plugin credential slots', () => {
     expect(slotOAuthApps).toHaveBeenCalledWith(AGENT, 'skill:erp.example.com')
     // The account's list is for agent slots only.
     expect(oauthApps).not.toHaveBeenCalled()
-    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    fireEvent.click(within(line()).getByRole('button', { name: 'Sign in' }))
     await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'skill:erp.example.com', 'app-3'))
   })
 
@@ -661,7 +661,7 @@ describe('Finish setup: plugin credential slots', () => {
     slotOAuthApps.mockResolvedValue({ ok: true, value: { matched: true, apps: [app('app-2', 'Company ERP')] } })
     await openWith([erpSlot()])
     expect(await within(line()).findByText('Sign in with Company ERP to connect it.')).toBeTruthy()
-    fireEvent.click(within(line()).getByRole('button', { name: 'Authorize' }))
+    fireEvent.click(within(line()).getByRole('button', { name: 'Sign in' }))
     await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, 'skill:erp.example.com', 'app-2'))
   })
 
@@ -681,7 +681,7 @@ describe('Finish setup: plugin credential slots', () => {
     slotOAuthApps.mockResolvedValue({ ok: true, value: { matched: false, apps: [app('app-1', 'Only app')] } })
     authorizeSlot.mockResolvedValueOnce({ ok: false, code: 'no_matching_oauth_app', message: 'No OAuth application on this Cinna server serves erp.example.com. Ask an administrator.' })
     await openWith([erpSlot()])
-    fireEvent.click(await within(line()).findByRole('button', { name: 'Authorize' }))
+    fireEvent.click(await within(line()).findByRole('button', { name: 'Sign in' }))
     expect(await within(skillRow()).findByRole('alert')).toHaveProperty('textContent', 'No OAuth application on this Cinna server serves erp.example.com. Ask an administrator.')
   })
 })

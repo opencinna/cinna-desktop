@@ -356,7 +356,7 @@ describe('Authorize on a credential row', () => {
     const first = folderCredentialsNotice(folder, vi.fn(), idle)!
     expect(first).toMatchObject({ key: 'folder-credentials', singleLine: true, text: 'Gmail (read-only) isn’t connected.' })
     const { rerender } = render(<Row notice={first} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(idle.onAuthorize).toHaveBeenCalledTimes(1)
 
     const waiting = authorizeWith('waiting')
@@ -385,7 +385,7 @@ describe('Authorize on a credential row', () => {
     const notice = folderCredentialsNotice(folderOf([slot('mail', 'gmail_oauth_readonly')]), vi.fn(), blocked)!
     expect(notice).toMatchObject({ text: 'Finish the other sign-in first.', title: 'Finish the other sign-in first.' })
     render(<Row notice={notice} />)
-    const button = screen.getByRole('button', { name: 'Authorize' })
+    const button = screen.getByRole('button', { name: 'Sign in' })
     expect(button.getAttribute('aria-disabled')).toBe('true')
     expect(button.className).toContain('!opacity-50')
     fireEvent.click(button)
@@ -408,7 +408,7 @@ describe('Authorize on a credential row', () => {
     const notice = skillCredentialsNotice(folder, ['inbox'], vi.fn(), dismiss, authorize)!
     expect(notice).toMatchObject({ key: 'skill-credentials', singleLine: true, text: 'inbox needs Gmail.', dismissLabel: 'Dismiss skill credential prompt' })
     render(<ComposerNoticePanel notices={[notice]} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(authorize.onAuthorize).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss skill credential prompt' }))
     expect(dismiss).toHaveBeenCalledTimes(1)
@@ -434,7 +434,7 @@ describe('Authorize on a credential row: an OAuth application slot', () => {
     const notice = folderCredentialsNotice(folderOf([slot('erp', 'oauth2_app')]), vi.fn(), authorize)!
     expect(notice.text).toBe('My Company Odoo isn’t connected.')
     render(<ComposerNoticePanel notices={[notice]} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(authorize.onAuthorize).toHaveBeenCalledTimes(1)
   })
 
@@ -520,7 +520,7 @@ describe('Authorize on a credential row: a plugin’s OAuth application slot', (
     expect(notice.action).toBeUndefined()
     render(<ComposerNoticePanel notices={[notice]} />)
     expect(screen.getByText('erp.example.com').tagName).toBe('CODE')
-    expect(screen.queryByRole('button', { name: 'Authorize' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Finish setup' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss skill credential prompt' }))
     expect(dismiss).toHaveBeenCalledTimes(1)

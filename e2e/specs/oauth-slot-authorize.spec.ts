@@ -242,17 +242,17 @@ test('composer Authorize sends the slot’s Service URI, waits for the browser, 
     const { agent, opened } = await arrange(cinna, core.url, 'Mail reader', [{ name: 'Gmail', type: 'gmail_oauth_readonly', service_uri: 'gmail' }])
     const page = cinna.page
     const panel = page.getByRole('status', { name: 'Agent status' })
-    const row = panel.getByRole('listitem').filter({ has: page.getByRole('button', { name: /^(Authorize|Reopen)$/ }) })
+    const row = panel.getByRole('listitem').filter({ has: page.getByRole('button', { name: /^(Sign in|Reopen)$/ }) })
 
     await test.step('the credential row names the service and offers Authorize', async () => {
       await expect(row).toHaveCount(1)
       await expect(row.getByRole('paragraph')).toHaveText('Gmail (read-only) isn’t connected.')
-      await expect(row.getByRole('button', { name: 'Authorize', exact: true })).toBeVisible()
+      await expect(row.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
       await expect(panel.getByRole('button', { name: 'Finish setup', exact: true })).toHaveCount(0)
     })
 
     await test.step('Authorize asks Core for a record with the slot’s Service URI and opens the consent page', async () => {
-      await row.getByRole('button', { name: 'Authorize', exact: true }).click()
+      await row.getByRole('button', { name: 'Sign in', exact: true }).click()
       await expect(row.getByRole('paragraph')).toHaveText('Finish in your browser.')
       await expect(row.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible()
       expect(core.seen.oauthCreate).toEqual([{ type: 'gmail_oauth_readonly', service_uri: 'gmail' }])
@@ -327,19 +327,19 @@ test('Finish setup with two Google slots: Authorize on one blocks the other unti
     await test.step('each missing Google slot offers Authorize', async () => {
       for (const line of [gmail, drive]) {
         await expect(line.getByText('Sign in with Google to connect it.', { exact: true })).toBeVisible()
-        await expect(line.getByRole('button', { name: 'Authorize', exact: true })).not.toHaveAttribute('aria-disabled')
+        await expect(line.getByRole('button', { name: 'Sign in', exact: true })).not.toHaveAttribute('aria-disabled')
       }
     })
 
     await test.step('Authorize on Gmail waits there and blocks Drive', async () => {
-      await gmail.getByRole('button', { name: 'Authorize', exact: true }).click()
+      await gmail.getByRole('button', { name: 'Sign in', exact: true }).click()
       await expect(gmail.getByText('Finish in your browser…', { exact: true })).toBeVisible()
       await expect(gmail.getByRole('button', { name: 'Reopen browser', exact: true })).toBeVisible()
       await expect(gmail.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
       expect(core.seen.oauthCreate).toEqual([{ type: 'gmail_oauth_readonly', service_uri: 'gmail' }])
       await expect.poll(opened).toHaveLength(1)
 
-      const blocked = drive.getByRole('button', { name: 'Authorize', exact: true })
+      const blocked = drive.getByRole('button', { name: 'Sign in', exact: true })
       await expect(blocked).toHaveAttribute('aria-disabled', 'true')
       await expect(blocked).toHaveAttribute('title', 'Finish the other sign-in first.')
       await expect(drive.getByText('Finish the other sign-in first.', { exact: true })).toBeVisible()
@@ -355,7 +355,7 @@ test('Finish setup with two Google slots: Authorize on one blocks the other unti
       await gmail.getByRole('button', { name: 'Cancel', exact: true }).click()
       for (const line of [gmail, drive]) {
         await expect(line.getByText('Sign in with Google to connect it.', { exact: true })).toBeVisible()
-        await expect(line.getByRole('button', { name: 'Authorize', exact: true })).not.toHaveAttribute('aria-disabled')
+        await expect(line.getByRole('button', { name: 'Sign in', exact: true })).not.toHaveAttribute('aria-disabled')
       }
       await expect(dialog).toBeVisible()
     })
@@ -385,11 +385,11 @@ test('a pinned skill’s Google slot: the composer’s skill row authorizes it w
       expect(added).toEqual({ ok: true, name: 'calendar-reader', revisionNumber: 1 })
       await expect(row).toHaveCount(1)
       await expect(row.getByRole('paragraph')).toHaveText('calendar-reader needs Google Calendar (read-only).')
-      await expect(row.getByRole('button', { name: 'Authorize', exact: true })).toBeVisible()
+      await expect(row.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
     })
 
     await test.step('Authorize creates the record with the skill slot as its Service URI', async () => {
-      await row.getByRole('button', { name: 'Authorize', exact: true }).click()
+      await row.getByRole('button', { name: 'Sign in', exact: true }).click()
       await expect(row.getByRole('paragraph')).toHaveText('Finish in your browser.')
       expect(core.seen.oauthCreate).toEqual([{ type: 'gcalendar_oauth_readonly', service_uri: 'google-calendar' }])
       expect(core.google.map((g) => [g.type, g.serviceUri, g.oauthStatus])).toEqual([['gcalendar_oauth_readonly', 'google-calendar', 'pending_authorization']])
@@ -460,7 +460,7 @@ test('an owned, attached Google record whose access expired: Finish setup reads 
       await expect(dialog).toBeVisible()
       await expect(gmail.getByText('Its Google access expired. Sign in again to reconnect it.', { exact: true })).toBeVisible()
       await expect(gmail.getByRole('button', { name: 'Reconnect', exact: true })).toBeVisible()
-      await expect(gmail.getByRole('button', { name: 'Authorize', exact: true })).toHaveCount(0)
+      await expect(gmail.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0)
     })
 
     await test.step('Reconnect renews that record on Core and creates none', async () => {
@@ -499,11 +499,11 @@ test('oauth2_app slot with one application: the composer row authorizes it direc
     const { agent, opened } = await arrange(cinna, core.url, 'Odoo reader', ODOO_SLOT)
     const page = cinna.page
     const panel = page.getByRole('status', { name: 'Agent status' })
-    const row = panel.getByRole('listitem').filter({ has: page.getByRole('button', { name: /^(Authorize|Reopen)$/ }) })
+    const row = panel.getByRole('listitem').filter({ has: page.getByRole('button', { name: /^(Sign in|Reopen)$/ }) })
     await expect(row).toHaveCount(1)
     await expect(row.getByRole('paragraph')).toHaveText('My Company Odoo isn’t connected.')
     await shot(cinna, panel, 'one-app-composer-row.png')
-    await row.getByRole('button', { name: 'Authorize', exact: true }).click()
+    await row.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(row.getByRole('paragraph')).toHaveText('Finish in your browser.')
     expect(core.seen.oauthCreate).toEqual([{ type: 'oauth2_app', oauth_app_id: APP_ONE.id, service_uri: 'odoo' }])
     await expect.poll(opened).toEqual([`${core.url}/fake-google/consent?credential=${core.google[0].id}`])
@@ -521,7 +521,7 @@ test('oauth2_app slot with two applications: Finish setup shows the picker and A
     await arrange(cinna, core.url, name, ODOO_SLOT)
     const page = cinna.page
     const panel = page.getByRole('status', { name: 'Agent status' })
-    await expect(panel.getByRole('button', { name: 'Authorize', exact: true })).toHaveCount(0)
+    await expect(panel.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0)
     await panel.getByRole('button', { name: 'Finish setup', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: `Finish setting up ${name}` })
     const line = dialog.getByTestId('finish-setup-slot-Odoo').getByTestId('authorize-line')
@@ -530,7 +530,7 @@ test('oauth2_app slot with two applications: Finish setup shows the picker and A
     await expect(select.locator('option')).toHaveText(['My Company Odoo', 'Partner Odoo'])
     await select.selectOption({ label: 'Partner Odoo' })
     await shot(cinna, line, 'two-apps-finish-setup-line.png')
-    await line.getByRole('button', { name: 'Authorize', exact: true }).click()
+    await line.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(line.getByText('Finish in your browser…', { exact: true })).toBeVisible()
     expect(core.seen.oauthCreate).toEqual([{ type: 'oauth2_app', oauth_app_id: APP_TWO.id, service_uri: 'odoo' }])
   } finally { await core.close() }
@@ -624,7 +624,7 @@ test('an attached oauth2_app record with no application, two applications: the p
 
     await test.step('the composer defers to Finish setup, whose line has the picker', async () => {
       await expect(panel.getByRole('button', { name: 'Finish setup', exact: true })).toBeVisible()
-      await expect(panel.getByRole('button', { name: 'Authorize', exact: true })).toHaveCount(0)
+      await expect(panel.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0)
       await shot(cinna, panel, 'appless-composer.png')
       await panel.getByRole('button', { name: 'Finish setup', exact: true }).click()
       await expect(line.getByText('Sign in with', { exact: true })).toBeVisible()
@@ -635,7 +635,7 @@ test('an attached oauth2_app record with no application, two applications: the p
     })
 
     await test.step('Authorize sends the chosen application to that record and creates none', async () => {
-      await line.getByRole('button', { name: 'Authorize', exact: true }).click()
+      await line.getByRole('button', { name: 'Sign in', exact: true }).click()
       await expect(line.getByText('Finish in your browser…', { exact: true })).toBeVisible()
       await shot(cinna, dialog, 'appless-waiting-dialog.png')
       expect(core.seen.reauthorize).toEqual([PLACEHOLDER_ID])
@@ -681,10 +681,10 @@ test('an attached oauth2_app record with no application, one application: the co
     const { agent, userId } = await arrange(cinna, core.url, 'Odoo single', ODOO_SLOT)
     await attachRecord(cinna, { agentId: agent.id, ref: PLACEHOLDER_ID, userId, url: core.url })
     const panel = cinna.page.getByRole('status', { name: 'Agent status' })
-    const row = panel.getByRole('listitem').filter({ has: cinna.page.getByRole('button', { name: /^(Authorize|Reopen)$/ }) })
+    const row = panel.getByRole('listitem').filter({ has: cinna.page.getByRole('button', { name: /^(Sign in|Reopen)$/ }) })
     await expect(row.getByRole('paragraph')).toHaveText('My Company Odoo isn’t connected.')
     await shot(cinna, panel, 'appless-one-app-composer.png')
-    await row.getByRole('button', { name: 'Authorize', exact: true }).click()
+    await row.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(row.getByRole('paragraph')).toHaveText('Finish in your browser.')
     expect(core.seen.reauthorize).toEqual([PLACEHOLDER_ID])
     expect(core.seen.reauthorizeBodies.map((b) => JSON.parse(b))).toEqual([{ oauth_app_id: APP_ONE.id }])
@@ -698,9 +698,9 @@ test('an attached pending oauth2_app record with its application, two applicatio
     const { agent, userId } = await arrange(cinna, core.url, 'Odoo bound', ODOO_SLOT)
     await attachRecord(cinna, { agentId: agent.id, ref: PLACEHOLDER_ID, userId, url: core.url })
     const panel = cinna.page.getByRole('status', { name: 'Agent status' })
-    const row = panel.getByRole('listitem').filter({ has: cinna.page.getByRole('button', { name: /^(Authorize|Reopen)$/ }) })
+    const row = panel.getByRole('listitem').filter({ has: cinna.page.getByRole('button', { name: /^(Sign in|Reopen)$/ }) })
     await expect(row.getByRole('paragraph')).toHaveText('Partner Odoo isn’t connected.')
-    await row.getByRole('button', { name: 'Authorize', exact: true }).click()
+    await row.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(row.getByRole('paragraph')).toHaveText('Finish in your browser.')
     expect(core.seen.reauthorize).toEqual([PLACEHOLDER_ID])
     expect(core.seen.reauthorizeBodies).toEqual([''])

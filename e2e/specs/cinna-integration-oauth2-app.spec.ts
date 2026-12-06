@@ -255,7 +255,7 @@ test.describe('OAuth application (oauth2_app) against a real cinna-core and Odoo
       await test.step('Authorize creates the record on core and opens Odoo’s authorize page', async () => {
         await openAgent(app, AGENT)
         const panel = app.page.getByRole('status', { name: 'Agent status' })
-        const direct = panel.getByRole('button', { name: 'Authorize', exact: true })
+        const direct = panel.getByRole('button', { name: 'Sign in', exact: true })
         const finish = panel.getByRole('button', { name: 'Finish setup', exact: true })
         await expect(direct.or(finish).first()).toBeVisible()
         if (await direct.isVisible()) {
@@ -269,7 +269,7 @@ test.describe('OAuth application (oauth2_app) against a real cinna-core and Odoo
           const dialog = app.page.getByRole('dialog', { name: `Finish setting up ${AGENT}` })
           const line = dialog.getByTestId(`finish-setup-slot-${SLOT}`).getByTestId('authorize-line')
           await line.getByRole('combobox', { name: 'OAuth application' }).selectOption({ label: APP_NAME })
-          await line.getByRole('button', { name: 'Authorize', exact: true }).click()
+          await line.getByRole('button', { name: 'Sign in', exact: true }).click()
           await expect(line.getByText('Finish in your browser…', { exact: true })).toBeVisible()
           usedDialog = true
         }
@@ -318,7 +318,7 @@ test.describe('OAuth application (oauth2_app) against a real cinna-core and Odoo
           await expect(dialog).toHaveCount(0)
         }
         await expect(panel.getByText(`${APP_NAME} isn’t connected.`, { exact: true })).toHaveCount(0, { timeout: 20_000 })
-        await expect(panel.getByRole('button', { name: /^(Authorize|Reopen)$/ })).toHaveCount(0)
+        await expect(panel.getByRole('button', { name: /^(Sign in|Reopen)$/ })).toHaveCount(0)
         await expect.poll(() => attachments(agent.id)).toEqual([{ ref: credentialId, state: 'ready' }])
         await app.page.getByRole('button', { name: 'Settings', exact: true }).click()
         await app.page.getByRole('tablist', { name: 'Agent details', exact: true }).getByRole('tab', { name: 'Credentials', exact: true }).click()

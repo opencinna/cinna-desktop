@@ -131,11 +131,11 @@ test('live: Authorize a Gmail slot creates its record on core, and cinna://oauth
     await answerAgentsFolder(cinna)
     await page.getByRole('button', { name: AGENT, exact: true }).first().click()
     const panel = page.getByRole('status', { name: 'Agent status' })
-    const row = panel.getByRole('listitem').filter({ has: page.getByRole('button', { name: /^(Authorize|Reopen)$/ }) })
+    const row = panel.getByRole('listitem').filter({ has: page.getByRole('button', { name: /^(Sign in|Reopen)$/ }) })
 
     await test.step('Authorize: core creates a pending Gmail record with the slot’s Service URI, the consent URL is Google’s', async () => {
       await expect(row.getByRole('paragraph')).toHaveText('Gmail (read-only) isn’t connected.')
-      await row.getByRole('button', { name: 'Authorize', exact: true }).click()
+      await row.getByRole('button', { name: 'Sign in', exact: true }).click()
       await expect(row.getByRole('paragraph')).toHaveText('Finish in your browser.')
       await expect.poll(() => openedUrls(cinna)).toHaveLength(1)
       const consent = new URL((await openedUrls(cinna))[0])
