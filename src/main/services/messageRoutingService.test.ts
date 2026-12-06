@@ -44,7 +44,7 @@ describe('the row a send stores', () => {
     expect(saveSystem).not.toHaveBeenCalled()
   })
 
-  it.each(['runner', 'handover', 'specialist'] as const)('is a system row for a %s turn, and titles nothing', (origin) => {
+  it.each(['runner', 'handover', 'specialist', 'cinna'] as const)('is a system row for a %s turn, and titles nothing', (origin) => {
     // Mutation: route `handover` to `saveUser` and the return packet appears as
     // a message the user typed; leave the title call in and the chat is renamed
     // after another project's report.
@@ -55,6 +55,14 @@ describe('the row a send stores', () => {
       undefined
     )
     expect(autoTitle).not.toHaveBeenCalled()
+  })
+
+  it('carries a [Cinna] continuation’s notice part on its system row, and never on a person’s row', () => {
+    const parts = [{ kind: 'cinna_notice' as const, text: '', notice: { kind: 'building_mode' as const } }]
+    messageRoutingService.prepareAgentSend({ ...agentSend, origin: 'cinna', systemParts: parts })
+    expect(saveSystem).toHaveBeenCalledWith(expect.objectContaining({ parts }), undefined)
+    messageRoutingService.prepareAgentSend({ ...agentSend, origin: 'user', systemParts: parts })
+    expect(saveUser).toHaveBeenCalledWith(expect.not.objectContaining({ parts }), undefined)
   })
 })
 

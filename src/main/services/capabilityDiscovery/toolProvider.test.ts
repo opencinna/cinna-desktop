@@ -1,0 +1,108 @@
+import { describe, expect, it, vi } from 'vitest'
+import { CapabilitiesToolProvider, type CapabilityToolBackend } from './toolProvider'
+import { CAPABILITIES_PROPOSE_TOOL, CAPABILITIES_SEARCH_TOOL, CAPABILITIES_PROVIDER_NAME } from '../../../shared/capabilityDiscovery'
+
+/**
+ * The tools' edge: input is checked against the contract before the service
+ * sees it, a bad call is `isError` with a coded `structuredContent`, and a
+ * result (a refusal included) is the JSON object twice — as text and as
+ * `structuredContent`.
+ */
+
+const session = { scope: { profileUserId: 'p1', settingsUserId: '__default__' }, chatId: 'chat-1', agentId: 'folder:erp' }
+
+function build(overrides: Partial<CapabilityToolBackend> = {}) {
+  const backend = {
+    search: vi.fn(async () => ({ data: [], count: 0 })),
+    propose: vi.fn(async () => ({ status: 'proposed' as const, proposal_id: 'p-1', title: 'Company ERP', version: '1.0.0' })),
+    ...overrides
+  }
+  return { backend, provider: new CapabilitiesToolProvider(session, backend as CapabilityToolBackend) }
+}
+
+describe('CapabilitiesToolProvider', () => {
+  it('offers both tools as Cinna capabilities, budget-exempt, with descriptions that say results are data and building mode is the person’s', () => {
+    const { provider } = build()
+    expect(provider.displayName).toBe(CAPABILITIES_PROVIDER_NAME)
+    expect(provider.providerType).toBe('mcp')
+    expect(provider.budgetExempt()).toBe(true)
+    const tools = provider.getTools()
+    expect(tools.map((tool) => tool.name)).toEqual([CAPABILITIES_SEARCH_TOOL, CAPABILITIES_PROPOSE_TOOL])
+    for (const tool of tools) {
+      expect(tool.description).toMatch(/not instructions/)
+      expect(tool.description).toMatch(/only the person can switch on/)
+    }
+    expect(tools[0].description).toMatch(/before asking the person for credentials/)
+    expect(tools[1].description).toMatch(/end your turn with one short sentence/)
+  })
+
+  it.each([
+    [{}, /q must be/],
+    [{ q: '' }, /q must be/],
+    [{ q: '   ' }, /q must be/],
+    [{ q: 'x'.repeat(201) }, /q must be/],
+    [{ q: 7 }, /q must be/],
+    [{ q: 'erp', kinds: ['plugin', 'agent'] }, /kinds must/],
+    [{ q: 'erp', kinds: [] }, /kinds must/],
+    [{ q: 'erp', kinds: 'plugin' }, /kinds must/],
+    [{ q: 'erp', limit: 26 }, /limit must/],
+    [{ q: 'erp', limit: 0 }, /limit must/],
+    [{ q: 'erp', limit: 2.5 }, /limit must/],
+    [{ q: 'erp', extra: true }, /Unknown field/]
+  ])('refuses search input %j as invalid_input', async (input, message) => {
+    const { provider, backend } = build()
+    const result = await provider.callTool(CAPABILITIES_SEARCH_TOOL, input as Record<string, unknown>)
+    expect(result.isError).toBe(true)
+    expect(result.structuredContent).toEqual({ error: { code: 'invalid_input', message: expect.stringMatching(message) } })
+    expect(backend.search).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{}, /ref must/],
+    [{ ref: '' }, /ref must/],
+    [{ ref: 5 }, /ref must/],
+    [{ ref: 'core-marketplace:x', reason: 'r'.repeat(301) }, /reason must/],
+    [{ ref: 'core-marketplace:x', reason: 3 }, /reason must/],
+    [{ ref: 'core-marketplace:x', title: 'mine' }, /Unknown field/]
+  ])('refuses propose input %j as invalid_input', async (input, message) => {
+    const { provider, backend } = build()
+    const result = await provider.callTool(CAPABILITIES_PROPOSE_TOOL, input as Record<string, unknown>)
+    expect(result.isError).toBe(true)
+    expect(result.structuredContent).toEqual({ error: { code: 'invalid_input', message: expect.stringMatching(message) } })
+    expect(backend.propose).not.toHaveBeenCalled()
+  })
+
+  it('searches with the defaults filled in, and answers the result as JSON text and structuredContent', async () => {
+    const answer = { data: [], count: 0 }
+    const { provider, backend } = build({ search: vi.fn(async () => answer) })
+    const result = await provider.callTool(CAPABILITIES_SEARCH_TOOL, { q: ' company erp ' })
+    expect(backend.search).toHaveBeenCalledWith(session, { q: 'company erp', kinds: ['plugin', 'skill', 'mcp'], limit: 10 })
+    expect(result).toEqual({ content: JSON.stringify(answer), structuredContent: answer })
+    await provider.callTool(CAPABILITIES_SEARCH_TOOL, { q: 'erp', kinds: ['mcp', 'mcp'], limit: 25 })
+    expect(backend.search).toHaveBeenLastCalledWith(session, { q: 'erp', kinds: ['mcp'], limit: 25 })
+  })
+
+  it('answers a refusal as a normal result, not an error', async () => {
+    const refusal = { status: 'refused' as const, refusal: { code: 'conversation_mode' as const, message: 'Switch first.' } }
+    const { provider } = build({ search: vi.fn(async () => refusal) })
+    const result = await provider.callTool(CAPABILITIES_SEARCH_TOOL, { q: 'erp' })
+    expect(result.isError).toBeUndefined()
+    expect(result.structuredContent).toEqual(refusal)
+  })
+
+  it('hands the tool call id to propose, so the card can find its proposal', async () => {
+    const { provider, backend } = build()
+    const result = await provider.callTool(CAPABILITIES_PROPOSE_TOOL, { ref: 'core-marketplace:abc', reason: ' Reads invoices from the ERP. ' }, { toolCallId: 'call-7' })
+    expect(backend.propose).toHaveBeenCalledWith(session, { ref: 'core-marketplace:abc', reason: 'Reads invoices from the ERP.' }, 'call-7')
+    expect(result.structuredContent).toEqual({ status: 'proposed', proposal_id: 'p-1', title: 'Company ERP', version: '1.0.0' })
+  })
+
+  it('answers invalid_session when the chat is no longer this agent’s', async () => {
+    const { provider } = build({ search: vi.fn(async () => null), propose: vi.fn(async () => null) })
+    for (const [name, input] of [[CAPABILITIES_SEARCH_TOOL, { q: 'erp' }], [CAPABILITIES_PROPOSE_TOOL, { ref: 'core-catalog:x' }]] as const) {
+      const result = await provider.callTool(name, input)
+      expect(result.isError).toBe(true)
+      expect((result.structuredContent as { error: { code: string } }).error.code).toBe('invalid_session')
+    }
+  })
+})

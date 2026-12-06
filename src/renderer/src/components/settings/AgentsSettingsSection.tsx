@@ -9,6 +9,7 @@ import { useAgents, useRemoteSyncStatus, useSyncRemoteAgents } from '../../hooks
 import { useCinnaReauth } from '../../hooks/useAuth'
 import { useAuthStore } from '../../stores/auth.store'
 import { SettingsInfoTip, SettingsRefreshButton, SettingsSection, SettingsSwitch } from './SettingsLayout'
+import { TrustedSourcesSection } from './TrustedSourcesSection'
 
 type RemoteAgent = NonNullable<ReturnType<typeof useAgents>['data']>[number]
 
@@ -158,6 +159,7 @@ export function AgentsSettingsSection(): React.JSX.Element {
           )}
         </SettingsSection>
       ))}
+      <TrustedSourcesSection />
     </div>
   )
 }

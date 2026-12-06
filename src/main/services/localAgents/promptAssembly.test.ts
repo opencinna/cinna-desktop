@@ -838,6 +838,18 @@ describe('the agent’s own identifiers and the handover protocol', () => {
     }
   })
 
+  it('tells building mode to search and propose capabilities before asking for credentials, only where the tools are offered', () => {
+    for (const [kind, prompt] of Object.entries(prompts(dir, withId))) {
+      const at = prompt.indexOf('call `capabilities_search` first')
+      expect(at, kind).toBeGreaterThan(prompt.indexOf('## Building mode'))
+      expect(prompt, kind).toContain('`capabilities_propose` it and end your turn')
+      expect(prompt, kind).toContain('Ask for raw credentials or write a client of your own only when nothing fits or the person declined')
+      expect(prompt, kind).toContain('the tools answer `conversation_mode` (the chat then shows them a Switch to building button)')
+    }
+    // No agent id: a preview or a development session, where no session offers the tools.
+    for (const [kind, prompt] of Object.entries(prompts(dir, CONTEXT))) expect(prompt, kind).not.toContain('capabilities_search')
+  })
+
   it('carries the Cinna tasks stub in every prompt, with this agent as the origin, and not the file protocol', () => {
     // The 60-line file protocol moved into the cinna-tasks skill
     // (references/file-protocol.md). Mutation: put the old requester section

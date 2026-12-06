@@ -147,7 +147,7 @@ describe('addonDirectory.list', () => {
       { id: LOCAL_SOURCE, label: LOCAL_SOURCE.toUpperCase() },
       { id: 'mcp-registries', label: 'MCP-REGISTRIES' }
     ])
-    expect(result.policy).toEqual({ externalDirectories: true, customMcp: true, pluginHooks: true, stdioMcp: true })
+    expect(result.policy).toEqual({ externalDirectories: true, customMcp: true, pluginHooks: true, stdioMcp: true, agentProposals: 'auto_allowed' as const })
     for (const e of result.entries) {
       expect(e).not.toHaveProperty('registryRef')
       expect(e).not.toHaveProperty('setupReason')
@@ -331,7 +331,7 @@ describe('addonDirectory.list', () => {
 
   it('does not read a gated source once core’s policy switches it off', async () => {
     const registries = provider('mcp-registries', ['mcp-registry:'], { entries: [mcpEntry(registryRef('granola'))] }, { gate: 'externalDirectories' })
-    const policy = { externalDirectories: false, customMcp: true, pluginHooks: true, stdioMcp: true }
+    const policy = { externalDirectories: false, customMcp: true, pluginHooks: true, stdioMcp: true, agentProposals: 'auto_allowed' as const }
     const directory = build([provider('cinna-core', [CATALOG_SOURCE], { entries: [], policy }), registries])
     const result = ok(await directory.list(USER, AGENT))
     expect(registries.list).not.toHaveBeenCalled()
@@ -342,7 +342,7 @@ describe('addonDirectory.list', () => {
   })
 
   it('files core’s policy under the account the read started for, even when the profile switched while core answered', async () => {
-    const policy = { externalDirectories: false, customMcp: false, pluginHooks: true, stdioMcp: true }
+    const policy = { externalDirectories: false, customMcp: false, pluginHooks: true, stdioMcp: true, agentProposals: 'auto_allowed' as const }
     let active = 'a@https://cinna.example'
     const set = vi.fn()
     const store = { get: () => undefined, set, account: () => active }
@@ -755,7 +755,7 @@ describe('addonDirectory mcp_servers[] requirements', () => {
 
     const gatedCore = provider('cinna-core', [CORE_MCP_SOURCE], {
       entries: [],
-      policy: { externalDirectories: false, customMcp: true, pluginHooks: true, stdioMcp: true }
+      policy: { externalDirectories: false, customMcp: true, pluginHooks: true, stdioMcp: true, agentProposals: 'auto_allowed' as const }
     })
     const gatedDir = build([gatedCore, registries])
     answer = await gatedDir.mcpRequirements(USER, AGENT)

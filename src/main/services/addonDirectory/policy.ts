@@ -55,13 +55,23 @@ const policies = new Map<string, AddonPolicy>()
 export type PolicyChangeListener = (settingsUserId: string, before: AddonPolicy, after: AddonPolicy) => void
 const listeners = new Set<PolicyChangeListener>()
 
-/** A stored policy as the four flags; null when it is not one (a flag missing or not a boolean). */
+/** The policy's on/off flags: every stored policy has them. */
+const FLAG_KEYS = ['externalDirectories', 'customMcp', 'pluginHooks', 'stdioMcp'] as const satisfies ReadonlyArray<keyof AddonPolicy>
+
+/**
+ * A stored policy as the four flags and `agentProposals`; null when it is not
+ * one (a flag missing or not a boolean). A row stored before `agentProposals`
+ * existed, or with a value it does not know, reads it as the default.
+ */
 export function storedPolicy(raw: unknown): AddonPolicy | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const value = raw as Record<string, unknown>
-  const keys = Object.keys(DEFAULT_ADDON_POLICY) as Array<keyof AddonPolicy>
-  if (!keys.every((key) => typeof value[key] === 'boolean')) return null
-  return Object.fromEntries(keys.map((key) => [key, value[key] as boolean])) as unknown as AddonPolicy
+  if (!FLAG_KEYS.every((key) => typeof value[key] === 'boolean')) return null
+  const proposals = value.agentProposals
+  return {
+    ...(Object.fromEntries(FLAG_KEYS.map((key) => [key, value[key] as boolean])) as Pick<AddonPolicy, (typeof FLAG_KEYS)[number]>),
+    agentProposals: proposals === 'off' || proposals === 'propose' || proposals === 'auto_allowed' ? proposals : DEFAULT_ADDON_POLICY.agentProposals
+  }
 }
 
 function account(): string | null {

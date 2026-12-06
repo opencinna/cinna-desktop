@@ -32,6 +32,7 @@ import { vaultChatReadiness } from '../vault/isVaultAgent'
 import type { StreamPort } from './a2aStreamingService'
 import type { RunSendPayload } from '../../shared/ipcPayloads'
 import { isDesktopAuthored, type TurnInputOrigin } from '../../shared/turnOrigin'
+import type { MessagePart } from '../../shared/messageParts'
 
 import type { RunEvent } from '../../shared/runEvents'
 import type { RunEventContext } from './inboxService'
@@ -291,6 +292,8 @@ export const runExecutionService = {
     nested?: { toolCallId: string }
     coordinator?: CoordinatorToolProvider
     inputOrigin?: TurnInputOrigin
+    /** A desktop-authored origin's system row `parts` (a `[Cinna]` continuation's `cinna_notice`). */
+    systemParts?: MessagePart[]
     /** Wait for the agent's turn lock instead of refusing while it is held. */
     queueWhenBusy?: boolean
     /**
@@ -481,6 +484,7 @@ export const runExecutionService = {
       nested: options.nested,
       toolCallBudget: options.toolCallBudget,
       inputOrigin: options.inputOrigin,
+      ...(options.systemParts && isDesktopAuthored(options.inputOrigin) ? { systemParts: options.systemParts } : {}),
       runnerOwned: !!options.runnerTaskId,
       queueWhenBusy: options.queueWhenBusy,
       handbackEligible: options.handbackEligible,
@@ -505,6 +509,7 @@ interface RunLifecycle {
   queueWhenBusy?: boolean
   scheduledRunId?: string
   inputOrigin?: TurnInputOrigin
+  systemParts?: MessagePart[]
   observe: RunObserver
   finish: TurnCompletion
   agentId?: string
@@ -558,6 +563,7 @@ async function resolveAndRun(
     refusal: lifecycle.refusal,
     finish: lifecycle.finish,
     inputOrigin: lifecycle.inputOrigin,
+    ...(lifecycle.systemParts ? { systemParts: lifecycle.systemParts } : {}),
     includeToolResults: lifecycle.runnerOwned,
     runnerOwned: lifecycle.runnerOwned,
     queueWhenBusy: lifecycle.runnerOwned || !!lifecycle.queueWhenBusy,
@@ -605,6 +611,7 @@ interface AgentTurnInput {
   scheduledRunId?: string
   includeToolResults?: boolean
   inputOrigin?: TurnInputOrigin
+  systemParts?: MessagePart[]
   chatId: string
   profileUserId: string
   settingsUserId: string
@@ -697,6 +704,7 @@ async function runAgentTurnBody(port: StreamPort, input: AgentTurnInput): Promis
     attachments,
     engineTitles,
     origin: input.inputOrigin,
+    ...(input.systemParts ? { systemParts: input.systemParts } : {}),
     onPersisted: input.persisted
   })
   input.accepted()

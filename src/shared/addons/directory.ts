@@ -17,6 +17,8 @@
  * not survive IPC.
  */
 
+import { DEFAULT_AGENT_PROPOSALS, type AgentProposalsPolicy } from '../capabilityDiscovery'
+
 export type AddonKind = 'skill' | 'plugin' | 'mcp'
 
 /**
@@ -151,13 +153,21 @@ export interface AddonPolicy {
   pluginHooks: boolean
   /** May local-process MCP servers be installed? */
   stdioMcp: boolean
+  /**
+   * May an agent propose addons in chat (`capabilities_propose`, core
+   * `agent_proposals`): `off` refuses, `propose` asks every time,
+   * `auto_allowed` lets a trusted source install without asking. Absent from
+   * core or from a stored policy → `auto_allowed` (capability discovery Q7).
+   */
+  agentProposals: AgentProposalsPolicy
 }
 
 export const DEFAULT_ADDON_POLICY: AddonPolicy = Object.freeze({
   externalDirectories: true,
   customMcp: true,
   pluginHooks: true,
-  stdioMcp: true
+  stdioMcp: true,
+  agentProposals: DEFAULT_AGENT_PROPOSALS
 })
 
 /**

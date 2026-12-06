@@ -124,8 +124,8 @@ export interface AddonDirectoryDeps {
   removeCatalogSkill(userId: string, agentId: string, name: string): Promise<PinOutcome>
   addMarketplaceSkill(userId: string, agentId: string, entryUuid: string): Promise<PinOutcome>
   removeMarketplaceSkill(userId: string, agentId: string, name: string): Promise<PinOutcome>
-  /** Pin a marketplace plugin; `next` is the step a managed connector of it still needs. */
-  addPlugin?(userId: string, agentId: string, entryUuid: string): Promise<{ ok: true; next: AddonNextStep | null; starting?: string[] } | AddonRefused>
+  /** Pin a marketplace plugin; `next` is the step a managed connector of it still needs. `onProgress`: see {@link AddonAddOptions}. */
+  addPlugin?(userId: string, agentId: string, entryUuid: string, options?: AddonAddOptions): Promise<{ ok: true; next: AddonNextStep | null; starting?: string[] } | AddonRefused>
   removePlugin?(userId: string, agentId: string, name: string): Promise<PinOutcome>
   /**
    * Why a plugin cannot be added on this computer — a local server needs a
@@ -170,6 +170,16 @@ export interface AddonDirectoryDeps {
    * directory read. Never throws.
    */
   skillDashboardComponents?(entry: DirectoryEntry): number
+}
+
+/**
+ * An add's caller that shows progress (a capability proposal's card): a
+ * plugin's steps `download`, `pin`, `connectors`, `credentials`, told as they
+ * run. The picker passes none, and the plugin add then does not wait for its
+ * credential slots to be filled.
+ */
+export interface AddonAddOptions {
+  onProgress?(step: 'download' | 'pin' | 'connectors' | 'credentials', status: 'running' | 'done' | 'failed', detail?: string | null): void
 }
 
 const SEARCH_MEMORY_MAX = 500
@@ -485,7 +495,7 @@ export function createAddonDirectory(deps: AddonDirectoryDeps) {
       }
     },
 
-    async add(userId: string, agentId: string, ref: AddonRef): Promise<AddonActionResult> {
+    async add(userId: string, agentId: string, ref: AddonRef, options: AddonAddOptions = {}): Promise<AddonActionResult> {
       try {
         const agent = agentOf(userId, agentId)
         if ('ok' in agent) return agent
@@ -493,7 +503,7 @@ export function createAddonDirectory(deps: AddonDirectoryDeps) {
         if (ref.source === MARKETPLACE_SOURCE) return pinned(await deps.addMarketplaceSkill(userId, agentId, ref.id))
         if (ref.source === PLUGIN_SOURCE) {
           if (!deps.addPlugin) return refused('unsupported', ADDON_STATE_TEXT.unsupported)
-          const outcome = await deps.addPlugin(userId, agentId, ref.id)
+          const outcome = options.onProgress ? await deps.addPlugin(userId, agentId, ref.id, options) : await deps.addPlugin(userId, agentId, ref.id)
           if (!outcome.ok) return refused(outcome.code, outcome.message)
           return { ok: true, next: outcome.next, ...(outcome.starting?.length ? { starting: outcome.starting } : {}) }
         }

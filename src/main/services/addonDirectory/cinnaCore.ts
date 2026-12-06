@@ -281,7 +281,7 @@ export function fromCoreEntry(raw: unknown): ProviderEntry | null {
   }
 }
 
-/** Core's `policy` (snake_case); a missing or malformed flag keeps today's behaviour (allowed). */
+/** Core's `policy` (snake_case); a missing or malformed flag keeps today's behaviour (allowed), an unknown key is ignored. */
 export function fromCorePolicy(raw: unknown): AddonPolicy {
   const p = rec(raw)
   const flag = (key: string, fallback: boolean): boolean => (typeof p?.[key] === 'boolean' ? (p[key] as boolean) : fallback)
@@ -289,8 +289,14 @@ export function fromCorePolicy(raw: unknown): AddonPolicy {
     externalDirectories: flag('external_directories', DEFAULT_ADDON_POLICY.externalDirectories),
     customMcp: flag('custom_mcp', DEFAULT_ADDON_POLICY.customMcp),
     pluginHooks: flag('plugin_hooks', DEFAULT_ADDON_POLICY.pluginHooks),
-    stdioMcp: flag('stdio_mcp', DEFAULT_ADDON_POLICY.stdioMcp)
+    stdioMcp: flag('stdio_mcp', DEFAULT_ADDON_POLICY.stdioMcp),
+    agentProposals: agentProposalsOf(p?.agent_proposals)
   }
+}
+
+/** `agent_proposals` as one of its three values; anything else (an older core sends none) → the default (Q7). */
+export function agentProposalsOf(raw: unknown): AddonPolicy['agentProposals'] {
+  return raw === 'off' || raw === 'propose' || raw === 'auto_allowed' ? raw : DEFAULT_ADDON_POLICY.agentProposals
 }
 
 /* ------------------------------------------------------------ provider */

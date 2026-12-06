@@ -20,6 +20,7 @@ import { onCinnaTokensCleared } from '../auth/cinna-tokens'
 import { getProfileScopeUserId, getSettingsScopeUserId } from '../auth/scope'
 import { taskRuntimeService } from '../services/taskRuntimeService'
 import { interruptedTurnService } from '../services/interruptedTurnService'
+import { installCapabilityDiscovery } from '../services/capabilityDiscovery'
 import { registerRecoverer, remoteTurnRecoveryService } from '../services/remoteTurnRecoveryService'
 import { a2aTurnRecoverer, managedTurnRecoverer, acpProcessPool, shutdownEngineLogins, agentCommandWorkspace, installClaudeAuthFollow } from '../agents/drivers'
 import { installUserCommandWorkspace, userCommandService } from '../services/userCommands'
@@ -167,6 +168,8 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
   registerRecoverer('a2a', a2aTurnRecoverer)
   registerRecoverer('managed', managedTurnRecoverer)
   interruptedTurnService.finalizeLeftovers()
+  // Capability proposals the last app was installing are failed; waiting sign-ins follow credential changes.
+  installCapabilityDiscovery()
   // A dispatched run Cinna quit under: flag its task and pause its queue,
   // before any profile activates and the dispatcher starts waking.
   taskDispatchService.recoverInterrupted()

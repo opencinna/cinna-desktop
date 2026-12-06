@@ -116,8 +116,10 @@ export const addonDirectory = createAddonDirectory({
   removeCatalogSkill: async (userId, agentId, name) => pinOutcome(await catalogSkillService.remove(userId, agentId, name)),
   addMarketplaceSkill: async (userId, agentId, id) => pinOutcome(await marketplaceSkillService.addToAgent(userId, agentId, id)),
   removeMarketplaceSkill: async (userId, agentId, name) => pinOutcome(await marketplaceSkillService.remove(userId, agentId, name)),
-  addPlugin: async (userId, agentId, id) => {
-    const outcome = await marketplacePluginService.addToAgent(userId, agentId, id)
+  addPlugin: async (userId, agentId, id, options) => {
+    const outcome = options?.onProgress
+      ? await marketplacePluginService.addToAgent(userId, agentId, id, { onProgress: options.onProgress })
+      : await marketplacePluginService.addToAgent(userId, agentId, id)
     return outcome.ok ? { ok: true, next: outcome.next, ...(outcome.starting ? { starting: outcome.starting } : {}) } : outcome
   },
   removePlugin: async (userId, agentId, name) => pinOutcome(await marketplacePluginService.remove(userId, agentId, name)),

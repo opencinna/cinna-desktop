@@ -1,0 +1,823 @@
+/**
+ * Capability discovery's proposals: what the agent's `capabilities_search`
+ * and `capabilities_propose` answer, and everything a proposal goes through
+ * after — install, sign in, the `[Cinna] …` continuation (plans
+ * `capability_discovery.md` DD1–DD13, core plan §3–§6).
+ *
+ * * **The agent's words never decide.** A proposed ref is resolved again
+ *   through this agent's addon directory (DD4); the card's item and the
+ *   continuation are built from that entry, the `reason` is only shown.
+ * * **State machine** (core §3.2): every action is a guarded transition, made
+ *   only from the state the caller read, persisted, then broadcast
+ *   (`CAPABILITIES_IPC.updated`). An invalid one answers `invalid_transition`.
+ * * **Installs wait for the turn to end** (`wait_turn`): the engine's process
+ *   is replaced to pick up what was added, which would end a running reply.
+ * * **One continuation** per proposal reaching `ready|dismissed|failed|undone`,
+ *   after the turn ends, as a desktop-authored system row with a `cinna_notice`
+ *   part (origin `cinna`), which starts the agent's next turn.
+ *
+ * Pure over {@link CapabilityDeps}; `index.ts` wires the app's services.
+ * Core: no Electron.
+ */
+
+import {
+  BUILDING_MODE_CONTINUATION,
+  CAPABILITIES_IPC,
+  CAPABILITY_CONTINUATION_STATES,
+  CAPABILITY_OPEN_PROPOSALS_MAX,
+  CAPABILITY_SEARCH_LIMIT_DEFAULT,
+  CINNA_NOTICE_PART_KIND,
+  capabilityRef,
+  continuationText,
+  parseCapabilityRef,
+  type CapabilityActionResult,
+  type CapabilityItem,
+  type CapabilityKind,
+  type CapabilityOutcome,
+  type CapabilityProgressStep,
+  type CapabilityProposalDto,
+  type CapabilityProposalState,
+  type CapabilityProposeOutput,
+  type CapabilityRefusalCode,
+  type CapabilityRow,
+  type CapabilitySearchOutput,
+  type CapabilitySearchRefusal,
+  type CapabilitySignin,
+  type CapabilitySimpleResult,
+  type CapabilityStep,
+  type CapabilityStepStatus,
+  type CapabilitySystemNotice,
+  type CapabilityTrustedSourceDto
+} from '../../../shared/capabilityDiscovery'
+import {
+  addonRefKey,
+  type AddonActionResult,
+  type AddonDirectoryResult,
+  type AddonPolicy,
+  type AddonRef,
+  type AddonSearchResult,
+  type AgentDirectoryEntry
+} from '../../../shared/addons/directory'
+import type { CredentialSetupDto } from '../../../shared/serviceCredentials'
+import type { MessagePart } from '../../../shared/messageParts'
+import type { CapabilityProposalPatch, CapabilityProposalRow, CapabilitySourceTrustRow, CapabilityProposalInsert } from '../../db/capabilityProposals'
+import type { AddonAddOptions } from '../addonDirectory/directory'
+import {
+  LOCAL_SOURCE,
+  MCP_REGISTRY_PREFIX,
+  autoInstallGuard,
+  canRememberSource,
+  itemOfEntry,
+  matchScore,
+  notAllowed,
+  notRunnable,
+  queryWords,
+  rowOfEntry,
+  trustOfSource
+} from './mapping'
+
+/** `installing` untouched this long, on read, was interrupted (core §3.2). */
+export const STALE_INSTALL_MS = 15 * 60_000
+
+export interface CapabilityScope {
+  profileUserId: string
+  settingsUserId: string
+}
+
+/** One folder agent's own session in one chat: what the tools act for. */
+export interface CapabilitySession {
+  scope: CapabilityScope
+  chatId: string
+  agentId: string
+}
+
+export interface CapabilityChat {
+  id: string
+  /** The chat's owner (a shared chat's may differ from the profile reading it). */
+  userId: string
+  agentId: string | null
+  buildingMode: boolean
+}
+
+export interface CapabilityDeps {
+  now(): number
+  proposals: {
+    insert(values: CapabilityProposalInsert, now?: number): CapabilityProposalRow
+    get(profileUserId: string, id: string): CapabilityProposalRow | null
+    listForChat(profileUserId: string, chatId: string): CapabilityProposalRow[]
+    listInStates(states: CapabilityProposalState[]): CapabilityProposalRow[]
+    update(profileUserId: string, id: string, patch: CapabilityProposalPatch, from?: CapabilityProposalState, now?: number): CapabilityProposalRow | null
+  }
+  trust: {
+    list(profileUserId: string): CapabilitySourceTrustRow[]
+    find(profileUserId: string, agentId: string, sourceId: string): CapabilitySourceTrustRow | null
+    upsert(profileUserId: string, agentId: string | null, sourceId: string, sourceName: string): CapabilitySourceTrustRow
+    remove(profileUserId: string, id: string): boolean
+  }
+  /** The chat as the profile sees it, or null (gone, deleted, or not visible). */
+  chat(profileUserId: string, chatId: string): CapabilityChat | null
+  /** Set the owner's chat to building mode; answers whether it changed. */
+  setBuilding(ownerUserId: string, chatId: string): boolean
+  /** A folder agent of this settings scope (the only kind the tools are offered to). */
+  isFolderAgent(settingsUserId: string, agentId: string): boolean
+  agentName(settingsUserId: string, agentId: string): string | null
+  policy(settingsUserId: string): AddonPolicy
+  /** The profile signs in to a Cinna server (core search is asked); a guest or local profile is not. */
+  isCinnaProfile(profileUserId: string): boolean
+  /** `GET <path>` on the profile's server; throws when nothing answered. */
+  coreGet(profileUserId: string, path: string): Promise<{ status: number; body: unknown }>
+  directory: {
+    list(settingsUserId: string, agentId: string): Promise<AddonDirectoryResult>
+    search(settingsUserId: string, agentId: string, query: string): Promise<AddonSearchResult>
+    add(settingsUserId: string, agentId: string, ref: AddonRef, options?: AddonAddOptions): Promise<AddonActionResult>
+    remove(settingsUserId: string, agentId: string, ref: AddonRef): Promise<AddonActionResult>
+  }
+  /** The local connector created from this directory ref, if any (a directory entry merged into "On this computer"). */
+  findMcpByRef(settingsUserId: string, ref: AddonRef): string | null
+  /** The agent's credential setup, or null when it cannot be read. */
+  credentialSetup(agentId: string): CredentialSetupDto | null
+  /** Start one slot's sign-in in the system browser. */
+  authorizeSlot(agentId: string, slotKey: string, oauthAppId: string | null): Promise<unknown>
+  /** Connect a local MCP connector interactively (its OAuth sign-in, as the picker's Sign in). */
+  connectMcp(settingsUserId: string, mcpProviderId: string): Promise<unknown>
+  mcpConnected(mcpProviderId: string): boolean
+  isRunning(chatId: string): boolean
+  onRunClosed(listener: (chatId: string) => void): () => void
+  /** Start the chat's next turn with a desktop-authored message; resolves once it is persisted. */
+  startContinuation(scope: CapabilityScope, chatId: string, content: string, parts: MessagePart[]): Promise<void>
+  /** Make the agent's next turn load what was added or removed (a new process, a fresh session where needed). */
+  prepareNextTurn(settingsUserId: string, agentId: string, chatId: string): void
+  publish(channel: string, payload: unknown): void
+  /** The active profile's scope, or null while none is activated. */
+  currentScope(): CapabilityScope | null
+  log(level: 'info' | 'warn', message: string, fields?: Record<string, unknown>): void
+}
+
+/** Refusal sentences the agent reads. */
+export const CAPABILITY_REFUSAL_TEXT: Record<CapabilityRefusalCode, string> = {
+  disabled: 'Your administrator turned off proposing addons from a chat.',
+  conversation_mode:
+    'This chat is in conversation mode. Capabilities can be searched and proposed only after the person switches this chat to building mode; the chat now shows them a Switch to building button. Tell them in one line and stop.',
+  limit: `This chat already has ${CAPABILITY_OPEN_PROPOSALS_MAX} proposals waiting for the person. Wait for them to decide before proposing more.`,
+  not_found: 'Nothing with this ref is available to this agent. Use a ref exactly as capabilities_search returned it.',
+  not_runnable: 'This addon cannot run on this computer for this agent right now.',
+  not_allowed: 'Your administrator’s policy does not allow adding this here.',
+  already_installed: 'This is already installed for this agent and set up.'
+}
+
+const SEARCH_REFUSAL = (code: 'disabled' | 'conversation_mode'): CapabilitySearchRefusal => ({
+  status: 'refused',
+  refusal: { code, message: CAPABILITY_REFUSAL_TEXT[code] }
+})
+
+const OPEN: CapabilityProposalState[] = ['proposed', 'installing', 'needs_signin']
+
+type SearchInput = { q: string; kinds: CapabilityKind[]; limit: number }
+
+function invalid(code: string, message: string): { ok: false; code: string; message: string } {
+  return { ok: false, code, message }
+}
+
+const INVALID_TRANSITION = invalid('invalid_transition', 'This proposal has moved on. Look at the card again.')
+const NOT_FOUND = invalid('not_found', 'This proposal is not in a chat you can see.')
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** Core's search row, checked field by field; null when it is not one. */
+function coreRow(raw: unknown): CapabilityRow | null {
+  const row = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
+  if (!row || typeof row.ref !== 'string' || typeof row.name !== 'string') return null
+  if (row.kind !== 'plugin' && row.kind !== 'skill' && row.kind !== 'mcp') return null
+  const source = row.source && typeof row.source === 'object' ? (row.source as Record<string, unknown>) : null
+  const trust = source?.trust === 'admin' || source?.trust === 'catalog' || source?.trust === 'public' ? source.trust : null
+  if (!source || !trust || typeof source.id !== 'string') return null
+  const text = (value: unknown, fallback = ''): string => (typeof value === 'string' ? value : fallback)
+  const publisher = row.publisher && typeof row.publisher === 'object' ? (row.publisher as Record<string, unknown>) : null
+  const requires = row.requires && typeof row.requires === 'object' ? (row.requires as Record<string, unknown>) : null
+  return {
+    ref: row.ref,
+    kind: row.kind,
+    name: row.name,
+    title: text(row.title, row.name),
+    summary: text(row.summary),
+    publisher: publisher && typeof publisher.name === 'string' ? { name: publisher.name, verified: publisher.verified === true } : null,
+    source: { type: text(source.type), id: source.id, name: text(source.name, source.id), trust },
+    version: typeof row.version === 'string' ? row.version : null,
+    digest: typeof row.digest === 'string' ? row.digest : null,
+    adds: (Array.isArray(row.adds) ? row.adds : []).flatMap((add) => {
+      const value = add && typeof add === 'object' ? (add as Record<string, unknown>) : null
+      const type = value?.type
+      return value && typeof value.name === 'string' && (type === 'skill' || type === 'command' || type === 'agent' || type === 'mcp_server' || type === 'hooks')
+        ? [{ type, name: value.name }]
+        : []
+    }),
+    requires: {
+      credentials: (Array.isArray(requires?.credentials) ? requires.credentials : []).flatMap((need) => {
+        const value = need && typeof need === 'object' ? (need as Record<string, unknown>) : null
+        if (!value || typeof value.slot !== 'string') return []
+        const app = value.oauth_app && typeof value.oauth_app === 'object' ? (value.oauth_app as Record<string, unknown>) : null
+        return [{
+          slot: value.slot,
+          type: text(value.type, 'unknown'),
+          description: typeof value.description === 'string' ? value.description : null,
+          oauth_app: app && typeof app.id === 'string' ? { id: app.id, name: text(app.name, app.id) } : null
+        }]
+      })
+    },
+    runs_code: typeof row.runs_code === 'boolean' ? row.runs_code : null,
+    installed_state: null,
+    actions: []
+  }
+}
+
+/** Core answered "no such route" (an older core): a 405, or a 404 that carries no coded detail. */
+function routeMissing(status: number, body: unknown): boolean {
+  if (status === 405) return true
+  if (status !== 404) return false
+  const detail = body && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined
+  return !(detail && typeof detail === 'object' && typeof (detail as { code?: unknown }).code === 'string')
+}
+
+function initialSteps(kind: CapabilityKind | null, waiting: boolean): CapabilityProgressStep[] {
+  const steps: CapabilityStep[] = kind === 'plugin' ? ['download', 'pin', 'connectors', 'credentials'] : kind === 'skill' ? ['link'] : ['connect']
+  return [...(waiting ? [{ step: 'wait_turn' as const, status: 'running' as const }] : []), ...steps.map((step) => ({ step, status: 'pending' as const }))]
+}
+
+export function createCapabilityService(deps: CapabilityDeps) {
+  /** Proposals this process is installing now: never read as stale. */
+  const running = new Set<string>()
+  /** Continuations being posted now (the row's flag is set once one is accepted). */
+  const posting = new Set<string>()
+
+  function publish(row: CapabilityProposalRow, settingsUserId: string): CapabilityProposalDto {
+    const dto = toDto(row, settingsUserId)
+    deps.publish(CAPABILITIES_IPC.updated, dto)
+    return dto
+  }
+
+  function toDto(row: CapabilityProposalRow, settingsUserId: string): CapabilityProposalDto {
+    const policy = deps.policy(settingsUserId)
+    return {
+      id: row.id,
+      chatId: row.chatId,
+      agentId: row.agentId,
+      toolCallId: row.toolCallId,
+      ref: row.ref,
+      kind: row.kind,
+      state: row.state,
+      auto: row.auto,
+      item: row.item ?? null,
+      reason: row.reason,
+      refusal: row.refusal ?? null,
+      progress: row.progress ?? [],
+      signin: row.signin ?? [],
+      outcome: row.outcome ?? null,
+      error: row.error ?? null,
+      canUndo: row.state === 'ready' && row.auto,
+      canRememberSource: row.state === 'proposed' && rememberable(row, policy),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt
+    }
+  }
+
+  /** DD13 as judged at propose (the entry's hooks and servers), under the policy now. */
+  function rememberable(row: CapabilityProposalRow, policy: AddonPolicy): boolean {
+    return row.canRemember && canRememberSource(policy, row.item ?? null, null)
+  }
+
+  /** The stale guard (core §3.2): an `installing` nobody here is running, untouched for 15 minutes, failed. */
+  function fresh(row: CapabilityProposalRow): CapabilityProposalRow {
+    if (row.state !== 'installing' || running.has(row.id) || deps.now() - row.updatedAt < STALE_INSTALL_MS) return row
+    return deps.proposals.update(row.profileUserId, row.id, { state: 'failed', error: { code: 'interrupted', message: 'The install was interrupted.' } }, 'installing', deps.now()) ?? row
+  }
+
+  /** Resolves once the chat has no running turn. */
+  function whenIdle(chatId: string): Promise<void> {
+    if (!deps.isRunning(chatId)) return Promise.resolve()
+    return new Promise((resolve) => {
+      const stop = deps.onRunClosed((closed) => {
+        if (closed !== chatId || deps.isRunning(chatId)) return
+        stop()
+        resolve()
+      })
+      // Closed between the check and the subscription.
+      if (!deps.isRunning(chatId)) {
+        stop()
+        resolve()
+      }
+    })
+  }
+
+  /** The agent's directory entries, or null with why it could not be read. */
+  async function agentEntries(settingsUserId: string, agentId: string): Promise<AgentDirectoryEntry[] | null> {
+    const listed = await deps.directory.list(settingsUserId, agentId)
+    return listed.ok ? listed.entries : null
+  }
+
+  /** The credential slots of this plugin or skill that are still to be connected, as sign-ins. */
+  function missingSignins(agentId: string, item: CapabilityItem): CapabilitySignin[] {
+    let setup: CredentialSetupDto | null = null
+    try {
+      setup = deps.credentialSetup(agentId)
+    } catch {
+      setup = null
+    }
+    if (!setup || (item.kind !== 'plugin' && item.kind !== 'skill')) return []
+    const skills = new Set(item.adds.filter((add) => add.type === 'skill').map((add) => add.name))
+    if (item.kind === 'skill') skills.add(item.name)
+    const mine = setup.skillSlots.filter(
+      (slot) => (item.kind === 'plugin' && slot.plugins.includes(item.name)) || slot.skills.some((name) => skills.has(name))
+    )
+    return mine.flatMap((slot) => {
+      if (slot.state === 'connected' || slot.state === 'other_build') return []
+      const need = item.requires.credentials.find((credential) => credential.slot === slot.slot)
+      return [{
+        slot: `skill:${slot.slot}`,
+        type: slot.type,
+        label: need?.oauth_app?.name ?? slot.description ?? slot.slot,
+        oauthApp: need?.oauth_app ?? null,
+        connected: false
+      }]
+    })
+  }
+
+  function setupMissing(agentId: string, entry: AgentDirectoryEntry): boolean {
+    if (entry.state !== 'added' || (entry.kind !== 'plugin' && entry.kind !== 'skill')) return false
+    const item = itemOfEntry(entry)
+    return !!item && missingSignins(agentId, item).length > 0
+  }
+
+  /** The directory entry a ref names for this agent: the trusted re-resolve (DD4). */
+  async function resolve(session: CapabilitySession, ref: string): Promise<{ entry: AgentDirectoryEntry; item: CapabilityItem } | null> {
+    const parsed = parseCapabilityRef(ref)
+    if (!parsed || parsed.source === LOCAL_SOURCE || !trustOfSource(parsed.source)) return null
+    // A guest or local profile is offered the public registries only.
+    if (!deps.isCinnaProfile(session.scope.profileUserId) && !parsed.source.startsWith(MCP_REGISTRY_PREFIX)) return null
+    const entries = await agentEntries(session.scope.settingsUserId, session.agentId)
+    if (!entries) return null
+    const key = addonRefKey(parsed)
+    let entry = entries.find((candidate) => addonRefKey(candidate.ref) === key) ?? null
+    if (!entry) {
+      // A directory server already made a connector here: the directory lists it as that connector.
+      const local = deps.findMcpByRef(session.scope.settingsUserId, parsed)
+      const merged = local ? entries.find((candidate) => candidate.ref.source === LOCAL_SOURCE && candidate.ref.id === local) : undefined
+      if (merged) entry = { ...merged, ref: parsed }
+    }
+    if (!entry && parsed.source.startsWith(MCP_REGISTRY_PREFIX)) {
+      // The official registry is searched, never listed: find it the way the picker does.
+      const found = await deps.directory.search(session.scope.settingsUserId, session.agentId, parsed.id)
+      entry = found.ok ? (found.entries.find((candidate) => addonRefKey(candidate.ref) === key) ?? null) : null
+    }
+    if (!entry) return null
+    const item = itemOfEntry(entry)
+    return item ? { entry, item } : null
+  }
+
+  function sessionChat(session: CapabilitySession): CapabilityChat | null {
+    const chat = deps.chat(session.scope.profileUserId, session.chatId)
+    return chat && chat.agentId === session.agentId ? chat : null
+  }
+
+  function patchStep(row: CapabilityProposalRow, step: CapabilityStep, status: CapabilityStepStatus, detail?: string | null): CapabilityProgressStep[] {
+    const steps = [...(row.progress ?? [])]
+    const at = steps.findIndex((candidate) => candidate.step === step)
+    const next: CapabilityProgressStep = { step, status, ...(detail ? { detail } : {}) }
+    if (at === -1) steps.push(next)
+    else steps[at] = next
+    return steps
+  }
+
+  /** Persist a change to a proposal this process owns right now, then tell the renderer. */
+  function save(row: CapabilityProposalRow, patch: CapabilityProposalPatch, scope: CapabilityScope, from?: CapabilityProposalState): CapabilityProposalRow | null {
+    const next = deps.proposals.update(row.profileUserId, row.id, patch, from, deps.now())
+    if (next) publish(next, scope.settingsUserId)
+    return next
+  }
+
+  function outcomeOf(item: CapabilityItem | null): CapabilityOutcome {
+    const adds = item?.adds ?? []
+    const names = (type: string): string[] => adds.filter((add) => add.type === type).map((add) => add.name)
+    const outcome: CapabilityOutcome = {}
+    const skills = names('skill')
+    const commands = names('command')
+    const servers = names('mcp_server')
+    if (skills.length) outcome.skills = skills
+    if (commands.length) outcome.commands = commands
+    if (servers.length) outcome.mcpServers = servers
+    return outcome
+  }
+
+  /** Install a proposal now in `installing`: wait for the turn, add, then sign-in or ready. */
+  async function runInstall(id: string, scope: CapabilityScope): Promise<void> {
+    if (running.has(id)) return
+    running.add(id)
+    try {
+      let row = deps.proposals.get(scope.profileUserId, id)
+      if (!row || row.state !== 'installing' || !row.item) return
+      if (deps.isRunning(row.chatId)) {
+        row = save(row, { progress: initialSteps(row.kind, true) }, scope, 'installing') ?? row
+        await whenIdle(row.chatId)
+        row = deps.proposals.get(scope.profileUserId, id)
+        if (!row || row.state !== 'installing') return
+        row = save(row, { progress: patchStep(row, 'wait_turn', 'done') }, scope, 'installing') ?? row
+      } else {
+        row = save(row, { progress: initialSteps(row.kind, false) }, scope, 'installing') ?? row
+      }
+      const parsed = parseCapabilityRef(row.ref)
+      if (!parsed) throw Object.assign(new Error('This addon’s reference cannot be read.'), { code: 'not_found' })
+      const kindStep: CapabilityStep | null = row.kind === 'skill' ? 'link' : row.kind === 'mcp' ? 'connect' : null
+      let current = row
+      const step = (name: CapabilityStep, status: CapabilityStepStatus, detail?: string | null): void => {
+        const latest = deps.proposals.get(scope.profileUserId, id) ?? current
+        current = save(latest, { progress: patchStep(latest, name, status, detail) }, scope, 'installing') ?? latest
+      }
+      if (kindStep) step(kindStep, 'running')
+      const result = await deps.directory.add(scope.settingsUserId, row.agentId, parsed, row.kind === 'plugin' ? { onProgress: (name, status, detail) => step(name, status, detail) } : {})
+      if (!result.ok) {
+        const latest = deps.proposals.get(scope.profileUserId, id) ?? current
+        const failedStep = (latest.progress ?? []).find((candidate) => candidate.status === 'running')
+        const progress = failedStep ? patchStep(latest, failedStep.step, 'failed', result.message) : latest.progress
+        const failed = save(latest, { state: 'failed', error: { code: result.code, message: result.message }, progress }, scope, 'installing')
+        if (failed) void continueAfter(failed, scope)
+        return
+      }
+      if (kindStep) step(kindStep, 'done')
+      const latest = deps.proposals.get(scope.profileUserId, id) ?? current
+      if (latest.state !== 'installing') return
+      const signin = missingSignins(latest.agentId, latest.item!)
+      if (result.next === 'oauth' && result.mcpProviderId) {
+        signin.push({ slot: `mcp:${result.mcpProviderId}`, type: 'oauth', label: latest.item!.title, oauthApp: null, connected: false, mcpProviderId: result.mcpProviderId })
+      }
+      const outcome = outcomeOf(latest.item ?? null)
+      if (signin.length === 0) {
+        const ready = save(latest, { state: 'ready', signin: [], outcome }, scope, 'installing')
+        if (ready) void continueAfter(ready, scope)
+        return
+      }
+      const waiting = save(latest, { state: 'needs_signin', signin, outcome }, scope, 'installing')
+      // A manual install with exactly one sign-in, an OAuth app's, starts it at once (DD11). Never an automatic one.
+      if (waiting && !waiting.auto && signin.length === 1 && signin[0].type === 'oauth2_app' && signin[0].oauthApp) {
+        try {
+          await deps.authorizeSlot(waiting.agentId, signin[0].slot, signin[0].oauthApp.id)
+        } catch (err) {
+          deps.log('warn', 'a proposal’s sign-in could not start', { proposalId: id, error: errorText(err) })
+        }
+      }
+    } catch (err) {
+      const latest = deps.proposals.get(scope.profileUserId, id)
+      const failed = latest && latest.state === 'installing'
+        ? save(latest, { state: 'failed', error: { code: (err as { code?: string })?.code ?? 'failed', message: errorText(err).slice(0, 300) || 'The install failed.' } }, scope, 'installing')
+        : null
+      if (failed) void continueAfter(failed, scope)
+    } finally {
+      running.delete(id)
+    }
+  }
+
+  /**
+   * The continuation, once (DD12): after the chat's turn ends, the next turn
+   * is made to load what changed (only for `ready` and `undone`), then the
+   * `[Cinna] …` message starts it.
+   */
+  async function continueAfter(row: CapabilityProposalRow, scope: CapabilityScope): Promise<void> {
+    if (row.continuationPosted || posting.has(row.id) || !CAPABILITY_CONTINUATION_STATES.has(row.state) || !row.item) return
+    posting.add(row.id)
+    try {
+      await whenIdle(row.chatId)
+      const latest = deps.proposals.get(scope.profileUserId, row.id)
+      if (!latest || latest.continuationPosted || latest.state !== row.state) return
+      const state = latest.state as 'ready' | 'dismissed' | 'failed' | 'undone'
+      if (state === 'ready' || state === 'undone') deps.prepareNextTurn(scope.settingsUserId, latest.agentId, latest.chatId)
+      const content = continuationText({ state, item: latest.item!, signin: latest.signin ?? [], outcome: latest.outcome, error: latest.error })
+      const notice: CapabilitySystemNotice = { kind: 'capability_proposal', proposalId: latest.id, state, title: latest.item!.title }
+      // Claimed before the turn starts, so a second path that reaches here posts nothing.
+      const claimed = deps.proposals.update(latest.profileUserId, latest.id, { continuationPosted: true }, state, deps.now())
+      if (!claimed) return
+      await post(scope, latest.chatId, content, notice)
+    } catch (err) {
+      deps.log('warn', 'a proposal’s continuation was not posted', { proposalId: row.id, error: errorText(err) })
+    } finally {
+      posting.delete(row.id)
+    }
+  }
+
+  /** Start the chat's next turn with a continuation; a turn that took the chat meanwhile is waited out, twice at most. */
+  async function post(scope: CapabilityScope, chatId: string, content: string, notice: CapabilitySystemNotice): Promise<void> {
+    const parts: MessagePart[] = [{ kind: CINNA_NOTICE_PART_KIND, text: '', notice }]
+    for (let attempt = 0; ; attempt++) {
+      await whenIdle(chatId)
+      try {
+        await deps.startContinuation(scope, chatId, content, parts)
+        return
+      } catch (err) {
+        if (attempt >= 2 || !deps.isRunning(chatId)) throw err
+      }
+    }
+  }
+
+  function ownedRow(scope: CapabilityScope, proposalId: string): CapabilityProposalRow | null {
+    const row = typeof proposalId === 'string' ? deps.proposals.get(scope.profileUserId, proposalId) : null
+    if (!row || !deps.chat(scope.profileUserId, row.chatId)) return null
+    return fresh(row)
+  }
+
+  function answer(row: CapabilityProposalRow | null, scope: CapabilityScope): CapabilityActionResult {
+    return row ? { ok: true, proposal: toDto(row, scope.settingsUserId) } : INVALID_TRANSITION
+  }
+
+  /** Recompute every waiting proposal's sign-ins (a credential or connector changed); all connected → ready. */
+  function refreshSignins(onlyMcp?: string): void {
+    const scope = deps.currentScope()
+    if (!scope) return
+    let rows: CapabilityProposalRow[]
+    try {
+      rows = deps.proposals.listInStates(['needs_signin']).filter((row) => row.profileUserId === scope.profileUserId)
+    } catch {
+      return
+    }
+    for (const row of rows) {
+      const signin = row.signin ?? []
+      if (onlyMcp && !signin.some((entry) => entry.mcpProviderId === onlyMcp)) continue
+      const missing = row.item ? new Set(missingSignins(row.agentId, row.item).map((entry) => entry.slot)) : new Set<string>()
+      const next = signin.map((entry) => ({
+        ...entry,
+        connected: entry.mcpProviderId ? deps.mcpConnected(entry.mcpProviderId) : !missing.has(entry.slot)
+      }))
+      const changed = next.some((entry, at) => entry.connected !== signin[at].connected)
+      if (!changed && !next.every((entry) => entry.connected)) continue
+      if (next.every((entry) => entry.connected)) {
+        const ready = save(row, { state: 'ready', signin: next }, scope, 'needs_signin')
+        if (ready) void continueAfter(ready, scope)
+      } else save(row, { signin: next }, scope, 'needs_signin')
+    }
+  }
+
+  const service = {
+    /** `capabilities_search` (DD3): core's search, else the addon directory; refused unless the chat is building. */
+    async search(session: CapabilitySession, input: SearchInput): Promise<CapabilitySearchOutput | CapabilitySearchRefusal | null> {
+      const chat = sessionChat(session)
+      if (!chat) return null
+      const { profileUserId, settingsUserId } = session.scope
+      const policy = deps.policy(settingsUserId)
+      if (policy.agentProposals === 'off') return SEARCH_REFUSAL('disabled')
+      if (!chat.buildingMode) return SEARCH_REFUSAL('conversation_mode')
+      const limit = input.limit || CAPABILITY_SEARCH_LIMIT_DEFAULT
+      const kinds = new Set(input.kinds)
+      const entries = (await agentEntries(settingsUserId, session.agentId)) ?? []
+      const byRef = new Map(entries.map((entry) => [capabilityRef(entry.ref), entry]))
+      const cinna = deps.isCinnaProfile(profileUserId)
+      if (cinna) {
+        const params = new URLSearchParams({ q: input.q, kinds: [...kinds].join(','), runs_on: 'desktop', limit: String(limit) })
+        let answer: { status: number; body: unknown } | null = null
+        try {
+          answer = await deps.coreGet(profileUserId, `/api/v1/capabilities/search?${params.toString()}`)
+        } catch (err) {
+          deps.log('warn', 'core capability search did not answer; using the addon directory', { error: errorText(err) })
+        }
+        if (answer && answer.status >= 200 && answer.status < 300) {
+          const data = (answer.body as { data?: unknown } | null)?.data
+          const rows = (Array.isArray(data) ? data : []).flatMap((raw) => {
+            const row = coreRow(raw)
+            if (!row || !kinds.has(row.kind)) return []
+            const entry = byRef.get(row.ref)
+            if (entry) {
+              const own = rowOfEntry(entry, setupMissing(session.agentId, entry))
+              return [{ ...row, installed_state: own?.installed_state ?? 'not_installed', actions: own?.actions ?? [] }]
+            }
+            return [{ ...row, installed_state: 'not_installed' as const, actions: [row.kind === 'mcp' ? ('connect' as const) : ('install' as const)] }]
+          }).slice(0, limit)
+          return { data: rows, count: rows.length }
+        }
+        // A coded 404 (not_found) is an answer: nothing matched.
+        if (answer && answer.status === 404 && !routeMissing(answer.status, answer.body)) return { data: [], count: 0 }
+      }
+      // An older core, an unanswered one, or no Cinna account: the directory this agent sees.
+      const words = queryWords(input.q)
+      const searched = await deps.directory.search(settingsUserId, session.agentId, input.q.slice(0, 200)).catch(() => null)
+      const pool = new Map<string, AgentDirectoryEntry>()
+      for (const entry of [...entries, ...(searched?.ok ? searched.entries : [])]) {
+        const key = capabilityRef(entry.ref)
+        if (!pool.has(key)) pool.set(key, entry)
+      }
+      const scored = [...pool.values()]
+        .filter((entry) => entry.ref.source !== LOCAL_SOURCE)
+        .filter((entry) => cinna || (entry.ref.source.startsWith(MCP_REGISTRY_PREFIX) && entry.kind === 'mcp'))
+        .filter((entry) => kinds.has(entry.kind as CapabilityKind))
+        .map((entry, order) => ({ entry, order, score: matchScore(entry, words) }))
+        .filter((candidate) => candidate.score > 0)
+        .sort((a, b) => b.score - a.score || a.order - b.order)
+      const rows: CapabilityRow[] = []
+      for (const { entry } of scored) {
+        if (rows.length >= limit) break
+        const row = rowOfEntry(entry, setupMissing(session.agentId, entry))
+        if (row) rows.push(row)
+      }
+      return { data: rows, count: rows.length }
+    },
+
+    /** `capabilities_propose` (DD7): checks in core's order; every outcome is persisted. Null: the session is not this agent's chat. */
+    async propose(session: CapabilitySession, input: { ref: string; reason: string }, toolCallId: string | null): Promise<CapabilityProposeOutput | null> {
+      const chat = sessionChat(session)
+      if (!chat) return null
+      const { profileUserId, settingsUserId } = session.scope
+      const policy = deps.policy(settingsUserId)
+      const base = { profileUserId, chatId: session.chatId, agentId: session.agentId, toolCallId, ref: input.ref, reason: input.reason }
+      const refuse = (code: CapabilityRefusalCode, resolved: { item: CapabilityItem } | null): CapabilityProposeOutput => {
+        const refusal = { code, message: CAPABILITY_REFUSAL_TEXT[code] }
+        const row = deps.proposals.insert(
+          { ...base, kind: resolved?.item.kind ?? null, item: resolved?.item ?? null, state: 'refused', auto: false, refusal, progress: null, signin: null, outcome: null, error: null },
+          deps.now()
+        )
+        publish(row, settingsUserId)
+        return { status: 'refused', proposal_id: row.id, refusal }
+      }
+      if (policy.agentProposals === 'off') return refuse('disabled', null)
+      if (!chat.buildingMode) return refuse('conversation_mode', null)
+      const chatRows = deps.proposals.listForChat(profileUserId, session.chatId).map(fresh)
+      if (chatRows.filter((row) => OPEN.includes(row.state)).length >= CAPABILITY_OPEN_PROPOSALS_MAX) return refuse('limit', null)
+      const resolved = await resolve(session, input.ref)
+      if (!resolved) return refuse('not_found', null)
+      const { entry, item } = resolved
+      if (notRunnable(entry)) return refuse('not_runnable', resolved)
+      if (notAllowed(entry, policy)) return refuse('not_allowed', resolved)
+      const create = (state: CapabilityProposalState, extra: Partial<CapabilityProposalInsert> = {}): CapabilityProposalRow => {
+        const row = deps.proposals.insert(
+          { ...base, ref: item.ref, kind: item.kind, item, state, auto: false, refusal: null, progress: null, signin: null, outcome: null, error: null, ...extra },
+          deps.now()
+        )
+        publish(row, settingsUserId)
+        return row
+      }
+      if (entry.state === 'added') {
+        const signin = missingSignins(session.agentId, item)
+        if (entry.setupStep === 'oauth' && entry.mcpProviderId) {
+          signin.push({ slot: `mcp:${entry.mcpProviderId}`, type: 'oauth', label: item.title, oauthApp: null, connected: false, mcpProviderId: entry.mcpProviderId })
+        }
+        if (signin.length === 0) return refuse('already_installed', resolved)
+        const row = create('needs_signin', { signin, outcome: outcomeOf(item) })
+        return { status: 'proposed', proposal_id: row.id, title: item.title, version: item.version }
+      }
+      const trustRow = deps.trust.find(profileUserId, session.agentId, item.source.id)
+      const guard = autoInstallGuard({ policy, item, entry, trusted: !!trustRow, autoInChat: chatRows.filter((row) => row.auto).length })
+      if (!guard) {
+        const row = create('installing', { auto: true })
+        void runInstall(row.id, session.scope)
+        return { status: 'auto_installing', proposal_id: row.id, title: item.title, version: item.version }
+      }
+      // Which guard made it a plain proposal, only when the person had trusted the source.
+      const row = create('proposed', { canRemember: canRememberSource(policy, item, entry), ...(trustRow ? { outcome: { autoSkipped: guard } } : {}) })
+      return { status: 'proposed', proposal_id: row.id, title: item.title, version: item.version }
+    },
+
+    /** A chat's proposals, oldest first (stale installs read as failed). */
+    list(scope: CapabilityScope, chatId: string): CapabilityProposalDto[] {
+      if (typeof chatId !== 'string' || !deps.chat(scope.profileUserId, chatId)) return []
+      return deps.proposals.listForChat(scope.profileUserId, chatId).map((row) => toDto(fresh(row), scope.settingsUserId))
+    },
+
+    async install(scope: CapabilityScope, proposalId: string, rememberSource?: 'agent' | 'user'): Promise<CapabilityActionResult> {
+      const row = ownedRow(scope, proposalId)
+      if (!row) return NOT_FOUND
+      if (row.state !== 'proposed' || !row.item) return INVALID_TRANSITION
+      if (rememberSource) {
+        if (!rememberable(row, deps.policy(scope.settingsUserId))) {
+          return invalid('source_not_trustable', 'Installs from this source cannot be made automatic.')
+        }
+        deps.trust.upsert(scope.profileUserId, rememberSource === 'agent' ? row.agentId : null, row.item.source.id, row.item.source.name)
+      }
+      const next = save(row, { state: 'installing', error: null, progress: initialSteps(row.kind, deps.isRunning(row.chatId)) }, scope, 'proposed')
+      if (next) void runInstall(next.id, scope)
+      return answer(next, scope)
+    },
+
+    async dismiss(scope: CapabilityScope, proposalId: string): Promise<CapabilityActionResult> {
+      const row = ownedRow(scope, proposalId)
+      if (!row) return NOT_FOUND
+      if (row.state !== 'proposed') return INVALID_TRANSITION
+      const next = save(row, { state: 'dismissed' }, scope, 'proposed')
+      if (next) void continueAfter(next, scope)
+      return answer(next, scope)
+    },
+
+    async retry(scope: CapabilityScope, proposalId: string): Promise<CapabilityActionResult> {
+      const row = ownedRow(scope, proposalId)
+      if (!row) return NOT_FOUND
+      if (row.state !== 'failed' || !row.item) return INVALID_TRANSITION
+      // A retried install reports again when it ends.
+      const next = save(row, { state: 'installing', error: null, continuationPosted: false, progress: initialSteps(row.kind, deps.isRunning(row.chatId)) }, scope, 'failed')
+      if (next) void runInstall(next.id, scope)
+      return answer(next, scope)
+    },
+
+    async skipSignin(scope: CapabilityScope, proposalId: string): Promise<CapabilityActionResult> {
+      const row = ownedRow(scope, proposalId)
+      if (!row) return NOT_FOUND
+      if (row.state !== 'needs_signin') return INVALID_TRANSITION
+      const skipped = (row.signin ?? []).filter((entry) => !entry.connected).map((entry) => entry.slot)
+      const next = save(row, { state: 'ready', outcome: { ...(row.outcome ?? {}), signinSkipped: skipped } }, scope, 'needs_signin')
+      if (next) void continueAfter(next, scope)
+      return answer(next, scope)
+    },
+
+    /** Start one of the proposal's sign-ins in the system browser; the card follows the credential change. */
+    async signin(scope: CapabilityScope, proposalId: string, slot: string): Promise<CapabilityActionResult> {
+      const row = ownedRow(scope, proposalId)
+      if (!row) return NOT_FOUND
+      if (row.state !== 'needs_signin') return INVALID_TRANSITION
+      const entry = (row.signin ?? []).find((candidate) => candidate.slot === slot)
+      if (!entry) return invalid('unknown_slot', 'This proposal has no such sign-in.')
+      if (entry.connected) return answer(row, scope)
+      try {
+        if (entry.mcpProviderId) {
+          // The connector's interactive connect is its sign-in (the picker's); it resolves when the sign-in does.
+          void deps.connectMcp(scope.settingsUserId, entry.mcpProviderId).then(
+            () => refreshSignins(entry.mcpProviderId!),
+            (err) => deps.log('warn', 'a proposal’s connector sign-in failed', { proposalId, error: errorText(err) })
+          )
+        } else {
+          await deps.authorizeSlot(row.agentId, entry.slot, entry.oauthApp?.id ?? null)
+        }
+      } catch (err) {
+        const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : 'signin_failed'
+        return invalid(code, errorText(err).slice(0, 300) || 'The sign-in could not start.')
+      }
+      return answer(row, scope)
+    },
+
+    async undo(scope: CapabilityScope, proposalId: string): Promise<CapabilityActionResult> {
+      const row = ownedRow(scope, proposalId)
+      if (!row) return NOT_FOUND
+      if (row.state !== 'ready' || !row.auto) return INVALID_TRANSITION
+      const parsed = parseCapabilityRef(row.ref)
+      if (!parsed) return INVALID_TRANSITION
+      const removed = await deps.directory.remove(scope.settingsUserId, row.agentId, parsed)
+      if (!removed.ok) return invalid(removed.code, removed.message)
+      const next = save(row, { state: 'undone', continuationPosted: false }, scope, 'ready')
+      if (next) void continueAfter(next, scope)
+      return answer(next, scope)
+    },
+
+    buildingMode(scope: CapabilityScope, chatId: string): boolean {
+      return typeof chatId === 'string' ? (deps.chat(scope.profileUserId, chatId)?.buildingMode ?? false) : false
+    },
+
+    /** The person's Switch to building (DD1): set once, then the continuation that starts the agent's next turn. */
+    async switchToBuilding(scope: CapabilityScope, chatId: string): Promise<CapabilitySimpleResult> {
+      const chat = typeof chatId === 'string' ? deps.chat(scope.profileUserId, chatId) : null
+      if (!chat) return invalid('not_found', 'This chat is not one you can see.')
+      if (!chat.agentId || !deps.isFolderAgent(scope.settingsUserId, chat.agentId)) {
+        return invalid('not_supported', 'Only a chat with a local agent has a building mode.')
+      }
+      if (chat.buildingMode) return { ok: true }
+      if (!deps.setBuilding(chat.userId, chat.id)) return { ok: true }
+      deps.publish(CAPABILITIES_IPC.buildingChanged, { chatId: chat.id, building: true })
+      void post(scope, chat.id, BUILDING_MODE_CONTINUATION, { kind: 'building_mode' }).catch((err) =>
+        deps.log('warn', 'the building-mode continuation was not posted', { chatId, error: errorText(err) })
+      )
+      return { ok: true }
+    },
+
+    trustedSources(scope: CapabilityScope): CapabilityTrustedSourceDto[] {
+      return deps.trust.list(scope.profileUserId).map((row) => ({
+        id: row.id,
+        agentId: row.agentId,
+        agentName: row.agentId ? deps.agentName(scope.settingsUserId, row.agentId) : null,
+        sourceId: row.sourceId,
+        sourceName: row.sourceName,
+        createdAt: row.createdAt
+      }))
+    },
+
+    revokeTrustedSource(scope: CapabilityScope, id: string): CapabilitySimpleResult {
+      if (typeof id !== 'string' || !deps.trust.remove(scope.profileUserId, id)) return invalid('not_found', 'This source is not trusted any more.')
+      return { ok: true }
+    },
+
+    /** App start: installs the last app was running are failed, interrupted (no continuation: nobody is in the chat yet). */
+    recoverInterrupted(): number {
+      let count = 0
+      for (const row of deps.proposals.listInStates(['installing'])) {
+        if (deps.proposals.update(row.profileUserId, row.id, { state: 'failed', error: { code: 'interrupted', message: 'The app closed during the install.' } }, 'installing', deps.now())) count++
+      }
+      return count
+    },
+
+    /** Follow credential and connector changes for proposals waiting on a sign-in. */
+    credentialsChanged(): void {
+      refreshSignins()
+    },
+    mcpChanged(mcpProviderId: string): void {
+      refreshSignins(mcpProviderId)
+    },
+
+    /** Tests: wait for the work an action started in the background. */
+    _idle(chatId: string): Promise<void> {
+      return whenIdle(chatId)
+    }
+  }
+  return service
+}
+
+export type CapabilityService = ReturnType<typeof createCapabilityService>

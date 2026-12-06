@@ -12,8 +12,12 @@
  *                 `scriptRuntimeService`). Requires an owning task runner.
  *  - `handover` — a file handover coming back to the chat that asked for it
  *                 (`drafts/file_handovers` §3.6). Owns no task runner.
+ *  - `cinna`    — a `[Cinna] …` continuation the desktop posts after a
+ *                 capability proposal settles or the person switches the chat
+ *                 to building mode (`services/capabilityDiscovery`). A system
+ *                 row carrying a `cinna_notice` part; no title, no A2A id.
  */
-export type TurnInputOrigin = 'user' | 'runner' | 'handover' | 'specialist'
+export type TurnInputOrigin = 'user' | 'runner' | 'handover' | 'specialist' | 'cinna'
 
 /**
  * Did the desktop write this message rather than a person?

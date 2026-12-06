@@ -301,6 +301,13 @@ import type {
   AddonRef,
   AddonSearchResult
 } from '../shared/addons/directory'
+import {
+  CAPABILITIES_IPC,
+  type CapabilityActionResult,
+  type CapabilityProposalDto,
+  type CapabilitySimpleResult,
+  type CapabilityTrustedSourceDto
+} from '../shared/capabilityDiscovery'
 import type { PluginActionResult, PluginDisabledInput, PluginRevealResult, PluginStatusResult, RecheckRuntimesResult } from '../shared/addons/plugins'
 import type { AddonContextEstimateResult, AgentAddonOffResult, SetAgentAddonOffResult } from '../shared/addons/agentOff'
 import {
@@ -2776,6 +2783,37 @@ const api = {
       ipcRenderer.invoke('addons:set-agent-off', { agentId, key, off }),
     /** What each of the agent's plugins and attached connectors puts in front of the model up front, estimated in tokens. */
     contextEstimate: (agentId: string): Promise<AddonContextEstimateResult> => ipcRenderer.invoke('addons:context-estimate', { agentId })
+  },
+
+  /**
+   * Capability discovery (`src/shared/capabilityDiscovery.ts`): the proposals an
+   * agent's `capabilities_propose` made, the card's actions, the chat's
+   * building flag and the trusted auto-install sources. Every answer is data.
+   */
+  capabilities: {
+    list: (chatId: string): Promise<CapabilityProposalDto[]> => ipcRenderer.invoke(CAPABILITIES_IPC.list, { chatId }),
+    install: (proposalId: string, rememberSource?: 'agent' | 'user'): Promise<CapabilityActionResult> =>
+      ipcRenderer.invoke(CAPABILITIES_IPC.install, { proposalId, ...(rememberSource ? { rememberSource } : {}) }),
+    dismiss: (proposalId: string): Promise<CapabilityActionResult> => ipcRenderer.invoke(CAPABILITIES_IPC.dismiss, { proposalId }),
+    retry: (proposalId: string): Promise<CapabilityActionResult> => ipcRenderer.invoke(CAPABILITIES_IPC.retry, { proposalId }),
+    skipSignin: (proposalId: string): Promise<CapabilityActionResult> => ipcRenderer.invoke(CAPABILITIES_IPC.skipSignin, { proposalId }),
+    signin: (proposalId: string, slot: string): Promise<CapabilityActionResult> =>
+      ipcRenderer.invoke(CAPABILITIES_IPC.signin, { proposalId, slot }),
+    undo: (proposalId: string): Promise<CapabilityActionResult> => ipcRenderer.invoke(CAPABILITIES_IPC.undo, { proposalId }),
+    switchToBuilding: (chatId: string): Promise<CapabilitySimpleResult> => ipcRenderer.invoke(CAPABILITIES_IPC.switchToBuilding, { chatId }),
+    buildingMode: (chatId: string): Promise<boolean> => ipcRenderer.invoke(CAPABILITIES_IPC.buildingMode, { chatId }),
+    trustedSources: (): Promise<CapabilityTrustedSourceDto[]> => ipcRenderer.invoke(CAPABILITIES_IPC.trustedSources),
+    revokeTrustedSource: (id: string): Promise<CapabilitySimpleResult> => ipcRenderer.invoke(CAPABILITIES_IPC.revokeTrustedSource, { id }),
+    onUpdated: (cb: (proposal: CapabilityProposalDto) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: CapabilityProposalDto): void => cb(payload)
+      ipcRenderer.on(CAPABILITIES_IPC.updated, listener)
+      return () => { ipcRenderer.removeListener(CAPABILITIES_IPC.updated, listener) }
+    },
+    onBuildingChanged: (cb: (event: { chatId: string; building: boolean }) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: { chatId: string; building: boolean }): void => cb(payload)
+      ipcRenderer.on(CAPABILITIES_IPC.buildingChanged, listener)
+      return () => { ipcRenderer.removeListener(CAPABILITIES_IPC.buildingChanged, listener) }
+    }
   },
 
   /**

@@ -536,7 +536,7 @@ test('@live F1 each policy flag takes its option away, stops the plugin’s loca
       await cinna.relaunch()
       await cinna.skipOnboarding()
       await cinna.page.evaluate(() => window.api.localAgents.rescan())
-      expect(await cinna.page.evaluate(() => window.api.addons.policy())).toEqual({ externalDirectories: false, customMcp: false, pluginHooks: true, stdioMcp: false })
+      expect(await cinna.page.evaluate(() => window.api.addons.policy())).toEqual({ externalDirectories: false, customMcp: false, pluginHooks: true, stdioMcp: false, agentProposals: 'auto_allowed' })
       await openMcpSettings(cinna)
       await expect(cinna.page.getByTestId('mcp-add-off')).toHaveText(`${ADMIN_OFF}: Add from Registry, Add Custom MCP, Add Local MCP`)
       const refused = await cinna.page.evaluate(() => window.api.mcp.upsert({ name: 'my-own', transportType: 'streamable-http', url: 'https://example.invalid/mcp', enabled: false }))

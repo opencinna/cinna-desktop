@@ -86,7 +86,7 @@ const openPlugin = async (): Promise<ReturnType<typeof within>> => {
 
 beforeEach(() => {
   vi.resetAllMocks()
-  answer = { ok: true, entries: [plugin()], sources: [{ id: 'cinna-core', label: 'Cinna' }], policy: { externalDirectories: false, customMcp: false, pluginHooks: true, stdioMcp: true } }
+  answer = { ok: true, entries: [plugin()], sources: [{ id: 'cinna-core', label: 'Cinna' }], policy: { externalDirectories: false, customMcp: false, pluginHooks: true, stdioMcp: true, agentProposals: 'auto_allowed' } }
   providers = []
   directory.mockImplementation(async () => answer)
   window.api = {

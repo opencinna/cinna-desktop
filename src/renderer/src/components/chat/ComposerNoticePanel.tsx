@@ -365,7 +365,7 @@ const NOTICE_MENU_SURFACE =
  * swap for a pending one in a {@link StableLabel}, at a fixed width. The
  * chevron's `moreLabel` must not be the name of any item in the menu.
  */
-export function NoticeSplitButton({ label, icon: Icon, title, pending = false, pendingLabel, disabled = false, onClick, moreLabel, menuLabel, items }: {
+export function NoticeSplitButton({ label, icon: Icon, title, pending = false, pendingLabel, disabled = false, onClick, moreLabel, menuLabel, heading, items }: {
   label: string
   icon: LucideIcon
   title?: string
@@ -378,6 +378,8 @@ export function NoticeSplitButton({ label, icon: Icon, title, pending = false, p
   moreLabel: string
   /** The menu's own name. */
   menuLabel?: string
+  /** A muted line over the items that says what they share ("Always install from …"); the menu's name when no `menuLabel`. */
+  heading?: string
   items: NoticeMenuItem[]
 }): React.JSX.Element {
   const menu = usePopover<HTMLButtonElement>('below-right')
@@ -406,13 +408,14 @@ export function NoticeSplitButton({ label, icon: Icon, title, pending = false, p
         <ChevronDown size={12} aria-hidden="true" />
       </NoticeButton>
       {menu.open && menu.style && createPortal(
-        <div ref={menu.popoverRef} role="menu" aria-label={menuLabel ?? moreLabel} style={menu.style} className={NOTICE_MENU_SURFACE}
+        <div ref={menu.popoverRef} role="menu" aria-label={menuLabel ?? heading ?? moreLabel} style={menu.style} className={NOTICE_MENU_SURFACE}
           onKeyDown={(e) => {
             if (e.key !== 'Escape') return
             e.stopPropagation()
             menu.setOpen(false)
             menu.triggerRef.current?.focus()
           }}>
+          {heading && <div aria-hidden="true" className="truncate px-2 pb-1 pt-0.5 text-[10px] text-[var(--color-text-muted)]" title={heading}>{heading}</div>}
           {items.map((item) => {
             const ItemIcon = item.icon
             return (

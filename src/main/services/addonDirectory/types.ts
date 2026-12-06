@@ -57,7 +57,7 @@ export interface DirectoryProvider {
   id: string
   label: string
   /** Offered only while this policy flag is on (from core's policy, else the default). */
-  gate?: keyof AddonPolicy
+  gate?: Exclude<keyof AddonPolicy, 'agentProposals'>
   list(ctx: DirectoryContext): Promise<ProviderListing>
   search?(ctx: DirectoryContext, query: string): Promise<ProviderListing>
   /** One entry by ref, for an add or a detail read, when `list` cannot answer it. */

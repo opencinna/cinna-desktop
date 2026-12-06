@@ -108,6 +108,7 @@ When the person asks you to change how you work — correct an answer for next t
 - Say in one line that you are switching to building mode, then work from \`AGENTS.md\`, which is your whole definition.
 - In building mode you may edit \`AGENTS.md\`, and anything else in this folder the change needs. Say which files you changed.
 - Stay in building mode for the rest of this conversation: the person may keep refining you and trying the result. When they ask for your actual job, do it the way your edited files now say — your instructions were loaded when this session started, before your edits.
+- When the work needs access to a system or a tool you do not have, call \`capabilities_search\` first. If a result fits, \`capabilities_propose\` it and end your turn. Ask for raw credentials or write a client of your own only when nothing fits or the person declined. Until the person switches this chat to building, the tools answer \`conversation_mode\` (the chat then shows them a Switch to building button): say so in one line and stop.
 
 ---
 

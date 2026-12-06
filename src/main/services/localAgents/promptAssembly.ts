@@ -505,6 +505,19 @@ function buildingModeSection(
 }
 
 /**
+ * Building mode's capability rule (capability discovery D4): search the
+ * addons before asking for credentials or writing a client, propose and stop.
+ * Only where the `capabilities_*` tools are offered — a folder agent's own
+ * session, which is where its id is known (as for the Cinna tasks section).
+ */
+function capabilitiesBullets(context: DesktopPromptContext): string[] {
+  if (!context.agentId) return []
+  return [
+    '- When the work needs access to a system or a tool you do not have, call `capabilities_search` first. If a result fits, `capabilities_propose` it and end your turn. Ask for raw credentials or write a client of your own only when nothing fits or the person declined. Until the person switches this chat to building, the tools answer `conversation_mode` (the chat then shows them a Switch to building button): say so in one line and stop.'
+  ]
+}
+
+/**
  * What only the desktop knows: how this local turn receives requests and
  * asks for human input, what this machine's rules are, and when the
  * conversation may turn into building the agent.
@@ -540,6 +553,7 @@ function desktopContextSection(agentDir: string, context: DesktopPromptContext):
       kitDesktopNotesPath(agentDir),
       kitGuideIndexLines(agentDir)
     ),
+    ...capabilitiesBullets(context),
     // A folder whose manifest or command catalog fails validation still runs
     // (`folderReadinessBlocksTurn`); its findings are shown beside the person's
     // message box. A manifest that does not parse at all is the exception.
@@ -710,7 +724,8 @@ function bareDesktopContextSection(
     '- Long output goes to a file in this folder with a short summary in your reply, not into the reply itself.',
     ...agentIdBullets(context),
     '',
-    ...buildingModeSection(...bareBuildingModeWording(agentDir, instructionsFile))
+    ...buildingModeSection(...bareBuildingModeWording(agentDir, instructionsFile)),
+    ...capabilitiesBullets(context)
   ].join('\n')
 }
 
@@ -902,7 +917,8 @@ function bareNativeContextSection(
     ...buildingModeSection(
       ...bareBuildingModeWording(agentDir, instructionsFile),
       'your instructions were loaded when this session started, before your edits'
-    )
+    ),
+    ...capabilitiesBullets(context)
   ].join('\n')
 }
 

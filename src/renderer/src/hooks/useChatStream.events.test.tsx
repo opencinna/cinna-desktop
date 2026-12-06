@@ -1081,7 +1081,8 @@ const RUN_EVENT_TYPES: Record<RunEvent['type'], true> = {
   done: true,
   error: true
 }
-const CONTENT_KINDS: Record<ContentKind, true> = {
+// `cinna_notice` is only ever the part of a saved desktop-authored system row, never a streamed delta.
+const CONTENT_KINDS: Record<Exclude<ContentKind, 'cinna_notice'>, true> = {
   text: true,
   thinking: true,
   tool: true,

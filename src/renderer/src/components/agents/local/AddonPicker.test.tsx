@@ -73,7 +73,7 @@ const SOURCES = [
   { id: 'this-computer', label: 'On this computer' },
   { id: 'mcp-registries', label: 'MCP registries' }
 ]
-const POLICY = { externalDirectories: true, customMcp: true, pluginHooks: true, stdioMcp: true }
+const POLICY = { externalDirectories: true, customMcp: true, pluginHooks: true, stdioMcp: true, agentProposals: 'auto_allowed' as const }
 
 let answer: Extract<AddonDirectoryResult, { ok: true }>
 const directory = vi.fn(async () => answer)

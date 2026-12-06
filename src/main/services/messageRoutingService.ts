@@ -5,6 +5,7 @@ import { ChatError } from '../errors'
 import { createLogger } from '../logger/logger'
 import type { MessageAttachment } from '../../shared/attachments'
 import { isDesktopAuthored, type TurnInputOrigin } from '../../shared/turnOrigin'
+import type { MessagePart } from '../../shared/messageParts'
 
 const logger = createLogger('routing')
 
@@ -86,6 +87,8 @@ export interface PrepareAgentSendInput {
    * the two never race for the same chat. Absent: Cinna titles it.
    */
   engineTitles?: boolean
+  /** A desktop-authored row's `parts` (a `[Cinna]` continuation's notice); ignored for a person's message. */
+  systemParts?: MessagePart[]
 }
 
 export interface PreparedSend {
@@ -120,7 +123,8 @@ export const messageRoutingService = {
     }
 
     const userMessageId = isDesktopAuthored(input.origin)
-      ? messageRepo.saveSystem({ chatId, content: userContent, ...( 'agentId' in input && typeof input.agentId === 'string' ? { addressedAgentId: input.agentId } : {}) }, input.onPersisted)
+      ? messageRepo.saveSystem({ chatId, content: userContent, ...( 'agentId' in input && typeof input.agentId === 'string' ? { addressedAgentId: input.agentId } : {}),
+        ...(input.systemParts?.length ? { parts: input.systemParts } : {}) }, input.onPersisted)
       : messageRepo.saveUser({
       chatId,
       content: userContent,

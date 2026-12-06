@@ -201,6 +201,13 @@ export const chats = sqliteTable('chats', {
    */
   guidedBuild: integer('guided_build', { mode: 'boolean' }).notNull().default(false),
   /**
+   * The person switched this chat to building mode (capability discovery DD1):
+   * the agent's `capabilities_search` / `capabilities_propose` answer only
+   * here. Set only by the "Switch to building" action (`capabilities:switch-to-building`),
+   * never by the agent, and never cleared in v1.
+   */
+  buildingMode: integer('building_mode', { mode: 'boolean' }).notNull().default(false),
+  /**
    * The dashboard whose chat panel opened this chat (Dashboards D3), or null.
    * Written once at creation by `dashboards:panel-chat`; nulled when the
    * dashboard is deleted. The run service accepts a `dashboardContext` only
@@ -1588,4 +1595,48 @@ export const brandThemeAssets = sqliteTable('brand_theme_assets', {
   sha256: text('sha256').primaryKey(),
   mime: text('mime').notNull(),
   bytes: blob('bytes', { mode: 'buffer' }).notNull()
+})
+
+/**
+ * A folder agent's `capabilities_propose` call and what became of it
+ * (capability discovery DD8): the card in the transcript finds it by
+ * `tool_call_id`. Desktop-local; JSON columns hold the shared DTO's parts.
+ * See `migrations/capability-discovery.ts`.
+ */
+export const capabilityProposals = sqliteTable('capability_proposals', {
+  id: text('id').primaryKey(),
+  profileUserId: text('profile_user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  chatId: text('chat_id').notNull().references(() => chats.id, { onDelete: 'cascade' }),
+  agentId: text('agent_id').notNull(),
+  toolCallId: text('tool_call_id'),
+  ref: text('ref').notNull(),
+  kind: text('kind').$type<import('../../shared/capabilityDiscovery').CapabilityKind>(),
+  item: text('item', { mode: 'json' }).$type<import('../../shared/capabilityDiscovery').CapabilityItem>(),
+  reason: text('reason').notNull().default(''),
+  state: text('state').$type<import('../../shared/capabilityDiscovery').CapabilityProposalState>().notNull(),
+  auto: integer('auto', { mode: 'boolean' }).notNull().default(false),
+  /** "Always install from this source" may be offered: judged at propose from the directory entry (no hooks, no local servers). */
+  canRemember: integer('can_remember', { mode: 'boolean' }).notNull().default(false),
+  refusal: text('refusal', { mode: 'json' }).$type<{ code: import('../../shared/capabilityDiscovery').CapabilityRefusalCode; message: string }>(),
+  progress: text('progress', { mode: 'json' }).$type<import('../../shared/capabilityDiscovery').CapabilityProgressStep[]>(),
+  signin: text('signin', { mode: 'json' }).$type<import('../../shared/capabilityDiscovery').CapabilitySignin[]>(),
+  outcome: text('outcome', { mode: 'json' }).$type<import('../../shared/capabilityDiscovery').CapabilityOutcome>(),
+  error: text('error', { mode: 'json' }).$type<{ code: string; message: string }>(),
+  continuationPosted: integer('continuation_posted', { mode: 'boolean' }).notNull().default(false),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull()
+})
+
+/**
+ * A source the person trusts for automatic installs (capability discovery
+ * DD13): `agent_id` null = all their agents. Created only by an Install with
+ * "Always install from …"; revoked from Settings.
+ */
+export const capabilitySourceTrust = sqliteTable('capability_source_trust', {
+  id: text('id').primaryKey(),
+  profileUserId: text('profile_user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  agentId: text('agent_id'),
+  sourceId: text('source_id').notNull(),
+  sourceName: text('source_name').notNull(),
+  createdAt: integer('created_at').notNull()
 })

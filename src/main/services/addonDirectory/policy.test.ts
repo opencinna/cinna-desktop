@@ -13,7 +13,7 @@ const { DEFAULT_ADDON_POLICY } = await import('../../../shared/addons/directory'
  * no account (signed out, a local-only profile) whatever an account had.
  */
 
-const STRICT = { externalDirectories: false, customMcp: false, pluginHooks: false, stdioMcp: false }
+const STRICT = { externalDirectories: false, customMcp: false, pluginHooks: false, stdioMcp: false, agentProposals: 'off' as const }
 const SCOPE = '__default__'
 
 /** A store on disk that outlives the in-memory map (a "restart" is `_configure` again over it). */
@@ -102,5 +102,13 @@ describe('addonPolicies', () => {
     expect(storedPolicy({ ...STRICT, stdioMcp: 'no' })).toBeNull()
     expect(storedPolicy({ externalDirectories: false })).toBeNull()
     expect(storedPolicy('x')).toBeNull()
+  })
+
+  it('reads a policy stored before agentProposals existed as auto_allowed, and keeps the key when it is there', () => {
+    const { agentProposals: _omitted, ...old } = STRICT
+    expect(storedPolicy(old)).toEqual({ ...old, agentProposals: 'auto_allowed' })
+    expect(storedPolicy({ ...STRICT, agentProposals: 'propose' })).toEqual({ ...STRICT, agentProposals: 'propose' })
+    expect(storedPolicy(STRICT)?.agentProposals).toBe('off')
+    expect(storedPolicy({ ...STRICT, agentProposals: 'sometimes' })?.agentProposals).toBe('auto_allowed')
   })
 })

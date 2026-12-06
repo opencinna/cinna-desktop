@@ -28,6 +28,10 @@
  * field. Rendered inline as a downloadable badge at the tag's position in the
  * reply (mirrors how a user's own attachments render under their message).
  *
+ * The `cinna_notice` kind is only ever the single part of a desktop-authored
+ * `role: 'system'` continuation row (capability discovery): `text` is empty
+ * and `notice` carries what happened.
+ *
  * Keep this file purely type-only — it is imported from both Electron
  * processes and must not pull in any runtime dependencies.
  */
@@ -40,6 +44,7 @@ export type ContentKind =
   | 'notice'
   | 'command_result'
   | 'file'
+  | 'cinna_notice'
 
 export type ToolStream = 'stdout' | 'stderr'
 
@@ -107,4 +112,13 @@ export interface MessagePart {
    * (`[{ kind: 'notice', text, tone: 'warning' }]`); see `messageRepo.saveTransition`.
    */
   tone?: NoticeTone
+  /**
+   * Only on `'cinna_notice'` parts: what a desktop-authored continuation
+   * (`role: 'system'`, turn origin `cinna`) reports — a capability proposal's
+   * outcome or the switch to building mode. The transcript draws its status
+   * line from this, never from the row's `content` (addressed to the agent).
+   * Written only by main (`messageRepo.saveSystem`); never parsed from an
+   * agent's stream. See `shared/capabilityDiscovery.ts` `cinnaNoticeOf`.
+   */
+  notice?: import('./capabilityDiscovery').CapabilitySystemNotice
 }

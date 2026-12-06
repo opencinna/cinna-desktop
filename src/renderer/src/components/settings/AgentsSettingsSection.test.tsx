@@ -25,6 +25,8 @@ const sync = vi.hoisted(() => vi.fn())
 vi.mock('../../hooks/useAgentDesktopVisibility', () => ({ useAgentDesktopVisibility: () => ({ setVisible, isPending: false }) }))
 vi.mock('../../stores/auth.store', () => ({ useAuthStore: (select: (store: typeof state) => unknown) => select(state) }))
 vi.mock('../../stores/ui.store', () => ({ useUIStore: { getState: () => ui } }))
+// Its own section, tested in TrustedSourcesSection.test.tsx.
+vi.mock('./TrustedSourcesSection', () => ({ TrustedSourcesSection: () => null }))
 import { AgentsSettingsSection } from './AgentsSettingsSection'
 
 afterEach(() => {

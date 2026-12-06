@@ -49,6 +49,15 @@ import { SystemTurnBlock } from './SystemTurnBlock'
 import { AskUserQuestionBlock } from './AskUserQuestionBlock'
 import { BuildBriefCard } from './BuildBriefCard'
 import { BUILD_BRIEF_PROVIDER_NAME, BUILD_BRIEF_TOOL } from '../../../../shared/buildBrief'
+import { CapabilityCard, CapabilitySearchRefusedRow, CapabilityToolErrorRow, parseCapabilitySearchRefusal } from './CapabilityCard'
+import { CinnaNoticeLine } from './CinnaNoticeLine'
+import { CapabilityProposalsContext, CapabilityProposalsSource, type CapabilityProposalsValue } from '../../hooks/useCapabilityProposals'
+import {
+  CAPABILITIES_PROPOSE_TOOL,
+  CAPABILITIES_PROVIDER_NAME,
+  CAPABILITIES_SEARCH_TOOL,
+  cinnaNoticeOf
+} from '../../../../shared/capabilityDiscovery'
 import { isAskUserQuestionTool, parseAskQuestions } from '../../utils/askUserQuestion'
 import {
   isEngineRequestId,
@@ -1054,6 +1063,17 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
     return null
   }, [messages, streamingBlocks, pendingUserMessage])
 
+  // Capability proposals: read (and pushed) only while the transcript holds a
+  // `capabilities_*` call, by `CapabilityProposalsSource`. Owned here, not by
+  // a card, so a write's answer lands even when the card remounted meanwhile.
+  const hasCapabilityCalls = useMemo(() => {
+    const isCapability = (name?: string | null, provider?: string | null): boolean =>
+      provider === CAPABILITIES_PROVIDER_NAME && (name === CAPABILITIES_PROPOSE_TOOL || name === CAPABILITIES_SEARCH_TOOL)
+    return messages.some((message) => message.role === 'tool_call' && isCapability(message.toolName, message.toolProvider))
+      || streamingBlocks.some((block) => block.type === 'tool_call' && isCapability(block.name, block.provider))
+  }, [messages, streamingBlocks])
+  const [capabilityProposals, setCapabilityProposals] = useState<CapabilityProposalsValue | null>(null)
+
   // One card per artifact: what the transcript already draws as a card. The
   // same set while its ids are the same: it is a context, and a new value on
   // every streamed chunk re-rendered every card under it.
@@ -1134,6 +1154,22 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
         continue
       }
       if (msg.role === 'tool_call') {
+        // An agent's `capabilities_propose`: the proposal's card, found by the call's id. An invalid
+        // call keeps a one-line row that shows none of the input (the agent's reason is never Markdown).
+        if (msg.toolName === CAPABILITIES_PROPOSE_TOOL && msg.toolProvider === CAPABILITIES_PROVIDER_NAME) {
+          renderNodes.push({
+            slot: 'plain',
+            key: msg.id,
+            node: <>{msg.toolError || !msg.toolCallId ? <CapabilityToolErrorRow /> : <CapabilityCard toolCallId={msg.toolCallId} />}{footer}</>
+          })
+          continue
+        }
+        // A `capabilities_search` the chat's mode refused: the line with Switch to building.
+        if (msg.toolName === CAPABILITIES_SEARCH_TOOL && msg.toolProvider === CAPABILITIES_PROVIDER_NAME && !msg.toolError
+          && parseCapabilitySearchRefusal(msg.content)?.code === 'conversation_mode') {
+          renderNodes.push({ slot: 'plain', key: msg.id, node: <><CapabilitySearchRefusedRow />{footer}</> })
+          continue
+        }
         // A guided build's `build_brief_propose`: the brief card. A refused call keeps its plain row.
         if (msg.toolName === BUILD_BRIEF_TOOL && msg.toolProvider === BUILD_BRIEF_PROVIDER_NAME && !msg.toolError) {
           renderNodes.push({
@@ -1505,6 +1541,12 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
       // branch it reaches the tail below and is drawn as an assistant
       // bubble, which puts words in the agent's mouth.
       if (msg.role === 'system') {
+        // A capability continuation: a status line from its notice, never from the content.
+        const notice = cinnaNoticeOf(msg.parts)
+        if (notice) {
+          renderNodes.push({ slot: 'plain', key: msg.id, node: <><CinnaNoticeLine notice={notice} content={msg.content} />{footer}</> })
+          continue
+        }
         renderNodes.push({
           slot: 'plain',
           key: msg.id,
@@ -1566,6 +1608,7 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
   )
 
   return (
+    <CapabilityProposalsContext.Provider value={capabilityProposals}>
     <ShownArtifactsContext.Provider value={shownArtifactIds}>
     <ComponentRefScopeContext.Provider value={componentRefScope}>
     {/* No wrapper element (the provider renders no DOM): the pills are
@@ -1580,6 +1623,7 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
         belongs to this transcript only. */}
     {fileRefSources.size > 0 && <FileRefResolver key={`files-${chatId}`} sources={fileRefSources} onChange={setFileRefScopes} />}
     {artifactsSupport.supported && <ArtifactCardsSource key={`artifacts-${chatId}`} chatId={chatId} onChange={setArtifactCards} />}
+    {hasCapabilityCalls && <CapabilityProposalsSource key={`capabilities-${chatId}`} chatId={chatId} onChange={setCapabilityProposals} />}
     {/* Screen-reader only (absolutely positioned): a live warning notice, read out once. */}
     <NoticeWarningAnnouncer chatId={chatId} />
     <div
@@ -1942,6 +1986,20 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
               })
               return
             }
+            // An agent's `capabilities_propose`, live: its card as soon as main records the proposal.
+            if (block.name === CAPABILITIES_PROPOSE_TOOL && block.provider === CAPABILITIES_PROVIDER_NAME) {
+              renderNodes.push({
+                slot: 'plain',
+                key: `stream-capability-${block.id}`,
+                node: block.status === 'error' ? <CapabilityToolErrorRow /> : <CapabilityCard toolCallId={block.id} />
+              })
+              return
+            }
+            if (block.name === CAPABILITIES_SEARCH_TOOL && block.provider === CAPABILITIES_PROVIDER_NAME && block.status === 'done'
+              && parseCapabilitySearchRefusal(block.result)?.code === 'conversation_mode') {
+              renderNodes.push({ slot: 'plain', key: `stream-capability-search-${block.id}`, node: <CapabilitySearchRefusedRow /> })
+              return
+            }
             // A guided build's brief, live.
             if (block.name === BUILD_BRIEF_TOOL && block.provider === BUILD_BRIEF_PROVIDER_NAME && block.status !== 'error') {
               renderNodes.push({
@@ -2078,6 +2136,7 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
     </TranscriptExpansionContext.Provider>
     </ComponentRefScopeContext.Provider>
     </ShownArtifactsContext.Provider>
+    </CapabilityProposalsContext.Provider>
   )
 }
 

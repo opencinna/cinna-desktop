@@ -332,6 +332,8 @@ export const chatRepo = {
       origin: init?.origin ?? 'user',
       // Never at insert: main decides it when the chat is bound (`chatService.update`).
       guidedBuild: false,
+      // Never at insert: only the person's Switch to building sets it (`capabilityProposalService`).
+      buildingMode: false,
       originDashboardId: init?.originDashboardId ?? null,
       // Never at insert: main binds a chat to a vault (`bindVault`).
       vaultId: null,
@@ -429,6 +431,16 @@ export const chatRepo = {
       .update(chats)
       .set({ guidedBuild: true })
       .where(and(eq(chats.id, chatId), eq(chats.userId, userId)))
+      .run()
+    return result.changes > 0
+  },
+
+  /** The person switched the chat to building mode (DD1). Answers whether it changed; leaves `updatedAt`. */
+  setBuildingMode(userId: string, chatId: string): boolean {
+    const result = getDb()
+      .update(chats)
+      .set({ buildingMode: true })
+      .where(and(eq(chats.id, chatId), eq(chats.userId, userId), eq(chats.buildingMode, false)))
       .run()
     return result.changes > 0
   },

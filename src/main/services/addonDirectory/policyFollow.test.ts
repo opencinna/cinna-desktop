@@ -20,7 +20,7 @@ const { installAddonPolicyFollow, gatedBy, resumeAllowed } = await import('./pol
  * running, and nothing is deleted. Only the active account's change counts.
  */
 
-const ALL = { externalDirectories: true, customMcp: true, pluginHooks: true, stdioMcp: true }
+const ALL = { externalDirectories: true, customMcp: true, pluginHooks: true, stdioMcp: true, agentProposals: 'auto_allowed' as const }
 const SCOPE = '__default__'
 const rows = [
   { id: 'plugin-local', transportType: 'stdio', managedBy: 'plugin:e@s', registryRef: null },

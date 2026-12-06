@@ -364,6 +364,25 @@ describe('addToAgent', () => {
     expect(status.ok && status.plugins[0].skills).toEqual([{ name: 'carbone', disabled: false, delivered: true }])
   })
 
+  it('reports its steps to a caller that shows them, and the failing step when the download is refused', async () => {
+    const archive = pluginTgz()
+    serve([entry(archive)], [archive])
+    const steps: string[] = []
+    const onProgress = (step: string, status: string): void => { steps.push(`${step}:${status}`) }
+    expect(await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY, { onProgress })).toMatchObject({ ok: true })
+    expect(steps).toEqual(['download:running', 'download:done', 'pin:running', 'pin:done', 'connectors:running', 'connectors:done', 'credentials:running', 'credentials:done'])
+
+    tables.rows = []
+    tables.links = []
+    writeManifest()
+    marketplacePluginCache._reset()
+    steps.length = 0
+    const other = pluginTgz('3.0.0')
+    serve([entry(other)], [other], () => 'f'.repeat(64))
+    expect(await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY, { onProgress })).toMatchObject({ ok: false, code: 'hash_mismatch' })
+    expect(steps).toEqual(['download:running', 'download:failed'])
+  })
+
   it('refuses bytes whose digest is not the server’s header, and keeps nothing', async () => {
     const archive = pluginTgz()
     serve([entry(archive)], [archive], () => 'f'.repeat(64))

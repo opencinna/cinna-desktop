@@ -46,6 +46,7 @@ import { registerSharingHandlers } from './sharing.ipc'
 import { registerCatalogSkillHandlers } from './catalogSkills.ipc'
 import { registerMarketplaceSkillHandlers } from './marketplaceSkills.ipc'
 import { registerAddonHandlers } from './addons.ipc'
+import { registerCapabilityDiscoveryHandlers } from './capabilityDiscovery.ipc'
 import { registerSkillPublishHandlers } from './skillPublish.ipc'
 import { registerBrandThemeHandlers } from './brandTheme.ipc'
 import { registerVaultHandlers } from './vault.ipc'
@@ -103,6 +104,8 @@ export function registerAllIpcHandlers(): void {
   registerMarketplaceSkillHandlers()
   // The addon directory of a folder agent: one list and one Add / Remove over every source.
   registerAddonHandlers()
+  // Capability discovery: an agent's proposals in a chat, their actions, building mode, trusted sources.
+  registerCapabilityDiscoveryHandlers()
   registerSkillPublishHandlers()
   registerServiceCredentialHandlers()
   // Agent Vault: availability, state, unlock/lock and the gated settings.

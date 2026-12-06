@@ -13,6 +13,7 @@ import { migrateChatRunResults } from './chat-run-results'
 import { migrateChatOrigin } from './chat-origin'
 import { migrateChatGuidedBuild } from './chat-guided-build'
 import { migrateChatVault } from './chat-vault'
+import { migrateCapabilityDiscovery } from './capability-discovery'
 import { migrateInflightTurns } from './inflight-turns'
 import { migrateRetireChatMirror } from './retire-chat-mirror'
 import { migrateMessages } from './messages'
@@ -171,6 +172,8 @@ export function runAllMigrations(sqlite: Database.Database): void {
   migrateChatGuidedBuild(sqlite)
   // `chats.vault_id` (Agent Vault); a nullable column, no DML.
   migrateChatVault(sqlite)
+  // `chats.building_mode` + `capability_proposals` + `capability_source_trust`; a column with a default and creation only.
+  migrateCapabilityDiscovery(sqlite)
   // Backfill `user_id` on legacy tables — must run AFTER table creation so
   // fresh installs don't ALTER tables that don't exist yet.
   migrateUserIdColumns(sqlite)

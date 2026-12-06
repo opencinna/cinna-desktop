@@ -144,11 +144,15 @@ function vaultRows(chatId: string, route: (chatId: string) => ReturnType<typeof 
 }
 
 const rawMessageRepo = {
-  saveSystem(msg: { chatId: string; content: string; addressedAgentId?: string }, onSaved?: () => void): string {
+  /**
+   * A desktop-authored row. `parts` only for a `[Cinna]` continuation: its one
+   * `cinna_notice` part, which the transcript draws the status line from.
+   */
+  saveSystem(msg: { chatId: string; content: string; addressedAgentId?: string; parts?: MessagePart[] | null }, onSaved?: () => void): string {
     return getDb().transaction(() => {
       const id = nanoid()
       insertMessage({ ...NO_COLUMNS, id, chatId: msg.chatId, role: 'system', content: msg.content,
-        addressedAgentId: msg.addressedAgentId ?? null })
+        addressedAgentId: msg.addressedAgentId ?? null, parts: msg.parts && msg.parts.length > 0 ? msg.parts : null })
       onSaved?.()
       return id
     })

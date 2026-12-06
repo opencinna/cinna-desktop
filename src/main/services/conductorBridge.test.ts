@@ -14,6 +14,11 @@ vi.mock('./dashboards/dashboardTileAgentTools', () => ({ dashboardTileToolProvid
   state.dashboardSessions.push(session)
   return { providerType: 'mcp', displayName: 'Cinna dashboards', getTools: () => [{ name: 'dashboards_tiles' }, { name: 'dashboards_update_tile' }] }
 } }))
+const capabilitySessions = vi.hoisted(() => [] as unknown[])
+vi.mock('./capabilityDiscovery', () => ({ capabilitiesToolProviderFor: (session: unknown) => {
+  capabilitySessions.push(session)
+  return { providerType: 'mcp', displayName: 'Cinna capabilities', getTools: () => [{ name: 'capabilities_search' }, { name: 'capabilities_propose' }] }
+} }))
 vi.mock('../db/tasks', () => ({ taskRepo: { getByChatId: () => ({ id: 'delegated-task' }) } }))
 vi.mock('../db/delegations', () => ({ delegationRepo: { byTaskId: () => ({ targetAgentId: 'root' }) } }))
 vi.mock('../db/chatMcp', () => ({ chatMcpRepo: { listProviderIds: () => [] } }))
@@ -117,6 +122,23 @@ describe('runtime tool integration', () => {
     } finally {
       state.origin = null
     }
+  })
+
+  it('offers the capability tools to a folder agent’s own session in every chat, and nowhere else', async () => {
+    // Mutation: drop the binding check and a non-folder agent gets them.
+    const toolsIn = async (chatId: string, agent: Partial<AgentRow>): Promise<string[]> => {
+      const plan = { spec: { remote: false }, session: { mcpServers: [] } } as unknown as AcpLaunchPlan
+      const lease = await conductorBridge.prepare('settings', { id: 'root', driver: 'acp', ...agent } as AgentRow,
+        { chatId, wireContent: 'Work', signal: new AbortController().signal, runScope: { profileUserId: 'user', settingsUserId: 'settings' } }, plan, vi.fn(), () => true)
+      const tools = (await state.options!.getProviders()).flatMap((provider) => provider.getTools()).map((tool) => tool.name)
+      lease?.close()
+      return tools
+    }
+    const folder = { source: 'folder', localPath: '/tmp/project' } as Partial<AgentRow>
+    expect(await toolsIn('cap-plain', folder)).toEqual(expect.arrayContaining(['capabilities_search', 'capabilities_propose']))
+    expect(capabilitySessions.at(-1)).toEqual({ scope: { profileUserId: 'user', settingsUserId: 'settings' }, chatId: 'cap-plain', agentId: 'root' })
+    expect(await toolsIn('cap-other', { ...folder, id: 'someone-else' })).not.toContain('capabilities_search')
+    expect(await toolsIn('cap-remote', {})).not.toContain('capabilities_search')
   })
 
   it('stops offering the build brief tool once the guided chat’s agent is no longer unbuilt', async () => {

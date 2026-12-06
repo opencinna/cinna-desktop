@@ -147,9 +147,13 @@ describe('cinnaCore mapping', () => {
       externalDirectories: false,
       customMcp: true,
       pluginHooks: true,
-      stdioMcp: true
+      stdioMcp: true,
+      agentProposals: 'auto_allowed'
     })
-    expect(fromCorePolicy(null)).toEqual({ externalDirectories: true, customMcp: true, pluginHooks: true, stdioMcp: true })
+    expect(fromCorePolicy(null)).toEqual({ externalDirectories: true, customMcp: true, pluginHooks: true, stdioMcp: true, agentProposals: 'auto_allowed' })
+    expect(fromCorePolicy({ agent_proposals: 'off' }).agentProposals).toBe('off')
+    expect(fromCorePolicy({ agent_proposals: 'propose', unknown_key: true }).agentProposals).toBe('propose')
+    expect(fromCorePolicy({ agent_proposals: 'everything' }).agentProposals).toBe('auto_allowed')
   })
 })
 
@@ -443,7 +447,7 @@ describe('cinnaCore provider over core’s /addons/directory (U4)', () => {
       'core-mcp-directory/gh',
       'core-mcp-directory/odd'
     ])
-    expect(listing.policy).toEqual({ externalDirectories: false, customMcp: true, pluginHooks: false, stdioMcp: true })
+    expect(listing.policy).toEqual({ externalDirectories: false, customMcp: true, pluginHooks: false, stdioMcp: true, agentProposals: 'auto_allowed' })
     // Core's MCP directory answered: the registries provider leaves out the index it is seeded from.
     expect(listing.mcpDirectory).toBe(true)
     expect(r.catalogItems).not.toHaveBeenCalled()

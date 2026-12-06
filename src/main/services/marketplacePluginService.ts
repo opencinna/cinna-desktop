@@ -766,9 +766,17 @@ async function agentEngine(dir: string, manifest: CinnaAgentManifest): Promise<A
  * auto-attach put there for slots nothing declares any more, then fill the slots exactly one record fits, and
  * settle with `plugin:<name>` so the composer prompts for what the plugin still lacks. Never blocks or fails the verb.
  */
-function fillPluginSlots(agentId: string, name: string): void {
-  void detachUnusedCredentials(agentId).then(() => skillCredentials(agentId, { skill: pluginSettleKey(name) }))
+function fillPluginSlots(agentId: string, name: string): Promise<unknown> {
+  const filled = detachUnusedCredentials(agentId).then(() => skillCredentials(agentId, { skill: pluginSettleKey(name) }))
+  void filled.catch(() => undefined)
+  return filled
 }
+
+/**
+ * An add's progress, for a caller that shows it (a capability proposal's
+ * card): `download` (download and verify), `pin`, `connectors`, `credentials`.
+ */
+export type PluginAddProgress = (step: 'download' | 'pin' | 'connectors' | 'credentials', status: 'running' | 'done' | 'failed', detail?: string | null) => void
 
 /** {@link marketplacePluginService.ensurePinned}'s work, inside the agent's chain. */
 async function ensurePinnedNow(
@@ -848,7 +856,10 @@ export const marketplacePluginService = {
    * the download into the cache, the pin through the manifest guard, then the
    * managed connectors. `next: 'env'` when a connector needs settings filled in.
    */
-  async addToAgent(userId: string, agentId: string, entryUuid: string): Promise<PluginActionResult> {
+  async addToAgent(userId: string, agentId: string, entryUuid: string, options: { onProgress?: PluginAddProgress } = {}): Promise<PluginActionResult> {
+    const progress = (step: Parameters<PluginAddProgress>[0], status: Parameters<PluginAddProgress>[1], detail?: string | null): void => {
+      try { options.onProgress?.(step, status, detail) } catch { /* a progress listener never fails the add */ }
+    }
     return serialized(agentId, () => guarded('add', async () => {
       const who = account()
       if ('ok' in who) return who
@@ -866,16 +877,20 @@ export const marketplacePluginService = {
       if (taken) return alreadyAdded(taken, pin)
 
       const target = marketplacePluginRefOf(pin)
+      progress('download', 'running')
       const fetched = phrased(await fetchSnapshot(who.profile, who.host, target))
-      if (!fetched.ok) return fetched
+      if (!fetched.ok) { progress('download', 'failed', fetched.message); return fetched }
       // What the snapshot really runs decides, before anything is pinned or attached.
       const ready = await readyToPin(userId, target)
-      if (!ready.ok) return ready
+      if (!ready.ok) { progress('download', 'failed', ready.message); return ready }
+      progress('download', 'done')
+      progress('pin', 'running')
       const written = writePins(kit.dir, (_fresh, pins) => {
         const clash = collision(pins, pin)
         return clash ? alreadyAdded(clash, pin) : [...pins, pin]
       })
-      if (!written.ok) return written
+      if (!written.ok) { progress('pin', 'failed', written.message); return written }
+      progress('pin', 'done')
       // A switch left from an earlier pin of the name (removed outside Cinna): a plugin added again starts on.
       try {
         agentAddonOffRepo.set(agentId, pluginOffKey(pin.name), false)
@@ -884,10 +899,17 @@ export const marketplacePluginService = {
       }
       settle(kit.rootId, agentId)
       logger.info('marketplace plugin added', { agentId, name: pin.name })
+      progress('connectors', 'running')
       const outcomes = await syncServers(userId, agentId, kit.dir)
       // Its connectors start now, not at the first turn: a cold `npx -y` download outlasts a turn's wait.
       const starting = await agentMcpService.connectAfterAdd(userId, agentId, readyToStart(outcomes, pin.entry_uuid))
-      fillPluginSlots(agentId, pin.name)
+      progress('connectors', 'done')
+      const filling = fillPluginSlots(agentId, pin.name)
+      // Only a caller that shows the step waits for the slots to be filled; the picker does not.
+      if (options.onProgress) {
+        progress('credentials', 'running')
+        await filling.then(() => progress('credentials', 'done'), (err) => progress('credentials', 'failed', err instanceof Error ? err.message : String(err)))
+      }
       return {
         ok: true as const,
         name: pin.name,
