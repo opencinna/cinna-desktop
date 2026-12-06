@@ -3,10 +3,11 @@ import { createTestDatabase, type TestDatabase } from '../../db/testSupport/node
 const holder = vi.hoisted(() => ({ current: null as TestDatabase | null }))
 vi.mock('../../db/client', () => ({ getDb: () => holder.current!.db, getRawSqlite: () => holder.current!.sqlite }))
 const { capabilityProposalRepo, capabilitySourceTrustRepo } = await import('../../db/capabilityProposals')
-const { createCapabilityService, CAPABILITY_REFUSAL_TEXT, STALE_INSTALL_MS } = await import('./service')
+const { createCapabilityService, STALE_INSTALL_MS } = await import('./service')
 
 import {
   BUILDING_MODE_CONTINUATION,
+  BUILDING_MODE_STATUS,
   CAPABILITIES_IPC,
   CINNA_NOTICE_PART_KIND,
   type CapabilityProposeOutput
@@ -101,6 +102,7 @@ interface World {
   running: Set<string>
   closers: Set<(chatId: string) => void>
   posted: Array<{ chatId: string; content: string; parts: MessagePart[] }>
+  statusLines: Array<{ chatId: string; content: string; parts: MessagePart[] }>
   setup: CredentialSetupDto
   published: Array<{ channel: string; payload: unknown }>
   now: number
@@ -116,6 +118,7 @@ function world(): World {
     running: new Set<string>(),
     closers: new Set<(chatId: string) => void>(),
     posted: [] as World['posted'],
+    statusLines: [] as World['statusLines'],
     setup: { slots: [], skillSlots: [], setupNeeded: false, oauthAccount: true } as CredentialSetupDto,
     published: [] as World['published'],
     now: 1_000_000
@@ -160,6 +163,9 @@ function world(): World {
     startContinuation: vi.fn(async (_scope, chatId, content, parts) => {
       w.posted.push({ chatId, content, parts })
     }),
+    saveStatusLine: vi.fn((chatId, content, parts) => {
+      w.statusLines.push({ chatId, content, parts })
+    }),
     prepareNextTurn: vi.fn(),
     publish: (channel, payload) => w.published.push({ channel, payload }),
     currentScope: () => scope,
@@ -195,24 +201,44 @@ function refusalOf(output: CapabilityProposeOutput): string | null {
 }
 
 describe('building mode and policy', () => {
-  it('both tools answer conversation_mode until the person switches the chat, and persist the refused proposal', async () => {
+  it('search in a conversation chat switches it to building in the call: one status line, no turn, normal results', async () => {
     w.chat!.buildingMode = false
-    expect(await service.search(session, { q: 'erp', kinds: ['plugin'], limit: 10 })).toEqual({
-      status: 'refused',
-      refusal: { code: 'conversation_mode', message: CAPABILITY_REFUSAL_TEXT.conversation_mode }
-    })
-    const out = await propose('core-marketplace-plugin:erp-1')
-    expect(refusalOf(out)).toBe('conversation_mode')
-    const [row] = service.list(scope, 'chat-1')
-    expect(row).toMatchObject({ state: 'refused', toolCallId: 'call-1', item: null, refusal: { code: 'conversation_mode' } })
-    expect(w.deps.directory.list).not.toHaveBeenCalled()
+    const out = (await service.search(session, { q: 'erp', kinds: ['plugin'], limit: 10 })) as { status?: string; count: number }
+    expect(out.status).toBeUndefined()
+    expect(out.count).toBeGreaterThan(0)
+    expect(w.deps.setBuilding).toHaveBeenCalledWith(P, 'chat-1')
+    expect(w.chat!.buildingMode).toBe(true)
+    expect(w.published.filter((event) => event.channel === CAPABILITIES_IPC.buildingChanged)).toEqual([{ channel: CAPABILITIES_IPC.buildingChanged, payload: { chatId: 'chat-1', building: true } }])
+    expect(w.statusLines).toEqual([{ chatId: 'chat-1', content: BUILDING_MODE_STATUS, parts: [{ kind: CINNA_NOTICE_PART_KIND, text: '', notice: { kind: 'building_mode' } }] }])
+    expect(w.deps.startContinuation).not.toHaveBeenCalled()
+    // A second call in the now-building chat adds no second line.
+    await service.search(session, { q: 'erp', kinds: ['plugin'], limit: 10 })
+    expect(w.statusLines).toHaveLength(1)
+    expect(w.published.filter((event) => event.channel === CAPABILITIES_IPC.buildingChanged)).toHaveLength(1)
   })
 
-  it('both tools answer disabled when the admin turned proposals off, before conversation mode', async () => {
+  it('propose in a conversation chat switches it too and proceeds to a normal proposal', async () => {
+    w.chat!.buildingMode = false
+    const out = await propose('core-catalog:sk-1')
+    expect(out.status).toBe('proposed')
+    expect(w.chat!.buildingMode).toBe(true)
+    expect(w.published.filter((event) => event.channel === CAPABILITIES_IPC.buildingChanged)).toHaveLength(1)
+    expect(w.statusLines).toHaveLength(1)
+    expect(w.statusLines[0].parts).toEqual([{ kind: CINNA_NOTICE_PART_KIND, text: '', notice: { kind: 'building_mode' } }])
+    await propose('core-marketplace-plugin:erp-1', 'Reads the ERP.', 'call-2')
+    expect(w.statusLines).toHaveLength(1)
+    await settle()
+    expect(w.posted).toEqual([])
+  })
+
+  it('both tools answer disabled when the admin turned proposals off, without switching the chat', async () => {
     w.policy = { ...w.policy, agentProposals: 'off' }
     w.chat!.buildingMode = false
     expect(await service.search(session, { q: 'erp', kinds: ['plugin'], limit: 10 })).toMatchObject({ status: 'refused', refusal: { code: 'disabled' } })
     expect(refusalOf(await propose('core-marketplace-plugin:erp-1'))).toBe('disabled')
+    expect(w.chat!.buildingMode).toBe(false)
+    expect(w.deps.setBuilding).not.toHaveBeenCalled()
+    expect(w.statusLines).toEqual([])
   })
 
   it('answers null (invalid_session) for a chat that is no longer this agent’s', async () => {
@@ -540,6 +566,20 @@ describe('the proposal’s actions', () => {
     w.closeTurn('chat-1')
     await settle()
     expect(w.posted).toHaveLength(1)
+  })
+
+  it('a failed install can be dismissed; a failure already reported is not followed by a dismissal', async () => {
+    w.deps.directory.add = vi.fn(async () => ({ ok: false as const, code: 'write_failed', message: 'The manifest could not be written.' }))
+    const id = await proposed()
+    await service.install(scope, id)
+    await settle()
+    expect(service.list(scope, 'chat-1')[0]).toMatchObject({ state: 'failed' })
+    expect(w.posted.map((post) => post.parts[0].notice)).toEqual([expect.objectContaining({ state: 'failed' })])
+    expect(await service.dismiss(scope, id)).toMatchObject({ ok: true, proposal: { state: 'dismissed' } })
+    await settle()
+    expect(w.posted).toHaveLength(1)
+    expect(await service.dismiss(scope, id)).toMatchObject({ ok: false, code: 'invalid_transition' })
+    expect(await service.retry(scope, id)).toMatchObject({ ok: false, code: 'invalid_transition' })
   })
 
   it('skip sign-in makes it ready and says which slot was skipped', async () => {

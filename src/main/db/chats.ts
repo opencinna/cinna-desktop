@@ -332,7 +332,7 @@ export const chatRepo = {
       origin: init?.origin ?? 'user',
       // Never at insert: main decides it when the chat is bound (`chatService.update`).
       guidedBuild: false,
-      // Never at insert: only the person's Switch to building sets it (`capabilityProposalService`).
+      // Never at insert: a capability call switches it, or Start building's request (`chatService.update`).
       buildingMode: false,
       originDashboardId: init?.originDashboardId ?? null,
       // Never at insert: main binds a chat to a vault (`bindVault`).

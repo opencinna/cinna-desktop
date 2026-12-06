@@ -17,6 +17,7 @@ import { getProfileScopeUserId, getSettingsScopeUserId } from '../../auth/scope'
 import { capabilityProposalRepo, capabilitySourceTrustRepo } from '../../db/capabilityProposals'
 import { chatRepo } from '../../db/chats'
 import { conductorSessionRepo } from '../../db/conductorSessions'
+import { messageRepo } from '../../db/messages'
 import { mcpProviderRepo } from '../../db/mcpProviders'
 import { userRepo } from '../../db/users'
 import { onPublishedEvent, publishEvent } from '../../host/events'
@@ -98,6 +99,9 @@ export const capabilityService = createCapabilityService({
       observe: (ctx, event) => inboxService.recordRunEvent(ctx, event)
     })
     await handle.accepted
+  },
+  saveStatusLine: (chatId, content, parts) => {
+    messageRepo.saveSystem({ chatId, content, parts })
   },
   prepareNextTurn: (settingsUserId, agentId, chatId) => {
     // The process goes once its turns end: the next one starts with the agent's

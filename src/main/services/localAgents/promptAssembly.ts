@@ -513,7 +513,7 @@ function buildingModeSection(
 function capabilitiesBullets(context: DesktopPromptContext): string[] {
   if (!context.agentId) return []
   return [
-    '- When the work needs access to a system or a tool you do not have, call `capabilities_search` first. If a result fits, `capabilities_propose` it and end your turn. Ask for raw credentials or write a client of your own only when nothing fits or the person declined. Until the person switches this chat to building, the tools answer `conversation_mode` (the chat then shows them a Switch to building button): say so in one line and stop.'
+    '- A request to connect a system or add a capability ("connect to our company ERP") is a building request: say in one line that you are switching to building mode, then call `capabilities_search`. When the work needs access to a system or a tool you do not have, call it before anything else. If a result fits, `capabilities_propose` it and end your turn. Ask for raw credentials or write a client of your own only when nothing fits or the person declined. The tools switch the chat to building mode themselves; never ask the person to switch it or wait for a button.'
   ]
 }
 

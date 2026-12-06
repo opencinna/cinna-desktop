@@ -273,6 +273,9 @@ export function continuationText(input: {
 
 export const BUILDING_MODE_CONTINUATION = `${CINNA_NOTICE_PREFIX}The user switched this chat to building mode. Continue the task.`
 
+/** The status line row's text when a capability call switched the chat by itself; no turn follows it. */
+export const BUILDING_MODE_STATUS = `${CINNA_NOTICE_PREFIX}This chat switched to building mode.`
+
 /** IPC channels (`ipc/capabilityDiscovery.ipc.ts`). Every answer is data. */
 export const CAPABILITIES_IPC = {
   /** `{chatId}` → `CapabilityProposalDto[]`, oldest first (the card matches by `toolCallId`). */

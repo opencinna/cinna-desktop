@@ -355,9 +355,9 @@ export const chatService = {
    * and is being bound to its one agent. Decided here rather than at
    * `chat:create`, because the new chat is bound only by this update.
    */
-  update(userId: string, chatId: string, request: ChatMetaUpdate & { guidedBuild?: unknown }): void {
+  update(userId: string, chatId: string, request: ChatMetaUpdate & { guidedBuild?: unknown; buildingMode?: unknown }): void {
     // Stripped whatever it holds: the column is main's to write.
-    const { guidedBuild: guidedRequested, ...metaUpdates } = request
+    const { guidedBuild: guidedRequested, buildingMode: buildingRequested, ...metaUpdates } = request
     let updates: ChatMetaUpdate = metaUpdates
     let chat = requireOwnedChat(userId, chatId)
     if (taskRunnersByChat.has(chatId) && Object.keys(updates).some((key) => key !== 'title')) {
@@ -419,6 +419,11 @@ export const chatService = {
         chatRepo.setGuidedBuild(owner, chatId)
         logger.info('chat starts a guided first build', { chatId, agentId: bound.agentId })
       }
+    }
+    // A request too: Start building's chat opens in building mode, while it is empty and bound to one agent.
+    if (buildingRequested === true) {
+      const bound = { ...chat, ...updates }
+      if (bound.agentId && !isVaultAgent(bound.agentId) && !chatRepo.hasContent(chatId)) chatRepo.setBuildingMode(owner, chatId)
     }
     // Who answers here changed: the old sessions are no longer this chat's.
     if (updates.router !== undefined && updates.router !== routerOf(chat) && updates.agentId !== chat.agentId && !(updates.agentId === undefined && next.agentId === chat.agentId)) releaseChatSessions(chatId)

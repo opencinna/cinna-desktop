@@ -92,6 +92,8 @@ export function registerChatHandlers(): void {
         router?: ChatRouter
         /** A request; `chatService.update` decides whether the chat is guided. */
         guidedBuild?: boolean
+        /** A request; stored only for an empty chat bound to a folder agent. */
+        buildingMode?: boolean
       }
     ) => {
       userActivation.requireActivated()

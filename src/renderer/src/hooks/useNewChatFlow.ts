@@ -80,6 +80,8 @@ export interface NewChatOptions {
    * that agent still qualifies; Start building's chat never asks.
    */
   guidedBuild?: boolean
+  /** Ask main to start this chat in building mode (Start building's chat); stored only for an empty chat bound to an agent. */
+  buildingMode?: boolean
   /** The `/` entry the first message opens with, for its command card (the composer's own send only). */
   command?: CliCommand | null
 }
@@ -279,9 +281,11 @@ export function useNewChatFlow(): {
           agentId?: string
           router: ChatRouter
           guidedBuild?: boolean
+          buildingMode?: boolean
         } = { title, router }
         if (rootAgentId) updates.agentId = rootAgentId
         if (opts.guidedBuild === true && rootAgentId) updates.guidedBuild = true
+        if (opts.buildingMode === true && rootAgentId) updates.buildingMode = true
         // Only a chat its hidden runtime answers needs a mode or a model. A
         // `direct` chat with an agent, every `human` chat, and a coordinated
         // one with a conductor picked (`ChatWorkspace` passes one only when it

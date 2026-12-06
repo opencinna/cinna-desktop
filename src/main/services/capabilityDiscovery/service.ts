@@ -22,6 +22,7 @@
 
 import {
   BUILDING_MODE_CONTINUATION,
+  BUILDING_MODE_STATUS,
   CAPABILITIES_IPC,
   CAPABILITY_CONTINUATION_STATES,
   CAPABILITY_OPEN_PROPOSALS_MAX,
@@ -149,6 +150,8 @@ export interface CapabilityDeps {
   onRunClosed(listener: (chatId: string) => void): () => void
   /** Start the chat's next turn with a desktop-authored message; resolves once it is persisted. */
   startContinuation(scope: CapabilityScope, chatId: string, content: string, parts: MessagePart[]): Promise<void>
+  /** Save a desktop-authored status line in the chat without starting a turn (the agent's own turn is running). */
+  saveStatusLine(chatId: string, content: string, parts: MessagePart[]): void
   /** Make the agent's next turn load what was added or removed (a new process, a fresh session where needed). */
   prepareNextTurn(settingsUserId: string, agentId: string, chatId: string): void
   publish(channel: string, payload: unknown): void
@@ -527,6 +530,22 @@ export function createCapabilityService(deps: CapabilityDeps) {
     save(row, { signin }, scope, 'needs_signin')
   }
 
+  /**
+   * A capability call in a conversation-mode chat is a building request (D4 revised):
+   * the chat is switched here, in the call, with a status line and no turn of its own.
+   */
+  function switchAutomatically(chat: CapabilityChat): void {
+    if (chat.buildingMode) return
+    if (!deps.setBuilding(chat.userId, chat.id)) return
+    chat.buildingMode = true
+    deps.publish(CAPABILITIES_IPC.buildingChanged, { chatId: chat.id, building: true })
+    try {
+      deps.saveStatusLine(chat.id, BUILDING_MODE_STATUS, [{ kind: CINNA_NOTICE_PART_KIND, text: '', notice: { kind: 'building_mode' } }])
+    } catch (err) {
+      deps.log('warn', 'the building-mode status line was not saved', { chatId: chat.id, error: errorText(err) })
+    }
+  }
+
   /** Start the chat's next turn with a continuation; a turn that took the chat meanwhile is waited out, twice at most. */
   async function post(scope: CapabilityScope, chatId: string, content: string, notice: CapabilitySystemNotice): Promise<void> {
     const parts: MessagePart[] = [{ kind: CINNA_NOTICE_PART_KIND, text: '', notice }]
@@ -589,7 +608,7 @@ export function createCapabilityService(deps: CapabilityDeps) {
       const { profileUserId, settingsUserId } = session.scope
       const policy = deps.policy(settingsUserId)
       if (policy.agentProposals === 'off') return SEARCH_REFUSAL('disabled')
-      if (!chat.buildingMode) return SEARCH_REFUSAL('conversation_mode')
+      switchAutomatically(chat)
       const limit = input.limit || CAPABILITY_SEARCH_LIMIT_DEFAULT
       const kinds = new Set(input.kinds)
       const entries = (await agentEntries(settingsUserId, session.agentId)) ?? []
@@ -661,7 +680,7 @@ export function createCapabilityService(deps: CapabilityDeps) {
         return { status: 'refused', proposal_id: row.id, refusal }
       }
       if (policy.agentProposals === 'off') return refuse('disabled', null)
-      if (!chat.buildingMode) return refuse('conversation_mode', null)
+      switchAutomatically(chat)
       if (deps.proposals.listForChat(profileUserId, session.chatId).map(fresh).filter((row) => OPEN.includes(row.state)).length >= CAPABILITY_OPEN_PROPOSALS_MAX) return refuse('limit', null)
       const resolved = await resolve(session, input.ref)
       if (!resolved) return refuse('not_found', null)
@@ -724,8 +743,9 @@ export function createCapabilityService(deps: CapabilityDeps) {
     async dismiss(scope: CapabilityScope, proposalId: string): Promise<CapabilityActionResult> {
       const row = ownedRow(scope, proposalId)
       if (!row) return NOT_FOUND
-      if (row.state !== 'proposed') return INVALID_TRANSITION
-      const next = save(row, { state: 'dismissed' }, scope, 'proposed')
+      // A failed install can be put away too; its failure, once reported, is not reported again.
+      if (row.state !== 'proposed' && row.state !== 'failed') return INVALID_TRANSITION
+      const next = save(row, { state: 'dismissed' }, scope, row.state)
       if (next) void continueAfter(next, scope)
       return answer(next, scope)
     },

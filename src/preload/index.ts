@@ -939,6 +939,8 @@ const api = {
         router?: ChatRouter
         /** Ask for a guided first build; main stores it only when the bound agent qualifies. */
         guidedBuild?: boolean
+        /** Ask to start in building mode (Start building's chat); stored only for an empty chat bound to an agent. */
+        buildingMode?: boolean
       }
     ): Promise<{ success: boolean }> => ipcRenderer.invoke('chat:update', chatId, updates),
     /** Rename without bumping `updatedAt`: the chat keeps its place in the list. */

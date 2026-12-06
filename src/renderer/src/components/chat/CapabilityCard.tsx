@@ -221,9 +221,11 @@ function ProposalCard({ proposal, ctx }: { proposal: CapabilityProposalDto; ctx:
     >
       <div className="flex items-start gap-2">
         <KindIcon size={14} aria-hidden="true" className={`mt-0.5 shrink-0 ${asks ? 'text-[var(--color-accent)]' : MUTED}`} />
-        {proposal.kind && <span className="sr-only">{KIND_WORD[proposal.kind]}</span>}
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="min-w-0 truncate text-[13px] font-medium text-[var(--color-text)]" title={title}>{title}</span>
+          {proposal.kind && (
+            <span data-capability-kind={proposal.kind} className="shrink-0 rounded bg-[var(--color-bg-tertiary)] px-1 text-[10px] text-[var(--color-text-secondary)]">{KIND_WORD[proposal.kind]}</span>
+          )}
           {item?.version && (
             <span className="shrink-0 rounded border border-[var(--color-border)] px-1 font-mono text-[10px] text-[var(--color-text-secondary)]">{item.version}</span>
           )}
@@ -557,7 +559,12 @@ function ActionRow({ proposal, ctx, pending }: { proposal: CapabilityProposalDto
     case 'needs_signin':
       return <Action {...common} action="skip" label="Skip sign-in" icon={SkipForward} />
     case 'failed':
-      return <Action {...common} action="retry" label="Retry" icon={RefreshCw} primary />
+      return (
+        <>
+          <Action {...common} action="dismiss" label="Dismiss" icon={X} />
+          <Action {...common} action="retry" label="Retry" icon={RefreshCw} primary />
+        </>
+      )
     case 'ready':
       return proposal.auto && proposal.canUndo ? <Action {...common} action="undo" label="Undo" icon={Undo2} /> : null
     case 'refused':

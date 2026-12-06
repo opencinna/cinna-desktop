@@ -46,7 +46,7 @@ const EFFORT_LABEL: Record<NonNullable<BuildBrief['effort']>['level'], string> =
  * then the agent's guided build marked done. Owned by a hook-level mutation,
  * because the card unmounts as soon as the new chat becomes the active one —
  * a `mutate`-level callback would be dropped there, a hook-level one is not.
- * The new chat is never guided: no `guidedBuild` is asked for.
+ * The new chat is never guided: no `guidedBuild` is asked for. It opens in building mode.
  *
  * A done marker that fails after the chat started is not the card's error any
  * more — the card is gone — so it is a toast: the app-level one stays mounted.
@@ -61,6 +61,7 @@ function useStartBuilding() {
       ui.setSidebarTab('chats')
       const started = await startNewChat({
         message,
+        buildingMode: true,
         agentIds: [agentId],
         mode: null,
         providerId: null,

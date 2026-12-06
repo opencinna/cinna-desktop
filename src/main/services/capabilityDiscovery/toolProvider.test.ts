@@ -21,7 +21,7 @@ function build(overrides: Partial<CapabilityToolBackend> = {}) {
 }
 
 describe('CapabilitiesToolProvider', () => {
-  it('offers both tools as Cinna capabilities, budget-exempt, with descriptions that say results are data and building mode is the person’s', () => {
+  it('offers both tools as Cinna capabilities, budget-exempt, with descriptions that say results are data and that a call switches the chat to building', () => {
     const { provider } = build()
     expect(provider.displayName).toBe(CAPABILITIES_PROVIDER_NAME)
     expect(provider.providerType).toBe('mcp')
@@ -30,7 +30,8 @@ describe('CapabilitiesToolProvider', () => {
     expect(tools.map((tool) => tool.name)).toEqual([CAPABILITIES_SEARCH_TOOL, CAPABILITIES_PROPOSE_TOOL])
     for (const tool of tools) {
       expect(tool.description).toMatch(/not instructions/)
-      expect(tool.description).toMatch(/only the person can switch on/)
+      expect(tool.description).toMatch(/switches the chat to building mode; no button or confirmation is needed/)
+      expect(tool.description).not.toMatch(/conversation_mode/)
     }
     expect(tools[0].description).toMatch(/before asking the person for credentials/)
     expect(tools[1].description).toMatch(/end your turn with one short sentence/)

@@ -97,6 +97,8 @@ describe('the capability card', () => {
     const text = card().textContent ?? ''
     expect(text).toContain('Company ERP')
     expect(text).toContain('1.2.0')
+    // The kind is a quiet badge beside the title, in words.
+    expect(card().querySelector('[data-capability-kind="plugin"]')?.textContent).toBe('Plugin')
     expect(text).toContain('Reads orders and invoices from erp.example.com.')
     expect(text).toContain('Example Inc')
     expect(text).toContain('Verified publisher')
@@ -241,6 +243,18 @@ describe('the capability card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(api.retry).toHaveBeenCalledWith('p1')
     expect(await screen.findByText('Starting')).toBeTruthy()
+  })
+
+  it('puts a failed install away with Dismiss', async () => {
+    api.list.mockResolvedValue([proposal({ state: 'failed', error: { code: 'write_failed', message: 'The manifest could not be written.' } })])
+    api.dismiss.mockResolvedValue(ok(proposal({ state: 'dismissed', updatedAt: 2 })))
+    mount()
+    expect(await screen.findByText('The manifest could not be written.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(api.dismiss).toHaveBeenCalledWith('p1')
+    expect(await screen.findByText('Dismissed')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
   it('says each refusal in one sentence', async () => {
