@@ -57,6 +57,8 @@ const ENGINE_OK = ['', 'claude'].includes((process.env.CINNA_E2E_LIVE_ENGINE ?? 
 /** The spec's default model; `CINNA_E2E_LIVE_MODEL` overrides. */
 const MODEL = (process.env.CINNA_E2E_LIVE_MODEL ?? '').trim() || 'claude-haiku-5-5'
 const TURN_CAP = 3
+/** The knowledge test's query; the test skips without it (each knowledge search costs core a paid embedding). */
+const KNOWLEDGE_QUERY = (process.env.CINNA_E2E_KNOWLEDGE_QUERY ?? '').trim()
 /** Words a reply uses when the credential did not reach the agent. */
 const CREDENTIAL_ERROR = /not[_ ]linked|credentials? (is|are) (missing|not)|could not (read|find) (the )?credentials?|unauthori[sz]ed|invalid[_ ]token/i
 /** What the engine's environment must hold for the plugin's scripts: the delivered file and the token refresh. */
@@ -384,6 +386,147 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
         try {
           writeFileSync(testInfo.outputPath('screen.yaml'), redact(await app.page.locator('body').ariaSnapshot(), [ANTHROPIC_API_KEY, live.password, person.password]))
           await app.page.screenshot({ path: testInfo.outputPath('screen.png') })
+        } catch {
+          // the app may be gone already
+        }
+      }
+      await app.close().catch(() => {})
+      if (!finished) testInfo.annotations.push({ type: 'sandbox', description: app.sandbox.root })
+      else {
+        try { execFileSync('chmod', ['-R', 'u+w', app.sandbox.root], { stdio: 'ignore' }) } catch { /* nothing read-only */ }
+        rmSync(app.sandbox.root, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test('@live knowledge: search, propose the best article, Use in this chat, continuation quotes it (2 Claude turns)', async ({}, testInfo) => {
+    test.skip(KNOWLEDGE_QUERY === '', 'set CINNA_E2E_KNOWLEDGE_QUERY (the search term for a knowledge article that exists on the local core)')
+    test.setTimeout(20 * 60_000)
+    const live = config as LiveCinnaConfig
+    // The superuser as the app's account: this test creates no credential, so nothing needs cleaning up.
+    const admin = await signIn(live)
+    const me = await api(admin, '/users/me')
+    if (me.status !== 200) throw new Error(`GET /users/me: HTTP ${me.status}`)
+    const person: SharingPerson & { password: string } = { id: me.body.id, email: live.email, name: me.body.full_name || live.email, token: admin, password: live.password }
+    const fixture: TeamFixtureBase = { server: live.serverUrl, tag: TAG, admin: { id: '', token: '' }, people: { a: person, b: person, c: person } }
+    const app = new PersonApp('a', person, makeSandbox(), fixture, {}, [])
+    const knowledgeAgent = `Knowledge agent ${TAG.slice(-6)}`
+    const gate = writeClaudeEnvGate(app.sandbox.root, BINARY!, [])
+    let finished = false
+    try {
+      await test.step('a signed-in desktop and a kit agent on Claude (API Token mode)', async () => {
+        await app.setUp()
+        await app.page.evaluate(() => window.api.settings.set('autoChatTitles', false))
+        const rootId = await app.rootId()
+        const agent = await app.page.evaluate(async (input) => {
+          const a = await window.api.localAgents.create(input)
+          const done = await window.api.localAgents.markGuidedBuildDone(a.id)
+          if (!done.ok) throw new Error(done.message)
+          return { id: a.id }
+        }, { rootId, name: knowledgeAgent, description: 'Answers from the company knowledge base.' })
+        const saved = await app.page.evaluate(async ({ id, model }) => {
+          const got = await window.api.localAgents.get(id)
+          if (!got.ok) return got.message
+          const stamp = got.value.stamps['cinna-agent.json']
+          if (!stamp) return 'the kit agent has no manifest stamp'
+          const r = await window.api.localAgents.updateField({
+            agentId: id,
+            update: { field: 'runtime', value: { engine: 'claude', credential: null, modelId: model, complexity: null, runsOn: { kind: 'engine', engine: 'claude' } } },
+            expectedStamp: stamp
+          })
+          return r.ok ? 'ok' : r.message
+        }, { id: agent.id, model: MODEL })
+        expect(saved).toBe('ok')
+        await app.relaunch()
+        const keyId = await seedAnthropicCredential(app.page)
+        const problem = await anthropicKeyProblem(app.page, keyId)
+        if (problem !== null) throw new Error(`preflight: ${problem}`)
+        await pinClaudeApiProfile(app.page, { binary: gate.path })
+        await app.page.reload()
+        await app.page.getByRole('button', { name: 'Chats', exact: true }).waitFor()
+        await syncCredentials(app)
+      })
+
+      const secrets = [ANTHROPIC_API_KEY, live.password, person.password]
+      const clean = (text: string, max: number): string => redact(text, secrets).slice(0, max)
+      const chatState = async () => {
+        const raw = await app.page.evaluate(async () => {
+          const rows = await window.api.chat.list()
+          const chat = rows.length === 1 ? await window.api.chat.get(rows[0].id) : null
+          return { chats: rows.length, running: !!chat?.activeRunId, messages: chat ? chat.messages : [] }
+        })
+        return { chats: raw.chats, running: raw.running, messages: raw.messages as TurnMessage[], ...chatTurns(raw.messages as TurnMessage[]) }
+      }
+      const asks: string[] = []
+      /** Waits for turn `index` (0-based) to end, answering permission asks; logs it (redacted). Fails rather than let a third turn start. */
+      const finishTurn = async (index: number): Promise<void> => {
+        let outcome = 'running'
+        try {
+          const ask = app.page.getByRole('button', { name: 'Allow once', exact: true })
+          await expect.poll(async () => {
+            if (await ask.count() > 0) {
+              if (asks.length >= 12) return (outcome = 'too many asks')
+              asks.push(clean(await ask.first().locator('xpath=ancestor::div[1]').innerText().catch(() => ''), 300))
+              await ask.first().click()
+              return (outcome = 'answered an ask')
+            }
+            const state = await chatState()
+            if (state.turns > 2) return (outcome = `error: ${state.turns} turns started, the cap is 2`)
+            if (state.errors.length > 0) return (outcome = `error: ${clean(state.errors[0], 400)}`)
+            return (outcome = state.turns === index + 1 && !state.running && (state.answers[index] ?? '').trim() !== '' ? 'done' : 'running')
+          }, { message: `turn ${index + 1} ends, or stops on an error`, timeout: 4 * 60_000, intervals: [1000] }).toMatch(/^(done|error: |too many asks)/)
+        } finally {
+          const state = await chatState()
+          console.log(`live-capability-discovery knowledge turn ${index + 1}: ${JSON.stringify({ outcome: clean(outcome, 600), answer: clean(state.answers[index] ?? '', 2000), errors: state.errors.map((e) => clean(e, 400)), tools: state.tools.filter((t) => t.startsWith(`${index + 1}:`)) })}`)
+        }
+        expect(clean(outcome, 600), `turn ${index + 1}`).toBe('done')
+      }
+      const card = app.page.getByRole('group', { name: /^Knowledge proposal: / })
+      let articleTitle = ''
+
+      await test.step('turn 1: search the knowledge base, propose the best article without reading it; the card offers Use in this chat', async () => {
+        await openAgent(app, knowledgeAgent)
+        await app.page.getByRole('button', { name: `Start a new chat with ${knowledgeAgent}` }).click()
+        const input = app.page.getByRole('combobox', { name: /^(Type a message\.\.\.|Send a follow-up)/ })
+        await input.fill(`Search the knowledge base for "${KNOWLEDGE_QUERY}". Propose the single best knowledge article as a card for me to use in this chat. Do not read it yourself.`)
+        await input.press('Enter')
+        await finishTurn(0)
+        await expect(card, 'a model that never proposed a knowledge article fails here').toHaveCount(1, { timeout: 15_000 })
+        await expect(card).toHaveAttribute('data-capability-card', 'proposed')
+        await expect(card.locator('[data-capability-kind="knowledge"]')).toBeVisible()
+        await expect(card.locator('[data-capability-reason]')).toContainText('Agent:')
+        articleTitle = (((await card.getAttribute('aria-label')) ?? '').replace(/^Knowledge proposal: /, '')).trim()
+        expect(articleTitle).not.toBe('')
+        await expect(card.getByRole('button', { name: 'Use in this chat', exact: true })).toBeVisible()
+      })
+
+      await test.step('Use in this chat: the card reaches ready and a [Cinna] continuation starts turn 2', async () => {
+        await card.getByRole('button', { name: 'Use in this chat', exact: true }).click()
+        await expect(card).toHaveAttribute('data-capability-card', 'ready', { timeout: 60_000 })
+        await expect.poll(async () => (await chatState()).turns, { message: 'the continuation starts turn 2', timeout: 60_000 }).toBe(2)
+      })
+
+      await test.step('turn 2: the reply uses the article', async () => {
+        await finishTurn(1)
+        const state = await chatState()
+        expect(state.turns, 'exactly two turns were started').toBe(2)
+        const reply = state.answers[1].toLowerCase()
+        expect.soft(state.errors).toEqual([])
+        // Robust to wording: a distinctive word of the title (5+ letters), or any 3-word run of the inlined text.
+        const words = articleTitle.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 5)
+        const inlined = state.messages.filter((m) => m.role !== 'assistant' && /knowledge article/i.test(m.content)).map((m) => m.content.toLowerCase().split(/\s+/)).flat()
+        const runs = new Set<string>()
+        for (let i = 0; i + 2 < inlined.length; i += 1) runs.add(inlined.slice(i, i + 3).join(' '))
+        const usesTitle = words.length > 0 ? words.some((w) => reply.includes(w)) : reply.includes(articleTitle.toLowerCase())
+        const usesText = [...runs].some((r) => r.length > 12 && reply.replace(/\s+/g, ' ').includes(r))
+        expect(usesTitle || usesText, `the reply mentions "${clean(articleTitle, 120)}" or quotes the article: ${clean(state.answers[1], 600)}`).toBe(true)
+        await app.page.screenshot({ path: testInfo.outputPath('chat.png'), fullPage: true })
+      })
+      finished = testInfo.errors.length === 0
+    } finally {
+      if (!finished) {
+        try {
+          writeFileSync(testInfo.outputPath('screen.yaml'), redact(await app.page.locator('body').ariaSnapshot(), [ANTHROPIC_API_KEY, live.password, person.password]))
         } catch {
           // the app may be gone already
         }
