@@ -17,6 +17,9 @@ import { repoRoot } from '../playwright.config'
  * ```
  * The query defaults to a plugin core's marketplace serves; the spec skips with the reason when core has no plugin row for it.
  *
+ * The knowledge check (one `kinds:["knowledge"]` search, which costs core a paid embedding) needs `CINNA_E2E_KNOWLEDGE_QUERY`
+ * and skips without it; every other search here asks for `plugin` only.
+ *
  * Proves: the chat starts in conversation mode and the search switches it itself (no refusal); the row the agent got is
  * core's own (its `source.id` is `marketplace:<core uuid>`, the directory fallback names the source by its label,
  * `marketplace:<name>`) and equals what core answers to the same request.
@@ -32,6 +35,7 @@ const ENABLED = process.env.CINNA_E2E_INTEGRATION === '1' && config !== null
 const QUERY = (process.env.CINNA_E2E_CAPABILITY_QUERY ?? 'odoo').trim()
 const TAG = `${Date.now()}-${randomBytes(3).toString('hex')}`
 const AGENT = `Capability core ${TAG.slice(-6)}`
+const KNOWLEDGE_QUERY = (process.env.CINNA_E2E_KNOWLEDGE_QUERY ?? '').trim()
 const CHAT = 'Find me an addon for this.'
 const CORE_SOURCE_ID = /^marketplace:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -72,10 +76,10 @@ test.describe('capability discovery against a real cinna-core', () => {
     if (!coreRow) missing = `core's capability search answers no plugin for "${QUERY}"`
   })
 
-  async function scenario(upTo: 'search' | 'propose'): Promise<void> {
+  async function scenario(upTo: 'search' | 'propose' | 'knowledge'): Promise<void> {
     const live = config as LiveCinnaConfig
     const row = coreRow as Row
-    expect(row.source.id, 'core names its marketplace by id').toMatch(CORE_SOURCE_ID)
+    if (upTo !== 'knowledge') expect(row.source.id, 'core names its marketplace by id').toMatch(CORE_SOURCE_ID)
     const fixture: TeamFixtureBase = { server: live.serverUrl, tag: TAG, admin: { id: '', token: '' }, people: { a: person!, b: person!, c: person! } }
     const app = new PersonApp('a', person!, makeSandbox(), fixture, {}, [join(repoRoot, 'e2e', 'fixtures', 'openExternalRecorder.cjs')])
     const fake = await scriptAcpEngine()
@@ -102,6 +106,38 @@ test.describe('capability discovery against a real cinna-core', () => {
       await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(1)
       await expect(app.page.locator('[data-cinna-notice="building_mode"]')).toHaveCount(0)
 
+      if (upTo === 'knowledge') {
+        // The one knowledge search of this spec: core's own row (`source.type` knowledge_source) through main, not the addon fallback.
+        fake.calls[0].release({ tools: [{ name: 'capabilities_search', args: { q: KNOWLEDGE_QUERY, kinds: ['knowledge'] } }] })
+        await expect.poll(() => fake.tools.length, { timeout: 60_000 }).toBe(1)
+        const answer = jsonOf(fake.tools[0])
+        expect(answer.status, JSON.stringify(answer)).not.toBe('refused')
+        const hits = ((answer.data ?? []) as Row[]).filter((r) => r.kind === 'knowledge')
+        test.skip(hits.length === 0, `core's knowledge search answers no article for the query (warnings: ${JSON.stringify(answer.warnings ?? null)})`)
+        const hit = hits[0]
+        expect(hit.ref).toMatch(/^knowledge:[0-9a-f-]{36}$/)
+        expect(hit.source.type).toBe('knowledge_source')
+        const article = await coreGet(adminToken, `/api/v1/capabilities/knowledge-articles/${hit.ref.slice('knowledge:'.length)}`)
+        expect(article.status, JSON.stringify(article.body)).toBe(200)
+        const text = String(article.body.content ?? '')
+        expect(text.length).toBeGreaterThan(0)
+        fake.tools[0].release({ tools: [{ name: 'capabilities_propose', args: { ref: hit.ref, reason: 'The article covers the request.' } }] })
+        await expect.poll(() => fake.tools.length, { timeout: 60_000 }).toBe(2)
+        expect(jsonOf(fake.tools[1]), JSON.stringify(jsonOf(fake.tools[1]))).toMatchObject({ status: 'proposed' })
+        fake.tools[1].release({ text: 'Proposed.' })
+        const card = app.page.getByRole('group', { name: `Knowledge proposal: ${hit.title}`, exact: true })
+        await expect(card).toHaveAttribute('data-capability-card', 'proposed')
+        await card.getByRole('button', { name: 'Use in this chat', exact: true }).click()
+        await expect(card).toHaveAttribute('data-capability-card', 'ready', { timeout: 30_000 })
+        await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(2)
+        const sent = fake.calls[1].text
+        expect(sent).toContain(`[Cinna] The user wants you to use the knowledge article "${article.body.title ?? hit.title}"`)
+        // The article core serves, from `/knowledge-articles/{id}`, inlined (up to 20,000 characters).
+        expect(sent).toContain(Array.from(text).slice(0, 60).join(''))
+        fake.calls[1].release({ text: 'Read it.' })
+        expect(fake.unexpected).toEqual([])
+        return
+      }
       fake.calls[0].release({ tools: [{ name: 'capabilities_search', args: { q: QUERY, kinds: ['plugin'] } }] })
       await expect.poll(() => fake.tools.length, { timeout: 60_000 }).toBe(1)
       const found = jsonOf(fake.tools[0])
@@ -143,6 +179,12 @@ test.describe('capability discovery against a real cinna-core', () => {
     test.skip(missing !== null, missing ?? '')
     test.setTimeout(4 * 60_000)
     await scenario('search')
+  })
+
+  test('a knowledge search is answered by core, and Use in this chat carries the article text it serves', async () => {
+    test.skip(KNOWLEDGE_QUERY === '', 'set CINNA_E2E_KNOWLEDGE_QUERY (each knowledge search costs core a paid embedding)')
+    test.setTimeout(4 * 60_000)
+    await scenario('knowledge')
   })
 
   test('the ref core returned proposes: a card whose trusted item carries core’s marketplace source id', async () => {

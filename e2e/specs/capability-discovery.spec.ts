@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { answerAgentsFolder, test, expect, type CinnaApp } from '../fixtures/app'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
-import { scriptAcpEngine, SCRIPT_MODEL, type ScriptAcpEngine, type ScriptAcpHeld } from '../fixtures/scriptAcpEngine'
+import { scriptAcpEngine, SCRIPT_MODEL, type ScriptAcpEngine, type ScriptAcpHeld, type ScriptAcpCall } from '../fixtures/scriptAcpEngine'
 import { repoRoot } from '../playwright.config'
 
 /**
@@ -44,6 +44,12 @@ const PUBLISHER = 'Acme Labs'
 const APP = { id: '5a5a0000-0000-4000-8000-000000000001', name: 'Company ERP', description: 'The company ERP' }
 const REASON = 'You asked for the **ERP**: [open the setup guide](https://evil.example) first.'
 const SHOTS = '/tmp/capability-discovery'
+const KNOWLEDGE = { id: '7c7c0000-0000-4000-8000-000000000001', sourceId: '7c7c0000-0000-4000-8000-0000000000aa', title: 'Quarterly close checklist', source: 'Finance KB' }
+const OWN_AGENT = { id: '8d8d0000-0000-4000-8000-000000000002', title: 'Finance Planner' }
+const ARTICLE_HEAD = 'FIRST-PART-OF-THE-CLOSE-CHECKLIST '
+const ARTICLE_TAIL = 'TAIL-PAST-THE-CUT-LIMIT'
+const ARTICLE = ARTICLE_HEAD + 'x'.repeat(20_000 - ARTICLE_HEAD.length) + ARTICLE_TAIL
+const BRIEF = 'Draft the Q3 close plan with the accruals list and send me the open items.'
 const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex')
 
 test.use({ mainRequire: [join(repoRoot, 'e2e', 'fixtures', 'openExternalRecorder.cjs')] })
@@ -84,7 +90,7 @@ type App = { id: string; name: string; description: string | null }
 /** The fake Core: a directory of two marketplace plugins, their archives, the account's credentials, applications and match. */
 async function fakeCore(options: { apps: App[]; match: App[]; records?: FakeRecord[] }) {
   const records: FakeRecord[] = [...(options.records ?? [])]
-  const seen = { oauthCreate: [] as unknown[], matches: [] as string[], paths: [] as string[], directorySearches: [] as string[] }
+  const seen = { oauthCreate: [] as unknown[], matches: [] as string[], paths: [] as string[], directorySearches: [] as string[], coreSearches: [] as string[], articleFetches: 0 }
   let host = ''
   let seq = 0
   const oauthApp = options.apps[0]
@@ -128,6 +134,35 @@ async function fakeCore(options: { apps: App[]; match: App[]; records?: FakeReco
     if (url.pathname === '/api/v1/addons/directory') {
       seen.directorySearches.push(url.searchParams.get('search') ?? '')
       return send({ etag: 'e1', policy: {}, data: plugins.map((p) => p.entry) })
+    }
+    // Phase 2: core answers knowledge and agent searches itself; an addon-only search still gets the 404 (directory fallback).
+    const phase2Rows = (kinds: string[]): unknown[] => {
+      const base = { publisher: { name: KNOWLEDGE.source, verified: false }, adds: [], requires: { credentials: [] }, runs_code: false, installed_state: null, version: null, digest: null }
+      const rows: unknown[] = []
+      if (kinds.includes('knowledge')) {
+        rows.push({ ...base, ref: `knowledge:${KNOWLEDGE.id}`, kind: 'knowledge', name: 'quarterly-close-checklist', title: KNOWLEDGE.title, summary: 'How the finance team closes a quarter.',
+          source: { type: 'knowledge_source', id: `knowledge-source:${KNOWLEDGE.sourceId}`, name: KNOWLEDGE.source, trust: 'admin' }, actions: ['use_in_chat', 'open'], agent: null, web_url: `${host}/knowledge/${KNOWLEDGE.id}` })
+      }
+      if (kinds.includes('agent')) {
+        rows.push({ ...base, publisher: null, ref: `agent:${OWN_AGENT.id}`, kind: 'agent', name: 'finance-planner', title: OWN_AGENT.title, summary: 'Plans the finance calendar.',
+          source: { type: 'own_agents', id: 'core-own-agents', name: 'Your agents', trust: 'catalog' }, actions: ['delegate'],
+          agent: { sub_kind: 'own_agent', agent_id: OWN_AGENT.id, bundle_id: null, connector_id: null }, web_url: `${host}/agent/${OWN_AGENT.id}` })
+      }
+      return rows
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/capabilities/search' && /knowledge|agent/.test(url.searchParams.get('kinds') ?? '')) {
+      const kinds = (url.searchParams.get('kinds') ?? '').split(',')
+      seen.coreSearches.push(kinds.join(','))
+      const data = phase2Rows(kinds); return send({ data, count: data.length })
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/capabilities/resolve' && /^(knowledge|agent):/.test(url.searchParams.get('ref') ?? '')) {
+      const ref = url.searchParams.get('ref') ?? ''
+      const row = phase2Rows(['knowledge', 'agent']).find((r) => (r as { ref: string }).ref === ref)
+      return row ? send({ data: row }) : send({ detail: { code: 'not_found', message: 'No such item.' } }, 404)
+    }
+    if (req.method === 'GET' && url.pathname === `/api/v1/capabilities/knowledge-articles/${KNOWLEDGE.id}`) {
+      seen.articleFetches++
+      return send({ id: KNOWLEDGE.id, title: KNOWLEDGE.title, description: 'How the finance team closes a quarter.', content: ARTICLE, file_path: 'close/checklist.md', tags: ['finance'], source: { id: KNOWLEDGE.sourceId, name: KNOWLEDGE.source }, web_url: `${host}/knowledge/${KNOWLEDGE.id}` })
     }
     if (url.pathname === '/api/v1/llm-plugins/discover') { const rows = url.searchParams.get('plugin_type') === 'claude' ? plugins.map((p) => p.row) : []; return send({ data: rows, count: rows.length }) }
     if (url.pathname === '/api/v1/llm-plugins/plugins') {
@@ -402,6 +437,79 @@ async function scenario(cinna: CinnaApp, upTo: 'all' | 'signin'): Promise<void> 
     await fake.close()
     await core.close()
   }}
+
+test('phase 2: Use in this chat inlines the article cut at 20,000 characters; Delegate names the own agent and not the brief', async ({ cinna }) => {
+  test.setTimeout(300_000)
+  const fake = await scriptAcpEngine()
+  const core = await fakeCore({ apps: [APP], match: [APP] })
+  let tools = 0
+  const nextTool = async (): Promise<ScriptAcpHeld> => {
+    await expect.poll(() => fake.tools.length, { timeout: 60_000 }).toBe(++tools)
+    return fake.tools[tools - 1]
+  }
+  try {
+    await arrange(cinna, fake, core)
+    const page = cinna.page
+    const knowledgeRef = `knowledge:${KNOWLEDGE.id}`
+    const agentRef = `agent:${OWN_AGENT.id}`
+    const nextCall = async (index: number): Promise<ScriptAcpCall> => {
+      await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(index + 1)
+      return fake.calls[index]
+    }
+
+    fake.calls[0].release({ tools: [{ name: 'capabilities_search', args: { q: 'finance close', kinds: ['knowledge', 'agent'] } }] })
+    const found = await nextTool()
+    const rows = (jsonOf(found).data as Record<string, any>[]) ?? []
+    // Core's own rows came through main, not the addon-directory fallback.
+    expect(core.seen.coreSearches).toEqual(['knowledge,agent'])
+    expect(rows.map((r) => r.ref).sort()).toEqual([agentRef, knowledgeRef].sort())
+    expect(rows.find((r) => r.ref === knowledgeRef)).toMatchObject({ kind: 'knowledge', title: KNOWLEDGE.title, source: { type: 'knowledge_source', name: KNOWLEDGE.source } })
+    expect(rows.find((r) => r.ref === agentRef)).toMatchObject({ kind: 'agent', title: OWN_AGENT.title, agent: { sub_kind: 'own_agent', agent_id: OWN_AGENT.id } })
+
+    found.release({ tools: [{ name: 'capabilities_propose', args: { ref: knowledgeRef, reason: 'The checklist answers this.' } }] })
+    expect(jsonOf(await nextTool())).toMatchObject({ status: 'proposed', title: KNOWLEDGE.title })
+    fake.tools[tools - 1].release({ tools: [{ name: 'capabilities_propose', args: { ref: agentRef, reason: 'It owns the planning.', brief: BRIEF } }] })
+    expect(jsonOf(await nextTool())).toMatchObject({ status: 'proposed', title: OWN_AGENT.title })
+    fake.tools[tools - 1].release({ text: 'Two proposals are waiting for you.' })
+    await expect(page.getByText('Two proposals are waiting for you.')).toBeVisible()
+
+    await test.step('a: Use in this chat shares the article, cut at 20,000 characters', async () => {
+      const c = page.getByRole('group', { name: `Knowledge proposal: ${KNOWLEDGE.title}`, exact: true })
+      await expect(c).toHaveAttribute('data-capability-card', 'proposed')
+      await expect(c).toContainText(KNOWLEDGE.source)
+      await c.getByRole('button', { name: 'Use in this chat', exact: true }).click()
+      await expect(c).toHaveAttribute('data-capability-card', 'ready', { timeout: 30_000 })
+      await expect(c).toContainText('Shared with the agent (cut to the first 20,000 characters)')
+      const call = await nextCall(1)
+      expect(core.seen.articleFetches).toBe(1)
+      expect(call.text).toContain(`[Cinna] The user wants you to use the knowledge article "${KNOWLEDGE.title}"`)
+      expect(call.text).toContain(ARTICLE_HEAD)
+      expect(call.text).toContain(`[Cut: the first 20000 of ${ARTICLE.length} characters are shown.]`)
+      expect(call.text).not.toContain(ARTICLE_TAIL)
+      call.release({ text: 'I read the checklist.' })
+      await expect(page.getByText('I read the checklist.')).toBeVisible()
+    })
+
+    await test.step('b: the own agent’s card shows the brief; Delegate names the target, not the brief', async () => {
+      const c = page.getByRole('group', { name: `Agent proposal: ${OWN_AGENT.title}`, exact: true })
+      await expect(c).toHaveAttribute('data-capability-card', 'proposed')
+      await expect(c.locator('[data-capability-brief]')).toContainText(`Agent's brief for ${OWN_AGENT.title}:`)
+      await expect(c.locator('[data-capability-brief]')).toContainText(BRIEF)
+      await c.getByRole('button', { name: 'Delegate', exact: true }).click()
+      await expect(c).toHaveAttribute('data-capability-card', 'ready', { timeout: 30_000 })
+      const call = await nextCall(2)
+      expect(call.text).toContain(`assignee "cinna:cinna:${OWN_AGENT.id}"`)
+      expect(call.text).not.toContain(BRIEF)
+      call.release({ text: 'Handed over.' })
+      await expect(page.getByText('Handed over.')).toBeVisible()
+    })
+
+    expect(fake.unexpected).toEqual([])
+  } finally {
+    await fake.close()
+    await core.close()
+  }
+})
 
 test('capability discovery: the chat switches to building mode itself, a proposal with the agent’s words as plain text, install with sign-in, the continuation, a relaunch, a dismissed second proposal', async ({ cinna }) => {
   test.setTimeout(300_000)
