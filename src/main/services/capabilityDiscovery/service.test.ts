@@ -231,6 +231,18 @@ describe('building mode and policy', () => {
     expect(w.posted).toEqual([])
   })
 
+  it('proposes the ref core names for a plugin, with core’s source id, and falls back to the directory when core cannot resolve', async () => {
+    const row = { ref: 'core-marketplace:erp-1', kind: 'plugin', name: 'company-erp', title: 'Company ERP', source: { type: 'marketplace', id: 'marketplace:abc', name: 'Company marketplace', trust: 'admin' } }
+    w.deps.coreGet = vi.fn(async () => ({ status: 200, body: row }))
+    const out = await propose('core-marketplace:erp-1')
+    expect(out.status).toBe('proposed')
+    const stored = capabilityProposalRepo.listForChat(P, 'chat-1')[0]
+    expect(stored.ref).toBe('core-marketplace-plugin:erp-1')
+    expect(stored.item?.source.id).toBe('marketplace:abc')
+    w.deps.coreGet = vi.fn(async () => ({ status: 404, body: { detail: { code: 'not_found' } } }))
+    expect((await propose('core-marketplace:erp-1', 'Again.', 'call-2')).status).toBe('proposed')
+  })
+
   it('both tools answer disabled when the admin turned proposals off, without switching the chat', async () => {
     w.policy = { ...w.policy, agentProposals: 'off' }
     w.chat!.buildingMode = false

@@ -368,6 +368,11 @@ export function createCapabilityService(deps: CapabilityDeps) {
     if (!entries) return null
     const key = addonRefKey(parsed)
     let entry = entries.find((candidate) => addonRefKey(candidate.ref) === key) ?? null
+    if (!entry && parsed.source === 'core-marketplace') {
+      // Core names every marketplace item `core-marketplace:<id>`; the directory lists a plugin under its own source.
+      const asPlugin = addonRefKey({ source: 'core-marketplace-plugin', id: parsed.id })
+      entry = entries.find((candidate) => addonRefKey(candidate.ref) === asPlugin) ?? null
+    }
     if (!entry) {
       // A directory server already made a connector here: the directory lists it as that connector.
       const local = deps.findMcpByRef(session.scope.settingsUserId, parsed)
@@ -381,7 +386,18 @@ export function createCapabilityService(deps: CapabilityDeps) {
     }
     if (!entry) return null
     const item = itemOfEntry(entry)
-    return item ? { entry, item } : null
+    if (!item) return null
+    // Core names the source (its marketplace uuid); the trust a person gave rests on that id, so core's answer wins when there is one.
+    if (deps.isCinnaProfile(session.scope.profileUserId) && !parsed.source.startsWith(MCP_REGISTRY_PREFIX)) {
+      try {
+        const answer = await deps.coreGet(session.scope.profileUserId, `/api/v1/capabilities/resolve?${new URLSearchParams({ ref, runs_on: 'desktop' }).toString()}`)
+        const data = answer.status >= 200 && answer.status < 300 ? coreRow((answer.body as { data?: unknown } | null)?.data ?? answer.body) : null
+        if (data && data.ref === ref) return { entry, item: { ...item, source: data.source } }
+      } catch (err) {
+        deps.log('warn', 'core capability resolve did not answer; using the addon directory', { error: errorText(err) })
+      }
+    }
+    return { entry, item }
   }
 
   function sessionChat(session: CapabilitySession): CapabilityChat | null {

@@ -10,7 +10,7 @@ PW := npx playwright test -c e2e/playwright.config.ts
 # (CINNA_E2E_LIVE_ENGINE, e2e/fixtures/liveEngine.ts); claude/codex/antigravity use your own login.
 LIVE_ENV = $(if $(LIVE_ENGINE),CINNA_E2E_LIVE_ENGINE=$(LIVE_ENGINE) )
 
-.PHONY: help test test-hub typecheck build speech-helper vault-image vault-helper vault-release vault-clean vault-helper-smoke vault-upgrade-smoke vault-dev vault-dev-restart vault-move-smoke vault-live vault-switch-live vault-send-now-live vault-provider-error-smoke kit-sync contract contract-next contract-snapshot antigravity-models pin-assets demo-localdev demo-clean dashboard-gallery e2e e2e-only e2e-one e2e-notes-matrix e2e-live e2e-integration e2e-integration-notes e2e-integration-oauth2-app e2e-integration-plugin-credentials e2e-integration-plugin-credentials-live e2e-capability-discovery-live e2e-offline e2e-engine e2e-ui e2e-trace e2e-clean e2e-clean-engine bare-mac-image bare-mac bare-mac-clean live-ctl live-help live-flow live-login-verify
+.PHONY: help test test-hub typecheck build speech-helper vault-image vault-helper vault-release vault-clean vault-helper-smoke vault-upgrade-smoke vault-dev vault-dev-restart vault-move-smoke vault-live vault-switch-live vault-send-now-live vault-provider-error-smoke kit-sync contract contract-next contract-snapshot antigravity-models pin-assets demo-localdev demo-clean dashboard-gallery e2e e2e-only e2e-one e2e-notes-matrix e2e-live e2e-integration e2e-integration-notes e2e-integration-oauth2-app e2e-integration-plugin-credentials e2e-integration-plugin-credentials-live e2e-integration-capabilities e2e-capability-discovery-live e2e-offline e2e-engine e2e-ui e2e-trace e2e-clean e2e-clean-engine bare-mac-image bare-mac bare-mac-clean live-ctl live-help live-flow live-login-verify
 
 help: ## List targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -186,7 +186,11 @@ e2e-integration-plugin-credentials-live: ## BILLED: the odoo plugin Authorized t
 	npx electron-vite build
 	CINNA_E2E_INTEGRATION=1 CINNA_E2E_LIVE=1 CINNA_E2E_LIVE_ENGINE=claude $(PW) e2e/specs/live-plugin-credentials-odoo.spec.ts
 
-e2e-capability-discovery-live: ## BILLED, 3 Claude turns: "connect to our company ERP" -> Switch to building -> proposal card -> Install -> Sign in through the local ERP -> continuation (haiku, API Token mode on ANTHROPIC_API_KEY; needs CINNA_E2E_* superuser)
+e2e-integration-capabilities: ## Cross-repo: capabilities_search against a local cinna-core's /api/v1/capabilities routes (not the directory fallback), its marketplace source id kept (CINNA_E2E_* superuser from env or .env)
+	npx electron-vite build
+	CINNA_E2E_INTEGRATION=1 $(PW) e2e/specs/cinna-integration-capabilities.spec.ts
+
+e2e-capability-discovery-live: ## BILLED, 2 Claude turns: "connect to our company ERP" -> automatic building mode -> proposal card -> Install -> Sign in through the local ERP -> continuation (haiku, API Token mode on ANTHROPIC_API_KEY; needs CINNA_E2E_* superuser)
 	npx electron-vite build
 	CINNA_E2E_INTEGRATION=1 CINNA_E2E_LIVE=1 CINNA_E2E_LIVE_ENGINE=claude $(PW) e2e/specs/live-capability-discovery.spec.ts
 

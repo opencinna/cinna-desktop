@@ -22,14 +22,14 @@ import { repoRoot } from '../playwright.config'
  * `cinna-integration-plugin-credentials.spec.ts` (throwaway user or the superuser, API Token mode on the key,
  * `claudeEnvGate`, exact-id cleanup). The scripted twin is `capability-discovery.spec.ts`.
  *
- * Exactly three Claude turns in one chat of a kit agent pinned to `claude-haiku-5-5` (`CINNA_E2E_LIVE_MODEL`
+ * Two Claude turns (the cap stays three, and the test fails rather than let a fourth start) in one chat of a kit agent pinned to `claude-haiku-5-5` (`CINNA_E2E_LIVE_MODEL`
  * overrides), and the test fails rather than let a fourth start:
- *  1. the person says "connect to our company ERP"; the agent calls `capabilities_search`, the chat is not in building
- *     mode, so it is refused and the transcript offers Switch to building; the test clicks it
- *  2. the continuation turn: the agent searches and calls `capabilities_propose`; the card appears; the test clicks Install,
- *     then Sign in (main opens the system browser itself for a single matched application), completes the consent in
- *     a headless Chromium and hands the `cinna://oauth-done` link to the app; the card reads Installed
- *  3. the `[Cinna] The user installed …` continuation turn: the agent replies, no credential error in the reply
+ *  1. the person says "connect to our company ERP"; the agent calls `capabilities_search` in a conversation-mode chat,
+ *     which switches the chat to building mode itself (status line, no refusal, no button), then `capabilities_propose`;
+ *     the card appears; the test clicks Install, then Sign in (main opens the system browser itself for a single matched
+ *     application), completes the consent in a headless Chromium and hands the `cinna://oauth-done` link to the app;
+ *     the card reads Installed
+ *  2. the `[Cinna] The user installed …` continuation turn: the agent replies, no credential error in the reply
  *
  * ```
  * make e2e-capability-discovery-live          # or:
@@ -40,7 +40,7 @@ import { repoRoot } from '../playwright.config'
  * (default http://localhost:9066), `CINNA_E2E_ERP_LOGIN` / `_PASSWORD` (the consent page's login), `CINNA_E2E_ERP_PLUGIN`
  * (the plugin's directory name; default: the one plugin whose directory row names an OAuth application).
  *
- * Proves (given a model that follows the tool descriptions): search refused then Switch to building; a proposal card
+ * Proves (given a model that follows the tool descriptions): search switches the chat to building mode; a proposal card
  * with the catalog's data and the agent's reason; Install + Sign in end in an attached, ready credential and an
  * "Installed" card; the continuation reaches the agent, whose reply holds no credential error. Not proved: that the
  * agent then uses the plugin well, nor which plugin a different model would pick. Every turn's reply and tool names
@@ -167,7 +167,7 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
     expect(results.map((r) => r.replace(/ [0-9a-f-]{36}:/, ':'))).toEqual([...createdByRun.filter((x) => !adminBefore.has(x)).map(() => 'admin credential: DELETE 200, GET 404'), ...own.map(() => 'credential: DELETE 200, GET 404'), 'user: DELETE 200, GET 404'])
   })
 
-  test('@live “connect to our company ERP”: search refused, Switch to building, proposal, Install, Sign in, continuation (3 Claude turns)', async ({}, testInfo) => {
+  test('@live “connect to our company ERP”: search switches to building mode, proposal, Install, Sign in, continuation (2 Claude turns)', async ({}, testInfo) => {
     if (missing !== null) throw new Error(`preflight: ${missing}`)
     test.setTimeout(25 * 60_000)
     const live = config as LiveCinnaConfig
@@ -281,21 +281,16 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
       }
       const card = app.page.getByRole('group', { name: /^Addon proposal: / })
 
-      await test.step('turn 1: “connect to our company ERP” — the search is refused outside building mode', async () => {
+      await test.step('turn 1: “connect to our company ERP” — the search switches the chat to building mode, the agent proposes; the card shows the catalog’s facts', async () => {
         await openAgent(app, AGENT)
         await app.page.getByRole('button', { name: `Start a new chat with ${AGENT}` }).click()
         const input = app.page.getByRole('combobox', { name: /^(Type a message\.\.\.|Send a follow-up)/ })
         await input.fill(PROMPT)
         await input.press('Enter')
         await finishTurn(0)
-        const refused = app.page.locator('[data-capability-search="conversation_mode"]')
-        await expect(refused.first(), 'the agent searched and the refusal is on screen (a model that never searched fails here)').toBeVisible({ timeout: 15_000 })
-        await refused.first().getByRole('button', { name: 'Switch to building', exact: true }).click()
-        await expect(app.page.locator('[data-cinna-notice="building_mode"]')).toContainText('Switched this chat to building mode')
-      })
-
-      await test.step('turn 2: the agent searches and proposes; the card shows the catalog’s facts', async () => {
-        await finishTurn(1)
+        await expect(app.page.locator('[data-capability-search="conversation_mode"]'), 'no refusal in a conversation-mode chat').toHaveCount(0)
+        await expect(app.page.getByRole('button', { name: 'Switch to building', exact: true })).toHaveCount(0)
+        await expect(app.page.locator('[data-cinna-notice="building_mode"]'), 'a model that never searched fails here').toContainText('Switched this chat to building mode')
         await expect(card).toHaveCount(1, { timeout: 15_000 })
         await expect(card).toHaveAttribute('data-capability-card', 'proposed')
         await expect(card.locator('[data-capability-reason]')).toContainText('Agent:')
@@ -354,13 +349,13 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
         await expect(app.page.locator('[data-cinna-notice="ready"]')).toContainText('is installed')
       })
 
-      await test.step('turn 3: the continuation — the agent replies without a credential error', async () => {
-        await finishTurn(2)
+      await test.step('turn 2: the continuation — the agent replies without a credential error', async () => {
+        await finishTurn(1)
         const state = await chatState()
-        expect(state.turns, 'exactly three turns were started').toBe(TURN_CAP)
-        expect.soft(turns[2].answer.trim()).not.toBe('')
-        expect.soft(turns[2].errors).toEqual([])
-        expect.soft(turns[2].answer).not.toMatch(CREDENTIAL_ERROR)
+        expect(state.turns, 'exactly two turns were started').toBe(2)
+        expect.soft(turns[1].answer.trim()).not.toBe('')
+        expect.soft(turns[1].errors).toEqual([])
+        expect.soft(turns[1].answer).not.toMatch(CREDENTIAL_ERROR)
         await app.page.screenshot({ path: testInfo.outputPath('chat.png'), fullPage: true })
       })
       finished = testInfo.errors.length === 0
