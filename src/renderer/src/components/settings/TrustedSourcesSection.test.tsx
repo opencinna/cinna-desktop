@@ -54,6 +54,6 @@ describe('Auto-install sources', () => {
     trustedSources.mockResolvedValue([])
     mount()
     expect(await screen.findByText(TRUSTED_SOURCES_TEXT.empty)).toBeTruthy()
-    expect(TRUSTED_SOURCES_TEXT.empty).toContain('nothing installs without your click')
+    expect(TRUSTED_SOURCES_TEXT.empty).toBe('No auto-install sources.')
   })
 })

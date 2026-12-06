@@ -195,7 +195,9 @@ describe('the capability card', () => {
       { slot: 'erp_oauth', type: 'oauth2_app', label: 'ERP', oauthApp: { id: 'o1', name: 'Company ERP sign-in' }, connected: false },
       { slot: 'mail', type: 'google_oauth', label: 'Gmail', oauthApp: null, connected: true }
     ] })))
-    api.skipSignin.mockResolvedValue(ok(proposal({ state: 'ready', updatedAt: 3, outcome: { signinSkipped: ['erp_oauth'] } })))
+    api.skipSignin.mockResolvedValue(ok(proposal({ state: 'ready', updatedAt: 3, outcome: { signinSkipped: ['erp_oauth'] }, signin: [
+      { slot: 'erp_oauth', type: 'oauth2_app', label: 'ERP', oauthApp: { id: 'o1', name: 'Company ERP sign-in' }, connected: false }
+    ] })))
     mount()
     expect(await screen.findByText('Sign in to finish setup')).toBeTruthy()
     expect(card().textContent).toContain('Connected')
@@ -204,7 +206,8 @@ describe('the capability card', () => {
     expect(await screen.findByText('Finish in your browser…')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Skip sign-in' }))
     expect(api.skipSignin).toHaveBeenCalledWith('p1')
-    expect(await screen.findByText(/sign-in skipped for 1/)).toBeTruthy()
+    expect(await screen.findByText('Installed')).toBeTruthy()
+    expect(await screen.findByText('Not signed in to Company ERP sign-in')).toBeTruthy()
   })
 
   it('collapses a ready proposal to one line, with its details behind the chevron', async () => {
@@ -224,7 +227,7 @@ describe('the capability card', () => {
     api.list.mockResolvedValue([proposal({ state: 'ready', auto: true, canUndo: true })])
     api.undo.mockResolvedValue(ok(proposal({ state: 'undone', auto: true, updatedAt: 2 })))
     mount()
-    expect(await screen.findByText(/Installed automatically because you trust Team marketplace/)).toBeTruthy()
+    expect(await screen.findByText(/Auto-install from Team marketplace/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     expect(api.undo).toHaveBeenCalledWith('p1')
     expect(await screen.findByText('Removed — it had been installed automatically')).toBeTruthy()
@@ -254,8 +257,31 @@ describe('the capability card', () => {
     expect(await screen.findByText('Proposals work only in building mode.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Switch to building' }))
     expect(api.switchToBuilding).toHaveBeenCalledWith(CHAT)
-    const on = await screen.findByRole('button', { name: 'Building mode on' })
-    expect(on.getAttribute('aria-disabled')).toBe('true')
+    expect(await screen.findByText('Building mode is on.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Switch to building' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Building mode on' })).toBeNull()
+    expect(card().getAttribute('data-tone')).toBeNull()
+  })
+
+  it('keeps a card expanded when it settles on screen, and collapses a card that loaded final', async () => {
+    api.list.mockResolvedValue([proposal()])
+    mount()
+    await screen.findByRole('button', { name: 'Install' })
+    act(() => pushUpdate(proposal({ state: 'dismissed', updatedAt: 5 })))
+    expect(await screen.findByText('Dismissed')).toBeTruthy()
+    expect(card().querySelector('[data-capability-reason]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Hide details' }).getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Hide details' }))
+    expect(card().querySelector('[data-capability-reason]')).toBeNull()
+  })
+
+  it('hides the Sign-in fact while the sign-in list is shown', async () => {
+    api.list.mockResolvedValue([proposal({ state: 'needs_signin', signin: [
+      { slot: 'erp_oauth', type: 'oauth2_app', label: 'ERP', oauthApp: { id: 'o1', name: 'Company ERP sign-in' }, connected: false }
+    ] })])
+    mount()
+    expect(await screen.findByText('Sign in to finish setup')).toBeTruthy()
+    expect(screen.queryByText('Sign-in', { exact: true })).toBeNull()
   })
 
   it('takes a pushed change', async () => {

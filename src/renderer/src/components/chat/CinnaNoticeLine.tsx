@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CheckCircle2, CircleSlash, Hammer, Info, Undo2, XCircle, type LucideIcon } from 'lucide-react'
+import { CheckCircle2, CircleSlash, ChevronDown, Hammer, Undo2, XCircle, type LucideIcon } from 'lucide-react'
 import type { CapabilitySystemNotice } from '../../../../shared/capabilityDiscovery'
 
 /** The sentence and glyph a continuation's notice is drawn as. Built from the notice, never from the content. */
@@ -22,21 +22,21 @@ export function cinnaNoticeSentence(notice: CapabilitySystemNotice): { text: str
 /**
  * A desktop-authored continuation (`[Cinna] …`) as one centred status line,
  * not a bubble: the person did not write it and the agent did not say it.
- * The words actually sent are behind the info button, as plain text.
+ * The words actually sent are behind the chevron, as plain text.
  */
 export function CinnaNoticeLine({ notice, content }: { notice: CapabilitySystemNotice; content: string }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const { text, icon: Icon, tone } = cinnaNoticeSentence(notice)
-  const label = open ? 'Hide what was sent to the agent' : 'Show what was sent to the agent'
+  const label = open ? 'Hide what was sent' : 'Show what was sent'
   return (
     <div className="my-1 flex justify-center" data-cinna-notice={notice.kind === 'building_mode' ? 'building_mode' : notice.state}>
-      <div className="max-w-lg min-w-0 rounded-lg bg-[var(--color-bg-secondary)] px-3 py-1.5 text-[11px] text-[var(--color-text-secondary)]">
+      <div className="w-full max-w-lg min-w-0 rounded-lg bg-[var(--color-bg-secondary)] px-3 py-1.5 text-[11px] text-[var(--color-text-secondary)]">
         <div className="flex min-w-0 items-center gap-1.5">
           <Icon size={12} aria-hidden="true" className={`shrink-0 ${tone}`} />
-          <span className="min-w-0 truncate" title={text}>{text}</span>
+          <span className="min-w-0 flex-1 truncate" title={text}>{text}</span>
           <button type="button" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen((value) => !value)}
             className="shrink-0 rounded p-0.5 text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)]">
-            <Info size={12} aria-hidden="true" />
+            <ChevronDown size={12} aria-hidden="true" className={`transition-transform duration-150 ${open ? 'rotate-180' : ''}`} />
           </button>
         </div>
         {open && (

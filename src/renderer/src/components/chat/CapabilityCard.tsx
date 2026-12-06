@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   Ban,
   BadgeCheck,
   Bot,
@@ -113,7 +114,6 @@ function isCollapsed(proposal: CapabilityProposalDto): boolean {
 /** A block that waits on the user wears the ask tone. */
 function asksUser(proposal: CapabilityProposalDto): boolean {
   return proposal.state === 'proposed' || proposal.state === 'needs_signin' || proposal.state === 'failed'
-    || (proposal.state === 'refused' && proposal.refusal?.code === 'conversation_mode')
 }
 
 const isInstall = (action: CapabilityActionKind | null): boolean =>
@@ -178,9 +178,12 @@ export function CapabilityToolErrorRow(): React.JSX.Element {
 }
 
 function ProposalCard({ proposal, ctx }: { proposal: CapabilityProposalDto; ctx: CapabilityProposalsValue }): React.JSX.Element {
+  // Collapsed only if it was already final when it first appeared; one that settles on screen stays as it is.
+  const [startedFinal] = useState(() => isCollapsed(proposal))
   const collapsed = isCollapsed(proposal)
-  const [open, setOpen] = useState(false)
-  const showDetails = !collapsed || open
+  const [override, setOverride] = useState<boolean | null>(null)
+  const open = override ?? (!collapsed || !startedFinal)
+  const showDetails = open
   const item = proposal.item
   const title = titleOf(proposal)
   const KindIcon = proposal.kind ? KIND_ICON[proposal.kind] : PackageSearch
@@ -188,7 +191,7 @@ function ProposalCard({ proposal, ctx }: { proposal: CapabilityProposalDto; ctx:
   const error = ctx.errorOf(proposal.id)
   const asks = asksUser(proposal)
   const actions = <ActionRow proposal={proposal} ctx={ctx} pending={pending} />
-  const hasActions = actionsFor(proposal)
+  const hasActions = actionsFor(proposal, ctx.building)
   const canExpand = collapsed && (item !== null || proposal.reason.trim() !== '')
 
   // The action row going away under the focus (Install → installing) leaves it on the card, not on the page.
@@ -227,7 +230,7 @@ function ProposalCard({ proposal, ctx }: { proposal: CapabilityProposalDto; ctx:
         </div>
         {canExpand && (
           <button type="button" aria-expanded={open} aria-label={open ? 'Hide details' : 'Show details'} title={open ? 'Hide details' : 'Show details'}
-            onClick={() => setOpen((value) => !value)}
+            onClick={() => setOverride(!open)}
             className="-my-0.5 shrink-0 rounded p-0.5 text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)]">
             <ChevronDown size={14} aria-hidden="true" className={`transition-transform duration-150 ${open ? 'rotate-180' : ''}`} />
           </button>
@@ -258,6 +261,7 @@ function Details({ proposal }: { proposal: CapabilityProposalDto }): React.JSX.E
   const shownAdds = adds.slice(0, 3)
   const moreAdds = adds.slice(3)
   const creds = item?.requires.credentials ?? []
+  const showSignin = proposal.state === 'needs_signin'
   return (
     <>
       {item?.summary && <p className="mt-1 line-clamp-2 break-words text-[12px] text-[var(--color-text-secondary)]">{item.summary}</p>}
@@ -284,7 +288,7 @@ function Details({ proposal }: { proposal: CapabilityProposalDto }): React.JSX.E
           )}
         </div>
       )}
-      {item && (adds.length > 0 || creds.length > 0 || item.runs_code) && (
+      {item && (adds.length > 0 || (creds.length > 0 && !showSignin) || item.runs_code) && (
         <dl className="mt-1.5 grid grid-cols-[4.5rem_1fr] gap-x-2 gap-y-0.5 text-[11px]">
           {adds.length > 0 && (
             <>
@@ -307,7 +311,7 @@ function Details({ proposal }: { proposal: CapabilityProposalDto }): React.JSX.E
               </dd>
             </>
           )}
-          {creds.length > 0 && (
+          {creds.length > 0 && !showSignin && (
             <>
               <dt className={MUTED}>Sign-in</dt>
               <dd className="flex min-w-0 flex-wrap gap-x-1.5 text-[var(--color-text)]">
@@ -353,9 +357,9 @@ function StateBlock({ proposal, ctx, pending }: { proposal: CapabilityProposalDt
     ? (
       <div className={`flex flex-wrap items-center gap-x-1 ${LINE}`}>
         <Zap size={12} aria-hidden="true" className={`shrink-0 ${MUTED}`} />
-        <span>Installed automatically because you trust {sourceName} ·</span>
+        <span>Auto-install from {sourceName}</span>
         <button type="button" onClick={openTrustedSources}
-          className="font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] hover:underline">
+          className="ml-1.5 font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] hover:underline">
           Auto-install sources
         </button>
       </div>
@@ -370,12 +374,18 @@ function StateBlock({ proposal, ctx, pending }: { proposal: CapabilityProposalDt
       case 'needs_signin':
         return <SigninList proposal={proposal} ctx={ctx} pending={pending} />
       case 'ready': {
-        const skipped = proposal.outcome?.signinSkipped?.length ?? 0
+        const skippedSlots = proposal.outcome?.signinSkipped ?? []
+        const skippedNames = skippedSlots.map((slot) => {
+          const entry = proposal.signin.find((candidate) => candidate.slot === slot)
+          return entry?.oauthApp?.name || entry?.label || slot
+        })
         return (
-          <StatusLine icon={CheckCircle2} tone="text-[var(--color-success)]">
-            Installed
-            {skipped > 0 && <span className="text-[var(--color-warning)]"> · sign-in skipped for {skipped}</span>}
-          </StatusLine>
+          <>
+            <StatusLine icon={CheckCircle2} tone="text-[var(--color-success)]">Installed</StatusLine>
+            {skippedNames.length > 0 && (
+              <StatusLine icon={AlertTriangle} tone="text-[var(--color-warning)]">Not signed in to {skippedNames.join(', ')}</StatusLine>
+            )}
+          </>
         )
       }
       case 'dismissed':
@@ -389,7 +399,13 @@ function StateBlock({ proposal, ctx, pending }: { proposal: CapabilityProposalDt
           </StatusLine>
         )
       case 'refused':
-        return <StatusLine icon={Ban}>{(proposal.refusal && CAPABILITY_REFUSAL_TEXT[proposal.refusal.code]) || 'Not proposed.'}</StatusLine>
+        return (
+          <StatusLine icon={Ban}>
+            {proposal.refusal?.code === 'conversation_mode' && ctx.building
+              ? 'Building mode is on.'
+              : (proposal.refusal && CAPABILITY_REFUSAL_TEXT[proposal.refusal.code]) || 'Not proposed.'}
+          </StatusLine>
+        )
       default:
         return null
     }
@@ -473,7 +489,7 @@ function SigninList({ proposal, ctx, pending }: { proposal: CapabilityProposalDt
 }
 
 /** Whether the state has an action row at all. */
-function actionsFor(proposal: CapabilityProposalDto): boolean {
+function actionsFor(proposal: CapabilityProposalDto, building = false): boolean {
   switch (proposal.state) {
     case 'proposed':
     case 'needs_signin':
@@ -482,7 +498,7 @@ function actionsFor(proposal: CapabilityProposalDto): boolean {
     case 'ready':
       return proposal.auto && proposal.canUndo
     case 'refused':
-      return proposal.refusal?.code === 'conversation_mode'
+      return proposal.refusal?.code === 'conversation_mode' && !building
     default:
       return false
   }
@@ -545,7 +561,7 @@ function ActionRow({ proposal, ctx, pending }: { proposal: CapabilityProposalDto
     case 'ready':
       return proposal.auto && proposal.canUndo ? <Action {...common} action="undo" label="Undo" icon={Undo2} /> : null
     case 'refused':
-      return proposal.refusal?.code === 'conversation_mode' ? <BuildingModeChip ctx={ctx} /> : null
+      return proposal.refusal?.code === 'conversation_mode' && !ctx.building ? <BuildingModeChip ctx={ctx} /> : null
     default:
       return null
   }
@@ -553,15 +569,11 @@ function ActionRow({ proposal, ctx, pending }: { proposal: CapabilityProposalDto
 
 /**
  * "Switch to building": the one way a chat enters building mode (the agent
- * cannot). Once on it reads "Building mode on" and refuses the click.
+ * cannot). Once on it is plain text, "Building mode is on.", not a dead button.
  */
 export function BuildingModeChip({ ctx }: { ctx: CapabilityProposalsValue }): React.JSX.Element {
   if (ctx.building) {
-    return (
-      <NoticeButton aria-disabled="true" className="cursor-default">
-        <Check size={12} aria-hidden="true" />Building mode on
-      </NoticeButton>
-    )
+    return <span className={`inline-flex items-center gap-1 ${MUTED}`}><Check size={12} aria-hidden="true" />Building mode is on.</span>
   }
   return (
     <NoticeButton className="composer-notice-button-primary" aria-label="Switch to building" aria-busy={ctx.buildingPending || undefined}

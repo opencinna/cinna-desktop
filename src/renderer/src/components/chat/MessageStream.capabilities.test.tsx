@@ -88,7 +88,7 @@ describe('capability rows in the transcript', () => {
     mount()
     fireEvent.click(await screen.findByRole('button', { name: 'Switch to building' }))
     expect(api.switchToBuilding).toHaveBeenCalledWith('chat')
-    expect(await screen.findByRole('button', { name: 'Building mode on' })).toBeTruthy()
+    expect(await screen.findByText('Building mode is on.')).toBeTruthy()
   })
 
   it('keeps an ordinary search result as a tool row', async () => {
@@ -103,7 +103,7 @@ describe('capability rows in the transcript', () => {
 })
 
 describe('a continuation', () => {
-  it('is a status line from its notice, with what was sent behind the info button', () => {
+  it('is a status line from its notice, with what was sent behind the chevron', () => {
     data.messages = [{
       id: 'm4', role: 'system',
       content: '[Cinna] The user installed Something Else 2.0 (plugin). Continue the task.',
@@ -114,7 +114,7 @@ describe('a continuation', () => {
     // Not the system-turn block, and not the content.
     expect(screen.queryByRole('button', { name: /^Cinna Desktop · / })).toBeNull()
     expect(container.textContent).not.toContain('Something Else')
-    fireEvent.click(screen.getByRole('button', { name: 'Show what was sent to the agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show what was sent' }))
     expect(container.textContent).toContain('Sent to the agent: [Cinna] The user installed Something Else 2.0 (plugin). Continue the task.')
   })
 

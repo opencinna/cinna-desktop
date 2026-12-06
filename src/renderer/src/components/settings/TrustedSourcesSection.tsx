@@ -8,7 +8,7 @@ import { SettingsIconButton, SettingsInfoTip, SettingsRow, SettingsRows, Setting
 
 export const TRUSTED_SOURCES_TEXT = {
   title: 'Auto-install sources',
-  empty: 'Sources you mark “Always install from…” on an agent’s proposal appear here; until then nothing installs without your click.',
+  empty: 'No auto-install sources.',
   loadFailed: 'Couldn’t load auto-install sources.'
 } as const
 
