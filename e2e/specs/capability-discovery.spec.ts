@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
+import { cinnaNoticeDot, openCinnaNotice } from '../fixtures/cinnaNotice'
 import { answerAgentsFolder, test, expect, type CinnaApp } from '../fixtures/app'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import { scriptAcpEngine, SCRIPT_MODEL, type ScriptAcpEngine, type ScriptAcpHeld, type ScriptAcpCall } from '../fixtures/scriptAcpEngine'
@@ -312,7 +313,7 @@ async function scenario(cinna: CinnaApp, upTo: 'all' | 'signin'): Promise<void> 
     const ref = `core-marketplace-plugin:${core.id}`
 
     await test.step('a: a search in a conversation-mode chat switches the chat to building mode itself, with a status line and no refusal', async () => {
-      await expect(page.locator('[data-cinna-notice="building_mode"]')).toHaveCount(0)
+      await expect(cinnaNoticeDot(page, 'building_mode')).toHaveCount(0)
       fake.calls[0].release({ tools: [{ name: 'capabilities_search', args: { q: 'company ERP', kinds: ['plugin'] } }] })
     })
 
@@ -355,7 +356,7 @@ async function scenario(cinna: CinnaApp, upTo: 'all' | 'signin'): Promise<void> 
         await shot(c, 'card-2-installing-waiting-for-turn')
         proposed.release({ text: 'I proposed the plugin; it is yours to install.' })
         // The status line was saved by the search call; the transcript shows it once the turn has ended.
-        const building = page.locator('[data-cinna-notice="building_mode"]')
+        const building = await openCinnaNotice(page, 'building_mode')
         await expect(building).toHaveText(/Switched this chat to building mode/)
         await expect(building).toHaveCount(1)
         await shot(building, 'status-line-building-mode')
@@ -386,13 +387,13 @@ async function scenario(cinna: CinnaApp, upTo: 'all' | 'signin'): Promise<void> 
 
     if (upTo === 'signin') return
     await test.step('d: the continuation is a status line and the agent’s next turn is told', async () => {
-      const line = page.locator('[data-cinna-notice="ready"]')
+      const line = await openCinnaNotice(page, 'ready')
       await expect(line).toContainText(`Told the agent: ${PLUGIN_TITLE} is installed`)
       await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(2)
       expect(fake.calls[1].text).toContain(`[Cinna] The user installed ${PLUGIN_TITLE} 1.0.0 (plugin).`)
       expect(fake.calls[1].text).toMatch(/Credentials: .* connected\./)
       expect(fake.calls[1].text).toContain('Continue the task.')
-      await line.getByRole('button', { name: 'Show what was sent', exact: true }).click()
+      await line.getByRole('button', { name: `Told the agent: ${PLUGIN_TITLE} is installed`, exact: true }).click()
       await expect(line.locator('[data-cinna-notice-content]')).toContainText(`[Cinna] The user installed ${PLUGIN_TITLE} 1.0.0 (plugin).`)
       await shot(line, 'status-line-installed')
       fake.calls[1].release({ text: 'Connected. I can look things up now.' })
@@ -407,8 +408,8 @@ async function scenario(cinna: CinnaApp, upTo: 'all' | 'signin'): Promise<void> 
       await expect(c).toHaveAttribute('data-capability-card', 'ready', { timeout: 30_000 })
       await expect(c).toContainText('Installed')
       await expect(c.getByRole('button', { name: 'Install', exact: true })).toHaveCount(0)
-      await expect(cinna.page.locator('[data-cinna-notice="ready"]')).toContainText(`Told the agent: ${PLUGIN_TITLE} is installed`)
-      await expect(cinna.page.locator('[data-cinna-notice="building_mode"]')).toContainText('Switched this chat to building mode')
+      await expect(await openCinnaNotice(cinna.page, 'ready')).toContainText(`Told the agent: ${PLUGIN_TITLE} is installed`)
+      await expect(await openCinnaNotice(cinna.page, 'building_mode')).toContainText('Switched this chat to building mode')
     })
 
     await test.step('f: a second proposal, dismissed, tells the agent', async () => {
@@ -424,7 +425,7 @@ async function scenario(cinna: CinnaApp, upTo: 'all' | 'signin'): Promise<void> 
       await expect(c).toHaveAttribute('data-capability-card', 'dismissed')
       await expect(c).toContainText('Dismissed')
       held.release({ text: 'Understood, I will not set it up.' })
-      const line = cinna.page.locator('[data-cinna-notice="dismissed"]')
+      const line = await openCinnaNotice(cinna.page, 'dismissed')
       await expect(line).toContainText(`Told the agent: you dismissed ${OTHER_TITLE}`)
       await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(calls + 2)
       expect(fake.calls[calls + 1].text).toContain(`[Cinna] The user dismissed ${OTHER_TITLE}. Do not set it up by hand without asking the user first.`)

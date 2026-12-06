@@ -577,8 +577,9 @@ export interface ComposerAuthorize {
 const BLOCKED = 'Finish the other sign-in first.'
 
 /**
- * The row's Authorize (or Reconnect), Reopen or Try again. All four labels share one cell, so the button
- * keeps its width as the sign-in moves on and the sentence before it never re-wraps (ux_rules rule 1).
+ * The row's Authorize (or Reconnect), Reopen or Try again. The labels this sign-in can show share one cell,
+ * each centred in it, so the button keeps its width as the sign-in moves on and the sentence before it never
+ * re-wraps (ux_rules rule 1). Only the action's own start label is in it: the other would widen it for nothing.
  * While another sign-in of the agent waits it is dimmed and refuses the click.
  */
 function AuthorizeNoticeButton({ authorize }: { authorize: ComposerAuthorize }): React.JSX.Element {
@@ -586,7 +587,7 @@ function AuthorizeNoticeButton({ authorize }: { authorize: ComposerAuthorize }):
   const shown = phase === 'waiting' ? 'reopen' : error ? 'retry' : authorize.action
   const blocked = phase === 'blocked', busy = phase === 'starting' || blocked
   const cell = (which: string, content: ReactNode) =>
-    <span key={which} aria-hidden={shown !== which} className={`col-start-1 row-start-1 flex items-center gap-1 ${shown === which ? '' : 'invisible'}`}>{content}</span>
+    <span key={which} aria-hidden={shown !== which} className={`col-start-1 row-start-1 flex items-center justify-center gap-1 ${shown === which ? '' : 'invisible'}`}>{content}</span>
   const start = phase === 'starting' ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <KeyRound size={12} aria-hidden="true" />
   return <NoticeButton aria-disabled={busy || undefined} aria-busy={phase === 'starting'}
     className={blocked ? '!opacity-50 cursor-not-allowed' : ''}
@@ -597,8 +598,7 @@ function AuthorizeNoticeButton({ authorize }: { authorize: ComposerAuthorize }):
       else authorize.onAuthorize()
     }}>
     <span className="grid">
-      {cell('authorize', <>{start}Sign in</>)}
-      {cell('reconnect', <>{start}Reconnect</>)}
+      {cell(authorize.action, <>{start}{authorize.action === 'reconnect' ? 'Reconnect' : 'Sign in'}</>)}
       {cell('retry', <><RefreshCw size={12} aria-hidden="true" />Try again</>)}
       {cell('reopen', <><ExternalLink size={12} aria-hidden="true" />Reopen</>)}
     </span>

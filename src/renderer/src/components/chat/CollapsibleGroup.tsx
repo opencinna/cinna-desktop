@@ -8,14 +8,15 @@ import type { ToolStepPreview } from '../../utils/toolStepPairs'
 
 export type CollapsibleStatus = 'pending' | 'done' | 'error'
 /**
- * Only tool-ish steps fold into a dots group. Thinking is a standalone block
+ * Only tool-ish steps and the desktop's own `[Cinna]` messages (`cinna_notice`,
+ * a blue dot, red for a failure) fold into a dots group. Thinking is a standalone block
  * in every mode: folded in, a long agent turn read as one row of dots.
  */
-export type CollapsibleKind = 'tool_narration' | 'tool_call' | 'tool_result'
+export type CollapsibleKind = 'tool_narration' | 'tool_call' | 'tool_result' | 'cinna_notice'
 
 export interface CollapsibleGroupItem {
   key: string
-  /** A combined call/result still represents a compact step when alone. */
+  /** Stays a dot even when alone: a combined call/result, a `[Cinna]` message. */
   groupWhenAlone?: boolean
   kind: CollapsibleKind
   status?: CollapsibleStatus
@@ -28,8 +29,11 @@ export interface CollapsibleGroupItem {
   /**
    * What hovering the dot shows, already cut to size. A function, called only
    * for the dot being previewed: items are rebuilt on every streaming chunk.
+   * A tool step is drawn by `DotPreviewCard`; anything else brings its own card.
    */
-  preview: () => ToolStepPreview
+  preview: () => ToolStepPreview | { card: React.ReactNode }
+  /** On a `cinna_notice` dot: which notice it is (`data-cinna-notice-dot`). */
+  noticeId?: string
   node: React.ReactNode
 }
 
@@ -40,6 +44,7 @@ interface CollapsibleGroupProps {
 function dotClass(item: CollapsibleGroupItem): string {
   if (item.status === 'pending') return 'bg-[var(--color-warning)]/45'
   if (item.status === 'error') return 'bg-[var(--color-danger)]/45'
+  if (item.kind === 'cinna_notice') return 'bg-[var(--color-severity-info)]/70'
   if (item.status === 'done') return 'bg-[var(--color-success)]/45'
   return 'bg-[var(--color-text-muted)]/50'
 }
@@ -365,6 +370,7 @@ export function CollapsibleGroup({ items }: CollapsibleGroupProps): React.JSX.El
   const preview = useDotPreview(items, expanded)
   const tooltipId = useId()
   const active = preview.activeItem
+  const shown = active?.preview()
   const isPreviewed = (it: CollapsibleGroupItem): boolean =>
     !!active && (it.key === active.key || (!!active.pairKey && it.pairKey === active.pairKey))
 
@@ -404,6 +410,7 @@ export function CollapsibleGroup({ items }: CollapsibleGroupProps): React.JSX.El
               <span
                 key={it.key}
                 data-step-dot={it.key}
+                data-cinna-notice-dot={it.noticeId}
                 data-previewed={previewed ? '' : undefined}
                 {...preview.dotProps(it.key)}
                 className={`relative inline-flex w-2 h-2 transition-opacity ${active && !previewed ? 'opacity-50' : ''}`}
@@ -423,7 +430,7 @@ export function CollapsibleGroup({ items }: CollapsibleGroupProps): React.JSX.El
           })}
         </span>
       </button>
-      {active && preview.style &&
+      {shown && preview.style &&
         createPortal(
           <div
             ref={preview.popoverRef}
@@ -439,7 +446,7 @@ export function CollapsibleGroup({ items }: CollapsibleGroupProps): React.JSX.El
               rounded-lg border border-[var(--color-border)] bg-[var(--color-overlay-panel)] backdrop-blur-xl
               px-2.5 py-2 shadow-xl text-[11px]"
           >
-            <DotPreviewCard preview={active.preview()} />
+            {'card' in shown ? shown.card : <DotPreviewCard preview={shown} />}
           </div>,
           document.body
         )}
@@ -477,7 +484,7 @@ export type RenderNode =
   | { slot: 'plain'; key: string; node: React.ReactNode }
   | { slot: 'collapsible'; item: CollapsibleGroupItem }
 
-/** Group consecutive auxiliary nodes, plus combined steps that request grouping alone. */
+/** Group consecutive auxiliary nodes, plus single ones that request grouping alone. */
 export function groupConsecutiveCollapsibles(nodes: RenderNode[]): React.ReactNode[] {
   const out: React.ReactNode[] = []
   let i = 0

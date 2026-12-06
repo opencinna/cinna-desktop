@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
+import { cinnaNoticeDot, openCinnaNotice } from '../fixtures/cinnaNotice'
 import { test, expect, makeSandbox, type CinnaApp } from '../fixtures/app'
 import { scriptAcpEngine, SCRIPT_MODEL, type ScriptAcpHeld } from '../fixtures/scriptAcpEngine'
 import { liveCinnaConfig, preflight, signIn, type LiveCinnaConfig } from '../fixtures/liveCinna'
@@ -104,7 +105,7 @@ test.describe('capability discovery against a real cinna-core', () => {
       await input.fill(CHAT)
       await input.press('Enter')
       await expect.poll(() => fake.calls.length, { timeout: 60_000 }).toBe(1)
-      await expect(app.page.locator('[data-cinna-notice="building_mode"]')).toHaveCount(0)
+      await expect(cinnaNoticeDot(app.page, 'building_mode')).toHaveCount(0)
 
       if (upTo === 'agent') {
         // Own agents cost no embedding: core's own row (`own_agents`, trust `own`) must reach the agent, not be dropped as an unknown trust.
@@ -182,7 +183,7 @@ test.describe('capability discovery against a real cinna-core', () => {
       expect(proposals[0].ref.split(':').pop()).toBe(row.ref.split(':').pop())
       await expect(app.page.getByRole('group', { name: `Addon proposal: ${row.title}`, exact: true })).toHaveAttribute('data-capability-card', 'proposed')
       fake.tools[1].release({ text: 'Proposed.' })
-      await expect(app.page.locator('[data-cinna-notice="building_mode"]')).toContainText('Switched this chat to building mode')
+      await expect(await openCinnaNotice(app.page, 'building_mode')).toContainText('Switched this chat to building mode')
       expect(fake.unexpected).toEqual([])
     } finally {
       await fake.close()

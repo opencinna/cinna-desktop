@@ -376,8 +376,8 @@ describe('Authorize on a credential row', () => {
     rerender(<Row notice={third} />)
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(failed.onAuthorize).toHaveBeenCalledTimes(1)
-    // All four labels share the button's one cell, so it keeps its width.
-    expect(screen.getByRole('button', { name: 'Try again' }).querySelectorAll('.col-start-1.row-start-1')).toHaveLength(4)
+    // All three labels share the button's one cell, so it keeps its width.
+    expect(screen.getByRole('button', { name: 'Try again' }).querySelectorAll('.col-start-1.row-start-1')).toHaveLength(3)
   })
 
   it('holds Authorize, dimmed and saying why, while another sign-in of the agent waits', () => {

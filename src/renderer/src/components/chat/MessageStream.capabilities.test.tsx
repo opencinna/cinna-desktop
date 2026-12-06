@@ -11,7 +11,7 @@ import { CAPABILITIES_PROPOSE_TOOL, CAPABILITIES_PROVIDER_NAME, CAPABILITIES_SEA
  * Capability discovery in the transcript: the propose row is a card (or a
  * one-line row that shows none of the agent's input), a search refused for
  * the chat's mode carries Switch to building, and a `[Cinna]` continuation
- * is a status line drawn from its notice, not from its content.
+ * is a blue dot whose line is drawn from its notice, not from its content.
  */
 
 const data = vi.hoisted(() => ({ messages: [] as unknown[] }))
@@ -103,18 +103,23 @@ describe('capability rows in the transcript', () => {
 })
 
 describe('a continuation', () => {
-  it('is a status line from its notice, with what was sent behind the chevron', () => {
+  const expand = (): void => { fireEvent.click(screen.getByRole('button', { name: /^Expand \d+ steps?$/ })) }
+
+  it('is one blue dot, then a line from its notice with what was sent behind the chevron', () => {
     data.messages = [{
       id: 'm4', role: 'system',
       content: '[Cinna] The user installed Something Else 2.0 (plugin). Continue the task.',
       parts: [{ kind: 'cinna_notice', text: '', notice: { kind: 'capability_proposal', proposalId: 'p1', state: 'ready', title: 'Company ERP' } }]
     }]
     const { container } = mount()
+    expect(screen.queryByText('Told the agent: Company ERP is installed')).toBeNull()
+    expect(container.querySelector('[data-cinna-notice-dot="ready"] .bg-\\[var\\(--color-severity-info\\)\\]\\/70')).toBeTruthy()
+    expand()
     expect(screen.getByText('Told the agent: Company ERP is installed')).toBeTruthy()
     // Not the system-turn block, and not the content.
     expect(screen.queryByRole('button', { name: /^Cinna Desktop · / })).toBeNull()
     expect(container.textContent).not.toContain('Something Else')
-    fireEvent.click(screen.getByRole('button', { name: 'Show what was sent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Told the agent: Company ERP is installed' }))
     expect(container.textContent).toContain('Sent to the agent: [Cinna] The user installed Something Else 2.0 (plugin). Continue the task.')
   })
 
@@ -126,7 +131,11 @@ describe('a continuation', () => {
       row('c', { kind: 'capability_proposal', proposalId: 'p', state: 'undone', title: 'Company ERP' }),
       row('d', { kind: 'building_mode' })
     ]
-    mount()
+    const { container } = mount()
+    // A failure is red, every other outcome blue.
+    const red = (id: string): boolean => container.querySelector(`[data-cinna-notice-dot="${id}"]`)!.innerHTML.includes('--color-danger')
+    expect(['failed', 'dismissed', 'undone', 'building_mode'].map(red)).toEqual([true, false, false, false])
+    expand()
     expect(screen.getByText('Told the agent: installing Company ERP failed')).toBeTruthy()
     expect(screen.getByText('Told the agent: you dismissed Company ERP')).toBeTruthy()
     expect(screen.getByText('Told the agent: Company ERP was removed')).toBeTruthy()
@@ -150,6 +159,7 @@ describe('a continuation', () => {
       row('k', 'dismissed', 'delegate', 'Research agent')
     ]
     mount()
+    expand()
     for (const text of [
       'Told the agent: you shared Pricing FAQ',
       'Told the agent: you approved delegating to Research agent',
@@ -163,6 +173,26 @@ describe('a continuation', () => {
       'Told the agent: you shared the item',
       'Told the agent: you dismissed Research agent'
     ]) expect(screen.getByText(text)).toBeTruthy()
+  })
+
+  it('joins the tool steps around it in one group, and previews what was sent', async () => {
+    data.messages = [
+      { id: 't', role: 'tool_call', toolCallId: 'c', toolName: 'read_file', toolInput: {}, content: 'ok', toolError: false },
+      { id: 'n', role: 'system', content: '[Cinna] Building mode.', parts: [{ kind: 'cinna_notice', text: '', notice: { kind: 'building_mode' } }] }
+    ]
+    const { container } = mount()
+    expect(screen.getByRole('button', { name: 'Expand 2 steps' })).toBeTruthy()
+    fireEvent.mouseEnter(container.querySelector('[data-cinna-notice-dot="building_mode"]')!)
+    const tip = await screen.findByRole('tooltip')
+    expect(tip.textContent).toBe('Switched this chat to building mode[Cinna] Building mode.')
+  })
+
+  it('is a line of its own in verbose mode', () => {
+    useUIStore.setState({ verboseMode: true })
+    data.messages = [{ id: 'n', role: 'system', content: '[Cinna] x', parts: [{ kind: 'cinna_notice', text: '', notice: { kind: 'building_mode' } }] }]
+    const { container } = mount()
+    expect(screen.getByText('Switched this chat to building mode')).toBeTruthy()
+    expect(container.querySelector('[data-step-dot]')).toBeNull()
   })
 
   it('leaves a system row without a notice to the system-turn block', () => {

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium, type Browser } from '@playwright/test'
+import { openCinnaNotice } from '../fixtures/cinnaNotice'
 import { test, expect, makeSandbox } from '../fixtures/app'
 import { ANTHROPIC_API_KEY, anthropicKeyProblem, pinClaudeApiProfile, seedAnthropicCredential } from '../fixtures/claudeApiAuth'
 import { LIVE_REQUESTED } from '../fixtures/live'
@@ -293,7 +294,7 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
         await finishTurn(0)
         await expect(app.page.locator('[data-capability-search="conversation_mode"]'), 'no refusal in a conversation-mode chat').toHaveCount(0)
         await expect(app.page.getByRole('button', { name: 'Switch to building', exact: true })).toHaveCount(0)
-        await expect(app.page.locator('[data-cinna-notice="building_mode"]'), 'a model that never searched fails here').toContainText('Switched this chat to building mode')
+        await expect(await openCinnaNotice(app.page, 'building_mode'), 'a model that never searched fails here').toContainText('Switched this chat to building mode')
         await expect(card).toHaveCount(1, { timeout: 15_000 })
         await expect(card).toHaveAttribute('data-capability-card', 'proposed')
         // A model that proposes another item for an ambiguous prompt is a spec problem, not a product one: say so before the checks that follow.
@@ -367,7 +368,7 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
         await expect(card).toHaveAttribute('data-capability-card', 'ready', { timeout: 30_000 })
         await expect(card).toContainText('Installed')
         await expect.poll(() => attachments(agent.id)).toEqual([{ ref: credentialId, state: 'ready' }])
-        await expect(app.page.locator('[data-cinna-notice="ready"]')).toContainText('is installed')
+        await expect(await openCinnaNotice(app.page, 'ready')).toContainText('is installed')
       })
 
       await test.step('turn 2: the continuation — the agent replies without a credential error', async () => {

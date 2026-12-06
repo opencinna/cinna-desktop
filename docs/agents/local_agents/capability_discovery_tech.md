@@ -28,7 +28,7 @@ Behaviour and rules are in [Capability Discovery](capability_discovery.md).
 **Renderer**
 - `src/renderer/src/hooks/useCapabilityProposals.ts`: `useCapabilityProposalsOwner`, `CapabilityProposalsSource`, `CapabilityProposalsContext`, `useTrustedSources`, query keys, `mergeProposal`.
 - `src/renderer/src/components/chat/CapabilityCard.tsx`: the card and its blocks, the progress and sign-in lists, `ActionRow`, the Switch to building chip and the refused-search row (old rows only), the kind badge (`data-capability-kind`), `CapabilityToolErrorRow`, `parseCapabilitySearchRefusal`.
-- `src/renderer/src/components/chat/CinnaNoticeLine.tsx`: the status line for a continuation.
+- `src/renderer/src/components/chat/CinnaNoticeLine.tsx`: the status line for a continuation, and its dot's hover preview (`CinnaNoticePreview`). In compact mode `MessageStream` pushes it as a `cinna_notice` dot with `groupWhenAlone`.
 - `src/renderer/src/components/chat/MessageStream.tsx`: swaps a `capabilities_propose` tool call for its card, a conversation-mode search refusal for the chip row, and a system row with a notice part for the line.
 - `src/renderer/src/components/chat/ComposerNoticePanel.tsx`: `NoticeSplitButton` gained a `heading`.
 - `src/renderer/src/components/settings/TrustedSourcesSection.tsx`, mounted by `AgentsSettingsSection.tsx` (the scope label for a `local_agent` row, with the id in the tooltip).

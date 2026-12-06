@@ -50,7 +50,7 @@ import { AskUserQuestionBlock } from './AskUserQuestionBlock'
 import { BuildBriefCard } from './BuildBriefCard'
 import { BUILD_BRIEF_PROVIDER_NAME, BUILD_BRIEF_TOOL } from '../../../../shared/buildBrief'
 import { CapabilityCard, CapabilitySearchRefusedRow, CapabilityToolErrorRow, parseCapabilitySearchRefusal } from './CapabilityCard'
-import { CinnaNoticeLine } from './CinnaNoticeLine'
+import { CinnaNoticeLine, CinnaNoticePreview, cinnaNoticeFailed, cinnaNoticeId } from './CinnaNoticeLine'
 import { CapabilityProposalsContext, CapabilityProposalsSource, type CapabilityProposalsValue } from '../../hooks/useCapabilityProposals'
 import {
   CAPABILITIES_PROPOSE_TOOL,
@@ -1541,10 +1541,23 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
       // branch it reaches the tail below and is drawn as an assistant
       // bubble, which puts words in the agent's mouth.
       if (msg.role === 'system') {
-        // A capability continuation: a status line from its notice, never from the content.
+        // A capability continuation, drawn from its notice, never from the content:
+        // a blue dot (red for a failure) among the steps around it, or a line of its own in verbose mode.
         const notice = cinnaNoticeOf(msg.parts)
         if (notice) {
-          renderNodes.push({ slot: 'plain', key: msg.id, node: <><CinnaNoticeLine notice={notice} content={msg.content} />{footer}</> })
+          const line = <CinnaNoticeLine notice={notice} content={msg.content} />
+          renderNodes.push(verboseMode ? { slot: 'plain', key: msg.id, node: <>{line}{footer}</> } : {
+            slot: 'collapsible',
+            item: {
+              key: msg.id,
+              kind: 'cinna_notice',
+              status: cinnaNoticeFailed(notice) ? 'error' : undefined,
+              groupWhenAlone: true,
+              noticeId: cinnaNoticeId(notice),
+              preview: () => ({ card: <CinnaNoticePreview notice={notice} content={msg.content} /> }),
+              node: line
+            }
+          })
           continue
         }
         renderNodes.push({
