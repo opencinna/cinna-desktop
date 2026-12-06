@@ -40,6 +40,7 @@ import {
   type AddonPolicy,
   type DirectoryEntry
 } from '../../../shared/addons/directory'
+import { agentProposalsOf } from '../../../shared/capabilityDiscovery'
 import { CATALOG_SOURCE, CORE_MCP_SOURCE, MARKETPLACE_SOURCE, PLUGIN_SOURCE } from './directory'
 import type { DirectoryProvider, ProviderEntry, ProviderListing } from './types'
 
@@ -294,10 +295,7 @@ export function fromCorePolicy(raw: unknown): AddonPolicy {
   }
 }
 
-/** `agent_proposals` as one of its three values; anything else (an older core sends none) → the default (Q7). */
-export function agentProposalsOf(raw: unknown): AddonPolicy['agentProposals'] {
-  return raw === 'off' || raw === 'propose' || raw === 'auto_allowed' ? raw : DEFAULT_ADDON_POLICY.agentProposals
-}
+export { agentProposalsOf }
 
 /* ------------------------------------------------------------ provider */
 

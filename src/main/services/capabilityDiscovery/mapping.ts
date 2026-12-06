@@ -40,16 +40,18 @@ function rec(value: unknown): Record<string, unknown> | null {
 }
 
 /**
- * The source a row names, and the id a trust row keys on. A marketplace is
- * named by its label (the directory carries no marketplace id): its skills
- * and plugins share one source, so trusting it covers both.
+ * The source a row names, the contract's way (`marketplace|catalog|mcp_directory`).
+ * The directory carries no marketplace uuid, so a marketplace's id here is only a
+ * label-based stand-in: it is never what trust keys on. Core's own source id
+ * (`marketplace:<uuid>`, from its resolve route) replaces it where core answers.
  */
 export function sourceOfEntry(entry: DirectoryEntry): CapabilityRow['source'] | null {
   const trust = trustOfSource(entry.ref.source)
   if (!trust) return null
   const name = entry.origin.label || entry.ref.source
-  const id = entry.origin.kind === 'marketplace' ? `marketplace:${name}` : entry.origin.kind === 'catalog' ? 'catalog' : entry.ref.source
-  return { type: entry.origin.kind, id, name, trust }
+  const type = entry.origin.kind === 'marketplace' ? 'marketplace' : entry.origin.kind === 'catalog' ? 'catalog' : 'mcp_directory'
+  const id = type === 'marketplace' ? `marketplace:${name}` : type === 'catalog' ? 'core-catalog' : entry.ref.source
+  return { type, id, name, trust }
 }
 
 /** `adds[]` from the entry's parts (core derives it from `components` the same way). */
@@ -101,7 +103,7 @@ export function itemOfEntry(entry: DirectoryEntry): CapabilityItem | null {
     digest: entry.digest,
     adds: addsOf(entry),
     requires: { credentials: credentialNeedsOf(entry) },
-    runs_code: entry.runsCode
+    runs_code: entry.runsCode === true || hasHooks(entry) || hasStdio(entry)
   }
 }
 
@@ -158,7 +160,7 @@ export function canRememberSource(policy: AddonPolicy, item: CapabilityItem | nu
 }
 
 /** The auto-install guard that failed, by name, or null when every guard holds (core §6). */
-export type AutoInstallGuard = 'policy' | 'trust' | 'kind' | 'hooks' | 'stdio' | 'not_trusted' | 'auto_limit'
+export type AutoInstallGuard = 'policy' | 'unattended' | 'trust' | 'kind' | 'hooks' | 'stdio' | 'not_trusted' | 'auto_limit'
 
 export function autoInstallGuard(input: {
   policy: AddonPolicy
@@ -166,9 +168,12 @@ export function autoInstallGuard(input: {
   entry: DirectoryEntry
   trusted: boolean
   autoInChat: number
+  /** No person is in the turn: it only proposes. */
+  unattended?: boolean
 }): AutoInstallGuard | null {
   const { policy, item, entry } = input
   if (policy.agentProposals !== 'auto_allowed') return 'policy'
+  if (input.unattended) return 'unattended'
   if (item.source.trust !== 'admin') return 'trust'
   if (item.kind !== 'plugin' && item.kind !== 'skill') return 'kind'
   if (hasHooks(entry)) return 'hooks'

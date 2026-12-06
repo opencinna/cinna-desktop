@@ -61,7 +61,7 @@ import {
 } from '../../../shared/addons/directory'
 import type { CredentialSetupDto } from '../../../shared/serviceCredentials'
 import type { MessagePart } from '../../../shared/messageParts'
-import type { CapabilityProposalPatch, CapabilityProposalRow, CapabilitySourceTrustRow, CapabilityProposalInsert } from '../../db/capabilityProposals'
+import type { CapabilityProposalPatch, CapabilityProposalRow, CapabilityProposalInsert } from '../../db/capabilityProposals'
 import type { AddonAddOptions } from '../addonDirectory/directory'
 import {
   LOCAL_SOURCE,
@@ -90,6 +90,12 @@ export interface CapabilitySession {
   scope: CapabilityScope
   chatId: string
   agentId: string
+  /**
+   * No person is present in this turn (a task, a schedule, a delegated executor, any
+   * non-person origin): the tools still search and leave a card, but never switch the
+   * chat to building mode and never install by themselves.
+   */
+  unattended?: boolean
 }
 
 export interface CapabilityChat {
@@ -109,12 +115,6 @@ export interface CapabilityDeps {
     listInStates(states: CapabilityProposalState[]): CapabilityProposalRow[]
     update(profileUserId: string, id: string, patch: CapabilityProposalPatch, from?: CapabilityProposalState, now?: number): CapabilityProposalRow | null
   }
-  trust: {
-    list(profileUserId: string): CapabilitySourceTrustRow[]
-    find(profileUserId: string, agentId: string, sourceId: string): CapabilitySourceTrustRow | null
-    upsert(profileUserId: string, agentId: string | null, sourceId: string, sourceName: string): CapabilitySourceTrustRow
-    remove(profileUserId: string, id: string): boolean
-  }
   /** The chat as the profile sees it, or null (gone, deleted, or not visible). */
   chat(profileUserId: string, chatId: string): CapabilityChat | null
   /** Set the owner's chat to building mode; answers whether it changed. */
@@ -127,6 +127,8 @@ export interface CapabilityDeps {
   isCinnaProfile(profileUserId: string): boolean
   /** `GET <path>` on the profile's server; throws when nothing answered. */
   coreGet(profileUserId: string, path: string): Promise<{ status: number; body: unknown }>
+  /** `POST` / `DELETE <path>` on the profile's server; throws when nothing answered. */
+  coreSend(profileUserId: string, method: 'POST' | 'DELETE', path: string, json?: unknown): Promise<{ status: number; body: unknown }>
   directory: {
     list(settingsUserId: string, agentId: string): Promise<AddonDirectoryResult>
     search(settingsUserId: string, agentId: string, query: string): Promise<AddonSearchResult>
@@ -163,8 +165,8 @@ export interface CapabilityDeps {
 /** Refusal sentences the agent reads. */
 export const CAPABILITY_REFUSAL_TEXT: Record<CapabilityRefusalCode, string> = {
   disabled: 'Your administrator turned off proposing addons from a chat.',
-  conversation_mode:
-    'This chat is in conversation mode. Capabilities can be searched and proposed only after the person switches this chat to building mode; the chat now shows them a Switch to building button. Tell them in one line and stop.',
+  // No longer produced (a capability call switches the chat itself); kept for the persisted rows and the contract's code list.
+  conversation_mode: 'This chat is in conversation mode. Capabilities can be searched and proposed only in building mode.',
   limit: `This chat already has ${CAPABILITY_OPEN_PROPOSALS_MAX} proposals waiting for the person. Wait for them to decide before proposing more.`,
   not_found: 'Nothing with this ref is available to this agent. Use a ref exactly as capabilities_search returned it.',
   not_runnable: 'This addon cannot run on this computer for this agent right now.',
@@ -285,7 +287,7 @@ export function createCapabilityService(deps: CapabilityDeps) {
       outcome: row.outcome ?? null,
       error: row.error ?? null,
       canUndo: row.state === 'ready' && row.auto,
-      canRememberSource: row.state === 'proposed' && rememberable(row, policy),
+      canRememberSource: row.state === 'proposed' && !trustUnsupported.has(row.profileUserId) && rememberable(row, policy),
       createdAt: row.createdAt,
       updatedAt: row.updatedAt
     }
@@ -358,8 +360,28 @@ export function createCapabilityService(deps: CapabilityDeps) {
     return !!item && missingSignins(agentId, item).length > 0
   }
 
-  /** The directory entry a ref names for this agent: the trusted re-resolve (DD4). */
-  async function resolve(session: CapabilitySession, ref: string): Promise<{ entry: AgentDirectoryEntry; item: CapabilityItem } | null> {
+  /**
+   * The agent's listed entry a parsed ref names. Core names every marketplace item
+   * `core-marketplace:<id>`, the directory lists a plugin as `core-marketplace-plugin:<id>`;
+   * and a directory server already made a connector here is listed under `this-computer`.
+   */
+  function entryOf(entries: AgentDirectoryEntry[], settingsUserId: string, parsed: { source: string; id: string }): AgentDirectoryEntry | null {
+    const key = addonRefKey(parsed)
+    let entry = entries.find((candidate) => addonRefKey(candidate.ref) === key) ?? null
+    if (!entry && parsed.source === 'core-marketplace') {
+      const asPlugin = addonRefKey({ source: 'core-marketplace-plugin', id: parsed.id })
+      entry = entries.find((candidate) => addonRefKey(candidate.ref) === asPlugin) ?? null
+    }
+    if (!entry) {
+      const local = deps.findMcpByRef(settingsUserId, parsed)
+      const merged = local ? entries.find((candidate) => candidate.ref.source === LOCAL_SOURCE && candidate.ref.id === local) : undefined
+      if (merged) entry = { ...merged, ref: parsed }
+    }
+    return entry
+  }
+
+  /** The directory entry a ref names for this agent: the trusted re-resolve (DD4). `coreSource`: the item's source id is core's own. */
+  async function resolve(session: CapabilitySession, ref: string): Promise<{ entry: AgentDirectoryEntry; item: CapabilityItem; coreSource: boolean } | null> {
     const parsed = parseCapabilityRef(ref)
     if (!parsed || parsed.source === LOCAL_SOURCE || !trustOfSource(parsed.source)) return null
     // A guest or local profile is offered the public registries only.
@@ -367,18 +389,7 @@ export function createCapabilityService(deps: CapabilityDeps) {
     const entries = await agentEntries(session.scope.settingsUserId, session.agentId)
     if (!entries) return null
     const key = addonRefKey(parsed)
-    let entry = entries.find((candidate) => addonRefKey(candidate.ref) === key) ?? null
-    if (!entry && parsed.source === 'core-marketplace') {
-      // Core names every marketplace item `core-marketplace:<id>`; the directory lists a plugin under its own source.
-      const asPlugin = addonRefKey({ source: 'core-marketplace-plugin', id: parsed.id })
-      entry = entries.find((candidate) => addonRefKey(candidate.ref) === asPlugin) ?? null
-    }
-    if (!entry) {
-      // A directory server already made a connector here: the directory lists it as that connector.
-      const local = deps.findMcpByRef(session.scope.settingsUserId, parsed)
-      const merged = local ? entries.find((candidate) => candidate.ref.source === LOCAL_SOURCE && candidate.ref.id === local) : undefined
-      if (merged) entry = { ...merged, ref: parsed }
-    }
+    let entry = entryOf(entries, session.scope.settingsUserId, parsed)
     if (!entry && parsed.source.startsWith(MCP_REGISTRY_PREFIX)) {
       // The official registry is searched, never listed: find it the way the picker does.
       const found = await deps.directory.search(session.scope.settingsUserId, session.agentId, parsed.id)
@@ -392,12 +403,56 @@ export function createCapabilityService(deps: CapabilityDeps) {
       try {
         const answer = await deps.coreGet(session.scope.profileUserId, `/api/v1/capabilities/resolve?${new URLSearchParams({ ref, runs_on: 'desktop' }).toString()}`)
         const data = answer.status >= 200 && answer.status < 300 ? coreRow((answer.body as { data?: unknown } | null)?.data ?? answer.body) : null
-        if (data && data.ref === ref) return { entry, item: { ...item, source: data.source } }
+        if (data && data.ref === ref) return { entry, item: { ...item, source: data.source }, coreSource: data.source.id.startsWith('marketplace:') }
       } catch (err) {
         deps.log('warn', 'core capability resolve did not answer; using the addon directory', { error: errorText(err) })
       }
     }
-    return { entry, item }
+    return { entry, item, coreSource: false }
+  }
+
+  /* ---- trusted sources: core's own store (`/api/v1/capabilities/trusted-sources`), the only one ---- */
+
+  /** Profiles whose server answered "no such route" to a trust write: the option is hidden for them. */
+  const trustUnsupported = new Set<string>()
+  const TRUST_PATH = '/api/v1/capabilities/trusted-sources'
+
+  interface CoreTrust { id: string; agentId: string | null; agentName: string | null; sourceId: string; sourceName: string; createdAt: number }
+
+  function coreTrustOf(raw: unknown): CoreTrust | null {
+    const row = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
+    if (!row || typeof row.id !== 'string' || typeof row.source_id !== 'string') return null
+    const created = typeof row.created_at === 'string' ? Date.parse(row.created_at) : NaN
+    return {
+      id: row.id,
+      agentId: typeof row.agent_id === 'string' ? row.agent_id : null,
+      agentName: typeof row.agent_name === 'string' ? row.agent_name : null,
+      sourceId: row.source_id,
+      sourceName: typeof row.source_name === 'string' ? row.source_name : row.source_id,
+      createdAt: Number.isFinite(created) ? created : 0
+    }
+  }
+
+  /**
+   * The profile's trusted sources from core; null when there is no Cinna server, it has no such route,
+   * or it did not answer. Desktop folder agents have local ids, not core agent uuids, so core is never
+   * asked per agent: `userOnly` keeps just the user-wide rows, the only ones that can apply to them.
+   */
+  async function coreTrusts(profileUserId: string, userOnly: boolean): Promise<CoreTrust[] | null> {
+    if (!deps.isCinnaProfile(profileUserId) || trustUnsupported.has(profileUserId)) return null
+    try {
+      const answer = await deps.coreGet(profileUserId, TRUST_PATH)
+      if (answer.status < 200 || answer.status >= 300) {
+        if (routeMissing(answer.status, answer.body)) trustUnsupported.add(profileUserId)
+        return null
+      }
+      const data = (answer.body as { data?: unknown } | null)?.data
+      const rows = (Array.isArray(data) ? data : []).flatMap((raw) => coreTrustOf(raw) ?? [])
+      return userOnly ? rows.filter((row) => row.agentId === null) : rows
+    } catch (err) {
+      deps.log('warn', 'core trusted sources did not answer', { error: errorText(err) })
+      return null
+    }
   }
 
   function sessionChat(session: CapabilitySession): CapabilityChat | null {
@@ -624,11 +679,10 @@ export function createCapabilityService(deps: CapabilityDeps) {
       const { profileUserId, settingsUserId } = session.scope
       const policy = deps.policy(settingsUserId)
       if (policy.agentProposals === 'off') return SEARCH_REFUSAL('disabled')
-      switchAutomatically(chat)
+      if (!session.unattended) switchAutomatically(chat)
       const limit = input.limit || CAPABILITY_SEARCH_LIMIT_DEFAULT
       const kinds = new Set(input.kinds)
       const entries = (await agentEntries(settingsUserId, session.agentId)) ?? []
-      const byRef = new Map(entries.map((entry) => [capabilityRef(entry.ref), entry]))
       const cinna = deps.isCinnaProfile(profileUserId)
       if (cinna) {
         const params = new URLSearchParams({ q: input.q, kinds: [...kinds].join(','), runs_on: 'desktop', limit: String(limit) })
@@ -643,7 +697,8 @@ export function createCapabilityService(deps: CapabilityDeps) {
           const rows = (Array.isArray(data) ? data : []).flatMap((raw) => {
             const row = coreRow(raw)
             if (!row || !kinds.has(row.kind)) return []
-            const entry = byRef.get(row.ref)
+            const parsed = parseCapabilityRef(row.ref)
+            const entry = parsed ? entryOf(entries, settingsUserId, parsed) : null
             if (entry) {
               const own = rowOfEntry(entry, setupMissing(session.agentId, entry))
               return [{ ...row, installed_state: own?.installed_state ?? 'not_installed', actions: own?.actions ?? [] }]
@@ -696,13 +751,15 @@ export function createCapabilityService(deps: CapabilityDeps) {
         return { status: 'refused', proposal_id: row.id, refusal }
       }
       if (policy.agentProposals === 'off') return refuse('disabled', null)
-      switchAutomatically(chat)
+      if (!session.unattended) switchAutomatically(chat)
       if (deps.proposals.listForChat(profileUserId, session.chatId).map(fresh).filter((row) => OPEN.includes(row.state)).length >= CAPABILITY_OPEN_PROPOSALS_MAX) return refuse('limit', null)
       const resolved = await resolve(session, input.ref)
       if (!resolved) return refuse('not_found', null)
-      const { entry, item } = resolved
+      const { entry, item, coreSource } = resolved
       if (notRunnable(entry)) return refuse('not_runnable', resolved)
       if (notAllowed(entry, policy)) return refuse('not_allowed', resolved)
+      // Trust is core's, keyed by core's own source id; only an item not yet installed can use it.
+      const trusts = entry.state !== 'added' && coreSource && item.source.trust === 'admin' ? await coreTrusts(profileUserId, true) : null
       // Counted again after the awaits: parallel proposes all passed the first count. The insert below is synchronous.
       const chatRows = deps.proposals.listForChat(profileUserId, session.chatId).map(fresh)
       if (chatRows.filter((row) => OPEN.includes(row.state)).length >= CAPABILITY_OPEN_PROPOSALS_MAX) return refuse('limit', resolved)
@@ -723,15 +780,16 @@ export function createCapabilityService(deps: CapabilityDeps) {
         const row = create('needs_signin', { signin, outcome: outcomeOf(item) })
         return { status: 'proposed', proposal_id: row.id, title: item.title, version: item.version }
       }
-      const trustRow = deps.trust.find(profileUserId, session.agentId, item.source.id)
-      const guard = autoInstallGuard({ policy, item, entry, trusted: !!trustRow, autoInChat: chatRows.filter((row) => row.auto).length })
+      const trusted = !!trusts?.some((row) => row.sourceId === item.source.id)
+      const guard = autoInstallGuard({ policy, item, entry, trusted, autoInChat: chatRows.filter((row) => row.auto).length, unattended: session.unattended })
       if (!guard) {
         const row = create('installing', { auto: true })
         void runInstall(row.id, session.scope)
         return { status: 'auto_installing', proposal_id: row.id, title: item.title, version: item.version }
       }
       // Which guard made it a plain proposal, only when the person had trusted the source.
-      const row = create('proposed', { canRemember: canRememberSource(policy, item, entry), ...(trustRow ? { outcome: { autoSkipped: guard } } : {}) })
+      // "Always install from…" only where core's own source id is known and its trust store answered.
+      const row = create('proposed', { canRemember: coreSource && trusts !== null && canRememberSource(policy, item, entry), ...(trusted ? { outcome: { autoSkipped: guard } } : {}) })
       return { status: 'proposed', proposal_id: row.id, title: item.title, version: item.version }
     },
 
@@ -746,10 +804,22 @@ export function createCapabilityService(deps: CapabilityDeps) {
       if (!row) return NOT_FOUND
       if (row.state !== 'proposed' || !row.item) return INVALID_TRANSITION
       if (rememberSource) {
-        if (!rememberable(row, deps.policy(scope.settingsUserId))) {
+        if (!rememberable(row, deps.policy(scope.settingsUserId)) || trustUnsupported.has(scope.profileUserId)) {
           return invalid('source_not_trustable', 'Installs from this source cannot be made automatic.')
         }
-        deps.trust.upsert(scope.profileUserId, rememberSource === 'agent' ? row.agentId : null, row.item.source.id, row.item.source.name)
+        // The install goes on whatever core answers: the person asked for it first; trust is the extra.
+        try {
+          const added = await deps.coreSend(scope.profileUserId, 'POST', TRUST_PATH, {
+            scope: 'user',
+            source_id: row.item.source.id
+          })
+          if (added.status < 200 || added.status >= 300) {
+            if (routeMissing(added.status, added.body)) trustUnsupported.add(scope.profileUserId)
+            deps.log('warn', 'core did not keep the trusted source', { status: added.status })
+          }
+        } catch (err) {
+          deps.log('warn', 'core did not keep the trusted source', { error: errorText(err) })
+        }
       }
       const next = save(row, { state: 'installing', error: null, progress: initialSteps(row.kind, deps.isRunning(row.chatId)) }, scope, 'proposed')
       if (next) void runInstall(next.id, scope)
@@ -850,20 +920,31 @@ export function createCapabilityService(deps: CapabilityDeps) {
       return { ok: true }
     },
 
-    trustedSources(scope: CapabilityScope): CapabilityTrustedSourceDto[] {
-      return deps.trust.list(scope.profileUserId).map((row) => ({
+    /** The sources the person told core to install from by themselves (none off a Cinna server). */
+    async trustedSources(scope: CapabilityScope): Promise<CapabilityTrustedSourceDto[]> {
+      const rows = (await coreTrusts(scope.profileUserId, false)) ?? []
+      return rows.map((row) => ({
         id: row.id,
         agentId: row.agentId,
-        agentName: row.agentId ? deps.agentName(scope.settingsUserId, row.agentId) : null,
+        agentName: row.agentId ? (deps.agentName(scope.settingsUserId, row.agentId) ?? row.agentName) : null,
         sourceId: row.sourceId,
         sourceName: row.sourceName,
         createdAt: row.createdAt
       }))
     },
 
-    revokeTrustedSource(scope: CapabilityScope, id: string): CapabilitySimpleResult {
-      if (typeof id !== 'string' || !deps.trust.remove(scope.profileUserId, id)) return invalid('not_found', 'This source is not trusted any more.')
-      return { ok: true }
+    async revokeTrustedSource(scope: CapabilityScope, id: string): Promise<CapabilitySimpleResult> {
+      const gone = invalid('not_found', 'This source is not trusted any more.')
+      if (typeof id !== 'string' || id === '' || !deps.isCinnaProfile(scope.profileUserId)) return gone
+      try {
+        const answer = await deps.coreSend(scope.profileUserId, 'DELETE', `${TRUST_PATH}/${encodeURIComponent(id)}`)
+        if (answer.status >= 200 && answer.status < 300) return { ok: true }
+        if (answer.status === 404) return gone
+        return invalid('request_failed', 'The server did not remove this source. Try again.')
+      } catch (err) {
+        deps.log('warn', 'core did not remove the trusted source', { error: errorText(err) })
+        return invalid('request_failed', 'The server could not be reached. Try again.')
+      }
     },
 
     /** App start: installs the last app was running are failed, interrupted (no continuation: nobody is in the chat yet). */

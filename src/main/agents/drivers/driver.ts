@@ -57,6 +57,12 @@ export interface RunInput {
    * attributed to that run; never consulted by the lock itself.
    */
   scheduledRunId?: string
+  /**
+   * No person is present in this turn: a task runner's, a schedule's, a delegated
+   * executor's or any other desktop-authored one. Capability discovery then only
+   * proposes (a card), never switching the chat to building mode or installing.
+   */
+  unattended?: boolean
   chatId: string
   /** What the user sent, as the transcript row holds it. */
   wireContent: string

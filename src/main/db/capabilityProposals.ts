@@ -65,7 +65,11 @@ export const capabilityProposalRepo = {
   }
 }
 
-/** Sources trusted for automatic installs (DD13). */
+/**
+ * Sources trusted for automatic installs (DD13). Legacy: trust now lives in core
+ * (`/api/v1/capabilities/trusted-sources`) and nothing reads this table; it is
+ * left in place on purpose, with its migration, so existing profiles keep their data.
+ */
 export const capabilitySourceTrustRepo = {
   /** Newest first. */
   list(profileUserId: string): CapabilitySourceTrustRow[] {

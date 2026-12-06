@@ -300,6 +300,8 @@ export const taskExecutionService = {
         { chatId: chat.id, content: taskStartContent(task, input.message),
           ...(attachments.length > 0 ? { attachments } : {}) }, {
           preserveOnRefusal: true,
+          // Only the person's own Start has someone watching; a queue's, a delegation's or a handover's start has not.
+          unattended: options.startedBy !== 'user',
           observe: (ctx, event) => inboxService.recordRunEvent(ctx, event),
           onAccepted: (ctx) => {
             assertTask(chat.id)

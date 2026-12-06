@@ -301,6 +301,8 @@ export const runExecutionService = {
      * hold so a Credentials Lock refusal is attributed to that run (`scheduledLockMisses`).
      */
     scheduledRunId?: string
+    /** Internal: no person is present in this turn (a schedule's launch); see {@link unattendedTurn}. */
+    unattended?: boolean
   }): RunHandle {
     if (options.handbackEligible && (!options.runnerTaskId || !options.agentId || options.coordinator)) {
       throw new Error('Handback requires a handed-off agent owned by a task runner.')
@@ -488,7 +490,8 @@ export const runExecutionService = {
       runnerOwned: !!options.runnerTaskId,
       queueWhenBusy: options.queueWhenBusy,
       handbackEligible: options.handbackEligible,
-      scheduledRunId: options.scheduledRunId
+      scheduledRunId: options.scheduledRunId,
+      unattended: unattendedTurn(options)
     }).catch((error) => {
       const message = error instanceof Error ? error.message : String(error)
       if (context) observe(context, { type: 'error', error: message })
@@ -501,7 +504,20 @@ export const runExecutionService = {
   }
 }
 
+/**
+ * Whether a turn runs with no person present: a task runner's, a schedule's, a
+ * nested specialist's or a handover's (delegated executor) turn, or one a caller
+ * marked. The `user` and `cinna` origins (a continuation follows a person's own
+ * action on a card) are attended.
+ */
+function unattendedTurn(options: { unattended?: boolean; runnerTaskId?: string; scheduledRunId?: string; nested?: unknown; inputOrigin?: TurnInputOrigin }): boolean {
+  if (options.unattended || options.runnerTaskId || options.scheduledRunId || options.nested) return true
+  return options.inputOrigin !== undefined && options.inputOrigin !== 'user' && options.inputOrigin !== 'cinna'
+}
+
 interface RunLifecycle {
+  /** No person is present in this turn ({@link unattendedTurn}). */
+  unattended?: boolean
   toolCallBudget?: import('../agents/drivers/driver').RunInput['toolCallBudget']
   nested?: { toolCallId: string }
   handbackEligible?: boolean
@@ -568,6 +584,7 @@ async function resolveAndRun(
     runnerOwned: lifecycle.runnerOwned,
     queueWhenBusy: lifecycle.runnerOwned || !!lifecycle.queueWhenBusy,
     scheduledRunId: lifecycle.scheduledRunId,
+    ...(lifecycle.unattended ? { unattended: true } : {}),
     handbackEligible: lifecycle.handbackEligible,
     nested: lifecycle.nested,
     toolCallBudget: lifecycle.toolCallBudget,
@@ -609,6 +626,7 @@ interface AgentTurnInput {
   queueWhenBusy?: boolean
   /** The scheduled run this turn works for (`RunInput.scheduledRunId`). */
   scheduledRunId?: string
+  unattended?: boolean
   includeToolResults?: boolean
   inputOrigin?: TurnInputOrigin
   systemParts?: MessagePart[]
@@ -732,6 +750,7 @@ async function runAgentTurnBody(port: StreamPort, input: AgentTurnInput): Promis
     messageId: isDesktopAuthored(input.inputOrigin) ? undefined : userMessageId,
     queueWhenBusy: input.queueWhenBusy,
     ...(input.scheduledRunId ? { scheduledRunId: input.scheduledRunId } : {}),
+    ...(input.unattended ? { unattended: true } : {}),
     handbackEligible: input.handbackEligible,
     nested: input.nested,
         toolCallBudget: input.toolCallBudget,
@@ -979,6 +998,7 @@ function bindTurn(input: {
   messageId?: string
   queueWhenBusy?: boolean
   scheduledRunId?: string
+  unattended?: boolean
   handbackEligible?: boolean
   registerSteer?: (steer: SteerFn | null) => void
   /** Wire-only turn context, in front of the catch-up packet (`RunInput.turnContext`). */
@@ -1019,6 +1039,7 @@ function bindTurn(input: {
         flush: io.flush,
         ...(input.queueWhenBusy ? { queueWhenBusy: true } : {}),
         ...(input.scheduledRunId ? { scheduledRunId: input.scheduledRunId } : {}),
+        ...(input.unattended ? { unattended: true } : {}),
         ...(input.handbackEligible ? { handbackEligible: true } : {}),
         ...(input.registerSteer ? { registerSteer: input.registerSteer } : {}),
         ...(io.registerSnapshot ? { registerSnapshot: io.registerSnapshot } : {}),

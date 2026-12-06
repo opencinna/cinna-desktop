@@ -95,6 +95,7 @@ export async function prepareScheduledJob(scope: RunScope, job: JobRow, current:
           ...(prepared.agentId ? { addressedAgentId: prepared.agentId } : {}) }, {
           preserveOnRefusal: true,
           queueWhenBusy: true,
+          unattended: true,
           observe: (ctx, event) => inboxService.recordRunEvent(ctx, event),
           onAccepted: () => assertScope()
         })

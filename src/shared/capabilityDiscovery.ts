@@ -27,7 +27,8 @@ export type CapabilityKind = (typeof CAPABILITY_KINDS)[number]
 export const CAPABILITY_REASON_MAX = 300
 export const CAPABILITY_QUERY_MAX = 200
 export const CAPABILITY_SEARCH_LIMIT_DEFAULT = 10
-export const CAPABILITY_SEARCH_LIMIT_MAX = 25
+/** A larger `limit` is answered with this many rows, never refused. */
+export const CAPABILITY_SEARCH_LIMIT_MAX = 50
 
 /** Open proposals (`proposed|installing|needs_signin`) per chat before `limit`. */
 export const CAPABILITY_OPEN_PROPOSALS_MAX = 5
@@ -48,6 +49,17 @@ export type CapabilityRefusalCode = (typeof CAPABILITY_REFUSAL_CODES)[number]
 /** `AddonPolicy.agentProposals` (core `agent_proposals`). Absent → `auto_allowed` (Q7). */
 export type AgentProposalsPolicy = 'off' | 'propose' | 'auto_allowed'
 export const DEFAULT_AGENT_PROPOSALS: AgentProposalsPolicy = 'auto_allowed'
+
+/**
+ * A stored or core-sent `agent_proposals` as one of its three values. Missing (an
+ * older core sends none) → the default, `auto_allowed` (Q7); a value this app does
+ * not know (a newer core's) → `propose`, the cautious reading: a card the person
+ * decides on, never an install.
+ */
+export function agentProposalsOf(raw: unknown): AgentProposalsPolicy {
+  if (raw === 'off' || raw === 'propose' || raw === 'auto_allowed') return raw
+  return raw === undefined || raw === null ? DEFAULT_AGENT_PROPOSALS : 'propose'
+}
 
 /** Who curates a source. Only `admin` may be trusted for auto-install (Q6). */
 export type CapabilitySourceTrust = 'admin' | 'catalog' | 'public'
@@ -252,9 +264,11 @@ export function continuationText(input: {
     case 'ready': {
       const parts = [`The user installed ${title}${version ? ` ${version}` : ''} (${kind}).`]
       const skipped = new Set(input.outcome?.signinSkipped ?? [])
-      const creds = (input.signin ?? []).map((s) =>
-        s.connected ? `${s.label} connected` : skipped.has(s.slot) ? `${s.label} not connected (sign-in skipped)` : `${s.label} not connected`
-      )
+      // `label (slot)`, the slot as core names it (a desktop `skill:` key loses its prefix); a local connector's sign-in has no slot.
+      const creds = (input.signin ?? []).map((s) => {
+        const who = s.slot.startsWith('mcp:') ? s.label : `${s.label} (${s.slot.replace(/^skill:/, '')})`
+        return s.connected ? `${who} connected` : skipped.has(s.slot) ? `${who} not connected (sign-in skipped)` : `${who} not connected`
+      })
       if (creds.length > 0) parts.push(`Credentials: ${creds.join('; ')}.`)
       if (input.outcome?.skills?.length) parts.push(`New skills: ${input.outcome.skills.join(', ')}.`)
       if (input.outcome?.commands?.length) parts.push(`New commands: ${input.outcome.commands.join(', ')}.`)

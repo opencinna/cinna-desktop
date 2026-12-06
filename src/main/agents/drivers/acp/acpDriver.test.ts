@@ -122,6 +122,7 @@ interface World {
     registerSnapshot?: RunInput['registerSnapshot']
     runScope?: RunInput['runScope']
     scheduledRunId?: string
+    unattended?: boolean
     wireContent?: string
     turnContext?: string | null
     guidedBuild?: boolean
@@ -250,7 +251,8 @@ function makeWorld(options: WorldOptions = {}): World {
         ...(overrides.registerSteer ? { registerSteer: overrides.registerSteer } : {}),
         ...(overrides.registerSnapshot ? { registerSnapshot: overrides.registerSnapshot } : {}),
         ...(overrides.runScope ? { runScope: overrides.runScope } : {}),
-        ...(overrides.scheduledRunId ? { scheduledRunId: overrides.scheduledRunId } : {})
+        ...(overrides.scheduledRunId ? { scheduledRunId: overrides.scheduledRunId } : {}),
+        ...(overrides.unattended ? { unattended: true } : {})
       }),
     cleanup: () => {
       void deps.pool.shutdown()
@@ -1993,6 +1995,20 @@ describe('MCP and ACP follow-up ownership', () => {
 })
 
 describe('a turn the agent starts on its own', () => {
+  it.each([true, false])('a follow-up runs unattended exactly when the turn that armed it did (%s)', async (unattended) => {
+    // Mutation: drop `unattended` from `runFollowUp`'s input and a person-less chat's follow-up reads as attended.
+    const seen: Array<boolean | undefined> = []
+    const prepare = vi.fn(async (_user, _agent, input) => {
+      seen.push(input.unattended)
+      return { close() {}, hasCalls: () => false }
+    }) as NonNullable<AcpDriverDeps['prepareConductor']>
+    const w = followUpWorld({ script: thenOnItsOwn(FOLLOW_UP_STEPS), deps: { prepareConductor: prepare, followUpQuietMs: 50 } })
+    await w.run({ runScope: RUN_SCOPE, ...(unattended ? { unattended: true } : {}) })
+    const request = await waitFor(() => w.requests[0], 'the follow-up request')
+    await request.run(followUpIo().io)
+    expect(seen).toEqual(unattended ? [true, true] : [undefined, undefined])
+  })
+
   it('defers a Code Mode call for a lease that owns them in a turn the agent starts too', async () => {
     // Mutation: drop the follow-up path's `deferCodeModeCalls` call and the
     // owned `execute` is drawn while it runs — a card its conductor then

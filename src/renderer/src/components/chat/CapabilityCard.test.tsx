@@ -138,7 +138,7 @@ describe('the capability card', () => {
     mount()
     fireEvent.click(await screen.findByRole('button', { name: 'More install options' }))
     const menu = screen.getByRole('menu', { name: 'Always install from Team marketplace' })
-    expect(within(menu).getAllByRole('menuitem').map((item) => item.getAttribute('aria-label'))).toEqual(['For this agent', 'For all my agents'])
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.getAttribute('aria-label'))).toEqual(['For all my agents'])
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'For all my agents' }))
     expect(api.install).toHaveBeenCalledWith('p1', 'user')
     await screen.findByRole('list', { name: 'Install progress' })

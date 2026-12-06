@@ -165,7 +165,7 @@ async function providers(entry: Entry): Promise<ToolProvider[]> {
   // each call reads the chat again and refuses until the person switches it to building.
   if (entry.binding?.artifacts && chat.agentId === entry.agent.id) {
     const { capabilitiesToolProviderFor } = await import('./capabilityDiscovery')
-    result.push(capabilitiesToolProviderFor({ scope: entry.scope, chatId: entry.chatId, agentId: entry.agent.id }))
+    result.push(capabilitiesToolProviderFor({ scope: entry.scope, chatId: entry.chatId, agentId: entry.agent.id, unattended: !!entry.binding.input.unattended }))
   }
   // A chat opened from a dashboard: the folder agent's own session acts on its
   // own tiles there. Each call reads the chat and the dashboard again.

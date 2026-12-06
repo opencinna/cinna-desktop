@@ -153,7 +153,8 @@ describe('cinnaCore mapping', () => {
     expect(fromCorePolicy(null)).toEqual({ externalDirectories: true, customMcp: true, pluginHooks: true, stdioMcp: true, agentProposals: 'auto_allowed' })
     expect(fromCorePolicy({ agent_proposals: 'off' }).agentProposals).toBe('off')
     expect(fromCorePolicy({ agent_proposals: 'propose', unknown_key: true }).agentProposals).toBe('propose')
-    expect(fromCorePolicy({ agent_proposals: 'everything' }).agentProposals).toBe('auto_allowed')
+    expect(fromCorePolicy({ agent_proposals: 'everything' }).agentProposals).toBe('propose')
+    expect(fromCorePolicy({ agent_proposals: null }).agentProposals).toBe('auto_allowed')
   })
 })
 

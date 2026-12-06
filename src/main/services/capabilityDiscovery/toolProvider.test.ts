@@ -46,7 +46,6 @@ describe('CapabilitiesToolProvider', () => {
     [{ q: 'erp', kinds: ['plugin', 'agent'] }, /kinds must/],
     [{ q: 'erp', kinds: [] }, /kinds must/],
     [{ q: 'erp', kinds: 'plugin' }, /kinds must/],
-    [{ q: 'erp', limit: 26 }, /limit must/],
     [{ q: 'erp', limit: 0 }, /limit must/],
     [{ q: 'erp', limit: 2.5 }, /limit must/],
     [{ q: 'erp', extra: true }, /Unknown field/]
@@ -60,6 +59,8 @@ describe('CapabilitiesToolProvider', () => {
 
   it.each([
     [{}, /ref must/],
+    [{ ref: 'core-marketplace:x' }, /reason must/],
+    [{ ref: 'core-marketplace:x', reason: '  ' }, /reason must/],
     [{ ref: '' }, /ref must/],
     [{ ref: 5 }, /ref must/],
     [{ ref: 'core-marketplace:x', reason: 'r'.repeat(301) }, /reason must/],
@@ -81,6 +82,9 @@ describe('CapabilitiesToolProvider', () => {
     expect(result).toEqual({ content: JSON.stringify(answer), structuredContent: answer })
     await provider.callTool(CAPABILITIES_SEARCH_TOOL, { q: 'erp', kinds: ['mcp', 'mcp'], limit: 25 })
     expect(backend.search).toHaveBeenLastCalledWith(session, { q: 'erp', kinds: ['mcp'], limit: 25 })
+    // Too many is clamped to the most there is, not refused.
+    await provider.callTool(CAPABILITIES_SEARCH_TOOL, { q: 'erp', limit: 500 })
+    expect(backend.search).toHaveBeenLastCalledWith(session, { q: 'erp', kinds: ['plugin', 'skill', 'mcp'], limit: 50 })
   })
 
   it('answers a refusal as a normal result, not an error', async () => {
@@ -100,7 +104,7 @@ describe('CapabilitiesToolProvider', () => {
 
   it('answers invalid_session when the chat is no longer this agent’s', async () => {
     const { provider } = build({ search: vi.fn(async () => null), propose: vi.fn(async () => null) })
-    for (const [name, input] of [[CAPABILITIES_SEARCH_TOOL, { q: 'erp' }], [CAPABILITIES_PROPOSE_TOOL, { ref: 'core-catalog:x' }]] as const) {
+    for (const [name, input] of [[CAPABILITIES_SEARCH_TOOL, { q: 'erp' }], [CAPABILITIES_PROPOSE_TOOL, { ref: 'core-catalog:x', reason: 'Needed.' }]] as const) {
       const result = await provider.callTool(name, input)
       expect(result.isError).toBe(true)
       expect((result.structuredContent as { error: { code: string } }).error.code).toBe('invalid_session')

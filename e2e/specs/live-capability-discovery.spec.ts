@@ -190,7 +190,8 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
     let finished = false
     let agent = { id: '', path: '' }
     let credentialId = ''
-    const gate = writeClaudeEnvGate(app.sandbox.root, BINARY!, REQUIRED_ENV)
+    // Turn 1 has no plugin yet, so no slot variables: the gate requires nothing then and is rewritten with REQUIRED_ENV before the continuation's process starts.
+    const gate = writeClaudeEnvGate(app.sandbox.root, BINARY!, [])
     try {
       await test.step('a signed-in desktop and a kit agent on Claude (API Token mode)', async () => {
         await app.setUp()
@@ -300,6 +301,8 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
 
       let consentUrl = ''
       await test.step('Install, then Sign in: the system browser opens the ERP’s authorize page', async () => {
+        // Same launcher path and log: the engine's next process (started once the install ends) is gated on the slot variables.
+        writeClaudeEnvGate(app.sandbox.root, BINARY!, REQUIRED_ENV)
         await card.getByRole('button', { name: 'Install', exact: true }).click()
         await expect(card).toHaveAttribute('data-capability-card', 'needs_signin', { timeout: 120_000 })
         // Main starts the one sign-in itself when a single application serves the slot; else press the card's button.

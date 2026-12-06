@@ -14,7 +14,7 @@ import { acpProcessPool } from '../../agents/drivers/acp/acpPool'
 import { visibleChat } from '../../auth/chatScope'
 import { userActivation } from '../../auth/activation'
 import { getProfileScopeUserId, getSettingsScopeUserId } from '../../auth/scope'
-import { capabilityProposalRepo, capabilitySourceTrustRepo } from '../../db/capabilityProposals'
+import { capabilityProposalRepo } from '../../db/capabilityProposals'
 import { chatRepo } from '../../db/chats'
 import { conductorSessionRepo } from '../../db/conductorSessions'
 import { messageRepo } from '../../db/messages'
@@ -55,7 +55,6 @@ function folderAgent(settingsUserId: string, agentId: string): { name: string; e
 export const capabilityService = createCapabilityService({
   now: () => Date.now(),
   proposals: capabilityProposalRepo,
-  trust: capabilitySourceTrustRepo,
   chat: (profileUserId, chatId) => {
     const chat = visibleChat(profileUserId, chatId)
     if (!chat || chat.deletedAt) return null
@@ -71,6 +70,10 @@ export const capabilityService = createCapabilityService({
   },
   coreGet: async (profileUserId, path) => {
     const answer = await cinnaSend(profileUserId, path, { method: 'GET' })
+    return { status: answer.status, body: answer.body }
+  },
+  coreSend: async (profileUserId, method, path, json) => {
+    const answer = await cinnaSend(profileUserId, path, { method, ...(json === undefined ? {} : { json }) })
     return { status: answer.status, body: answer.body }
   },
   directory: addonDirectory,

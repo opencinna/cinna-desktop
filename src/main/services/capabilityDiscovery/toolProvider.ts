@@ -49,7 +49,7 @@ export const CAPABILITIES_SEARCH_SCHEMA = {
   properties: {
     q: { type: 'string', minLength: 1, maxLength: CAPABILITY_QUERY_MAX, description: 'What is needed, in a few words (a system, a service, a task).' },
     kinds: { type: 'array', items: { type: 'string', enum: [...CAPABILITY_KINDS] }, description: 'Limit to these kinds; all kinds when absent.' },
-    limit: { type: 'integer', minimum: 1, maximum: CAPABILITY_SEARCH_LIMIT_MAX, description: `At most this many rows (default ${CAPABILITY_SEARCH_LIMIT_DEFAULT}).` }
+    limit: { type: 'integer', minimum: 1, description: `At most this many rows (default ${CAPABILITY_SEARCH_LIMIT_DEFAULT}, at most ${CAPABILITY_SEARCH_LIMIT_MAX}).` }
   },
   required: ['q'],
   additionalProperties: false
@@ -59,9 +59,9 @@ export const CAPABILITIES_PROPOSE_SCHEMA = {
   type: 'object',
   properties: {
     ref: { type: 'string', minLength: 1, description: 'A `ref` exactly as capabilities_search returned it.' },
-    reason: { type: 'string', maxLength: CAPABILITY_REASON_MAX, description: 'One short sentence on why this helps the task. Plain text.' }
+    reason: { type: 'string', minLength: 1, maxLength: CAPABILITY_REASON_MAX, description: 'One short sentence on why this helps the task. Plain text.' }
   },
-  required: ['ref'],
+  required: ['ref', 'reason'],
   additionalProperties: false
 } as const
 
@@ -87,10 +87,11 @@ export function parseSearchInput(input: Record<string, unknown>): Parsed<{ q: st
   }
   let limit = CAPABILITY_SEARCH_LIMIT_DEFAULT
   if (input.limit !== undefined) {
-    if (typeof input.limit !== 'number' || !Number.isInteger(input.limit) || input.limit < 1 || input.limit > CAPABILITY_SEARCH_LIMIT_MAX) {
-      return { ok: false, message: `limit must be a whole number from 1 to ${CAPABILITY_SEARCH_LIMIT_MAX}.` }
+    if (typeof input.limit !== 'number' || !Number.isInteger(input.limit) || input.limit < 1) {
+      return { ok: false, message: 'limit must be a whole number of 1 or more.' }
     }
-    limit = input.limit
+    // Too many is answered with the most there is, not refused.
+    limit = Math.min(input.limit, CAPABILITY_SEARCH_LIMIT_MAX)
   }
   return { ok: true, value: { q, kinds, limit } }
 }
@@ -99,9 +100,8 @@ export function parseProposeInput(input: Record<string, unknown>): Parsed<{ ref:
   const extra = Object.keys(input).filter((key) => key !== 'ref' && key !== 'reason')
   if (extra.length > 0) return { ok: false, message: `Unknown field: ${extra[0]}.` }
   if (typeof input.ref !== 'string' || input.ref.trim() === '' || input.ref.length > 500) return { ok: false, message: 'ref must be a ref exactly as capabilities_search returned it.' }
-  if (input.reason !== undefined && typeof input.reason !== 'string') return { ok: false, message: 'reason must be text.' }
   const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
-  if (reason.length > CAPABILITY_REASON_MAX) return { ok: false, message: `reason must be at most ${CAPABILITY_REASON_MAX} characters.` }
+  if (reason.length < 1 || reason.length > CAPABILITY_REASON_MAX) return { ok: false, message: `reason must be text of 1 to ${CAPABILITY_REASON_MAX} characters.` }
   return { ok: true, value: { ref: input.ref.trim(), reason } }
 }
 

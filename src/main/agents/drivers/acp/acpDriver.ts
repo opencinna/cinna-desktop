@@ -504,6 +504,8 @@ export interface ArmedTurn {
   plan: AcpLaunchPlan
   launcherId: AcpLauncherId
   runScope?: FollowUpScope
+  /** The arming turn ran with no person present; its follow-ups do too (capability discovery never switches mode or installs). */
+  unattended?: boolean
   /** Tool call ids the arming turn saw. */
   toolCalls: Iterable<string>
 }
@@ -1698,6 +1700,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
           plan,
           launcherId: ctx.launcherId,
           ...(input.runScope ? { runScope: input.runScope } : {}),
+          ...(input.unattended ? { unattended: true } : {}),
           toolCalls: toolCallsSeen
         })
       } catch (err) {
@@ -2580,7 +2583,8 @@ async function runFollowUp(deps: AcpDriverDeps, world: FollowUpWorld, io: TurnIO
     signal: io.signal,
     onEvent: io.onEvent,
     flush: io.flush,
-    runScope: world.runScope
+    runScope: world.runScope,
+    ...(world.unattended ? { unattended: true } : {})
   }
   let conductor: import('../../../services/conductorBridge').ConductorLease | undefined
   const ctx: TurnContext = {

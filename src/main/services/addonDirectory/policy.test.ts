@@ -109,6 +109,8 @@ describe('addonPolicies', () => {
     expect(storedPolicy(old)).toEqual({ ...old, agentProposals: 'auto_allowed' })
     expect(storedPolicy({ ...STRICT, agentProposals: 'propose' })).toEqual({ ...STRICT, agentProposals: 'propose' })
     expect(storedPolicy(STRICT)?.agentProposals).toBe('off')
-    expect(storedPolicy({ ...STRICT, agentProposals: 'sometimes' })?.agentProposals).toBe('auto_allowed')
+    // A value this app does not know is the cautious one: a card, never an install.
+    expect(storedPolicy({ ...STRICT, agentProposals: 'sometimes' })?.agentProposals).toBe('propose')
+    expect(storedPolicy({ ...STRICT, agentProposals: null })?.agentProposals).toBe('auto_allowed')
   })
 })

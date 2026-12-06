@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '../../db/testSupport/nodeSqlite'
 const holder = vi.hoisted(() => ({ current: null as TestDatabase | null }))
 vi.mock('../../db/client', () => ({ getDb: () => holder.current!.db, getRawSqlite: () => holder.current!.sqlite }))
-const { capabilityProposalRepo, capabilitySourceTrustRepo } = await import('../../db/capabilityProposals')
+const { capabilityProposalRepo } = await import('../../db/capabilityProposals')
 const { createCapabilityService, STALE_INSTALL_MS } = await import('./service')
 
 import {
@@ -93,8 +93,15 @@ function skillSlot(over: Partial<CredentialSetupSkillSlot>): CredentialSetupSkil
   }
 }
 
+/** Core's trusted-sources row as it answers. */
+interface CoreTrustRow { id: string; scope: 'agent' | 'user'; agent_id: string | null; agent_name: string | null; source_id: string; source_name: string; created_at: string }
+const CORE_SOURCE = 'marketplace:6f0c2b1e-0000-4000-8000-000000000001'
+const CORE_SOURCE_NAME = 'Company marketplace'
+
 interface World {
   deps: CapabilityDeps
+  /** Core's server: the source id its resolve route names for an admin marketplace (null: no resolve route), its trust rows, and whether it has the trust routes. */
+  core: { sourceId: string | null; trusts: CoreTrustRow[]; trustRoute: boolean; writes: Array<{ method: string; path: string; json: unknown }> }
   entries: AgentDirectoryEntry[]
   chat: { id: string; userId: string; agentId: string | null; buildingMode: boolean } | null
   policy: AddonPolicy
@@ -121,6 +128,7 @@ function world(): World {
     statusLines: [] as World['statusLines'],
     setup: { slots: [], skillSlots: [], setupNeeded: false, oauthAccount: true } as CredentialSetupDto,
     published: [] as World['published'],
+    core: { sourceId: null, trusts: [], trustRoute: true, writes: [] } as World['core'],
     now: 1_000_000
   } as World
   w.closeTurn = (chatId) => {
@@ -130,7 +138,6 @@ function world(): World {
   w.deps = {
     now: () => w.now,
     proposals: capabilityProposalRepo,
-    trust: capabilitySourceTrustRepo,
     chat: (_profile, chatId) => (w.chat && w.chat.id === chatId ? { ...w.chat } : null),
     setBuilding: vi.fn(() => {
       if (!w.chat || w.chat.buildingMode) return false
@@ -141,7 +148,39 @@ function world(): World {
     agentName: () => 'ERP helper',
     policy: () => w.policy,
     isCinnaProfile: () => w.cinna,
-    coreGet: vi.fn(async () => ({ status: 404, body: { detail: 'Not Found' } })),
+    coreGet: vi.fn(async (_profile: string, path: string) => {
+      if (path.startsWith('/api/v1/capabilities/trusted-sources')) {
+        return w.core.trustRoute ? { status: 200, body: { data: w.core.trusts, count: w.core.trusts.length } } : { status: 404, body: { detail: 'Not Found' } }
+      }
+      if (path.startsWith('/api/v1/capabilities/resolve') && w.core.sourceId) {
+        const ref = new URLSearchParams(path.split('?')[1]).get('ref') ?? ''
+        const source = ref.startsWith('core-marketplace')
+          ? { type: 'marketplace', id: w.core.sourceId, name: 'Company marketplace', trust: 'admin' }
+          : ref.startsWith('core-catalog')
+            ? { type: 'catalog', id: 'core-catalog', name: 'Catalog', trust: 'catalog' }
+            : { type: 'mcp_directory', id: 'core-mcp-directory', name: 'MCP directory', trust: 'public' }
+        return { status: 200, body: { data: { ref, kind: ref.includes('plugin') ? 'plugin' : 'skill', name: 'x', source } } }
+      }
+      return { status: 404, body: { detail: 'Not Found' } }
+    }),
+    coreSend: vi.fn(async (_profile: string, method: 'POST' | 'DELETE', path: string, json?: unknown) => {
+      w.core.writes.push({ method, path, json })
+      if (!w.core.trustRoute) return { status: 404, body: { detail: 'Not Found' } }
+      if (method === 'POST') {
+        // Core's validation: a scope is required, an agent scope needs a core uuid, and a source id is a marketplace's.
+        const body = json as { scope?: string; agent_id?: unknown; source_id?: unknown }
+        const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+        const valid = (body.scope === 'user' && body.agent_id === undefined) || (body.scope === 'agent' && typeof body.agent_id === 'string' && uuid.test(body.agent_id))
+        if (!valid || typeof body.source_id !== 'string' || !body.source_id.startsWith('marketplace:')) return { status: 422, body: { detail: 'invalid' } }
+        w.core.trusts.push({ id: `t${w.core.trusts.length + 1}`, scope: body.scope as 'agent' | 'user', agent_id: null, agent_name: null, source_id: body.source_id, source_name: CORE_SOURCE_NAME, created_at: '2026-12-06T10:00:00Z' })
+        return { status: 201, body: {} }
+      }
+      const id = path.split('/').pop()
+      const at = w.core.trusts.findIndex((row) => row.id === id)
+      if (at === -1) return { status: 404, body: { detail: { code: 'not_found' } } }
+      w.core.trusts.splice(at, 1)
+      return { status: 204, body: null }
+    }),
     directory: {
       list: vi.fn(async () => ({ ok: true as const, entries: w.entries, sources: [], policy: w.policy })),
       search: vi.fn(async () => ({ ok: true as const, entries: [], sources: [] })),
@@ -187,6 +226,12 @@ beforeEach(() => {
 afterEach(() => {
   holder.current?.close()
 })
+
+/** The person told core to install from this source by itself; core's resolve names the source. */
+const trust = (agentId: string | null = null, sourceId = CORE_SOURCE): void => {
+  w.core.sourceId = CORE_SOURCE
+  w.core.trusts.push({ id: `t${w.core.trusts.length + 1}`, scope: agentId ? 'agent' : 'user', agent_id: agentId, agent_name: null, source_id: sourceId, source_name: 'Company marketplace', created_at: '2026-12-06T10:00:00Z' })
+}
 
 const settle = async (): Promise<void> => {
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0))
@@ -308,6 +353,39 @@ describe('capabilities_search', () => {
     expect(out).toMatchObject({ count: 2, data: [{ ref: 'core-marketplace-plugin:erp-1', installed_state: 'installed', actions: [] }, { ref: 'core-catalog:other', installed_state: 'not_installed', actions: ['install'] }] })
   })
 
+  it('finds an installed plugin under core’s ref, and a connector made from a directory server under this computer', async () => {
+    w.entries = [{ ...ERP, state: 'added' }, { ...LOCAL, state: 'added' }]
+    w.deps.findMcpByRef = vi.fn((_settings, ref) => (ref.source === 'core-mcp-directory' && ref.id === 'm-1' ? 'local-1' : null))
+    const source = (type: string, id: string, trust: string) => ({ type, id, name: id, trust })
+    w.deps.coreGet = vi.fn(async () => ({
+      status: 200,
+      body: {
+        data: [
+          { ref: 'core-marketplace:erp-1', kind: 'plugin', name: 'company-erp', source: source('marketplace', 'marketplace:abc', 'admin') },
+          { ref: 'core-mcp-directory:m-1', kind: 'mcp', name: 'erp-mcp', source: source('mcp_directory', 'core-mcp-directory', 'public') },
+          { ref: 'core-mcp-directory:m-2', kind: 'mcp', name: 'other', source: source('mcp_directory', 'core-mcp-directory', 'public') }
+        ]
+      }
+    }))
+    const out = (await service.search(session, { q: 'erp', kinds: ['plugin', 'mcp'], limit: 10 })) as { data: Array<{ ref: string; installed_state: string; actions: string[] }> }
+    expect(out.data.map((row) => [row.ref, row.installed_state, row.actions])).toEqual([
+      ['core-marketplace:erp-1', 'installed', []],
+      ['core-mcp-directory:m-1', 'installed', []],
+      ['core-mcp-directory:m-2', 'not_installed', ['connect']]
+    ])
+  })
+
+  it('maps a fallback row to the contract: source type and the catalog’s id, and runs_code as a boolean', async () => {
+    const out = (await service.search(session, { q: 'erp', kinds: ['plugin', 'skill', 'mcp'], limit: 25 })) as { data: Array<{ ref: string; runs_code: unknown; source: { type: string; id: string } }> }
+    const by = Object.fromEntries(out.data.map((row) => [row.ref, row]))
+    expect(by['core-catalog:sk-1'].source).toMatchObject({ type: 'catalog', id: 'core-catalog' })
+    expect(by['core-mcp-directory:m-1'].source.type).toBe('mcp_directory')
+    expect(by['core-marketplace-plugin:erp-1'].source.type).toBe('marketplace')
+    expect(by['core-marketplace-plugin:erp-1'].runs_code).toBe(false)
+    expect(by['core-marketplace-plugin:hooks-1'].runs_code).toBe(true)
+    expect(out.data.every((row) => typeof row.runs_code === 'boolean')).toBe(true)
+  })
+
   it('falls back to the directory when core has no such route (404 without a code, or 405), dropping this computer’s rows', async () => {
     for (const answer of [{ status: 404, body: { detail: 'Not Found' } }, { status: 405, body: null }]) {
       w.deps.coreGet = vi.fn(async () => answer)
@@ -413,14 +491,15 @@ describe('capabilities_propose', () => {
 
   it('broadcasts each new proposal to the renderer', async () => {
     await propose('core-marketplace-plugin:erp-1')
-    expect(w.published.find((event) => event.channel === CAPABILITIES_IPC.updated)?.payload).toMatchObject({ toolCallId: 'call-1', state: 'proposed', canRememberSource: true })
+    expect(w.published.find((event) => event.channel === CAPABILITIES_IPC.updated)?.payload).toMatchObject({ toolCallId: 'call-1', state: 'proposed', canRememberSource: false })
+    // With core's own source id, the same proposal can be remembered.
+    w.core.sourceId = CORE_SOURCE
+    await propose('core-marketplace-plugin:erp-1', 'Again.', 'call-2')
+    expect(w.published.filter((event) => event.channel === CAPABILITIES_IPC.updated).at(-1)?.payload).toMatchObject({ toolCallId: 'call-2', canRememberSource: true })
   })
 })
 
 describe('auto-install (DD13)', () => {
-  const trust = (agentId: string | null = AGENT, sourceId = 'marketplace:Company marketplace'): void => {
-    capabilitySourceTrustRepo.upsert(P, agentId, sourceId, 'Company marketplace')
-  }
   const autoSkipped = (): unknown => service.list(scope, 'chat-1').at(-1)!.outcome?.autoSkipped
 
   it('installs a trusted admin plugin automatically, never opening a browser, then posts one continuation after the turn', async () => {
@@ -475,6 +554,27 @@ describe('auto-install (DD13)', () => {
     expect(both.filter((out) => out.status === 'proposed')).toHaveLength(1)
   })
 
+  it('an unattended turn (task, schedule, delegated executor) only proposes: a card, no building-mode switch, no install, even for a trusted source', async () => {
+    trust()
+    w.chat!.buildingMode = false
+    const unattended = { ...session, unattended: true }
+    const found = (await service.search(unattended, { q: 'erp', kinds: ['plugin'], limit: 10 })) as { count: number }
+    expect(found.count).toBeGreaterThan(0)
+    const out = await service.propose(unattended, { ref: 'core-marketplace-plugin:erp-1', reason: 'Reads the ERP.' }, 'call-u')
+    expect(out).toMatchObject({ status: 'proposed' })
+    expect(w.deps.setBuilding).not.toHaveBeenCalled()
+    expect(w.chat!.buildingMode).toBe(false)
+    expect(w.statusLines).toEqual([])
+    expect(w.published.filter((event) => event.channel === CAPABILITIES_IPC.buildingChanged)).toEqual([])
+    await settle()
+    expect(w.deps.directory.add).not.toHaveBeenCalled()
+    expect(service.list(scope, 'chat-1')[0]).toMatchObject({ state: 'proposed', auto: false, outcome: { autoSkipped: 'unattended' } })
+    // A person who installs from the card later gets the one continuation, to the chat only.
+    expect(await service.install(scope, (out as { proposal_id: string }).proposal_id)).toMatchObject({ ok: true })
+    await settle()
+    expect(w.posted).toHaveLength(1)
+  })
+
   it('never auto-installs without a trust row, and then says nothing about why', async () => {
     expect((await propose('core-marketplace-plugin:erp-1')).status).toBe('proposed')
     expect(autoSkipped()).toBeUndefined()
@@ -485,15 +585,17 @@ describe('auto-install (DD13)', () => {
 
   it.each([
     ['propose policy', () => { w.policy = { ...w.policy, agentProposals: 'propose' } }, 'core-marketplace-plugin:erp-1', 'policy'],
-    ['catalog source', () => trust(AGENT, 'catalog'), 'core-catalog:sk-1', 'trust'],
-    ['public directory', () => trust(AGENT, 'core-mcp-directory'), 'core-mcp-directory:m-1', 'trust'],
+    // Core's trust store holds admin marketplaces only: nothing is ever remembered for these, so nothing is said about why.
+    ['catalog source', () => trust(AGENT, 'core-catalog'), 'core-catalog:sk-1', undefined],
+    ['public directory', () => trust(AGENT, 'core-mcp-directory'), 'core-mcp-directory:m-1', undefined],
     ['hooks', () => undefined, 'core-marketplace-plugin:hooks-1', 'hooks'],
     ['local server', () => undefined, 'core-marketplace-plugin:stdio-1', 'stdio']
   ])('never auto-installs with %s', async (_name, arrange, ref, guard) => {
     trust()
     arrange()
     expect((await propose(ref)).status).toBe('proposed')
-    expect(autoSkipped()).toBe(guard)
+    if (guard) expect(autoSkipped()).toBe(guard)
+    else expect(autoSkipped()).toBeUndefined()
     expect(service.list(scope, 'chat-1').at(-1)!.auto).toBe(false)
   })
 
@@ -536,7 +638,7 @@ describe('the proposal’s actions', () => {
     await settle()
     expect(service.list(scope, 'chat-1')[0]).toMatchObject({ state: 'ready', signin: [{ connected: true }] })
     expect(w.posted.map((post) => post.content)).toEqual([
-      '[Cinna] The user installed Company ERP 1.0.0 (plugin). Credentials: Company ERP connected. New skills: erp-knowledge. New commands: erp-report. New MCP servers: erp. Continue the task.'
+      '[Cinna] The user installed Company ERP 1.0.0 (plugin). Credentials: Company ERP (https://erp.example.com) connected. New skills: erp-knowledge. New commands: erp-report. New MCP servers: erp. Continue the task.'
     ])
   })
 
@@ -600,7 +702,7 @@ describe('the proposal’s actions', () => {
     const id = await proposed()
     expect(await service.skipSignin(scope, id)).toMatchObject({ ok: true, proposal: { state: 'ready', outcome: { signinSkipped: ['skill:https://erp.example.com'] } } })
     await settle()
-    expect(w.posted[0].content).toContain('Credentials: Company ERP not connected (sign-in skipped).')
+    expect(w.posted[0].content).toContain('Credentials: Company ERP (https://erp.example.com) not connected (sign-in skipped).')
   })
 
   it('signin starts the slot’s sign-in on click, or the connector’s own OAuth for an MCP sign-in', async () => {
@@ -620,7 +722,7 @@ describe('the proposal’s actions', () => {
   })
 
   it('undo removes an automatic install through the remove path and reports it', async () => {
-    capabilitySourceTrustRepo.upsert(P, AGENT, 'marketplace:Company marketplace', 'Company marketplace')
+    trust()
     const out = await propose('core-marketplace-plugin:erp-1')
     const id = (out as { proposal_id: string }).proposal_id
     await settle()
@@ -633,7 +735,7 @@ describe('the proposal’s actions', () => {
   })
 
   it('an undo while the ready continuation waits for the turn still posts exactly one continuation, the undone text', async () => {
-    capabilitySourceTrustRepo.upsert(P, AGENT, 'marketplace:Company marketplace', 'Company marketplace')
+    trust()
     // The install ended ready but its start failed: the continuation is owed and waits for the running turn.
     ;(w.deps.startContinuation as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('no engine'))
     const second = ((await propose('core-marketplace-plugin:erp-1')) as { proposal_id: string }).proposal_id
@@ -651,7 +753,7 @@ describe('the proposal’s actions', () => {
   })
 
   it('a continuation whose turn did not start is released and posts at the next start', async () => {
-    capabilitySourceTrustRepo.upsert(P, AGENT, 'marketplace:Company marketplace', 'Company marketplace')
+    trust()
     ;(w.deps.startContinuation as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('no engine'))
     await propose('core-marketplace-plugin:erp-1')
     await settle()
@@ -691,18 +793,63 @@ describe('the proposal’s actions', () => {
     expect(await service.undo(scope, id)).toMatchObject({ ok: false, code: 'invalid_transition' })
   })
 
-  it('remembers a source only when it can be trusted', async () => {
-    const id = await proposed()
+  it('remembers a source in core’s store, only for core’s own source id and only when it can be trusted', async () => {
+    // The directory's label-based stand-in id is never trusted: no Always install option.
+    expect(service.list(scope, 'chat-1')).toEqual([])
+    const label = await propose('core-marketplace-plugin:erp-1')
+    expect(service.list(scope, 'chat-1').at(-1)!.canRememberSource).toBe(false)
+    expect(await service.install(scope, (label as { proposal_id: string }).proposal_id, 'agent')).toMatchObject({ ok: false, code: 'source_not_trustable' })
+    expect(w.core.writes).toEqual([])
+    w.core.sourceId = CORE_SOURCE
+    const id = (await propose('core-marketplace-plugin:erp-1', '', 'c1') as { proposal_id: string }).proposal_id
+    expect(service.list(scope, 'chat-1').find((row) => row.id === id)?.canRememberSource).toBe(true)
     expect(await service.install(scope, id, 'agent')).toMatchObject({ ok: true })
-    expect(capabilitySourceTrustRepo.list(P)).toMatchObject([{ agentId: AGENT, sourceId: 'marketplace:Company marketplace', sourceName: 'Company marketplace' }])
+    expect(w.core.writes).toEqual([{ method: 'POST', path: '/api/v1/capabilities/trusted-sources', json: { scope: 'user', source_id: CORE_SOURCE } }])
     const catalog = (await propose('core-catalog:sk-1', '', 'c2') as { proposal_id: string }).proposal_id
     expect(service.list(scope, 'chat-1').find((row) => row.id === catalog)?.canRememberSource).toBe(false)
     expect(await service.install(scope, catalog, 'user')).toMatchObject({ ok: false, code: 'source_not_trustable' })
     const stdio = (await propose('core-marketplace-plugin:stdio-1', '', 'c3') as { proposal_id: string }).proposal_id
     expect(await service.install(scope, stdio, 'user')).toMatchObject({ ok: false, code: 'source_not_trustable' })
-    expect(service.trustedSources(scope)).toMatchObject([{ agentId: AGENT, agentName: 'ERP helper' }])
-    expect(service.revokeTrustedSource(scope, service.trustedSources(scope)[0].id)).toEqual({ ok: true })
-    expect(service.revokeTrustedSource(scope, 'gone')).toMatchObject({ ok: false, code: 'not_found' })
+    expect(await service.trustedSources(scope)).toMatchObject([{ id: 't1', agentId: null, agentName: null, sourceId: CORE_SOURCE }])
+    expect(await service.revokeTrustedSource(scope, 't1')).toEqual({ ok: true })
+    expect(await service.revokeTrustedSource(scope, 'gone')).toMatchObject({ ok: false, code: 'not_found' })
+    expect(await service.trustedSources(scope)).toEqual([])
+  })
+
+  it('asks core for the trusted sources without an agent id and ignores agent-scope rows (local agent ids are not core uuids)', async () => {
+    trust(AGENT)
+    const out = await propose('core-marketplace-plugin:erp-1')
+    expect(out.status).toBe('proposed')
+    const paths = (w.deps.coreGet as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[1] as string).filter((path) => path.includes('trusted-sources'))
+    expect(paths.length).toBeGreaterThan(0)
+    for (const path of paths) expect(path).not.toContain('agent_id')
+  })
+
+  it('a guest or local profile trusts nothing: no option, no list, no call to core', async () => {
+    w.cinna = false
+    expect(await service.trustedSources(scope)).toEqual([])
+    expect(await service.revokeTrustedSource(scope, 't1')).toMatchObject({ ok: false, code: 'not_found' })
+    expect(w.deps.coreGet).not.toHaveBeenCalled()
+    expect(w.deps.coreSend).not.toHaveBeenCalled()
+  })
+
+  it('hides the option when core has no trusted-sources route', async () => {
+    w.core.sourceId = CORE_SOURCE
+    w.core.trustRoute = false
+    const id = (await propose('core-marketplace-plugin:erp-1') as { proposal_id: string }).proposal_id
+    expect(service.list(scope, 'chat-1')[0].canRememberSource).toBe(false)
+    expect(await service.install(scope, id, 'agent')).toMatchObject({ ok: false, code: 'source_not_trustable' })
+    expect(w.core.writes).toEqual([])
+  })
+
+  it('a 404 on the trust write still installs, and takes the option away from the other cards', async () => {
+    w.core.sourceId = CORE_SOURCE
+    const first = (await propose('core-marketplace-plugin:erp-1') as { proposal_id: string }).proposal_id
+    const second = (await propose('core-marketplace-plugin:erp-1', '', 'c2') as { proposal_id: string }).proposal_id
+    expect(service.list(scope, 'chat-1').map((row) => row.canRememberSource)).toEqual([true, true])
+    w.core.trustRoute = false
+    expect(await service.install(scope, first, 'agent')).toMatchObject({ ok: true, proposal: { state: 'installing' } })
+    expect(service.list(scope, 'chat-1').find((row) => row.id === second)?.canRememberSource).toBe(false)
   })
 })
 

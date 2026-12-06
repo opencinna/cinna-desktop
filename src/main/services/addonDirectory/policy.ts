@@ -20,6 +20,7 @@
  */
 
 import { DEFAULT_ADDON_POLICY, type AddonPolicy } from '../../../shared/addons/directory'
+import { agentProposalsOf } from '../../../shared/capabilityDiscovery'
 import { getProfileScopeUserId } from '../../auth/scope'
 import { userRepo } from '../../db/users'
 import { addonPolicyRepo } from '../../db/addonPolicies'
@@ -61,7 +62,7 @@ const FLAG_KEYS = ['externalDirectories', 'customMcp', 'pluginHooks', 'stdioMcp'
 /**
  * A stored policy as the four flags and `agentProposals`; null when it is not
  * one (a flag missing or not a boolean). A row stored before `agentProposals`
- * existed, or with a value it does not know, reads it as the default.
+ * existed reads it as the default; one with a value it does not know, as `propose`.
  */
 export function storedPolicy(raw: unknown): AddonPolicy | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -70,7 +71,7 @@ export function storedPolicy(raw: unknown): AddonPolicy | null {
   const proposals = value.agentProposals
   return {
     ...(Object.fromEntries(FLAG_KEYS.map((key) => [key, value[key] as boolean])) as Pick<AddonPolicy, (typeof FLAG_KEYS)[number]>),
-    agentProposals: proposals === 'off' || proposals === 'propose' || proposals === 'auto_allowed' ? proposals : DEFAULT_ADDON_POLICY.agentProposals
+    agentProposals: agentProposalsOf(proposals)
   }
 }
 

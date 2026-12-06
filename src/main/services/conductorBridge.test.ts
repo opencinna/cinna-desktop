@@ -126,17 +126,20 @@ describe('runtime tool integration', () => {
 
   it('offers the capability tools to a folder agent’s own session in every chat, and nowhere else', async () => {
     // Mutation: drop the binding check and a non-folder agent gets them.
-    const toolsIn = async (chatId: string, agent: Partial<AgentRow>): Promise<string[]> => {
+    const toolsIn = async (chatId: string, agent: Partial<AgentRow>, unattended = false): Promise<string[]> => {
       const plan = { spec: { remote: false }, session: { mcpServers: [] } } as unknown as AcpLaunchPlan
       const lease = await conductorBridge.prepare('settings', { id: 'root', driver: 'acp', ...agent } as AgentRow,
-        { chatId, wireContent: 'Work', signal: new AbortController().signal, runScope: { profileUserId: 'user', settingsUserId: 'settings' } }, plan, vi.fn(), () => true)
+        { chatId, wireContent: 'Work', signal: new AbortController().signal, runScope: { profileUserId: 'user', settingsUserId: 'settings' }, ...(unattended ? { unattended: true } : {}) }, plan, vi.fn(), () => true)
       const tools = (await state.options!.getProviders()).flatMap((provider) => provider.getTools()).map((tool) => tool.name)
       lease?.close()
       return tools
     }
     const folder = { source: 'folder', localPath: '/tmp/project' } as Partial<AgentRow>
     expect(await toolsIn('cap-plain', folder)).toEqual(expect.arrayContaining(['capabilities_search', 'capabilities_propose']))
-    expect(capabilitySessions.at(-1)).toEqual({ scope: { profileUserId: 'user', settingsUserId: 'settings' }, chatId: 'cap-plain', agentId: 'root' })
+    expect(capabilitySessions.at(-1)).toEqual({ scope: { profileUserId: 'user', settingsUserId: 'settings' }, chatId: 'cap-plain', agentId: 'root', unattended: false })
+    // A turn nobody attends (task, schedule, delegated executor) tells the tools so.
+    await toolsIn('cap-task', folder, true)
+    expect(capabilitySessions.at(-1)).toMatchObject({ chatId: 'cap-task', unattended: true })
     expect(await toolsIn('cap-other', { ...folder, id: 'someone-else' })).not.toContain('capabilities_search')
     expect(await toolsIn('cap-remote', {})).not.toContain('capabilities_search')
   })

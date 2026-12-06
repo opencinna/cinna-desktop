@@ -47,6 +47,6 @@ export function registerCapabilityDiscoveryHandlers(): void {
   ipcHandle(CAPABILITIES_IPC.switchToBuilding, (_event, input?: unknown): Promise<CapabilitySimpleResult> => capabilityService.switchToBuilding(scope(), str(field(input, 'chatId'))))
   ipcHandle(CAPABILITIES_IPC.buildingMode, (_event, input?: unknown): boolean => capabilityService.buildingMode(scope(), str(field(input, 'chatId'))))
 
-  ipcHandle(CAPABILITIES_IPC.trustedSources, (): CapabilityTrustedSourceDto[] => capabilityService.trustedSources(scope()))
-  ipcHandle(CAPABILITIES_IPC.revokeTrustedSource, (_event, input?: unknown): CapabilitySimpleResult => capabilityService.revokeTrustedSource(scope(), str(field(input, 'id'))))
+  ipcHandle(CAPABILITIES_IPC.trustedSources, (): Promise<CapabilityTrustedSourceDto[]> => capabilityService.trustedSources(scope()))
+  ipcHandle(CAPABILITIES_IPC.revokeTrustedSource, (_event, input?: unknown): Promise<CapabilitySimpleResult> => capabilityService.revokeTrustedSource(scope(), str(field(input, 'id'))))
 }

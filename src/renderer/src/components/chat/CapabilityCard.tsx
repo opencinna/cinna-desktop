@@ -546,7 +546,6 @@ function ActionRow({ proposal, ctx, pending }: { proposal: CapabilityProposalDto
               moreLabel="More install options"
               heading={`Always install from ${sourceName}`}
               items={[
-                { label: 'For this agent', icon: Bot, disabled: pending !== null, onSelect: () => ctx.run(proposal, 'install-agent') },
                 { label: 'For all my agents', icon: Users, disabled: pending !== null, onSelect: () => ctx.run(proposal, 'install-user') }
               ]}
             />
