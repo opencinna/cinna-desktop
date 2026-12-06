@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { unwrapIpcError } from '../utils/ipcError'
 import type {
   CapabilityActionResult,
+  CapabilityCardAction,
   CapabilityProposalDto,
   CapabilityTrustedSourceDto
 } from '../../../shared/capabilityDiscovery'
@@ -13,8 +14,25 @@ export const capabilityProposalsKey = (chatId: string): readonly unknown[] => ['
 export const capabilityBuildingKey = (chatId: string): readonly unknown[] => ['capability-building', chatId]
 export const TRUSTED_SOURCES_KEY = ['capability-trusted-sources'] as const
 
-/** One write on a proposal; `signin:<slot>` names the slot being signed in. */
-export type CapabilityActionKind = 'install' | 'install-agent' | 'install-user' | 'dismiss' | 'retry' | 'skip' | 'undo' | `signin:${string}`
+/**
+ * One write on a proposal; `signin:<slot>` names the slot being signed in.
+ * `install-agent` / `install-user` are Install plus "Always install from…"
+ * (this agent / all my agents); `connect`, `open`, `use_in_chat`, `delegate`
+ * and `install_agent` are the card's actions by name (`capabilities.act`).
+ */
+export type CapabilityActionKind =
+  | 'install'
+  | 'install-agent'
+  | 'install-user'
+  | Exclude<CapabilityCardAction, 'install'>
+  | 'dismiss'
+  | 'retry'
+  | 'skip'
+  | 'undo'
+  | `signin:${string}`
+
+/** The action named by the card; Install keeps its own channel. */
+const BY_NAME: ReadonlySet<CapabilityActionKind> = new Set<CapabilityActionKind>(['connect', 'open', 'use_in_chat', 'delegate', 'install_agent'])
 
 /** A changed proposal into the chat's list: replaced by id, or appended. */
 export function mergeProposal(list: CapabilityProposalDto[] | undefined, proposal: CapabilityProposalDto): CapabilityProposalDto[] | undefined {
@@ -55,6 +73,7 @@ export function useCapabilityProposalsContext(): CapabilityProposalsValue | null
 }
 
 const CHANGED_ELSEWHERE = 'This proposal changed elsewhere.'
+const NOT_AVAILABLE = 'This action is no longer available.'
 
 /**
  * The chat's proposals, their pushes and every write on them, owned by the
@@ -106,8 +125,12 @@ export function useCapabilityProposalsOwner(chatId: string, enabled: boolean): C
     const id = proposal.id
     // One write at a time per proposal: a second click while one runs does nothing.
     if (pendingRef.current[id]) return
-    pendingRef.current = { ...pendingRef.current, [id]: action }
-    setPending(pendingRef.current)
+    // Open changes nothing on the proposal: it holds no other action and greys nothing out.
+    const holds = action !== 'open'
+    if (holds) {
+      pendingRef.current = { ...pendingRef.current, [id]: action }
+      setPending(pendingRef.current)
+    }
     setErrors((current) => {
       if (!(id in current)) return current
       const next = { ...current }
@@ -118,6 +141,7 @@ export function useCapabilityProposalsOwner(chatId: string, enabled: boolean): C
     const slot = action.startsWith('signin:') ? action.slice('signin:'.length) : null
     const call = (): Promise<CapabilityActionResult> => {
       if (slot !== null) return api.signin(id, slot)
+      if (BY_NAME.has(action)) return api.act(id, action as CapabilityCardAction)
       switch (action) {
         case 'install': return api.install(id)
         case 'install-agent': return api.install(id, 'agent')
@@ -136,16 +160,23 @@ export function useCapabilityProposalsOwner(chatId: string, enabled: boolean): C
           queryClient.setQueryData<CapabilityProposalDto[]>(capabilityProposalsKey(result.proposal.chatId), (list) => mergeProposal(list, result.proposal))
           if (slot !== null) setWaiting((current) => ({ ...current, [`${id}\u0000${slot}`]: true }))
         } else {
-          failure = result.code === 'invalid_transition' ? CHANGED_ELSEWHERE : result.message
-          if (result.code === 'invalid_transition') void queryClient.invalidateQueries({ queryKey: capabilityProposalsKey(proposal.chatId) })
+          failure = result.code === 'invalid_transition'
+            ? CHANGED_ELSEWHERE
+            : result.code === 'action_not_available' ? result.message || NOT_AVAILABLE : result.message
+          // The proposal moved on, or no longer offers that action: read what it offers now.
+          if (result.code === 'invalid_transition' || result.code === 'action_not_available') {
+            void queryClient.invalidateQueries({ queryKey: capabilityProposalsKey(proposal.chatId) })
+          }
         }
       } catch (err) {
         failure = unwrapIpcError(err, 'Could not reach the app. Try again.')
       }
-      const next = { ...pendingRef.current }
-      delete next[id]
-      pendingRef.current = next
-      setPending(next)
+      if (holds) {
+        const next = { ...pendingRef.current }
+        delete next[id]
+        pendingRef.current = next
+        setPending(next)
+      }
       if (failure !== null) setErrors((current) => ({ ...current, [id]: failure as string }))
     })()
   }, [queryClient])

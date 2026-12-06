@@ -6,12 +6,31 @@ import type { CapabilitySystemNotice } from '../../../../shared/capabilityDiscov
 export function cinnaNoticeSentence(notice: CapabilitySystemNotice): { text: string; icon: LucideIcon; tone: string } {
   const muted = 'text-[var(--color-text-muted)]'
   if (notice.kind === 'building_mode') return { text: 'Switched this chat to building mode', icon: Hammer, tone: muted }
-  const title = notice.title || 'the addon'
+  const action = notice.action ?? null
+  // A phase-2 action's item is not an addon (S5); phase 1 keeps its words.
+  const phase2 = action === 'use_in_chat' || action === 'delegate' || action === 'install_agent'
+  const title = notice.title || (phase2 ? 'the item' : 'the addon')
+  const success = 'text-[var(--color-success)]'
+  const danger = 'text-[var(--color-danger)]'
   switch (notice.state) {
-    case 'ready':
-      return { text: `Told the agent: ${title} is installed`, icon: CheckCircle2, tone: 'text-[var(--color-success)]' }
-    case 'failed':
-      return { text: `Told the agent: installing ${title} failed`, icon: XCircle, tone: 'text-[var(--color-danger)]' }
+    case 'ready': {
+      const text =
+        action === 'use_in_chat' ? `Told the agent: you shared ${title}`
+          : action === 'delegate' ? `Told the agent: you approved delegating to ${title}`
+            : action === 'install_agent' ? `Told the agent: ${title} is installed as a new agent`
+              : action === 'connect' ? `Told the agent: ${title} is connected`
+                : `Told the agent: ${title} is installed`
+      return { text, icon: CheckCircle2, tone: success }
+    }
+    case 'failed': {
+      const text =
+        action === 'use_in_chat' ? `Told the agent: sharing ${title} failed`
+          : action === 'delegate' ? `Told the agent: delegating to ${title} failed`
+            : action === 'install_agent' ? `Told the agent: installing ${title} as a new agent failed`
+              : action === 'connect' ? `Told the agent: connecting ${title} failed`
+                : `Told the agent: installing ${title} failed`
+      return { text, icon: XCircle, tone: danger }
+    }
     case 'dismissed':
       return { text: `Told the agent: you dismissed ${title}`, icon: CircleSlash, tone: muted }
     case 'undone':

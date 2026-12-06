@@ -10,11 +10,11 @@ import {
   CAPABILITY_AUTO_INSTALLS_MAX,
   capabilityRef,
   type CapabilityAction,
-  type CapabilityAddType,
   type CapabilityCredentialNeed,
   type CapabilityInstalledState,
   type CapabilityItem,
   type CapabilityKind,
+  type CapabilityMcpTransport,
   type CapabilityRow,
   type CapabilitySourceTrust
 } from '../../../shared/capabilityDiscovery'
@@ -54,18 +54,27 @@ export function sourceOfEntry(entry: DirectoryEntry): CapabilityRow['source'] | 
   return { type, id, name, trust }
 }
 
-/** `adds[]` from the entry's parts (core derives it from `components` the same way). */
+/** An MCP server's transport as the contract names it (`adds[].transport`); null when unknown. */
+export function mcpTransportOf(value: unknown): CapabilityMcpTransport | null {
+  if (value === 'stdio' || value === 'http' || value === 'sse') return value
+  return value === 'streamable-http' ? 'http' : null
+}
+
+/** `adds[]` from the entry's parts (core derives it from `components` the same way); MCP servers carry their transport (D13a). */
 export function addsOf(entry: DirectoryEntry): CapabilityRow['adds'] {
-  const adds: Array<{ type: CapabilityAddType; name: string }> = []
+  const adds: CapabilityRow['adds'] = []
   const parts = entry.components
   if (parts) {
     for (const skill of parts.skills) adds.push({ type: 'skill', name: skill.name })
     for (const command of parts.commands) adds.push({ type: 'command', name: command })
     for (const agent of parts.agents) adds.push({ type: 'agent', name: agent })
-    for (const server of parts.mcpServers) adds.push({ type: 'mcp_server', name: server.name })
+    for (const server of parts.mcpServers) adds.push({ type: 'mcp_server', name: server.name, transport: mcpTransportOf(server.transport) })
     if (parts.hooks && parts.hooks.events.length > 0) adds.push({ type: 'hooks', name: parts.hooks.events.join(', ') })
   } else if (entry.kind === 'skill') adds.push({ type: 'skill', name: entry.name })
-  else if (entry.kind === 'mcp') adds.push({ type: 'mcp_server', name: entry.name })
+  else if (entry.kind === 'mcp') {
+    const transport = entry.install && 'mcp' in entry.install ? mcpTransportOf(entry.install.mcp.transport) : null
+    adds.push({ type: 'mcp_server', name: entry.name, transport })
+  }
   return adds
 }
 
@@ -155,6 +164,8 @@ export function canRememberSource(policy: AddonPolicy, item: CapabilityItem | nu
   if (!item || policy.agentProposals !== 'auto_allowed' || item.source.trust !== 'admin') return false
   if (item.kind !== 'plugin' && item.kind !== 'skill') return false
   if (item.adds.some((add) => add.type === 'hooks')) return false
+  // D13a: a server it brings must be a remote one (http/sse); a local process, or one whose transport is unknown, is never remembered.
+  if (item.adds.some((add) => add.type === 'mcp_server' && add.transport !== 'http' && add.transport !== 'sse')) return false
   if (entry && (hasHooks(entry as DirectoryEntry) || hasStdio(entry as DirectoryEntry))) return false
   return true
 }
@@ -195,4 +206,16 @@ export function matchScore(entry: DirectoryEntry, words: string[]): number {
     .join(' ')
     .toLowerCase()
   return words.filter((word) => hay.includes(word)).length
+}
+
+const FOLDER_UUID = /^folder:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+
+/**
+ * D13b: the agent's `cinna-agent.json` id — what core's `local_agent` trust scope keys on — or null.
+ * A folder agent is keyed `folder:<manifest id>`; one without a manifest id has none, and the
+ * "for this agent" option is hidden. Never stamped here: stamping is the person's own act.
+ */
+export function localAgentIdOf(agentId: string): string | null {
+  const match = typeof agentId === 'string' ? FOLDER_UUID.exec(agentId) : null
+  return match ? match[1].toLowerCase() : null
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Loader2, PackageCheck, ShieldOff } from 'lucide-react'
 import { TRUSTED_SOURCES_KEY, useTrustedSources } from '../../hooks/useCapabilityProposals'
@@ -13,7 +13,23 @@ export const TRUSTED_SOURCES_TEXT = {
 } as const
 
 function scopeOf(source: CapabilityTrustedSourceDto): string {
+  if (source.scope === 'local_agent') {
+    // A folder agent named by its manifest id; this computer may not have it, so the id stands in for the name.
+    return source.agentName ? `${source.agentName} only` : `A desktop agent ${(source.localAgentId ?? '').slice(0, 8)}`.trim()
+  }
   return source.agentId === null ? 'All my agents' : `${source.agentName ?? 'One agent'} only`
+}
+
+/** The scope as shown: a nameless desktop agent's short id is set as code after the label. */
+function scopeNode(source: CapabilityTrustedSourceDto, scope: string): ReactNode {
+  if (source.scope !== 'local_agent' || source.agentName) return scope
+  const id = (source.localAgentId ?? '').slice(0, 8)
+  return id ? <>A desktop agent <code>{id}</code></> : scope
+}
+
+/** The scope's full fact, as the row's tooltip: the whole manifest id behind a shortened one. */
+function scopeTitleOf(source: CapabilityTrustedSourceDto, scope: string): string {
+  return source.scope === 'local_agent' && source.localAgentId ? `${scope} (agent id ${source.localAgentId})` : scope
 }
 
 /**
@@ -73,7 +89,7 @@ export function TrustedSourcesSection(): React.JSX.Element {
                 <div data-trusted-source={source.id} className="flex items-center gap-2">
                   <PackageCheck size={16} aria-hidden="true" className="shrink-0 text-[var(--color-text-muted)]" />
                   <span className="min-w-0 truncate text-[14px] font-medium text-[var(--color-text)]" title={source.sourceName}>{source.sourceName}</span>
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-text-muted)]">{scope}</span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-text-muted)]" title={scopeTitleOf(source, scope)}>{scopeNode(source, scope)}</span>
                   <SettingsIconButton
                     danger
                     title="Stop auto-installing"

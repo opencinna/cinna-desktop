@@ -22,6 +22,7 @@ const service = vi.hoisted(() => ({
   skipSignin: vi.fn(async () => ({ ok: true })),
   signin: vi.fn(async () => ({ ok: true })),
   undo: vi.fn(async () => ({ ok: true })),
+  act: vi.fn(async () => ({ ok: true })),
   switchToBuilding: vi.fn(async () => ({ ok: true })),
   buildingMode: vi.fn(() => true),
   trustedSources: vi.fn(() => []),
@@ -56,6 +57,15 @@ describe('capabilities IPC', () => {
     expect(service.signin).toHaveBeenCalledWith(SCOPE, 'p-1', 'skill:https://erp.example.com')
     await call(CAPABILITIES_IPC.switchToBuilding, null)
     expect(service.switchToBuilding).toHaveBeenCalledWith(SCOPE, '')
+  })
+
+  it('passes a card action only when it is one of the card actions', async () => {
+    await call(CAPABILITIES_IPC.act, { proposalId: 'p-1', action: 'use_in_chat' })
+    expect(service.act).toHaveBeenCalledWith(SCOPE, 'p-1', 'use_in_chat')
+    for (const action of ['finish_setup', 'rm -rf', { open: true }, undefined]) {
+      expect(await call(CAPABILITIES_IPC.act, { proposalId: 'p-1', action })).toMatchObject({ ok: false, code: 'action_not_available' })
+    }
+    expect(service.act).toHaveBeenCalledTimes(1)
   })
 
   it('refuses before activation', () => {

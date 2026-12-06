@@ -5,9 +5,12 @@ import { capabilityProposals, capabilitySourceTrust } from './schema'
 import type { CapabilityProposalState } from '../../shared/capabilityDiscovery'
 
 export type CapabilityProposalRow = typeof capabilityProposals.$inferSelect
-export type CapabilityProposalInsert = Omit<CapabilityProposalRow, 'id' | 'createdAt' | 'updatedAt' | 'continuationPosted' | 'canRemember'> & {
+export type CapabilityProposalInsert = Omit<CapabilityProposalRow, 'id' | 'createdAt' | 'updatedAt' | 'continuationPosted' | 'canRemember' | 'action' | 'brief' | 'article'> & {
   continuationPosted?: boolean
   canRemember?: boolean
+  action?: CapabilityProposalRow['action']
+  brief?: string | null
+  article?: CapabilityProposalRow['article']
 }
 export type CapabilityProposalPatch = Partial<Omit<CapabilityProposalRow, 'id' | 'profileUserId' | 'chatId' | 'agentId' | 'createdAt'>>
 export type CapabilitySourceTrustRow = typeof capabilitySourceTrust.$inferSelect
@@ -23,7 +26,17 @@ export const OPEN_PROPOSAL_STATES: CapabilityProposalState[] = ['proposed', 'ins
  */
 export const capabilityProposalRepo = {
   insert(values: CapabilityProposalInsert, now = Date.now()): CapabilityProposalRow {
-    const row: CapabilityProposalRow = { ...values, id: randomUUID(), continuationPosted: values.continuationPosted ?? false, canRemember: values.canRemember ?? false, createdAt: now, updatedAt: now }
+    const row: CapabilityProposalRow = {
+      ...values,
+      id: randomUUID(),
+      continuationPosted: values.continuationPosted ?? false,
+      canRemember: values.canRemember ?? false,
+      action: values.action ?? null,
+      brief: values.brief ?? null,
+      article: values.article ?? null,
+      createdAt: now,
+      updatedAt: now
+    }
     getDb().insert(capabilityProposals).values(row).run()
     return row
   },

@@ -304,6 +304,7 @@ import type {
 import {
   CAPABILITIES_IPC,
   type CapabilityActionResult,
+  type CapabilityCardAction,
   type CapabilityProposalDto,
   type CapabilitySimpleResult,
   type CapabilityTrustedSourceDto
@@ -2802,6 +2803,9 @@ const api = {
     signin: (proposalId: string, slot: string): Promise<CapabilityActionResult> =>
       ipcRenderer.invoke(CAPABILITIES_IPC.signin, { proposalId, slot }),
     undo: (proposalId: string): Promise<CapabilityActionResult> => ipcRenderer.invoke(CAPABILITIES_IPC.undo, { proposalId }),
+    /** The card's action by name (`open` changes nothing; `install`/`connect` are Install). */
+    act: (proposalId: string, action: CapabilityCardAction): Promise<CapabilityActionResult> =>
+      ipcRenderer.invoke(CAPABILITIES_IPC.act, { proposalId, action }),
     switchToBuilding: (chatId: string): Promise<CapabilitySimpleResult> => ipcRenderer.invoke(CAPABILITIES_IPC.switchToBuilding, { chatId }),
     buildingMode: (chatId: string): Promise<boolean> => ipcRenderer.invoke(CAPABILITIES_IPC.buildingMode, { chatId }),
     trustedSources: (): Promise<CapabilityTrustedSourceDto[]> => ipcRenderer.invoke(CAPABILITIES_IPC.trustedSources),

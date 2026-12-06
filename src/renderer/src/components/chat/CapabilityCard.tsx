@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Ban,
   BadgeCheck,
+  BookOpen,
   Bot,
   Check,
   CheckCircle2,
@@ -16,15 +17,18 @@ import {
   KeyRound,
   Library,
   Loader2,
+  MessageSquareShare,
   PackageSearch,
   Plug,
   Puzzle,
   RefreshCw,
+  Send,
   ShieldCheck,
   SkipForward,
   SquareSlash,
   TerminalSquare,
   Undo2,
+  UserPlus,
   Users,
   Webhook,
   X,
@@ -37,14 +41,17 @@ import { useUIStore } from '../../stores/ui.store'
 import { ambientMeshStyle } from '../ui/ambientMesh'
 import { NoticeButton, NoticeSplitButton, StableLabel } from './ComposerNoticePanel'
 import { useCapabilityProposalsContext, type CapabilityActionKind, type CapabilityProposalsValue } from '../../hooks/useCapabilityProposals'
-import type {
-  CapabilityAddType,
-  CapabilityKind,
-  CapabilityProposalDto,
-  CapabilityRefusalCode,
-  CapabilitySourceTrust,
-  CapabilityStep,
-  CapabilityProgressStep
+import {
+  CAPABILITY_ARTICLE_MAX,
+  type CapabilityAddType,
+  type CapabilityAgentSubKind,
+  type CapabilityCardAction,
+  type CapabilityKind,
+  type CapabilityProposalDto,
+  type CapabilityRefusalCode,
+  type CapabilitySourceTrust,
+  type CapabilityStep,
+  type CapabilityProgressStep
 } from '../../../../shared/capabilityDiscovery'
 
 /**
@@ -58,8 +65,8 @@ import type {
  * scale, the ask-block shell of `BuildBriefCard` while it waits on the user.
  */
 
-const KIND_ICON: Record<CapabilityKind, LucideIcon> = { plugin: Puzzle, skill: GraduationCap, mcp: Plug }
-const KIND_WORD: Record<CapabilityKind, string> = { plugin: 'Plugin', skill: 'Skill', mcp: 'MCP server' }
+const KIND_ICON: Record<CapabilityKind, LucideIcon> = { plugin: Puzzle, skill: GraduationCap, mcp: Plug, knowledge: BookOpen, agent: Bot }
+const KIND_WORD: Record<CapabilityKind, string> = { plugin: 'Plugin', skill: 'Skill', mcp: 'MCP server', knowledge: 'Knowledge', agent: 'Agent' }
 const ADD_ICON: Record<CapabilityAddType, LucideIcon> = { skill: GraduationCap, command: SquareSlash, agent: Bot, mcp_server: Plug, hooks: Webhook }
 const ADD_WORD: Record<CapabilityAddType, string> = { skill: 'Skill', command: 'Command', agent: 'Agent', mcp_server: 'MCP server', hooks: 'Hooks' }
 const TRUST: Record<CapabilitySourceTrust, { icon: LucideIcon; text: string }> = {
@@ -67,6 +74,7 @@ const TRUST: Record<CapabilitySourceTrust, { icon: LucideIcon; text: string }> =
   catalog: { icon: Library, text: "Published to this server's skills catalog" },
   public: { icon: Globe, text: 'From a public directory, not reviewed on this server' }
 }
+const CATALOG_AGENT_TRUST = { icon: Library, text: "Published to this instance's agent catalog" }
 
 export const CAPABILITY_STEP_LABELS: Record<CapabilityStep, string> = {
   wait_turn: "Waiting for the agent's turn to end",
@@ -75,7 +83,8 @@ export const CAPABILITY_STEP_LABELS: Record<CapabilityStep, string> = {
   connectors: 'Starting connectors',
   credentials: 'Preparing credentials',
   link: 'Adding to the agent',
-  connect: 'Connecting'
+  connect: 'Connecting',
+  create_agent: 'Installing the agent'
 }
 
 export const CAPABILITY_REFUSAL_TEXT: Record<CapabilityRefusalCode, string> = {
@@ -90,6 +99,10 @@ export const CAPABILITY_REFUSAL_TEXT: Record<CapabilityRefusalCode, string> = {
 
 const PENDING_LABEL: Record<string, string> = {
   install: 'Starting install…',
+  connect: 'Connecting…',
+  use_in_chat: 'Sharing…',
+  delegate: 'Delegating…',
+  install_agent: 'Installing…',
   dismiss: 'Dismissing…',
   retry: 'Retrying…',
   skip: 'Skipping…',
@@ -99,9 +112,78 @@ const PENDING_LABEL: Record<string, string> = {
 const LINE = 'text-[11px] text-[var(--color-text-secondary)]'
 const MUTED = 'text-[var(--color-text-muted)]'
 
+/**
+ * Which card a proposal is drawn as (S1). `addon` is the phase-1 card (plugin,
+ * skill, MCP; also a proposal with no kind, a refusal before any item). A kind,
+ * agent sub-kind or offered action this client does not know is the generic
+ * card: the title, the summary and Dismiss, nothing it cannot stand behind.
+ */
+type CardKind = 'addon' | 'knowledge' | 'agent' | 'generic'
+
+/** The actions a card's primary button can run; `open` is the title, never a button. */
+type PrimaryAction = Exclude<CapabilityCardAction, 'open'>
+const PRIMARY_ACTIONS: readonly PrimaryAction[] = ['install', 'connect', 'use_in_chat', 'delegate', 'install_agent']
+const PRIMARY: Record<PrimaryAction, { label: string; icon: LucideIcon }> = {
+  install: { label: 'Install', icon: Download },
+  connect: { label: 'Connect', icon: Plug },
+  use_in_chat: { label: 'Use in this chat', icon: MessageSquareShare },
+  delegate: { label: 'Delegate', icon: Send },
+  install_agent: { label: 'Install as new agent', icon: UserPlus }
+}
+
+/**
+ * The primary button's action: the first non-`open` one the card offers. A
+ * phase-1 proposal that lists none (an older main, a stored row) keeps its
+ * Install (Connect for an MCP server).
+ */
+function primaryActionOf(proposal: CapabilityProposalDto): PrimaryAction | null {
+  const offered = (proposal.actions ?? []).find((action): action is PrimaryAction => (PRIMARY_ACTIONS as readonly string[]).includes(action))
+  if (offered) return offered
+  if (proposal.kind === 'mcp') return 'connect'
+  if (proposal.kind === null || proposal.kind === 'plugin' || proposal.kind === 'skill') return 'install'
+  return null
+}
+
+/** An agent proposal's sub-kind: the item's, else what the action that ran implies. */
+function agentSubKindOf(proposal: CapabilityProposalDto): CapabilityAgentSubKind | null {
+  const sub = proposal.item?.agent?.sub_kind
+  if (sub) return sub
+  if (proposal.action === 'delegate') return 'own_agent'
+  if (proposal.action === 'install_agent') return 'catalog_agent'
+  return null
+}
+
+function cardKindOf(proposal: CapabilityProposalDto): CardKind {
+  const base = ((): CardKind => {
+    switch (proposal.kind) {
+      case null:
+      case 'plugin':
+      case 'skill':
+      case 'mcp':
+        return 'addon'
+      case 'knowledge':
+        return 'knowledge'
+      case 'agent':
+        return agentSubKindOf(proposal) === 'discoverable_agent' ? 'generic' : 'agent'
+      default:
+        return 'generic'
+    }
+  })()
+  if (base !== 'generic' && proposal.state === 'proposed' && primaryActionOf(proposal) === null) return 'generic'
+  return base
+}
+
+const CARD_NAME: Record<CardKind, string> = { addon: 'Addon proposal', knowledge: 'Knowledge proposal', agent: 'Agent proposal', generic: 'Proposal' }
+
 /** The card's title: the catalog's, never the agent's. */
-function titleOf(proposal: CapabilityProposalDto): string {
-  return proposal.item?.title || 'Addon proposal'
+function titleOf(proposal: CapabilityProposalDto, kind: CardKind = cardKindOf(proposal)): string {
+  return proposal.item?.title || CARD_NAME[kind]
+}
+
+/** The title opens the item's page in the browser: offered while proposed, the item's page after. */
+function opensInBrowser(proposal: CapabilityProposalDto): boolean {
+  if (proposal.state === 'proposed') return (proposal.actions ?? []).includes('open')
+  return !!proposal.item?.web_url
 }
 
 /** Final states drawn as one line, with their details behind a chevron. */
@@ -185,12 +267,14 @@ function ProposalCard({ proposal, ctx }: { proposal: CapabilityProposalDto; ctx:
   const open = override ?? (!collapsed || !startedFinal)
   const showDetails = open
   const item = proposal.item
-  const title = titleOf(proposal)
-  const KindIcon = proposal.kind ? KIND_ICON[proposal.kind] : PackageSearch
+  const kind = cardKindOf(proposal)
+  const title = titleOf(proposal, kind)
+  const KindIcon = kind !== 'generic' && proposal.kind ? KIND_ICON[proposal.kind] ?? PackageSearch : PackageSearch
+  const openable = kind !== 'generic' && opensInBrowser(proposal)
   const pending = ctx.pendingOf(proposal.id)
   const error = ctx.errorOf(proposal.id)
   const asks = asksUser(proposal)
-  const actions = <ActionRow proposal={proposal} ctx={ctx} pending={pending} />
+  const actions = <ActionRow proposal={proposal} ctx={ctx} pending={pending} kind={kind} />
   const hasActions = actionsFor(proposal, ctx.building)
   const canExpand = collapsed && (item !== null || proposal.reason.trim() !== '')
 
@@ -210,8 +294,9 @@ function ProposalCard({ proposal, ctx }: { proposal: CapabilityProposalDto; ctx:
       ref={containerRef}
       tabIndex={-1}
       role="group"
-      aria-label={`Addon proposal: ${title}`}
+      aria-label={`${CARD_NAME[kind]}: ${title}`}
       data-capability-card={proposal.state}
+      data-capability-card-kind={kind}
       data-tone={asks ? 'ask' : undefined}
       style={ambientMeshStyle(proposal.id)}
       className={
@@ -222,8 +307,17 @@ function ProposalCard({ proposal, ctx }: { proposal: CapabilityProposalDto; ctx:
       <div className="flex items-start gap-2">
         <KindIcon size={14} aria-hidden="true" className={`mt-0.5 shrink-0 ${asks ? 'text-[var(--color-accent)]' : MUTED}`} />
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-0 truncate text-[13px] font-medium text-[var(--color-text)]" title={title}>{title}</span>
-          {proposal.kind && (
+          {openable ? (
+            // Sandboxed renderer: never an <a href>; main opens the item's page in the system browser.
+            <button type="button" aria-label={`${title}, opens in a browser`} title={`${title} — opens in a browser`}
+              onClick={() => ctx.run(proposal, 'open')}
+              className="min-w-0 truncate rounded text-left text-[13px] font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]">
+              {title}
+            </button>
+          ) : (
+            <span className="min-w-0 truncate text-[13px] font-medium text-[var(--color-text)]" title={title}>{title}</span>
+          )}
+          {kind !== 'generic' && proposal.kind && (
             <span data-capability-kind={proposal.kind} className="shrink-0 rounded bg-[var(--color-bg-tertiary)] px-1 text-[10px] text-[var(--color-text-secondary)]">{KIND_WORD[proposal.kind]}</span>
           )}
           {item?.version && (
@@ -239,10 +333,10 @@ function ProposalCard({ proposal, ctx }: { proposal: CapabilityProposalDto; ctx:
         )}
       </div>
 
-      {showDetails && <Details proposal={proposal} />}
+      {showDetails && <Details proposal={proposal} kind={kind} title={title} />}
 
       <div className="mt-2">
-        <StateBlock proposal={proposal} ctx={ctx} pending={pending} />
+        <StateBlock proposal={proposal} ctx={ctx} pending={pending} kind={kind} title={title} />
       </div>
 
       {hasActions && <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">{actions}</div>}
@@ -255,10 +349,16 @@ function ProposalCard({ proposal, ctx }: { proposal: CapabilityProposalDto; ctx:
   )
 }
 
-/** Blocks 2–5: the catalog's facts, then the agent's reason as plain text. */
-function Details({ proposal }: { proposal: CapabilityProposalDto }): React.JSX.Element {
+/** Blocks 2–5: the catalog's facts, then the agent's reason (and an own agent's brief) as plain text. */
+function Details({ proposal, kind, title }: { proposal: CapabilityProposalDto; kind: CardKind; title: string }): React.JSX.Element {
   const item = proposal.item
-  const trust = item ? TRUST[item.source.trust] : null
+  if (kind === 'generic') {
+    return <>{item?.summary && <p className="mt-1 line-clamp-2 break-words text-[12px] text-[var(--color-text-secondary)]">{item.summary}</p>}</>
+  }
+  const subKind = kind === 'agent' ? agentSubKindOf(proposal) : null
+  const trust = !item || subKind === 'own_agent' ? null : subKind === 'catalog_agent' ? CATALOG_AGENT_TRUST : TRUST[item.source.trust]
+  const sourceText = subKind === 'own_agent' ? 'Your agents' : item?.source.name
+  const publisher = item?.publisher && item.publisher.name !== item.source.name ? item.publisher : null
   const adds = item?.adds ?? []
   const shownAdds = adds.slice(0, 3)
   const moreAdds = adds.slice(3)
@@ -269,10 +369,10 @@ function Details({ proposal }: { proposal: CapabilityProposalDto }): React.JSX.E
       {item?.summary && <p className="mt-1 line-clamp-2 break-words text-[12px] text-[var(--color-text-secondary)]">{item.summary}</p>}
       {item && (
         <div className={`mt-1 flex flex-wrap items-center gap-x-1 ${LINE}`}>
-          {item.publisher && (
+          {publisher && (
             <>
-              <span>{item.publisher.name}</span>
-              {item.publisher.verified && (
+              <span>{publisher.name}</span>
+              {publisher.verified && (
                 <span title="Verified publisher" className="inline-flex">
                   <BadgeCheck size={12} aria-hidden="true" className="text-[var(--color-accent)]" />
                   <span className="sr-only">Verified publisher</span>
@@ -281,7 +381,7 @@ function Details({ proposal }: { proposal: CapabilityProposalDto }): React.JSX.E
               <span aria-hidden="true">·</span>
             </>
           )}
-          <span>{item.source.name}</span>
+          <span>{sourceText}</span>
           {trust && (
             <span title={trust.text} className={`inline-flex ${MUTED}`}>
               <trust.icon size={12} aria-hidden="true" />
@@ -340,6 +440,13 @@ function Details({ proposal }: { proposal: CapabilityProposalDto }): React.JSX.E
           <span className="font-medium text-[var(--color-text)]">Agent:</span> {proposal.reason}
         </p>
       )}
+      {subKind === 'own_agent' && proposal.brief && (
+        // The request the delegate receives, in the agent's words: plain text, never truncated, scrolls when long.
+        <div data-capability-brief className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-[var(--color-bg-tertiary)] px-2 py-1.5 text-[11px] text-[var(--color-text-secondary)]">
+          <span className="font-medium text-[var(--color-text)]">Agent's brief for {title}:</span>
+          {'\n'}{proposal.brief}
+        </div>
+      )}
     </>
   )
 }
@@ -353,7 +460,52 @@ function StatusLine({ icon: Icon, tone, children }: { icon: LucideIcon; tone?: s
   )
 }
 
-function StateBlock({ proposal, ctx, pending }: { proposal: CapabilityProposalDto; ctx: CapabilityProposalsValue; pending: CapabilityActionKind | null }): React.JSX.Element | null {
+/** A refusal in one sentence, in the words of the card's kind; else the phase-1 sentence. */
+function refusalText(proposal: CapabilityProposalDto, kind: CardKind): string | null {
+  const code = proposal.refusal?.code
+  if (!code) return null
+  if (kind === 'knowledge' && code === 'not_found') return 'This article is gone or no longer shared with you.'
+  if (kind === 'agent') {
+    if (code === 'not_found') return 'This agent is no longer available to you.'
+    if (code === 'not_runnable') return "This agent can't be connected from this app."
+    if (code === 'already_installed' && agentSubKindOf(proposal) === 'catalog_agent') return 'You already have this agent.'
+  }
+  return CAPABILITY_REFUSAL_TEXT[code] ?? null
+}
+
+/** What a failed action reads: the error's own sentence, else "<verb> failed."; never the steps it got through. */
+function failedText(proposal: CapabilityProposalDto, kind: CardKind): string {
+  if (kind === 'addon') {
+    return proposal.error?.code === 'interrupted' ? 'The install was interrupted.' : proposal.error?.message || 'The install failed.'
+  }
+  if (proposal.error?.code === 'interrupted') return 'The action was interrupted.'
+  const sub = kind === 'agent' ? agentSubKindOf(proposal) : null
+  const verb = kind === 'knowledge' ? 'Sharing' : sub === 'own_agent' ? 'Delegating' : sub === 'catalog_agent' ? 'Installing the agent' : 'The action'
+  return proposal.error?.message || `${verb} failed.`
+}
+
+/** A finished action, in the words of the card's kind. */
+function readyText(proposal: CapabilityProposalDto, kind: CardKind, title: string): string {
+  if (kind === 'addon') return 'Installed'
+  if (kind === 'knowledge') {
+    const cut = proposal.outcome?.articleTruncated ? ` (cut to the first ${CAPABILITY_ARTICLE_MAX.toLocaleString('en-US')} characters)` : ''
+    return `Shared with the agent${cut}`
+  }
+  if (kind === 'agent') {
+    const sub = agentSubKindOf(proposal)
+    if (sub === 'own_agent') return `Approved: the agent hands this to ${title} next`
+    if (sub === 'catalog_agent') return proposal.outcome?.agentName ? `Installed as ${proposal.outcome.agentName}` : 'Installed as a new agent'
+  }
+  return 'Done'
+}
+
+function StateBlock({ proposal, ctx, pending, kind, title }: {
+  proposal: CapabilityProposalDto
+  ctx: CapabilityProposalsValue
+  pending: CapabilityActionKind | null
+  kind: CardKind
+  title: string
+}): React.JSX.Element | null {
   const sourceName = proposal.item?.source.name ?? 'this source'
   const provenance = proposal.auto && (proposal.state === 'installing' || proposal.state === 'needs_signin' || proposal.state === 'ready' || proposal.state === 'failed')
     ? (
@@ -383,7 +535,7 @@ function StateBlock({ proposal, ctx, pending }: { proposal: CapabilityProposalDt
         })
         return (
           <>
-            <StatusLine icon={CheckCircle2} tone="text-[var(--color-success)]">Installed</StatusLine>
+            <StatusLine icon={CheckCircle2} tone="text-[var(--color-success)]">{readyText(proposal, kind, title)}</StatusLine>
             {skippedNames.length > 0 && (
               <StatusLine icon={AlertTriangle} tone="text-[var(--color-warning)]">Not signed in to {skippedNames.join(', ')}</StatusLine>
             )}
@@ -396,16 +548,14 @@ function StateBlock({ proposal, ctx, pending }: { proposal: CapabilityProposalDt
         return <StatusLine icon={Undo2}>Removed — it had been installed automatically</StatusLine>
       case 'failed':
         return (
-          <StatusLine icon={XCircle} tone="text-[var(--color-danger)]">
-            {proposal.error?.code === 'interrupted' ? 'The install was interrupted.' : proposal.error?.message || 'The install failed.'}
-          </StatusLine>
+          <StatusLine icon={XCircle} tone="text-[var(--color-danger)]">{failedText(proposal, kind)}</StatusLine>
         )
       case 'refused':
         return (
           <StatusLine icon={Ban}>
             {proposal.refusal?.code === 'conversation_mode' && ctx.building
               ? 'Building mode is on.'
-              : (proposal.refusal && CAPABILITY_REFUSAL_TEXT[proposal.refusal.code]) || 'Not proposed.'}
+              : refusalText(proposal, kind) || 'Not proposed.'}
           </StatusLine>
         )
       default:
@@ -432,7 +582,7 @@ const STEP_ICON: Record<CapabilityProgressStep['status'], { icon: LucideIcon; to
 function ProgressList({ steps }: { steps: CapabilityProgressStep[] }): React.JSX.Element {
   const rows = steps.length > 0 ? steps : [{ step: null, status: 'running' as const, detail: null }]
   return (
-    <ul aria-live="polite" aria-label="Install progress" className="space-y-0.5">
+    <ul aria-live="polite" aria-label="Progress" className="space-y-0.5">
       {rows.map((row, index) => {
         const look = STEP_ICON[row.status]
         return (
@@ -527,30 +677,38 @@ function Action({ proposal, ctx, pending, action, label, icon: Icon, primary = f
   )
 }
 
-function ActionRow({ proposal, ctx, pending }: { proposal: CapabilityProposalDto; ctx: CapabilityProposalsValue; pending: CapabilityActionKind | null }): React.JSX.Element | null {
+function ActionRow({ proposal, ctx, pending, kind }: { proposal: CapabilityProposalDto; ctx: CapabilityProposalsValue; pending: CapabilityActionKind | null; kind: CardKind }): React.JSX.Element | null {
   const common = { proposal, ctx, pending }
   switch (proposal.state) {
     case 'proposed': {
+      const primary = kind === 'generic' ? null : primaryActionOf(proposal)
+      if (!primary) return <Action {...common} action="dismiss" label="Dismiss" icon={X} />
       const sourceName = proposal.item?.source.name ?? 'this source'
+      const look = PRIMARY[primary]
+      // "Always install from…" rides on an install (Connect is the MCP server's install), as in phase 1.
+      const remember = proposal.canRememberSource && (primary === 'install' || primary === 'connect')
       return (
         <>
           <Action {...common} action="dismiss" label="Dismiss" icon={X} />
-          {proposal.canRememberSource ? (
+          {remember ? (
             <NoticeSplitButton
-              label="Install"
-              icon={Download}
-              pending={isInstall(pending)}
-              pendingLabel={PENDING_LABEL.install}
+              label={look.label}
+              icon={look.icon}
+              pending={pending === primary || isInstall(pending)}
+              pendingLabel={PENDING_LABEL[primary]}
               disabled={pending !== null}
-              onClick={() => ctx.run(proposal, 'install')}
-              moreLabel="More install options"
-              heading={`Always install from ${sourceName}`}
+              onClick={() => ctx.run(proposal, primary)}
+              moreLabel={primary === 'connect' ? 'More connect options' : 'More install options'}
+              heading={`Always ${primary === 'connect' ? 'connect' : 'install'} from ${sourceName}`}
               items={[
+                ...(proposal.canRememberForAgent
+                  ? [{ label: 'For this agent', icon: Bot, disabled: pending !== null, onSelect: () => ctx.run(proposal, 'install-agent') }]
+                  : []),
                 { label: 'For all my agents', icon: Users, disabled: pending !== null, onSelect: () => ctx.run(proposal, 'install-user') }
               ]}
             />
           ) : (
-            <Action {...common} action="install" label="Install" icon={Download} primary />
+            <Action {...common} action={primary} label={look.label} icon={look.icon} primary />
           )}
         </>
       )

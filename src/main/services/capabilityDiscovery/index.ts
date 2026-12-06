@@ -5,8 +5,8 @@
  * `hub/core.ts` calls once at start.
  *
  * Core service — no Electron. Platform work goes through the services it
- * calls (the system browser through `serviceCredentialService`, the renderer
- * through `publishEvent`).
+ * calls (the system browser through `serviceCredentialService` and the host's
+ * `shell.openExternal`, the renderer through `publishEvent`).
  */
 
 import { reloadPicksUpNewAddons } from '../../agents/drivers/sessionAddons'
@@ -21,6 +21,7 @@ import { messageRepo } from '../../db/messages'
 import { mcpProviderRepo } from '../../db/mcpProviders'
 import { userRepo } from '../../db/users'
 import { onPublishedEvent, publishEvent } from '../../host/events'
+import { runtimeHost } from '../../host/runtimeHost'
 import { createLogger } from '../../logger/logger'
 import { mcpManager } from '../../mcp/manager'
 import { onMcpToolsChanged } from '../../mcp/toolChanges'
@@ -29,6 +30,7 @@ import { SERVICE_CREDENTIALS_CHANGED } from '../../../shared/serviceCredentials'
 import { effectiveEngine } from '../../../shared/engine'
 import { addonDirectory } from '../addonDirectory'
 import { addonPolicies } from '../addonDirectory/policy'
+import { catalogService } from '../catalogService'
 import { cinnaSend } from '../cinna-http'
 import { inboxService } from '../inboxService'
 import { localAgentService } from '../localAgents/localAgentService'
@@ -136,7 +138,13 @@ export const capabilityService = createCapabilityService({
   publish: (channel, payload) => publishEvent(channel, payload, 'all'),
   currentScope: (): CapabilityScope | null =>
     userActivation.isActivated() ? { profileUserId: getProfileScopeUserId(), settingsUserId: getSettingsScopeUserId() } : null,
-  log: (level, message, fields) => logger[level](message, fields ?? {})
+  log: (level, message, fields) => logger[level](message, fields ?? {}),
+  openExternal: (url) => runtimeHost.shell.openExternal(url),
+  quickInstallAgent: async (profileUserId, bundleId) => {
+    // The install's id is the new agent's id.
+    const installed = await catalogService.quickInstall(profileUserId, bundleId)
+    return { agentId: installed.installId, agentName: installed.agentName }
+  }
 })
 
 /** The agent's capability tools for one folder agent's own session in one chat. */

@@ -133,6 +133,38 @@ describe('a continuation', () => {
     expect(screen.getByText('Switched this chat to building mode')).toBeTruthy()
   })
 
+  it('says each phase-2 action by its own verb, and keeps the phase-1 words when the notice names none', () => {
+    const row = (id: string, state: string, action: string | null, title = 'Pricing FAQ') =>
+      ({ id, role: 'system', content: '[Cinna] x', parts: [{ kind: 'cinna_notice', text: '', notice: { kind: 'capability_proposal', proposalId: 'p', state, title, ...(action ? { action } : {}) } }] })
+    data.messages = [
+      row('a', 'ready', 'use_in_chat'),
+      row('b', 'ready', 'delegate', 'Research agent'),
+      row('c', 'ready', 'install_agent', 'Invoice bot'),
+      row('d', 'ready', 'connect', 'Linear'),
+      row('e', 'ready', 'install', 'Company ERP'),
+      row('f', 'failed', 'use_in_chat'),
+      row('g', 'failed', 'delegate', 'Research agent'),
+      row('h', 'failed', 'install_agent', 'Invoice bot'),
+      row('i', 'failed', 'connect', 'Linear'),
+      row('j', 'ready', 'use_in_chat', ''),
+      row('k', 'dismissed', 'delegate', 'Research agent')
+    ]
+    mount()
+    for (const text of [
+      'Told the agent: you shared Pricing FAQ',
+      'Told the agent: you approved delegating to Research agent',
+      'Told the agent: Invoice bot is installed as a new agent',
+      'Told the agent: Linear is connected',
+      'Told the agent: Company ERP is installed',
+      'Told the agent: sharing Pricing FAQ failed',
+      'Told the agent: delegating to Research agent failed',
+      'Told the agent: installing Invoice bot as a new agent failed',
+      'Told the agent: connecting Linear failed',
+      'Told the agent: you shared the item',
+      'Told the agent: you dismissed Research agent'
+    ]) expect(screen.getByText(text)).toBeTruthy()
+  })
+
   it('leaves a system row without a notice to the system-turn block', () => {
     data.messages = [{ id: 'm5', role: 'system', content: 'Task prompt' }]
     mount()

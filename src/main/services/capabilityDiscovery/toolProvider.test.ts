@@ -43,7 +43,7 @@ describe('CapabilitiesToolProvider', () => {
     [{ q: '   ' }, /q must be/],
     [{ q: 'x'.repeat(201) }, /q must be/],
     [{ q: 7 }, /q must be/],
-    [{ q: 'erp', kinds: ['plugin', 'agent'] }, /kinds must/],
+    [{ q: 'erp', kinds: ['plugin', 'robot'] }, /kinds must/],
     [{ q: 'erp', kinds: [] }, /kinds must/],
     [{ q: 'erp', kinds: 'plugin' }, /kinds must/],
     [{ q: 'erp', limit: 0 }, /limit must/],
@@ -78,13 +78,16 @@ describe('CapabilitiesToolProvider', () => {
     const answer = { data: [], count: 0 }
     const { provider, backend } = build({ search: vi.fn(async () => answer) })
     const result = await provider.callTool(CAPABILITIES_SEARCH_TOOL, { q: ' company erp ' })
-    expect(backend.search).toHaveBeenCalledWith(session, { q: 'company erp', kinds: ['plugin', 'skill', 'mcp'], limit: 10 })
+    // No kinds: null, so the service applies its default (knowledge only for a long enough query).
+    expect(backend.search).toHaveBeenCalledWith(session, { q: 'company erp', kinds: null, limit: 10 })
     expect(result).toEqual({ content: JSON.stringify(answer), structuredContent: answer })
     await provider.callTool(CAPABILITIES_SEARCH_TOOL, { q: 'erp', kinds: ['mcp', 'mcp'], limit: 25 })
     expect(backend.search).toHaveBeenLastCalledWith(session, { q: 'erp', kinds: ['mcp'], limit: 25 })
     // Too many is clamped to the most there is, not refused.
     await provider.callTool(CAPABILITIES_SEARCH_TOOL, { q: 'erp', limit: 500 })
-    expect(backend.search).toHaveBeenLastCalledWith(session, { q: 'erp', kinds: ['plugin', 'skill', 'mcp'], limit: 50 })
+    expect(backend.search).toHaveBeenLastCalledWith(session, { q: 'erp', kinds: null, limit: 50 })
+    await provider.callTool(CAPABILITIES_SEARCH_TOOL, { q: 'erp', kinds: ['knowledge', 'agent'] })
+    expect(backend.search).toHaveBeenLastCalledWith(session, { q: 'erp', kinds: ['knowledge', 'agent'], limit: 10 })
   })
 
   it('answers a refusal as a normal result, not an error', async () => {
@@ -100,6 +103,39 @@ describe('CapabilitiesToolProvider', () => {
     const result = await provider.callTool(CAPABILITIES_PROPOSE_TOOL, { ref: 'core-marketplace:abc', reason: ' Reads invoices from the ERP. ' }, { toolCallId: 'call-7' })
     expect(backend.propose).toHaveBeenCalledWith(session, { ref: 'core-marketplace:abc', reason: 'Reads invoices from the ERP.' }, 'call-7')
     expect(result.structuredContent).toEqual({ status: 'proposed', proposal_id: 'p-1', title: 'Company ERP', version: '1.0.0' })
+  })
+
+  it('offers all five kinds, says when knowledge is searched, and takes a brief on propose (contract 1.37)', () => {
+    const { provider } = build()
+    const [search, propose] = provider.getTools()
+    const searchProps = search.inputSchema.properties as Record<string, { items?: { enum: string[] }; description?: string; maxLength?: number }>
+    expect(searchProps.kinds.items!.enum).toEqual(['plugin', 'skill', 'mcp', 'knowledge', 'agent'])
+    expect(searchProps.kinds.description).toMatch(/knowledge is included only when `q` has 3\+ characters/)
+    const proposeProps = propose.inputSchema.properties as Record<string, { maxLength?: number; minLength?: number }>
+    expect(proposeProps.brief).toMatchObject({ minLength: 1, maxLength: 1000 })
+    expect(propose.inputSchema.required).toEqual(['ref', 'reason'])
+    expect(search.description).toMatch(/knowledge articles and agents/)
+    expect(search.description).toMatch(/`actions`/)
+    expect(propose.description).toMatch(/Use in this chat, Delegate, Install as new agent/)
+    expect(propose.description).toMatch(/`brief`/)
+  })
+
+  it('passes a trimmed brief to propose, and refuses a bad one as invalid_input', async () => {
+    const { provider, backend } = build()
+    await provider.callTool(CAPABILITIES_PROPOSE_TOOL, { ref: 'agent:a-1', reason: 'Books invoices.', brief: '  Book March.  ' }, { toolCallId: 'c1' })
+    expect(backend.propose).toHaveBeenCalledWith(session, { ref: 'agent:a-1', reason: 'Books invoices.', brief: 'Book March.' }, 'c1')
+    for (const brief of ['', '   ', 'b'.repeat(1001), 7]) {
+      const result = await provider.callTool(CAPABILITIES_PROPOSE_TOOL, { ref: 'agent:a-1', reason: 'r', brief })
+      expect(result.structuredContent).toEqual({ error: { code: 'invalid_input', message: expect.stringMatching(/brief must/) } })
+    }
+    expect(backend.propose).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers the service’s own input fault (an own agent without a brief) as isError invalid_input', async () => {
+    const message = 'brief is required to propose an agent for delegation'
+    const { provider } = build({ propose: vi.fn(async () => ({ fault: { code: 'invalid_input' as const, message } })) })
+    const result = await provider.callTool(CAPABILITIES_PROPOSE_TOOL, { ref: 'agent:a-1', reason: 'r' })
+    expect(result).toEqual({ content: message, isError: true, structuredContent: { error: { code: 'invalid_input', message } } })
   })
 
   it('answers invalid_session when the chat is no longer this agent’s', async () => {

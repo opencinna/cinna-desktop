@@ -316,7 +316,7 @@ async function scenario(cinna: CinnaApp, upTo: 'all' | 'signin'): Promise<void> 
       await test.step('c: Install waits for the agent’s turn, then runs and asks for the one sign-in', async () => {
         await c.getByRole('button', { name: 'Install', exact: true }).click()
         await expect(c).toHaveAttribute('data-capability-card', 'installing')
-        await expect(c.getByRole('list', { name: 'Install progress' })).toContainText("Waiting for the agent's turn to end")
+        await expect(c.getByRole('list', { name: 'Progress' })).toContainText("Waiting for the agent's turn to end")
         await shot(c, 'card-2-installing-waiting-for-turn')
         proposed.release({ text: 'I proposed the plugin; it is yours to install.' })
         // The status line was saved by the search call; the transcript shows it once the turn has ended.

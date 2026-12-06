@@ -40,6 +40,10 @@ function proposal(over: Partial<CapabilityProposalDto> = {}): CapabilityProposal
     error: null,
     canUndo: false,
     canRememberSource: false,
+    canRememberForAgent: false,
+    action: null,
+    actions: [],
+    brief: null,
     createdAt: 1,
     updatedAt: 1,
     ...over
@@ -54,6 +58,7 @@ const api = {
   skipSignin: vi.fn(),
   signin: vi.fn(),
   undo: vi.fn(),
+  act: vi.fn(),
   switchToBuilding: vi.fn(),
   buildingMode: vi.fn(),
   trustedSources: vi.fn(),
@@ -141,7 +146,7 @@ describe('the capability card', () => {
     expect(within(menu).getAllByRole('menuitem').map((item) => item.getAttribute('aria-label'))).toEqual(['For all my agents'])
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'For all my agents' }))
     expect(api.install).toHaveBeenCalledWith('p1', 'user')
-    await screen.findByRole('list', { name: 'Install progress' })
+    await screen.findByRole('list', { name: 'Progress' })
   })
 
   it('shows Install pending, holds Dismiss, then draws the install steps the answer brings', async () => {
@@ -161,7 +166,7 @@ describe('the capability card', () => {
       state: 'installing', updatedAt: 2,
       progress: [{ step: 'wait_turn', status: 'done' }, { step: 'download', status: 'running', detail: '2 MB' }, { step: 'connect', status: 'pending' }]
     }))))
-    const steps = screen.getByRole('list', { name: 'Install progress' })
+    const steps = screen.getByRole('list', { name: 'Progress' })
     expect(steps.getAttribute('aria-live')).toBe('polite')
     expect(steps.textContent).toContain('Waiting for the agent\'s turn to end')
     expect(steps.textContent).toContain('Downloading and verifying · 2 MB')
@@ -313,5 +318,191 @@ describe('the capability card', () => {
     expect(view.container.querySelector('[data-capability-card="matching"]')).not.toBeNull()
     act(() => useChatStore.setState({ isStreaming: false }))
     expect(await screen.findByText('· Not recorded — there is nothing to act on.')).toBeTruthy()
+  })
+})
+
+const knowledgeItem = (over: Partial<NonNullable<CapabilityProposalDto['item']>> = {}): NonNullable<CapabilityProposalDto['item']> => ({
+  ref: 'core-knowledge:faq',
+  kind: 'knowledge',
+  name: 'pricing-faq',
+  title: 'Pricing FAQ',
+  summary: 'How list prices and discounts are set.',
+  publisher: { name: 'Team knowledge', verified: false },
+  source: { type: 'knowledge', id: 'k1', name: 'Team knowledge', trust: 'admin' },
+  version: null,
+  digest: null,
+  adds: [],
+  requires: { credentials: [] },
+  runs_code: null,
+  web_url: 'https://core.example/knowledge/faq',
+  ...over
+})
+
+const agentItem = (subKind: 'own_agent' | 'catalog_agent' | 'discoverable_agent', over: Partial<NonNullable<CapabilityProposalDto['item']>> = {}): NonNullable<CapabilityProposalDto['item']> => ({
+  ref: `core-agent:${subKind}`,
+  kind: 'agent',
+  name: 'research',
+  title: 'Research agent',
+  summary: 'Finds and summarises sources.',
+  publisher: null,
+  source: { type: 'agents', id: 'a1', name: 'Agents', trust: 'catalog' },
+  version: null,
+  digest: null,
+  adds: [],
+  requires: { credentials: [] },
+  runs_code: null,
+  agent: { sub_kind: subKind, agent_id: 'ag-1', bundle_id: null, connector_id: null },
+  web_url: null,
+  ...over
+})
+
+describe('the capability card, phase 2 kinds', () => {
+  it('draws a knowledge proposal: its own name, the title opens in a browser, Use in this chat shares it', async () => {
+    api.list.mockResolvedValue([proposal({ kind: 'knowledge', ref: 'core-knowledge:faq', item: knowledgeItem(), actions: ['use_in_chat', 'open'] })])
+    let answer: (r: CapabilityActionResult) => void = () => {}
+    api.act.mockImplementation((_id: string, action: string) => action === 'open'
+      ? Promise.resolve(ok(proposal({ kind: 'knowledge', item: knowledgeItem(), actions: ['use_in_chat', 'open'] })))
+      : new Promise((resolve) => { answer = resolve }))
+    mount()
+    const group = await screen.findByRole('group', { name: 'Knowledge proposal: Pricing FAQ' })
+    expect(group.querySelector('[data-capability-kind="knowledge"]')?.textContent).toBe('Knowledge')
+    // The publisher repeats the source: said once.
+    expect(group.textContent?.match(/Team knowledge/g)?.length).toBe(1)
+    expect(group.textContent).toContain('Curated by your administrator')
+    // Never an href: main opens the page.
+    expect(group.querySelector('a')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Pricing FAQ, opens in a browser' }))
+    expect(api.act).toHaveBeenCalledWith('p1', 'open')
+    // Open is the title, never a button in the row.
+    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Use in this chat' }))
+    expect(api.act).toHaveBeenCalledWith('p1', 'use_in_chat')
+    expect(screen.getByRole('button', { name: 'Use in this chat' }).textContent).toContain('Sharing…')
+    await act(async () => answer(ok(proposal({ kind: 'knowledge', item: knowledgeItem(), state: 'ready', action: 'use_in_chat', outcome: { articleTruncated: true }, updatedAt: 2 }))))
+    expect(screen.getByText('Shared with the agent (cut to the first 20,000 characters)')).toBeTruthy()
+  })
+
+  it('draws an own agent with the agent’s brief as plain text, and Delegate', async () => {
+    const brief = 'Compare **Q3** prices.\n[report](http://x.example)'
+    api.list.mockResolvedValue([proposal({ kind: 'agent', item: agentItem('own_agent'), actions: ['delegate'], brief })])
+    api.act.mockResolvedValue(ok(proposal({ kind: 'agent', item: agentItem('own_agent'), state: 'ready', action: 'delegate', updatedAt: 2 })))
+    mount()
+    const group = await screen.findByRole('group', { name: 'Agent proposal: Research agent' })
+    expect(group.querySelector('[data-capability-kind="agent"]')?.textContent).toBe('Agent')
+    expect(group.textContent).toContain('Your agents')
+    expect(group.textContent).not.toContain('Published to this')
+    const box = group.querySelector('[data-capability-brief]') as HTMLElement
+    expect(box.textContent).toBe(`Agent's brief for Research agent:\n${brief}`)
+    expect(box.className).toContain('max-h-48')
+    expect(box.querySelector('a, strong')).toBeNull()
+    // No web_url, no open: the title is plain text.
+    expect(screen.queryByRole('button', { name: /opens in a browser/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Delegate' }))
+    expect(api.act).toHaveBeenCalledWith('p1', 'delegate')
+    expect(await screen.findByText('Approved: the agent hands this to Research agent next')).toBeTruthy()
+  })
+
+  it('draws a catalog agent: Install as new agent, its install step, and the name it got', async () => {
+    api.list.mockResolvedValue([proposal({ kind: 'agent', item: agentItem('catalog_agent'), actions: ['install_agent'] })])
+    api.act.mockResolvedValue(ok(proposal({ kind: 'agent', item: agentItem('catalog_agent'), state: 'installing', action: 'install_agent', progress: [{ step: 'create_agent', status: 'running' }], updatedAt: 2 })))
+    mount()
+    const group = await screen.findByRole('group', { name: 'Agent proposal: Research agent' })
+    expect(group.textContent).toContain("Published to this instance's agent catalog")
+    expect(group.querySelector('[data-capability-brief]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Install as new agent' }))
+    expect(api.act).toHaveBeenCalledWith('p1', 'install_agent')
+    expect((await screen.findByRole('list', { name: 'Progress' })).textContent).toContain('Installing the agent')
+    act(() => pushUpdate(proposal({ kind: 'agent', item: agentItem('catalog_agent'), state: 'ready', action: 'install_agent', outcome: { agentName: 'Research agent 2' }, updatedAt: 3 })))
+    expect(await screen.findByText('Installed as Research agent 2')).toBeTruthy()
+  })
+
+  it('draws an unknown sub-kind as the generic card: title, summary and Dismiss only', async () => {
+    api.list.mockResolvedValue([proposal({ kind: 'agent', item: agentItem('discoverable_agent', { web_url: 'https://core.example/a' }), actions: ['delegate', 'open'] })])
+    mount()
+    const group = await screen.findByRole('group', { name: 'Proposal: Research agent' })
+    expect(group.textContent).toContain('Finds and summarises sources.')
+    expect(group.querySelector('[data-capability-reason]')).toBeNull()
+    expect(group.querySelector('[data-capability-kind]')).toBeNull()
+    expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Dismiss'])
+  })
+
+  it('draws a known kind with no action this client knows as the generic card', async () => {
+    api.list.mockResolvedValue([proposal({ kind: 'knowledge', item: knowledgeItem(), actions: ['open', 'summon' as never] })])
+    mount()
+    await screen.findByRole('group', { name: 'Proposal: Pricing FAQ' })
+    expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Dismiss'])
+  })
+
+  it('labels an MCP server’s primary Connect, and connects by name', async () => {
+    api.list.mockResolvedValue([proposal({ kind: 'mcp', actions: ['connect'] })])
+    api.act.mockResolvedValue(ok(proposal({ kind: 'mcp', state: 'installing', updatedAt: 2 })))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }))
+    expect(api.act).toHaveBeenCalledWith('p1', 'connect')
+    expect(screen.queryByRole('button', { name: 'Install' })).toBeNull()
+  })
+
+  it('words the chevron and its menu for Connect when the primary action is connect', async () => {
+    api.list.mockResolvedValue([proposal({ kind: 'mcp', actions: ['connect'], canRememberSource: true })])
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'More connect options' }))
+    expect(screen.getByRole('menu', { name: 'Always connect from Team marketplace' })).toBeTruthy()
+  })
+
+  it('labels an MCP server Connect even when the proposal lists no actions', async () => {
+    api.list.mockResolvedValue([proposal({ kind: 'mcp' })])
+    mount()
+    expect(await screen.findByRole('button', { name: 'Connect' })).toBeTruthy()
+  })
+
+  it('offers For this agent above For all my agents when the agent can remember the source', async () => {
+    api.list.mockResolvedValue([proposal({ canRememberSource: true, canRememberForAgent: true })])
+    api.install.mockResolvedValue(ok(proposal({ state: 'installing', updatedAt: 2 })))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'More install options' }))
+    const menu = screen.getByRole('menu', { name: 'Always install from Team marketplace' })
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.getAttribute('aria-label'))).toEqual(['For this agent', 'For all my agents'])
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'For this agent' }))
+    expect(api.install).toHaveBeenCalledWith('p1', 'agent')
+  })
+
+  it('never shows the steps on a failed proposal, whatever its kind', async () => {
+    const steps = [{ step: 'create_agent' as const, status: 'failed' as const }]
+    api.list.mockResolvedValue([
+      proposal({ state: 'failed', progress: [{ step: 'download', status: 'failed' }], error: { code: 'x', message: '' } }),
+      proposal({ id: 'p2', toolCallId: 'call-2', kind: 'agent', item: agentItem('catalog_agent'), state: 'failed', action: 'install_agent', progress: steps, error: { code: 'x', message: '' } })
+    ])
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><Owner><CapabilityCard toolCallId="call-1" /><CapabilityCard toolCallId="call-2" /></Owner></QueryClientProvider>)
+    expect(await screen.findByText('The install failed.')).toBeTruthy()
+    expect(screen.getByText('Installing the agent failed.')).toBeTruthy()
+    expect(screen.queryByRole('list', { name: 'Progress' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(2)
+  })
+
+  it('says a failed or refused phase-2 action in its own words', async () => {
+    api.list.mockResolvedValue([
+      proposal({ kind: 'knowledge', item: knowledgeItem(), state: 'failed', action: 'use_in_chat', error: { code: 'interrupted', message: 'x' } }),
+      proposal({ id: 'p2', toolCallId: 'call-2', kind: 'agent', item: agentItem('own_agent'), state: 'failed', action: 'delegate', error: { code: 'x', message: '' } }),
+      proposal({ id: 'p3', toolCallId: 'call-3', kind: 'knowledge', item: null, state: 'refused', refusal: { code: 'not_found', message: 'm' } }),
+      proposal({ id: 'p4', toolCallId: 'call-4', kind: 'agent', item: agentItem('catalog_agent'), state: 'refused', refusal: { code: 'already_installed', message: 'm' } }),
+      proposal({ id: 'p5', toolCallId: 'call-5', kind: 'agent', item: null, state: 'refused', refusal: { code: 'not_runnable', message: 'm' } })
+    ])
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><Owner>{['call-1', 'call-2', 'call-3', 'call-4', 'call-5'].map((id) => <CapabilityCard key={id} toolCallId={id} />)}</Owner></QueryClientProvider>)
+    expect(await screen.findByText('The action was interrupted.')).toBeTruthy()
+    expect(screen.getByText('Delegating failed.')).toBeTruthy()
+    expect(screen.getByText('This article is gone or no longer shared with you.')).toBeTruthy()
+    expect(screen.getByText('You already have this agent.')).toBeTruthy()
+    expect(screen.getByText("This agent can't be connected from this app.")).toBeTruthy()
+  })
+
+  it('says an action no longer offered under the row and reads the list again', async () => {
+    api.list.mockResolvedValue([proposal({ kind: 'knowledge', item: knowledgeItem(), actions: ['use_in_chat'] })])
+    api.act.mockResolvedValue({ ok: false, code: 'action_not_available', message: 'This item can no longer be shared.' })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Use in this chat' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('This item can no longer be shared.')
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2))
   })
 })

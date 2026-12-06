@@ -4,7 +4,9 @@ import { capabilityService } from '../services/capabilityDiscovery'
 import type { CapabilityScope } from '../services/capabilityDiscovery/service'
 import {
   CAPABILITIES_IPC,
+  CAPABILITY_CARD_ACTIONS,
   type CapabilityActionResult,
+  type CapabilityCardAction,
   type CapabilityProposalDto,
   type CapabilitySimpleResult,
   type CapabilityTrustedSourceDto
@@ -25,7 +27,7 @@ function scope(): CapabilityScope {
  * Capability discovery (`src/shared/capabilityDiscovery.ts`): a chat's
  * proposals, the card's actions, the chat's building flag and the trusted
  * auto-install sources. Thin: the activation gate, the scope, only ids and
- * the two enum values crossing; the service checks the chat is visible to the
+ * the enum values crossing (`rememberSource`, a card `action`); the service checks the chat is visible to the
  * profile. Every answer — refusals included — is data.
  */
 export function registerCapabilityDiscoveryHandlers(): void {
@@ -43,6 +45,14 @@ export function registerCapabilityDiscoveryHandlers(): void {
     capabilityService.signin(scope(), str(field(input, 'proposalId')), typeof field(input, 'slot') === 'string' ? (field(input, 'slot') as string).slice(0, 1000) : '')
   )
   ipcHandle(CAPABILITIES_IPC.undo, (_event, input?: unknown): Promise<CapabilityActionResult> => capabilityService.undo(scope(), str(field(input, 'proposalId'))))
+  ipcHandle(CAPABILITIES_IPC.act, async (_event, input?: unknown): Promise<CapabilityActionResult> => {
+    const active = scope()
+    const action = field(input, 'action')
+    if (!(CAPABILITY_CARD_ACTIONS as readonly unknown[]).includes(action)) {
+      return { ok: false, code: 'action_not_available', message: 'This action isn’t available any more.' }
+    }
+    return capabilityService.act(active, str(field(input, 'proposalId')), action as CapabilityCardAction)
+  })
 
   ipcHandle(CAPABILITIES_IPC.switchToBuilding, (_event, input?: unknown): Promise<CapabilitySimpleResult> => capabilityService.switchToBuilding(scope(), str(field(input, 'chatId'))))
   ipcHandle(CAPABILITIES_IPC.buildingMode, (_event, input?: unknown): boolean => capabilityService.buildingMode(scope(), str(field(input, 'chatId'))))

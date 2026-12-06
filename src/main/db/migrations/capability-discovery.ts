@@ -11,6 +11,8 @@ import { hasColumn } from './helpers'
  * * `capability_source_trust` — sources trusted for automatic installs, per
  *   profile, for one agent or (`agent_id` null) all of them. One row per
  *   (profile, agent, source) and per (profile, source) for the all-agents row.
+ * * `capability_proposals.action|brief|article` (phase 2) — nullable, added to
+ *   existing tables.
  *
  * A column with a default and creation only, no DML. After `users` and `chats`.
  */
@@ -56,4 +58,8 @@ export function migrateCapabilityDiscovery(sqlite: Database.Database): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_capability_source_trust_user
       ON capability_source_trust(profile_user_id, source_id) WHERE agent_id IS NULL;
   `)
+  // Phase 2: the action the person ran, an own agent's brief, the shared article (JSON).
+  for (const column of ['action', 'brief', 'article']) {
+    if (!hasColumn(sqlite, 'capability_proposals', column)) sqlite.exec(`ALTER TABLE capability_proposals ADD COLUMN ${column} TEXT`)
+  }
 }

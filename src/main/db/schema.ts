@@ -1623,6 +1623,12 @@ export const capabilityProposals = sqliteTable('capability_proposals', {
   outcome: text('outcome', { mode: 'json' }).$type<import('../../shared/capabilityDiscovery').CapabilityOutcome>(),
   error: text('error', { mode: 'json' }).$type<{ code: string; message: string }>(),
   continuationPosted: integer('continuation_posted', { mode: 'boolean' }).notNull().default(false),
+  /** The card action the person (or the automatic install) ran; null before one ran, and on phase-1 rows. */
+  action: text('action').$type<import('../../shared/capabilityDiscovery').CapabilityCardAction>(),
+  /** Own-agent proposals: the agent's request for the delegate (`capabilities_propose.brief`). */
+  brief: text('brief'),
+  /** Use in this chat: the article fetched from core, cut at the inline limit. Main only, never in the DTO. */
+  article: text('article', { mode: 'json' }).$type<import('../../shared/capabilityDiscovery').CapabilityArticle>(),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull()
 })
