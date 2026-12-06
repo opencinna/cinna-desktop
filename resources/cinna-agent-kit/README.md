@@ -3,7 +3,7 @@
 This is the index of `.cinna-kit/`. Read this file at the start of any session that
 changes an agent. Then read only the guides whose trigger has fired.
 
-Kit version `b8b4309fd7f07c7b` · contract version in `CONTRACT_VERSION` · instance https://opencinna.io
+Kit version `10b3f8e67368d122` · contract version in `CONTRACT_VERSION` · instance https://opencinna.io
 
 ## Documents
 
