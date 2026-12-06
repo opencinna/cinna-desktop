@@ -180,7 +180,7 @@ The four connector channels above throw rather than return outcomes: their failu
 
 ## Configuration
 
-None user-facing. The wait and backoff are the constants above, and the admin's policy (`AddonPolicy`: `externalDirectories`, `customMcp`, `pluginHooks`, `stdioMcp`) arrives from core, not from a setting.
+None user-facing. The wait and backoff are the constants above, and the admin's policy (`AddonPolicy`: `externalDirectories`, `customMcp`, `pluginHooks`, `stdioMcp`, and `agentProposals`, which only [Capability Discovery](capability_discovery_tech.md) reads) arrives from core, not from a setting.
 
 ## Security
 
