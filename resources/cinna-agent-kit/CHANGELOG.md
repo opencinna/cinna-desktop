@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `5f72cf6580529a54`.
+Your current kit is version `0c4457472122b1a4`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -33,6 +33,8 @@ Hosts that pass explicit `kinds` see no change.
   the request your owner's agent receives when you propose it for delegation.
 - Trusted sources gain the scope `local_agent`.
 - Own-agent rows carry `source.trust: "own"` (never auto-installed or remembered).
+- `capabilities.schema.json`: a `ref` is at most 160 characters (was 300), the
+  limit `capabilities_propose` has always enforced.
 
 ## 1.36.1 — Capability discovery, schema wording
 
