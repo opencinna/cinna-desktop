@@ -9,6 +9,7 @@
  * through `publishEvent`).
  */
 
+import { reloadPicksUpNewAddons } from '../../agents/drivers/sessionAddons'
 import { acpProcessPool } from '../../agents/drivers/acp/acpPool'
 import { visibleChat } from '../../auth/chatScope'
 import { userActivation } from '../../auth/activation'
@@ -60,7 +61,7 @@ export const capabilityService = createCapabilityService({
     return { id: chat.id, userId: chat.userId, agentId: chat.agentId, buildingMode: chat.buildingMode }
   },
   setBuilding: (ownerUserId, chatId) => chatRepo.setBuildingMode(ownerUserId, chatId),
-  isFolderAgent: (settingsUserId, agentId) => folderAgent(settingsUserId, agentId) !== null,
+  offersTools: (settingsUserId, agentId) => folderAgent(settingsUserId, agentId) !== null,
   agentName: (settingsUserId, agentId) => folderAgent(settingsUserId, agentId)?.name ?? null,
   policy: (settingsUserId) => addonPolicies.get(settingsUserId),
   isCinnaProfile: (profileUserId) => {
@@ -107,7 +108,8 @@ export const capabilityService = createCapabilityService({
     // are in its instructions, OpenCode's in its system prompt): a fresh session,
     // with the transcript replayed, is what carries the new ones.
     // Every chat of the agent, not only this one: the others resume with the old list too.
-    if (folderAgent(settingsUserId, agentId)?.engine !== 'claude') {
+    const engine = folderAgent(settingsUserId, agentId)?.engine
+    if (!engine || !reloadPicksUpNewAddons(engine)) {
       conductorSessionRepo.save(chatId, agentId, '')
       conductorSessionRepo.clearAgent(agentId)
     }

@@ -118,8 +118,8 @@ export interface CapabilityDeps {
   chat(profileUserId: string, chatId: string): CapabilityChat | null
   /** Set the owner's chat to building mode; answers whether it changed. */
   setBuilding(ownerUserId: string, chatId: string): boolean
-  /** A folder agent of this settings scope (the only kind the tools are offered to). */
-  isFolderAgent(settingsUserId: string, agentId: string): boolean
+  /** Whether the capability tools are offered to this agent (a folder agent of this settings scope, not a vault one). */
+  offersTools(settingsUserId: string, agentId: string): boolean
   agentName(settingsUserId: string, agentId: string): string | null
   policy(settingsUserId: string): AddonPolicy
   /** The profile signs in to a Cinna server (core search is asked); a guest or local profile is not. */
@@ -802,7 +802,7 @@ export function createCapabilityService(deps: CapabilityDeps) {
     async switchToBuilding(scope: CapabilityScope, chatId: string): Promise<CapabilitySimpleResult> {
       const chat = typeof chatId === 'string' ? deps.chat(scope.profileUserId, chatId) : null
       if (!chat) return invalid('not_found', 'This chat is not one you can see.')
-      if (!chat.agentId || !deps.isFolderAgent(scope.settingsUserId, chat.agentId)) {
+      if (!chat.agentId || !deps.offersTools(scope.settingsUserId, chat.agentId)) {
         return invalid('not_supported', 'Only a chat with a local agent has a building mode.')
       }
       if (chat.buildingMode) return { ok: true }

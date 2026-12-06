@@ -134,7 +134,7 @@ function world(): World {
       w.chat.buildingMode = true
       return true
     }),
-    isFolderAgent: vi.fn((_s, agentId) => agentId === AGENT),
+    offersTools: vi.fn((_s, agentId) => agentId === AGENT),
     agentName: () => 'ERP helper',
     policy: () => w.policy,
     isCinnaProfile: () => w.cinna,
