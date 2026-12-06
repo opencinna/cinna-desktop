@@ -499,6 +499,21 @@ describe('Authorize on a credential row: a plugin’s OAuth application slot', (
     expect(notice).toMatchObject({ key: 'skill-credentials', singleLine: true, text: 'erp-suite needs Company ERP.', dismissLabel: 'Dismiss skill credential prompt' })
   })
 
+  it('shows one row for a slot the agent and a prompted plugin both declare, signing in to the agent’s slot, and none once filled', () => {
+    const URI = 'https://do.example.com'
+    const doubly = (filled: boolean) => ({ id: 'folder:kit', readiness: filled ? 'ready' : 'credentials_needed', readinessReason: null, skills: [],
+      credentials: [{ name: 'company-account', type: 'oauth2_app', satisfied: filled, attachment: null }],
+      pluginCredentials: [{ plugin: 'erp-suite', entryUuid: 'e-1', problem: null, credentials: [cred(URI, 'oauth2_app', filled)] }] }) as never
+    const setup = { oauthAccount: true, setupNeeded: true, slots: [{ name: 'company-account', type: 'oauth2_app', oauth: 'authorize', attached: null, notReady: null }], skillSlots: [] } as never
+    const direct = directOAuthSlot(folderOAuthSlot(doubly(false)), setup, [app('app-1', 'Company ERP')])!
+    expect(direct).toMatchObject({ slot: { slotKey: 'company-account' }, action: 'authorize', appId: 'app-1' })
+    const authorize = { ...direct, state: { phase: 'idle' as const, error: null }, onAuthorize: vi.fn(), onReopen: vi.fn() }
+    const rows = credentialRows(folderCredentialsNotice(doubly(false), vi.fn(), authorize), skillCredentialsNotice(doubly(false), prompted, vi.fn(), vi.fn()))
+    expect(rows.skillCredentials).toBeNull()
+    expect(rows.credentials).toMatchObject({ key: 'folder-credentials' })
+    expect(credentialRows(folderCredentialsNotice(doubly(true), vi.fn()), skillCredentialsNotice(doubly(true), prompted, vi.fn(), vi.fn()))).toEqual({ credentials: null, skillCredentials: null })
+  })
+
   it('waits, with no row at all, until main and Core have answered for a lone oauth2_app slot', () => {
     const folder = pluginFolder([cred('erp.example.com', 'oauth2_app')])
     const candidate = skillOAuthSlot(folder, prompted)

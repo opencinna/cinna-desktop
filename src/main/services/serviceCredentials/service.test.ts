@@ -41,6 +41,7 @@ import { desktopStateService } from '../localAgents/desktopStateService'
 import { clearCredentialRedaction, redactCredentialText } from '../../security/serviceCredentialRedaction'
 import { getLogEntries } from '../../logger/logger'
 import { localAgentService } from '../localAgents/localAgentService'
+import { credentialStates } from '../localAgents/agentFolderText'
 import { credentialAccountRepo } from '../../db/credentialAccounts'
 const sleep = () => new Promise(resolve => setTimeout(resolve, 30))
 beforeEach(async () => {
@@ -2387,6 +2388,46 @@ except CredentialRefreshError as e:
         expect(await service.authorizeSlot(a.id, SLOT, 'app-1')).toMatchObject({ oauthAppId: 'app-1', provider: 'Other ERP' })
         expect(world.oauthAppsMatch).toHaveBeenCalledTimes(4)
         expect(world.oauthCreate).toHaveBeenCalledTimes(2)
+      })
+
+      /** The agent declares the plugin's slot too, as the kit asks (guide 04 §1); its slots are judged as the scanner does. */
+      async function doublyDeclaredAgent(items: any[]) {
+        const a = await slotAgent(items)
+        const declared = { name: 'company-account', type: 'oauth2_app', service_uri: URI }
+        a.manifest = { credentials: [declared], marketplace_plugins: [{ entry_uuid: '1a2b3c4d-0000-4000-8000-000000000001', marketplace_uuid: '1a2b3c4d-0000-4000-8000-0000000000aa', marketplace_name: 'Team', name: 'erp', archive_sha256: 'b'.repeat(64) }] }
+        a.pluginCredentials = [{ plugin: 'erp', entryUuid: '1a2b3c4d-0000-4000-8000-000000000001', problem: null, credentials: [{ slot: URI, type: 'oauth2_app', description: null }] }]
+        Object.defineProperty(a, 'credentials', { configurable: true, get: () => credentialStates(a.manifest, new Set(), service.metadataForPath(a.path)) })
+        return a
+      }
+      const verdicts = (id: string) => { const v = service.setupState(id); return { needed: v.setupNeeded, agent: v.slots.map(s => [s.name, s.state, s.oauth]), plugin: v.skillSlots.map(s => [s.slot, s.state, s.oauth]) } }
+      const connected = { needed: false, agent: [['company-account', 'connected', null]], plugin: [[URI, 'connected', null]] }
+
+      it('one Authorize fills the agent’s and the plugin’s declaration of one slot, with no second sign-in', async () => {
+        const a = await doublyDeclaredAgent([odoo('o-new', { service_uri: URI, oauth_status: 'pending_authorization' })])
+        expect(verdicts(a.id)).toEqual({ needed: true, agent: [['company-account', 'missing', 'authorize']], plugin: [[URI, 'missing', 'authorize']] })
+        world.oauthCreate.mockResolvedValue({ ...authorized('o-new'), body: { ...authorized('o-new').body, service_uri: URI } })
+        // One application on the account: what the composer's row sends for the agent's slot.
+        world.oauthApps.mockResolvedValue(apps('Company ERP'))
+        await service.authorizeSlot(a.id, 'company-account', 'app-1')
+        world.metadata = [odoo('o-new', { service_uri: URI, revision: 'o2' })]
+        await vi.waitFor(() => expect(flowState(a.id)).toBe('attached'), { timeout: 3000 })
+        expect(verdicts(a.id)).toEqual(connected)
+        for (const key of ['company-account', SLOT]) await expect(service.authorizeSlot(a.id, key)).rejects.toMatchObject({ code: 'already_connected' })
+        expect(await service.autoAttach(a.id)).toEqual([])
+        expect(await service.autoAttachSkills(a.id)).toEqual([])
+        expect(world.oauthCreate).toHaveBeenCalledTimes(1)
+        expect(service.attachments(a.id).map(v => v.ref)).toEqual(['o-new'])
+      })
+
+      it('keeps the record auto-attached for the plugin once the plugin is removed, because the agent declares the slot', async () => {
+        const a = await doublyDeclaredAgent([odoo('o-1', { service_uri: URI })])
+        expect((await service.autoAttachSkills(a.id)).map(v => v.slot)).toEqual([URI])
+        expect(verdicts(a.id)).toEqual(connected)
+        a.manifest = { ...a.manifest, marketplace_plugins: [] }; a.pluginCredentials = []
+        expect(await service.detachUnusedAutoAttachments(a.id)).toEqual([])
+        expect(verdicts(a.id)).toEqual({ ...connected, plugin: [] })
+        const p = await prepare(a.id)
+        expect(file(p.path!).map(e => [e.id, e.service_uri])).toEqual([['o-1', URI]])
       })
 
       /** The same slot declared by a skill alone, with no plugin behind it. */

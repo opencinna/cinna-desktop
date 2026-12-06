@@ -98,3 +98,21 @@ it('offers the bundled credential reader to a folder whose reader is older or un
   expect(credentialHelper.status('absent')).toBeNull()
   expect(credentialHelper.status('bare')).toBeNull()
 })
+
+it('resolves a plugin slot the agent declares too by its slot name and its Service URI', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'credential-double-')); folders.push(folder)
+  mkdirSync(join(folder, 'scripts')); mkdirSync(join(folder, 'credentials'))
+  copyFileSync('resources/cinna-agent-kit/templates/agent/scripts/cinna_credentials.py', join(folder, 'scripts/cinna_credentials.py'))
+  writeFileSync(join(folder, 'cinna-agent.json'), JSON.stringify({ credentials: [{ name: 'company-account', type: 'oauth2_app', service_uri: 'https://do.example.com' }] }))
+  // The attached record's own name is neither the slot's name nor its URI.
+  writeFileSync(join(folder, 'credentials/credentials.json'), JSON.stringify([{ id: 'c-1', name: 'My account', type: 'oauth2_app', service_uri: 'https://do.example.com', is_placeholder: false,
+    credential_data: { access_token: 'fixture-access-token', expires_at: Math.floor(Date.now() / 1000) + 3600 } }]))
+  const code = `
+from cinna_credentials import require_credential, require_slot, access_token
+assert require_credential('company-account')['access_token'] == 'fixture-access-token'
+assert require_slot('https://do.example.com', 'oauth2_app')['access_token'] == 'fixture-access-token'
+assert access_token('https://do.example.com') == 'fixture-access-token'
+assert access_token('company-account') == 'fixture-access-token'
+`
+  execFileSync('python3', ['-c', code], { cwd: folder, env: { ...process.env, PYTHONPATH: join(folder, 'scripts'), CINNA_SLOTS_FILE: '', CINNA_CREDENTIALS_PATH: '', CINNA_SLOTS_BROKER_URL: '', CINNA_CREDENTIALS_URL: '' } })
+})
