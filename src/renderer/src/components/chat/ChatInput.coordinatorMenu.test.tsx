@@ -56,6 +56,14 @@ function namespace(methods: Record<string, unknown>): unknown {
         })
       }
       if (ns === 'localAgents') return namespace({ openPath: spies.openPath, openUploads: spies.openUploads, list: async () => FOLDERS })
+      // Main's real shapes: on the catch-all `[]` the estimate's `select` throws, and TanStack stamps a
+      // throwing select with the current time on every render, which loops the open menu at random.
+      if (ns === 'addons') {
+        return namespace({
+          agentOff: async () => ({ ok: true, off: [] }),
+          contextEstimate: async () => ({ ok: true, items: [] })
+        })
+      }
       if (ns === 'sessionActivity') return namespace({ get: async () => [] })
       return namespace({})
     }

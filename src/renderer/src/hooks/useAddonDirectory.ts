@@ -302,6 +302,7 @@ type AddonContextEstimateResult = import('../../../shared/addons/agentOff').Addo
 
 // Module-level selects: an inline one is a new function every render, so its Set or Map is made
 // again each time and the query reports a changed result each render — a re-render loop.
+// One that throws loops too (its `errorUpdatedAt` is the time of the render), so a mock must answer main's shape.
 const offKeySet = (result: AgentAddonOffResult): ReadonlySet<string> => new Set(result.off)
 const estimateByKey = (result: AddonContextEstimateResult): ReadonlyMap<string, import('../../../shared/addons/agentOff').AddonContextEstimate> =>
   new Map(result.items.map((item) => [item.key, item]))
