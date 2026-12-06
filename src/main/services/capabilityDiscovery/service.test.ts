@@ -148,6 +148,8 @@ function world(): World {
     findMcpByRef: vi.fn(() => null),
     credentialSetup: () => w.setup,
     authorizeSlot: vi.fn(async () => ({})),
+    signinWaiting: vi.fn(() => false),
+    reopenSignin: vi.fn(async () => false),
     connectMcp: vi.fn(async () => ({})),
     mcpConnected: vi.fn(() => false),
     isRunning: (chatId) => w.running.has(chatId),
@@ -426,6 +428,15 @@ describe('auto-install (DD13)', () => {
     expect(autoSkipped()).toBe('auto_limit')
   })
 
+  it('counts the chat again after resolving, so parallel proposes cannot pass the automatic cap together', async () => {
+    trust()
+    for (let i = 0; i < 2; i++) expect((await propose('core-marketplace-plugin:erp-1', '', `a${i}`)).status).toBe('auto_installing')
+    await settle()
+    const both = await Promise.all([propose('core-marketplace-plugin:erp-1', '', 'p1'), propose('core-marketplace-plugin:erp-1', '', 'p2')])
+    expect(both.filter((out) => out.status === 'auto_installing')).toHaveLength(1)
+    expect(both.filter((out) => out.status === 'proposed')).toHaveLength(1)
+  })
+
   it('never auto-installs without a trust row, and then says nothing about why', async () => {
     expect((await propose('core-marketplace-plugin:erp-1')).status).toBe('proposed')
     expect(autoSkipped()).toBeUndefined()
@@ -567,6 +578,57 @@ describe('the proposal’s actions', () => {
     expect(w.posted.map((post) => post.content).at(-1)).toBe('[Cinna] The user removed Company ERP, which had been installed automatically.')
     expect(w.deps.prepareNextTurn).toHaveBeenCalledTimes(2)
     expect(await service.undo(scope, id)).toMatchObject({ ok: false, code: 'invalid_transition' })
+  })
+
+  it('an undo while the ready continuation waits for the turn still posts exactly one continuation, the undone text', async () => {
+    capabilitySourceTrustRepo.upsert(P, AGENT, 'marketplace:Company marketplace', 'Company marketplace')
+    // The install ended ready but its start failed: the continuation is owed and waits for the running turn.
+    ;(w.deps.startContinuation as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('no engine'))
+    const second = ((await propose('core-marketplace-plugin:erp-1')) as { proposal_id: string }).proposal_id
+    await settle()
+    w.running.add('chat-1')
+    expect(service.postPendingContinuations()).toBe(1)
+    await settle()
+    expect(service.list(scope, 'chat-1').find((row) => row.id === second)?.state).toBe('ready')
+    expect(await service.undo(scope, second)).toMatchObject({ ok: true, proposal: { state: 'undone' } })
+    await settle()
+    expect(w.posted).toEqual([])
+    w.closeTurn('chat-1')
+    await settle()
+    expect(w.posted.map((post) => post.content)).toEqual(['[Cinna] The user removed Company ERP, which had been installed automatically.'])
+  })
+
+  it('a continuation whose turn did not start is released and posts at the next start', async () => {
+    capabilitySourceTrustRepo.upsert(P, AGENT, 'marketplace:Company marketplace', 'Company marketplace')
+    ;(w.deps.startContinuation as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('no engine'))
+    await propose('core-marketplace-plugin:erp-1')
+    await settle()
+    expect(w.posted).toEqual([])
+    expect(service.list(scope, 'chat-1')[0]).toMatchObject({ state: 'ready' })
+    expect(service.postPendingContinuations()).toBe(1)
+    await settle()
+    expect(w.posted).toHaveLength(1)
+    expect(service.postPendingContinuations()).toBe(0)
+  })
+
+  it('records that main opened the sign-in itself, reopens instead of starting a second flow, and clears it when the flow ends', async () => {
+    w.setup = { ...w.setup, skillSlots: [skillSlot({})] }
+    const id = await proposed()
+    await service.install(scope, id)
+    await settle()
+    const slot = 'skill:https://erp.example.com'
+    expect(service.list(scope, 'chat-1')[0].signin[0].startedAt).toBe(w.now)
+    ;(w.deps.signinWaiting as ReturnType<typeof vi.fn>).mockReturnValue(true)
+    ;(w.deps.reopenSignin as ReturnType<typeof vi.fn>).mockResolvedValue(true)
+    ;(w.deps.authorizeSlot as ReturnType<typeof vi.fn>).mockClear()
+    expect(await service.signin(scope, id, slot)).toMatchObject({ ok: true })
+    expect(w.deps.reopenSignin).toHaveBeenCalledWith(AGENT, slot)
+    expect(w.deps.authorizeSlot).not.toHaveBeenCalled()
+    service.credentialsChanged()
+    expect(service.list(scope, 'chat-1')[0].signin[0].startedAt).toBe(w.now)
+    ;(w.deps.signinWaiting as ReturnType<typeof vi.fn>).mockReturnValue(false)
+    service.credentialsChanged()
+    expect(service.list(scope, 'chat-1')[0].signin[0].startedAt).toBeNull()
   })
 
   it('undo is only for an automatic install', async () => {

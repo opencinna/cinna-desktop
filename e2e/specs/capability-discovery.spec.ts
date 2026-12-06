@@ -335,14 +335,12 @@ async function scenario(cinna: CinnaApp, upTo: 'all' | 'signin'): Promise<void> 
         await expect.poll(() => opened(cinna)).toEqual([`${core.host}/fake-consent?credential=${core.records[0].id}`])
         // Main started the one sign-in itself (DD11): the composer's readiness row says so.
         await expect(page.getByRole('status', { name: 'Agent status' }).getByRole('paragraph')).toHaveText('Finish in your browser.')
-        await expect(c.getByRole('button', { name: 'Sign in to Company ERP', exact: true })).toBeVisible()
+        // The card reads the same: main opened the browser, so it waits there and offers Reopen.
+        await expect(c.getByText('Finish in your browser…', { exact: true })).toBeVisible()
+        await expect(c.getByRole('button', { name: 'Reopen sign-in for Company ERP', exact: true })).toBeVisible()
         await shot(c, 'card-3-sign-in')
         expect(fake.calls).toHaveLength(2)
-        if (upTo === 'signin') {
-          // What a person would expect of the card while the browser is open (as after pressing its own Sign in).
-          await expect(c.getByText('Finish in your browser…', { exact: true })).toBeVisible({ timeout: 5_000 })
-          return
-        }
+        if (upTo === 'signin') return
       })
 
       if (upTo === 'signin') return
@@ -414,12 +412,9 @@ test('capability discovery: switch to building, a proposal with the agent’s wo
   await scenario(cinna, 'all')
 })
 
-// DEFECT (app): the card's "waiting for the browser" state is renderer-local (useCapabilityProposals `waiting`), set
-// only when the person presses the card's own Sign in. When main starts the one sign-in itself (DD11) the browser
-// opens and the composer row reads "Finish in your browser.", but the card keeps a plain "Sign in" button: no
-// "Finish in your browser…", no "Reopen".
+// When main starts the one sign-in itself (DD11) the card reads the proposal's `startedAt`: "Finish in your
+// browser…" and Reopen, as after a click.
 test('the card says "Finish in your browser…" when main opened the sign-in itself', async ({ cinna }) => {
-  test.fail(true, 'Card keeps a plain Sign in button after main auto-started the sign-in: renderer-local waiting state')
   test.setTimeout(300_000)
   await scenario(cinna, 'signin')
 })

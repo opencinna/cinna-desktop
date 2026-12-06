@@ -152,6 +152,8 @@ export interface CapabilitySignin {
   connected: boolean
   /** An MCP connector's own OAuth (not a credential slot). */
   mcpProviderId?: string | null
+  /** Epoch ms: main opened this sign-in in the browser and it has not settled; the card reads it as waiting. */
+  startedAt?: number | null
 }
 
 export interface CapabilityOutcome {

@@ -75,6 +75,16 @@ export const capabilityService = createCapabilityService({
   findMcpByRef: (settingsUserId, ref) => mcpProviderRepo.findByRegistryRef(settingsUserId, ref)?.id ?? null,
   credentialSetup: (agentId) => serviceCredentialService.setupState(agentId),
   authorizeSlot: (agentId, slotKey, oauthAppId) => serviceCredentialService.authorizeSlot(agentId, slotKey, oauthAppId),
+  signinWaiting: (agentId, slotKey) => {
+    const flow = serviceCredentialService.oauthFlow(agentId)
+    return !!flow && flow.slot === slotKey && flow.state === 'waiting'
+  },
+  reopenSignin: async (agentId, slotKey) => {
+    const flow = serviceCredentialService.oauthFlow(agentId)
+    if (!flow || flow.slot !== slotKey || flow.state !== 'waiting') return false
+    await serviceCredentialService.reopenOAuth(agentId, flow.id)
+    return true
+  },
   connectMcp: (settingsUserId, mcpProviderId) => mcpService.connect(settingsUserId, mcpProviderId),
   mcpConnected: (mcpProviderId) => mcpManager.getConnection(mcpProviderId)?.status === 'connected',
   isRunning: (chatId) => runExecutionService.isRunning(chatId),
@@ -96,7 +106,11 @@ export const capabilityService = createCapabilityService({
     // read again. The others fix a session's skill list (Codex's and Antigravity's
     // are in its instructions, OpenCode's in its system prompt): a fresh session,
     // with the transcript replayed, is what carries the new ones.
-    if (folderAgent(settingsUserId, agentId)?.engine !== 'claude') conductorSessionRepo.save(chatId, agentId, '')
+    // Every chat of the agent, not only this one: the others resume with the old list too.
+    if (folderAgent(settingsUserId, agentId)?.engine !== 'claude') {
+      conductorSessionRepo.save(chatId, agentId, '')
+      conductorSessionRepo.clearAgent(agentId)
+    }
   },
   publish: (channel, payload) => publishEvent(channel, payload, 'all'),
   currentScope: (): CapabilityScope | null =>
@@ -124,6 +138,11 @@ export function installCapabilityDiscovery(): void {
     if (count > 0) logger.info('installs interrupted by the last quit marked failed', { count })
   } catch (err) {
     logger.warn('could not read interrupted capability installs', { error: err instanceof Error ? err.message : String(err) })
+  }
+  try {
+    capabilityService.postPendingContinuations()
+  } catch (err) {
+    logger.warn('could not post pending capability continuations', { error: err instanceof Error ? err.message : String(err) })
   }
   onPublishedEvent(SERVICE_CREDENTIALS_CHANGED, () => capabilityService.credentialsChanged())
   onMcpToolsChanged((providerId) => capabilityService.mcpChanged(providerId))

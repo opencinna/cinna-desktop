@@ -179,7 +179,8 @@ export function useCapabilityProposalsOwner(chatId: string, enabled: boolean): C
     refetch: () => { void refetch() },
     pendingOf: (id: string) => pending[id] ?? null,
     errorOf: (id: string) => errors[id] ?? null,
-    signinWaiting: (id: string, slot: string) => !!waiting[`${id}\u0000${slot}`],
+    signinWaiting: (id: string, slot: string) =>
+      !!waiting[`${id}\u0000${slot}`] || !!proposals?.find((proposal) => proposal.id === id)?.signin.find((entry) => entry.slot === slot)?.startedAt,
     run,
     building: buildingQuery.data === true,
     buildingPending,

@@ -138,6 +138,10 @@ export interface CapabilityDeps {
   credentialSetup(agentId: string): CredentialSetupDto | null
   /** Start one slot's sign-in in the system browser. */
   authorizeSlot(agentId: string, slotKey: string, oauthAppId: string | null): Promise<unknown>
+  /** Whether a sign-in flow for this slot is waiting for the browser right now. */
+  signinWaiting(agentId: string, slotKey: string): boolean
+  /** Open the waiting flow's page again; false when no flow for the slot is waiting. */
+  reopenSignin(agentId: string, slotKey: string): Promise<boolean>
   /** Connect a local MCP connector interactively (its OAuth sign-in, as the picker's Sign in). */
   connectMcp(settingsUserId: string, mcpProviderId: string): Promise<unknown>
   mcpConnected(mcpProviderId: string): boolean
@@ -244,6 +248,8 @@ function initialSteps(kind: CapabilityKind | null, waiting: boolean): Capability
   const steps: CapabilityStep[] = kind === 'plugin' ? ['download', 'pin', 'connectors', 'credentials'] : kind === 'skill' ? ['link'] : ['connect']
   return [...(waiting ? [{ step: 'wait_turn' as const, status: 'running' as const }] : []), ...steps.map((step) => ({ step, status: 'pending' as const }))]
 }
+
+const PENDING_CONTINUATION_MS = 24 * 60 * 60 * 1000
 
 export function createCapabilityService(deps: CapabilityDeps) {
   /** Proposals this process is installing now: never read as stale. */
@@ -461,6 +467,7 @@ export function createCapabilityService(deps: CapabilityDeps) {
       if (waiting && !waiting.auto && signin.length === 1 && signin[0].type === 'oauth2_app' && signin[0].oauthApp) {
         try {
           await deps.authorizeSlot(waiting.agentId, signin[0].slot, signin[0].oauthApp.id)
+          markStarted(scope, id, signin[0].slot, deps.now())
         } catch (err) {
           deps.log('warn', 'a proposal’s sign-in could not start', { proposalId: id, error: errorText(err) })
         }
@@ -484,6 +491,7 @@ export function createCapabilityService(deps: CapabilityDeps) {
   async function continueAfter(row: CapabilityProposalRow, scope: CapabilityScope): Promise<void> {
     if (row.continuationPosted || posting.has(row.id) || !CAPABILITY_CONTINUATION_STATES.has(row.state) || !row.item) return
     posting.add(row.id)
+    let claimedState: CapabilityProposalState | null = null
     try {
       await whenIdle(row.chatId)
       const latest = deps.proposals.get(scope.profileUserId, row.id)
@@ -495,12 +503,28 @@ export function createCapabilityService(deps: CapabilityDeps) {
       // Claimed before the turn starts, so a second path that reaches here posts nothing.
       const claimed = deps.proposals.update(latest.profileUserId, latest.id, { continuationPosted: true }, state, deps.now())
       if (!claimed) return
+      claimedState = state
       await post(scope, latest.chatId, content, notice)
     } catch (err) {
+      // A turn that did not start is not a posted continuation: release the claim so a later trigger can post it.
+      if (claimedState) deps.proposals.update(row.profileUserId, row.id, { continuationPosted: false }, claimedState, deps.now())
       deps.log('warn', 'a proposal’s continuation was not posted', { proposalId: row.id, error: errorText(err) })
     } finally {
       posting.delete(row.id)
+      // The state moved on while this one waited (an undo during the ready wait): its continuation is still owed.
+      try {
+        const after = deps.proposals.get(scope.profileUserId, row.id)
+        if (after && after.state !== row.state && !after.continuationPosted) void continueAfter(after, scope)
+      } catch { /* the next trigger posts it */ }
     }
+  }
+
+  /** The sign-in main or the person opened in the browser, until it settles. */
+  function markStarted(scope: CapabilityScope, proposalId: string, slot: string, at: number | null): void {
+    const row = deps.proposals.get(scope.profileUserId, proposalId)
+    if (!row || row.state !== 'needs_signin') return
+    const signin = (row.signin ?? []).map((entry) => (entry.slot === slot ? { ...entry, startedAt: at } : entry))
+    save(row, { signin }, scope, 'needs_signin')
   }
 
   /** Start the chat's next turn with a continuation; a turn that took the chat meanwhile is waited out, twice at most. */
@@ -540,12 +564,15 @@ export function createCapabilityService(deps: CapabilityDeps) {
     for (const row of rows) {
       const signin = row.signin ?? []
       if (onlyMcp && !signin.some((entry) => entry.mcpProviderId === onlyMcp)) continue
+      // A sign-in main opened that no longer waits (failed, cancelled, expired) reads as not started again.
+      const stale = signin.some((entry) => entry.startedAt && !entry.connected && !entry.mcpProviderId && !deps.signinWaiting(row.agentId, entry.slot))
       const missing = row.item ? new Set(missingSignins(row.agentId, row.item).map((entry) => entry.slot)) : new Set<string>()
       const next = signin.map((entry) => ({
         ...entry,
-        connected: entry.mcpProviderId ? deps.mcpConnected(entry.mcpProviderId) : !missing.has(entry.slot)
+        connected: entry.mcpProviderId ? deps.mcpConnected(entry.mcpProviderId) : !missing.has(entry.slot),
+        ...(entry.startedAt && !entry.mcpProviderId && !deps.signinWaiting(row.agentId, entry.slot) ? { startedAt: null } : {})
       }))
-      const changed = next.some((entry, at) => entry.connected !== signin[at].connected)
+      const changed = stale || next.some((entry, at) => entry.connected !== signin[at].connected)
       if (!changed && !next.every((entry) => entry.connected)) continue
       if (next.every((entry) => entry.connected)) {
         const ready = save(row, { state: 'ready', signin: next }, scope, 'needs_signin')
@@ -635,13 +662,15 @@ export function createCapabilityService(deps: CapabilityDeps) {
       }
       if (policy.agentProposals === 'off') return refuse('disabled', null)
       if (!chat.buildingMode) return refuse('conversation_mode', null)
-      const chatRows = deps.proposals.listForChat(profileUserId, session.chatId).map(fresh)
-      if (chatRows.filter((row) => OPEN.includes(row.state)).length >= CAPABILITY_OPEN_PROPOSALS_MAX) return refuse('limit', null)
+      if (deps.proposals.listForChat(profileUserId, session.chatId).map(fresh).filter((row) => OPEN.includes(row.state)).length >= CAPABILITY_OPEN_PROPOSALS_MAX) return refuse('limit', null)
       const resolved = await resolve(session, input.ref)
       if (!resolved) return refuse('not_found', null)
       const { entry, item } = resolved
       if (notRunnable(entry)) return refuse('not_runnable', resolved)
       if (notAllowed(entry, policy)) return refuse('not_allowed', resolved)
+      // Counted again after the awaits: parallel proposes all passed the first count. The insert below is synchronous.
+      const chatRows = deps.proposals.listForChat(profileUserId, session.chatId).map(fresh)
+      if (chatRows.filter((row) => OPEN.includes(row.state)).length >= CAPABILITY_OPEN_PROPOSALS_MAX) return refuse('limit', resolved)
       const create = (state: CapabilityProposalState, extra: Partial<CapabilityProposalInsert> = {}): CapabilityProposalRow => {
         const row = deps.proposals.insert(
           { ...base, ref: item.ref, kind: item.kind, item, state, auto: false, refusal: null, progress: null, signin: null, outcome: null, error: null, ...extra },
@@ -732,18 +761,24 @@ export function createCapabilityService(deps: CapabilityDeps) {
       try {
         if (entry.mcpProviderId) {
           // The connector's interactive connect is its sign-in (the picker's); it resolves when the sign-in does.
+          markStarted(scope, proposalId, entry.slot, deps.now())
           void deps.connectMcp(scope.settingsUserId, entry.mcpProviderId).then(
             () => refreshSignins(entry.mcpProviderId!),
-            (err) => deps.log('warn', 'a proposal’s connector sign-in failed', { proposalId, error: errorText(err) })
+            (err) => {
+              deps.log('warn', 'a proposal’s connector sign-in failed', { proposalId, error: errorText(err) })
+              markStarted(scope, proposalId, entry.slot, null)
+            }
           )
-        } else {
+        } else if (!(await deps.reopenSignin(row.agentId, entry.slot))) {
+          // A flow already waiting for this slot is reopened, never started twice.
           await deps.authorizeSlot(row.agentId, entry.slot, entry.oauthApp?.id ?? null)
+          markStarted(scope, proposalId, entry.slot, deps.now())
         }
       } catch (err) {
         const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : 'signin_failed'
         return invalid(code, errorText(err).slice(0, 300) || 'The sign-in could not start.')
       }
-      return answer(row, scope)
+      return answer(deps.proposals.get(scope.profileUserId, proposalId) ?? row, scope)
     },
 
     async undo(scope: CapabilityScope, proposalId: string): Promise<CapabilityActionResult> {
@@ -800,6 +835,21 @@ export function createCapabilityService(deps: CapabilityDeps) {
       let count = 0
       for (const row of deps.proposals.listInStates(['installing'])) {
         if (deps.proposals.update(row.profileUserId, row.id, { state: 'failed', error: { code: 'interrupted', message: 'The app closed during the install.' } }, 'installing', deps.now())) count++
+      }
+      return count
+    },
+
+    /** App start: continuations a failed start or a quit left unposted (recent ones only), each after the chat's turn as usual. */
+    postPendingContinuations(): number {
+      const scope = deps.currentScope()
+      if (!scope) return 0
+      const since = deps.now() - PENDING_CONTINUATION_MS
+      let count = 0
+      // Not `failed`: an install the last quit interrupted is marked failed without anyone in the chat.
+      for (const row of deps.proposals.listInStates(['ready', 'dismissed', 'undone'])) {
+        if (row.profileUserId !== scope.profileUserId || row.continuationPosted || !row.item || row.updatedAt < since) continue
+        count++
+        void continueAfter(row, scope)
       }
       return count
     },
