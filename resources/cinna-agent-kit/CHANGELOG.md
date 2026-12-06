@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `1c8518e2f0dafeef`.
+Your current kit is version `b8b4309fd7f07c7b`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,14 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.36.1 — Capability discovery, schema wording
+
+Patch. Wording and one allowed result shape; no folder or manifest change.
+
+- `capabilities.schema.json`: the `conversation_mode` refusal is cloud only
+  (desktop switches to building mode itself). A search may return
+  `{status: "refused", refusal: {code: "disabled"}}` when the policy is `off`.
 
 ## 1.36.0 — Capability discovery
 
