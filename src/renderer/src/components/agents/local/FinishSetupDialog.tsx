@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, Circle, Loader2, ShieldCheck } from 'lucide-react'
-import type { CredentialSetupOption, CredentialSetupSkillSlot, CredentialSetupSlot, LocalCredentialType, OAuthAppDto, ServiceCredentialDto, SlotOAuthAction, UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
+import { pairedSkillSlot, slotSignInKey, slotSignInKeys, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type LocalCredentialType, type OAuthAppDto, type ServiceCredentialDto, type SlotOAuthAction, type UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
 import type { ProtectedCredentialDto } from '../../../../../shared/credentialsLock'
 import { unwrapLocalAgentOutcome } from '../../../../../shared/localAgents'
 import { credentialResult, slotOAuthAppsQueryOptions, useCredentialSetup, useOAuthApps } from '../../../hooks/useServiceCredentials'
@@ -44,6 +44,9 @@ import { isLocalProtectedRow, ProtectedValuesList } from './security/ProtectedVa
  * is the slot, so they offer records and no `.env` names. Opening the dialog
  * asks main to fill them where exactly one record fits (after Core's
  * `provision-local`); they never decide whether the dialog opens by itself.
+ * One the agent declares too (same type and Service URI) is the agent's row
+ * alone, "needed by this agent and" them, while both are in the same state;
+ * `credentials/.env` fills only the agent's, and the two are then apart.
  *
  * The dialog's top is pinned, so a row that changes moves only what is below
  * it; the slot list scrolls inside a dialog no taller than the window, and the
@@ -106,6 +109,21 @@ export function skillSlotStatus(slot: CredentialSetupSkillSlot, autoAttached: re
   return 'Missing'
 }
 
+/**
+ * The skill or plugin slot an agent slot's row stands for too: the same credential in the same state. Null when the
+ * states differ, so a row never calls filled what a plugin still lacks (`credentials/.env` fills only the agent's).
+ */
+function mergedSkillSlot(setup: CredentialSetupDto | undefined, slot: CredentialSetupSlot): CredentialSetupSkillSlot | null {
+  const paired = setup ? pairedSkillSlot(setup, slot) : null
+  return paired?.state === slot.state ? paired : null
+}
+
+/** A merged row's status: never Optional (the skill or plugin needs it), and attached for either without asking. */
+function mergedStatus(slot: CredentialSetupSlot, skillSlot: CredentialSetupSkillSlot, autoAttached: readonly string[], locked: boolean): FinishSetupStatus {
+  const own = finishSetupStatus(slot, autoAttached, locked)
+  return own === 'Optional' || own === 'Connected' ? skillSlotStatus(skillSlot, autoAttached) : own
+}
+
 /** A skill slot drawn by the agent slot's row: records only, no `.env` names. */
 function asSlotRow(slot: CredentialSetupSkillSlot): CredentialSetupSlot {
   return { name: slot.slot, type: slot.type, optional: false, envPrefix: null, state: slot.state, attached: slot.attached, expectedKeys: [], presentKeys: [], options: slot.options, notReady: slot.notReady, account: slot.account, oauth: slot.oauth, renewsApp: slot.renewsApp }
@@ -124,14 +142,15 @@ function agentSlotNote(slot: CredentialSetupSlot): string | null | undefined {
   return slot.oauth ? sharedNotReadyNote(slot.notReady) : notReadyNote(slot.notReady) ?? undefined
 }
 
-/** Who needs a skill slot, in one line: its skills, then the marketplace plugins that declare it, and its type. */
-export function neededBy(slot: Pick<CredentialSetupSkillSlot, 'skills' | 'plugins' | 'type'>): string {
+/** Who needs a skill slot, in one line: the agent itself when it declares it too, its skills, then the marketplace plugins that declare it, and its type. */
+export function neededBy(slot: Pick<CredentialSetupSkillSlot, 'skills' | 'plugins' | 'type'>, agentToo = false): string {
   const plugins = slot.plugins ?? []
   const who = [
+    agentToo ? 'this agent' : null,
     slot.skills.length ? `${slot.skills.length === 1 ? 'skill' : 'skills'} ${slot.skills.join(', ')}` : null,
     plugins.length ? `${plugins.length === 1 ? 'plugin' : 'plugins'} ${plugins.join(', ')}` : null
   ].filter(Boolean)
-  return `Needed by ${who.join(' and ')} · ${slot.type}`
+  return `Needed by ${who.length > 2 ? `${who[0]}, ${who.slice(1).join(' and ')}` : who.join(' and ')} · ${slot.type}`
 }
 
 /**
@@ -505,15 +524,23 @@ export function FinishSetupDialog({
   const google = useSlotAuthorize(agentId)
   const oauthAccount = setup.data?.oauthAccount ?? false
   const slots = setup.data?.slots ?? []
-  const skillSlots = setup.data?.skillSlots ?? []
+  const merged = new Map(slots.map((slot) => [slot, mergedSkillSlot(setup.data, slot)] as const))
+  // Those an agent slot's row stands for are not listed again.
+  const skillSlots = (setup.data?.skillSlots ?? []).filter((skillSlot) => ![...merged.values()].includes(skillSlot))
+  const signInKey = (slot: CredentialSetupSlot): string => setup.data ? slotSignInKey(setup.data, slot) : slot.name
+  /** Where the slot's sign-in stands: under its key, or the one it was started with before a plugin came or went. */
+  const flowKey = (slot: CredentialSetupSlot): string => google.waitingKey(setup.data ? slotSignInKeys(setup.data, slot) : [slot.name], slot.type)
   // An `oauth2_app` slot with no application of its own (a record to create, or one without) offers what its line lists:
-  // for an agent slot the account's applications; for a skill or plugin slot those Core matches to its Service URI
+  // for an agent slot the account's applications; for a skill or plugin slot, or an agent slot they declare too, those Core matches to its Service URI
   // (`slotOAuthApps`, in Core's order), or the account's list where Core cannot match.
   const needsApp = (slot: Pick<CredentialSetupSlot, 'type' | 'oauth' | 'renewsApp'>): boolean => slot.type === 'oauth2_app' && slot.oauth === 'authorize' && !slot.renewsApp
-  const appsQuery = useOAuthApps(agentId, slots.some(needsApp) && oauthAccount)
+  const appsQuery = useOAuthApps(agentId, slots.some((slot) => needsApp(slot) && !slot.skillSlot) && oauthAccount)
   const oauthApps: AuthorizeApps = appsQuery.isLoading ? { loading: true, list: [], matched: false } : { loading: false, list: appsQuery.isError ? null : appsQuery.data ?? [], matched: false }
   const userId = useAuthStore((s) => s.currentUser?.id)
-  const appSkillSlots = oauthAccount ? skillSlots.filter(needsApp).map((slot) => `skill:${slot.slot}`) : []
+  const appSkillSlots = oauthAccount ? [...new Set([
+    ...slots.filter((slot) => needsApp(slot) && slot.skillSlot).map(signInKey),
+    ...skillSlots.filter(needsApp).map((slot) => `skill:${slot.slot}`)
+  ])] : []
   const slotAppQueries = useQueries({ queries: appSkillSlots.map((key) => slotOAuthAppsQueryOptions(userId, agentId, key, true)) })
   const slotAppsOf = (key: string): AuthorizeApps => {
     const query = slotAppQueries[appSkillSlots.indexOf(key)]
@@ -522,11 +549,11 @@ export function FinishSetupDialog({
     return { loading: false, list: query.data.apps, matched: query.data.matched }
   }
   /** An OAuth slot's authorize line: the slot's key (`skill:<slot>` for a skill slot) and the record a Reconnect renews. */
-  const authorizeOf = (slot: Pick<CredentialSetupSlot, 'type' | 'oauth' | 'attached' | 'notReady' | 'renewsApp'>, key: string): AuthorizeProps | null => slot.oauth ? {
-    action: slot.oauth, account: oauthAccount, state: google.stateOf(key), type: slot.type,
-    apps: slot.type === 'oauth2_app' && !slot.renewsApp ? (key.startsWith('skill:') ? slotAppsOf(key) : oauthApps) : null, ownApp: slot.renewsApp ?? null,
+  const authorizeOf = (slot: Pick<CredentialSetupSlot, 'type' | 'oauth' | 'attached' | 'notReady' | 'renewsApp'>, key: string, matchedApps: boolean, waiting = key): AuthorizeProps | null => slot.oauth ? {
+    action: slot.oauth, account: oauthAccount, state: google.stateOf(waiting), type: slot.type,
+    apps: slot.type === 'oauth2_app' && !slot.renewsApp ? (matchedApps ? slotAppsOf(key) : oauthApps) : null, ownApp: slot.renewsApp ?? null,
     renews: slot.oauth === 'reconnect' ? (slot.attached?.credential ?? slot.notReady) : null,
-    onAuthorize: (oauthAppId) => google.authorize(key, oauthAppId), onReopen: () => google.reopen(key), onCancel: () => google.cancel(key)
+    onAuthorize: (oauthAppId) => google.authorize(key, oauthAppId), onReopen: () => google.reopen(waiting), onCancel: () => google.cancel(waiting)
   } : null
   // Credentials Lock on: what is saved here goes into the lock, and a slot it fills reads Protected.
   const locked = !!useCredentialsLockStatus(agentId).data?.enabled
@@ -547,10 +574,10 @@ export function FinishSetupDialog({
   // Only what is on screen guards Escape: a folded slot's fields are cleared as it folds, and never count.
   // A sign-in waiting in the browser keeps the dialog open while its line (and so its Cancel, the way out) is on
   // screen: the same condition the row renders the line on. Done, Finish later, Escape and the backdrop wait.
-  const lineWaiting = (slot: { state: string; oauth: SlotOAuthAction | null }, key: string): boolean =>
+  const lineWaiting = (slot: { state: string; oauth: SlotOAuthAction | null }, key: string, signIn = key): boolean =>
     !!slot.oauth && !!oauthAccount && (slot.state === 'missing' || (slot.state === 'account_unavailable' && !!another[key]))
-    && google.stateOf(key).phase === 'waiting'
-  const signingIn = slots.some((slot) => lineWaiting(slot, slot.name))
+    && google.stateOf(signIn).phase === 'waiting'
+  const signingIn = slots.some((slot) => lineWaiting(slot, slot.name, flowKey(slot)))
     || skillSlots.some((skillSlot) => lineWaiting(skillSlot, `skill:${skillSlot.slot}`))
   // Pressing Done or Finish later while it waits says why, under the buttons; gone once the sign-in ends.
   const [waitNote, setWaitNote] = useState(false)
@@ -600,13 +627,15 @@ export function FinishSetupDialog({
             Reading this agent’s credentials…
           </div>
         )}
-        {slots.map((slot) => (
-          <SlotRow
+        {slots.map((slot) => {
+          const skillSlot = merged.get(slot)
+          return <SlotRow
             key={slot.name}
             slot={slot}
-            emptyNote={agentSlotNote(slot)}
-            authorize={authorizeOf(slot, slot.name)}
-            status={finishSetupStatus(slot, autoAttached, locked)}
+            detail={skillSlot ? neededBy(skillSlot, true) : undefined}
+            emptyNote={skillSlot ? skillSlotNote(skillSlot) : agentSlotNote(slot)}
+            authorize={authorizeOf(slot, signInKey(slot), !!slot.skillSlot, flowKey(slot))}
+            status={skillSlot ? mergedStatus(slot, skillSlot, autoAttached, locked) : finishSetupStatus(slot, autoAttached, locked)}
             protectedSlot={isProtectedSlot(slot, locked)}
             protectedRow={protectedRowOf(slot)}
             locked={locked}
@@ -626,7 +655,7 @@ export function FinishSetupDialog({
             onOpenEnv={onOpenEnv}
             onSave={onSave}
           />
-        ))}
+        })}
         {skillSlots.length > 0 && (
           <div className="space-y-2 pt-1">
             <div className={DIALOG_TEXT}>
@@ -639,7 +668,7 @@ export function FinishSetupDialog({
                 detail={neededBy(skillSlot)}
                 emptyNote={skillSlotNote(skillSlot)}
                 slot={asSlotRow(skillSlot)}
-                authorize={authorizeOf(skillSlot, `skill:${skillSlot.slot}`)}
+                authorize={authorizeOf(skillSlot, `skill:${skillSlot.slot}`, true)}
                 status={skillSlotStatus(skillSlot, autoAttached)}
                 protectedRow={skillSlot.state === 'other_build' ? protectedRowOf(skillSlot) : null}
                 locked={locked}

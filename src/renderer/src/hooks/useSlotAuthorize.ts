@@ -20,6 +20,8 @@ export interface SlotAuthorizeState {
 }
 
 export interface SlotAuthorize {
+  /** Of one slot's keys (`slotSignInKeys`), the one its waiting sign-in runs under; the first when none waits. For `stateOf`, `reopen` and `cancel`. */
+  waitingKey: (keys: readonly string[], type: string) => string
   stateOf: (slotKey: string) => SlotAuthorizeState
   /** `oauthAppId`: an `oauth2_app` slot's chosen OAuth application when the account has several. */
   authorize: (slotKey: string, oauthAppId?: string | null) => void
@@ -76,6 +78,7 @@ export function useSlotAuthorize(agentId: string | null): SlotAuthorize {
   }
   const sc = window.api.serviceCredentials
   return {
+    waitingKey: (keys, type) => flow?.state === 'waiting' && flow.type === type && flow.slot !== null && keys.includes(flow.slot) ? flow.slot : keys[0],
     stateOf,
     authorize: (slotKey, oauthAppId) => {
       if (!agentId || start.isPending) return

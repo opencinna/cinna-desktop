@@ -2408,6 +2408,7 @@ except CredentialRefreshError as e:
         world.oauthCreate.mockResolvedValue({ ...authorized('o-new'), body: { ...authorized('o-new').body, service_uri: URI } })
         // One application on the account: what the composer's row sends for the agent's slot.
         world.oauthApps.mockResolvedValue(apps('Company ERP'))
+        world.oauthAppsMatch.mockResolvedValue(apps('Company ERP'))
         await service.authorizeSlot(a.id, 'company-account', 'app-1')
         world.metadata = [odoo('o-new', { service_uri: URI, revision: 'o2' })]
         await vi.waitFor(() => expect(flowState(a.id)).toBe('attached'), { timeout: 3000 })
@@ -2428,6 +2429,60 @@ except CredentialRefreshError as e:
         expect(verdicts(a.id)).toEqual({ ...connected, plugin: [] })
         const p = await prepare(a.id)
         expect(file(p.path!).map(e => [e.id, e.service_uri])).toEqual([['o-1', URI]])
+      })
+
+      it('an agent slot a plugin declares too signs in only with an application Core matches to it', async () => {
+        const a = await doublyDeclaredAgent([])
+        expect(service.setupState(a.id).slots[0].skillSlot).toBe(URI)
+        const matched = { id: 'app-2', name: 'Matched ERP', description: null }
+        world.oauthApps.mockResolvedValue(apps('Other ERP', 'Matched ERP', 'Third ERP'))
+        world.oauthAppsMatch.mockResolvedValue({ status: 200, ok: true, body: null, apps: [matched] })
+        world.oauthCreate.mockResolvedValue(authorized('o-new'))
+        expect(await service.slotOAuthApps(a.id, 'company-account')).toEqual({ matched: true, apps: [matched] })
+        await expect(service.authorizeSlot(a.id, 'company-account', 'app-1')).rejects.toMatchObject({ code: 'oauth_app_choice' })
+        expect(world.oauthCreate).not.toHaveBeenCalled()
+        expect(await service.authorizeSlot(a.id, 'company-account')).toMatchObject({ oauthAppId: 'app-2', provider: 'Matched ERP' })
+        expect(world.oauthCreate.mock.calls.map(([, type, , options]) => [type, options])).toEqual([['oauth2_app', { serviceUri: URI, oauthAppId: 'app-2' }]])
+      })
+
+      it('Reconnect of a record with no application that fills a plugin’s slot takes only one that serves it', async () => {
+        const a = await doublyDeclaredAgent([bare({ service_uri: URI })])
+        await service.setAttachments(a.id, acc, ['o-bare'])
+        world.oauthApps.mockResolvedValue(apps('Other ERP'))
+        world.oauthAppsMatch.mockResolvedValue(apps())
+        await expect(service.reconnectOAuth(a.id, acc, 'o-bare')).rejects.toMatchObject({ code: 'no_matching_oauth_app' })
+        world.oauthAppsMatch.mockResolvedValue(apps('One', 'Two'))
+        await expect(service.reconnectOAuth(a.id, acc, 'o-bare')).rejects.toMatchObject({ code: 'oauth_app_choice', message: expect.stringContaining('Finish setup') })
+        expect(world.oauthAuthorize).not.toHaveBeenCalled()
+        world.oauthAppsMatch.mockResolvedValue({ status: 200, ok: true, body: null, apps: [{ id: 'app-2', name: 'Matched ERP', description: null }] })
+        world.oauthAuthorize.mockResolvedValue(authorized('o-bare'))
+        expect(await service.reconnectOAuth(a.id, acc, 'o-bare')).toMatchObject({ oauthAppId: 'app-2', provider: 'Matched ERP' })
+      })
+
+      it('an agent slot a plugin declares too is refused when no application serves it, whatever the account has', async () => {
+        const a = await doublyDeclaredAgent([])
+        world.oauthApps.mockResolvedValue(apps('Other ERP'))
+        world.oauthAppsMatch.mockResolvedValue(apps())
+        expect(await service.slotOAuthApps(a.id, 'company-account')).toEqual({ matched: true, apps: [] })
+        await expect(service.authorizeSlot(a.id, 'company-account')).rejects.toMatchObject({ code: 'no_matching_oauth_app' })
+        await expect(service.authorizeSlot(a.id, 'company-account', 'app-1')).rejects.toMatchObject({ code: 'oauth_app_choice' })
+        expect(world.oauthCreate).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['another Service URI', { service_uri: 'https://other.example.com' }],
+        ['no Service URI, even named like the plugin’s slot', { name: URI, service_uri: undefined }]
+      ])('an agent slot with %s is not matched: the account’s list decides', async (_label, over) => {
+        const a = await doublyDeclaredAgent([])
+        a.manifest.credentials = [{ ...a.manifest.credentials[0], ...over }]
+        const name = a.manifest.credentials[0].name
+        world.oauthApps.mockResolvedValue(apps('Other ERP'))
+        world.oauthAppsMatch.mockResolvedValue(apps())
+        world.oauthCreate.mockResolvedValue(authorized('o-new'))
+        expect(service.setupState(a.id).slots[0].skillSlot).toBeUndefined()
+        expect(await service.slotOAuthApps(a.id, name)).toEqual({ matched: false, apps: apps('Other ERP').apps })
+        expect(await service.authorizeSlot(a.id, name)).toMatchObject({ oauthAppId: 'app-1' })
+        expect(world.oauthAppsMatch).not.toHaveBeenCalled()
       })
 
       /** The same slot declared by a skill alone, with no plugin behind it. */

@@ -1721,8 +1721,8 @@ async function oauthAppsMatching(account: Account, serviceUri: string, fresh = f
  * A marketplace plugin or marketplace skill declares the slot, alone or beside another skill. Only such a slot is
  * refused when Core matches nothing; one that only catalog or local skills declare then takes any application.
  */
-function fromMarketplace(setup: Pick<CredentialSetupDto, 'skillSlots'>, slotKey: string, target: { serviceUri: string; type: string }): boolean {
-  return slotKey.startsWith('skill:') && setup.skillSlots.some(v => v.slot === target.serviceUri && v.type === target.type && v.marketplace)
+function fromMarketplace(setup: Pick<CredentialSetupDto, 'skillSlots'>, target: { serviceUri: string; type: string; skillSlot: boolean }): boolean {
+  return target.skillSlot && setup.skillSlots.some(v => v.slot === target.serviceUri && v.type === target.type && v.marketplace)
 }
 /**
  * The OAuth application for an `oauth2_app` skill or plugin slot when the caller chose none (D5): the only one Core
@@ -1730,13 +1730,13 @@ function fromMarketplace(setup: Pick<CredentialSetupDto, 'skillSlots'>, slotKey:
  * `no_matching_oauth_app` for a slot a marketplace plugin or skill declares (`marketplaceSlot`). Undefined when Core cannot match,
  * or matched none for a slot nothing from a marketplace declares: the caller chooses as for any slot. Read fresh.
  */
-async function matchedOAuthApp(account: Account, serviceUri: string, marketplaceSlot: boolean): Promise<OAuthAppDto | undefined> {
+async function matchedOAuthApp(account: Account, serviceUri: string, marketplaceSlot: boolean, several = 'Choose which OAuth application to sign in with.'): Promise<OAuthAppDto | undefined> {
   const matched = await oauthAppsMatching(account, serviceUri, true)
   if (matched === null) return undefined
   if (matched.length === 1) return matched[0]
   if (!matched.length && !marketplaceSlot) return undefined
   if (!matched.length) throw coded(NO_MATCHING_OAUTH_APP, `No OAuth application on this Cinna server serves ${serviceUri}. Ask an administrator.`)
-  throw coded('oauth_app_choice', 'Choose which OAuth application to sign in with.')
+  throw coded('oauth_app_choice', several)
 }
 /** The OAuth application to sign in with: the caller's choice, else the only enabled one. Read fresh. */
 async function chooseOAuthApp(account: Account, oauthAppId: string | null | undefined, several = 'Choose which OAuth application to sign in with.'): Promise<OAuthAppDto> {
@@ -1771,22 +1771,25 @@ function slotOAuth(type: string, missing: boolean, renew: ServiceCredentialDto |
   if (!missing || !isOAuthAuthorizableType(type)) return null
   return renew?.oauthStatus === 'reauth_required' ? 'reconnect' : 'authorize'
 }
-/** The Authorize target `slotKey` names (an agent slot's name, or `skill:<slot>`), as Finish setup shows it; null when no slot has that key. */
-function slotTarget(a: LocalAgentDto, setup: CredentialSetupDto, slotKey: string): { type: string; serviceUri: string; missing: boolean; judged: (ServiceCredentialDto | null)[] } | null {
+/**
+ * The Authorize target `slotKey` names (an agent slot's name, or `skill:<slot>`), as Finish setup shows it; null when no slot has that key.
+ * `skillSlot`: a skill or plugin declares it (an agent slot: with the same type and Service URI), so its OAuth application is matched by Service URI.
+ */
+function slotTarget(a: LocalAgentDto, setup: CredentialSetupDto, slotKey: string): { type: string; serviceUri: string; skillSlot: boolean; missing: boolean; judged: (ServiceCredentialDto | null)[] } | null {
   if (slotKey.startsWith('skill:')) {
     const name = slotKey.slice('skill:'.length)
     const declared = setup.skillSlots.filter(slot => slot.slot === name)
     // One Service URI two skills declare with different types: the missing Google one is the one to authorize.
     const slot = declared.find(v => isOAuthAuthorizableType(v.type) && v.state === 'missing') ?? declared.find(v => isOAuthAuthorizableType(v.type)) ?? declared.find(v => v.state === 'missing') ?? declared[0]
     // Sealed by another build: entered again, never authorized into a second record.
-    return slot ? { type: slot.type, serviceUri: slot.slot, missing: slot.state === 'missing' || slot.state === ACCOUNT_UNAVAILABLE, judged: [slot.attached?.credential ?? null, slot.notReady] } : null
+    return slot ? { type: slot.type, serviceUri: slot.slot, skillSlot: true, missing: slot.state === 'missing' || slot.state === ACCOUNT_UNAVAILABLE, judged: [slot.attached?.credential ?? null, slot.notReady] } : null
   }
   const slot = setup.slots.find(v => v.name === slotKey)
   if (!slot) return null
   // The scanner's tiers: the declared Service URI, else the slot's name (records named like it, then Service URI = name).
   const serviceUri = a.credentials.find(c => c.name === slotKey)?.serviceUri || slot.name
   // A held slot can be authorized too: Finish setup offers it only when the user asks to replace the held one.
-  return { type: slot.type, serviceUri, missing: slot.state === 'missing' || slot.state === ACCOUNT_UNAVAILABLE, judged: [slot.attached?.credential ?? null, slot.notReady] }
+  return { type: slot.type, serviceUri, skillSlot: slot.skillSlot !== undefined, missing: slot.state === 'missing' || slot.state === ACCOUNT_UNAVAILABLE, judged: [slot.attached?.credential ?? null, slot.notReady] }
 }
 
 /** The loopback token endpoint (D4). Bearers are per agent and app session; a turn holding the agent makes one usable. */
@@ -2425,6 +2428,7 @@ export const serviceCredentialService = {
       const renew = renewable(account, [attachedDto, notReady])
       const oauth = slotOAuth(slot.type, verdict === 'missing' || verdict === ACCOUNT_UNAVAILABLE, renew)
       return {
+        ...(slot.serviceUri ? { serviceUri: slot.serviceUri } : {}),
         name: slot.name, type: slot.type, optional: slot.optional, envPrefix: slot.envPrefix,
         state: verdict,
         attached: judged ? (() => { const judgedState = attachmentState(judged.row, !lockSetting(a)); return { credential: attachedDto!, state: judgedState, ...sealedByOf(judgedState) } })() : null,
@@ -2460,6 +2464,10 @@ export const serviceCredentialService = {
         provision: provisionOf(account, slot),
         oauth, ...renewsApp(oauth, renew)
       }
+    })
+    // The same credential declared twice: an explicit Service URI only, since a skill finds it by nothing else.
+    a.credentials.forEach((slot, i) => {
+      if (slot.serviceUri && skillSlots.some(v => v.type === slot.type && v.slot === slot.serviceUri)) slots[i].skillSlot = slot.serviceUri
     })
     // Skill slots never decide setupNeeded: they warn, as in Core, and never open the dialog.
     return { slots, skillSlots, setupNeeded: missingCredentialSlots(a.credentials).length > 0, oauthAccount: account !== undefined }
@@ -2602,11 +2610,11 @@ export const serviceCredentialService = {
     const a = agent(id)
     const account = activeAccount()
     if (!account) throw coded('account_unavailable', 'Sign in to Cinna to see its OAuth applications.')
-    const setup = typeof slotKey === 'string' && slotKey.startsWith('skill:') ? this.setupState(id) : null
-    const target = setup ? slotTarget(a, setup, slotKey) : null
-    if (setup && target?.type === OAUTH_APP_TYPE) {
+    const setup = this.setupState(id)
+    const target = typeof slotKey === 'string' ? slotTarget(a, setup, slotKey) : null
+    if (target?.skillSlot && target.type === OAUTH_APP_TYPE) {
       const matched = await oauthAppsMatching(account, target.serviceUri)
-      if (matched !== null && (matched.length > 0 || fromMarketplace(setup, slotKey, target))) return { apps: matched, matched: true }
+      if (matched !== null && (matched.length > 0 || fromMarketplace(setup, target))) return { apps: matched, matched: true }
     }
     return { apps: await oauthAppsOfAccount(account), matched: false }
   },
@@ -2614,9 +2622,16 @@ export const serviceCredentialService = {
   async reconnectOAuth(id: string, group: string, ref: string): Promise<OAuthConnectFlow> {
     const account = accounts.get(group)
     const row = account && repo.list(account.userId).find(r => r.origin === 'cloud' && r.cloud_id === ref)
-    // A record with no application takes the only one there is; with several, Finish setup has the picker.
+    // A record with no application takes the only one there is; with several, Finish setup has the picker. One that
+    // fills a skill or plugin slot takes only an application that serves it, as `authorizeSlot` does.
+    const several = 'This credential has no OAuth application yet. Choose one with Authorize in Finish setup, or on Cinna.'
+    const choose = async (held: Account, m: StoredMetadata): Promise<OAuthAppDto> => {
+      const a = agent(id)
+      const slot = collectSkillSlots(a.skills, a.pluginCredentials).find(v => v.type === m.type && v.slot === m.serviceUri)
+      return (slot && await matchedOAuthApp(held, slot.slot, slot.marketplace, several)) ?? chooseOAuthApp(held, null, several)
+    }
     const oauthApp = account && row && appless(stored(row)) && (state(agent(id)).accounts[group] ?? []).some(v => v.ref === ref)
-      ? await chooseOAuthApp(account, null, 'This credential has no OAuth application yet. Choose one with Authorize in Finish setup, or on Cinna.') : undefined
+      ? await choose(account, stored(row)) : undefined
     return startFlow(id, group, null, typeof ref === 'string' ? ref : '', oauthApp ? { oauthApp } : {})
   },
   /**
@@ -2641,13 +2656,13 @@ export const serviceCredentialService = {
     const renew = renewable(account, target.judged)
     // A record that has its application keeps it (`oauthAppId` is not read). A kit slot names none, and neither
     // does a record without one: the caller's choice, else the only one there is.
-    // A skill or plugin slot with no choice: the application Core matches to its Service URI, when Core matches.
+    // A skill or plugin slot (or the agent slot declaring the same one) with no choice: the application Core matches to its Service URI, when Core matches.
     const needsApp = renew ? appless(renew) : target.type === OAUTH_APP_TYPE
-    const marketplaceSlot = fromMarketplace(setup, slotKey, target)
-    const matched = needsApp && (oauthAppId === undefined || oauthAppId === null) && slotKey.startsWith('skill:') && target.type === OAUTH_APP_TYPE
+    const marketplaceSlot = fromMarketplace(setup, target)
+    const matched = needsApp && (oauthAppId === undefined || oauthAppId === null) && target.skillSlot && target.type === OAUTH_APP_TYPE
       ? await matchedOAuthApp(account, target.serviceUri, marketplaceSlot) : undefined
     // A choice the caller made must be one Core matches to the slot (when Core matches; an older core keeps any choice).
-    if (needsApp && typeof oauthAppId === 'string' && slotKey.startsWith('skill:') && target.type === OAUTH_APP_TYPE) {
+    if (needsApp && typeof oauthAppId === 'string' && target.skillSlot && target.type === OAUTH_APP_TYPE) {
       const serving = await oauthAppsMatching(account, target.serviceUri, true)
       if (serving !== null && (serving.length > 0 || marketplaceSlot) && !serving.some(v => v.id === oauthAppId)) throw coded('oauth_app_choice', 'That OAuth application does not serve this credential. Choose another.')
     }

@@ -5,7 +5,7 @@ import { useFinishSetupStore } from '../stores/finishSetup.store'
 import { skillsLackingCredentials, useSkillCredentialPromptStore } from '../stores/skillCredentialPrompt.store'
 import { LOCAL_AGENTS_KEY, localAgentKey, type LocalAgentsSnapshot } from './useLocalAgents'
 import type { LocalAgentDto } from '../../../shared/localAgents'
-import type { AgentCredentialAccounts, ServiceCredentialResult } from '../../../shared/serviceCredentials'
+import type { AgentCredentialAccounts, ServiceCredentialResult, SlotOAuthAppsDto } from '../../../shared/serviceCredentials'
 import { useProviders } from './useProviders'
 import { useAppSettings } from './useAppSettings'
 import { useDefaultRuntime } from './useEngine'
@@ -143,12 +143,14 @@ export function useOAuthApps(agentId: string, enabled = true, group: string | nu
 }
 /**
  * The OAuth applications for one `oauth2_app` slot of an agent (`slotKey` as `authorizeSlot` takes it): for a skill or
- * plugin slot (`skill:<slot>`) those the account's Cinna matches to its Service URI (`matched`, possibly none); otherwise,
+ * plugin slot (`skill:<slot>`, or an agent slot with a `skillSlot`) those the account's Cinna matches to its Service URI (`matched`, possibly none); otherwise,
  * or on a Core that cannot match, the account's whole list (`matched: false`). Keyed under the same prefix as
  * {@link useOAuthApps}, so whatever refreshes the account's list (a refused Authorize, the attach modal) refreshes this.
  */
 export function slotOAuthAppsQueryOptions(userId: string | undefined, agentId: string, slotKey: string, enabled: boolean) {
   return { queryKey: ['service-credential-oauth-apps', userId, agentId, 'slot', slotKey], enabled: enabled && !!agentId && !!slotKey, staleTime: 60_000, retry: false,
+    // "Ask an admin" offers nothing to press: asked again until an administrator has added an application.
+    refetchInterval: (query: { state: { data?: SlotOAuthAppsDto } }) => (query.state.data?.matched && query.state.data.apps.length === 0 ? 60_000 : false as const),
     queryFn: async () => credentialResult(await window.api.serviceCredentials.slotOAuthApps(agentId, slotKey)) }
 }
 export function useSlotOAuthApps(agentId: string, slotKey: string, enabled = true) {

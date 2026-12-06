@@ -637,6 +637,7 @@ describe('Finish setup: plugin credential slots', () => {
     expect(neededBy({ skills: [], plugins: ['erp-suite'], type: 'oauth2_app' })).toBe('Needed by plugin erp-suite · oauth2_app')
     expect(neededBy({ skills: ['a'], plugins: ['erp-suite'], type: 'oauth2_app' })).toBe('Needed by skill a and plugin erp-suite · oauth2_app')
     expect(neededBy({ skills: ['a', 'b'], plugins: ['x', 'y'], type: 'api_token' })).toBe('Needed by skills a, b and plugins x, y · api_token')
+    expect(neededBy({ skills: ['a'], plugins: ['x'], type: 'api_token' }, true)).toBe('Needed by this agent, skill a and plugin x · api_token')
   })
 
   it('heads the list Skills and plugins, and offers only the applications Core matched to the slot, in its order', async () => {
@@ -683,6 +684,79 @@ describe('Finish setup: plugin credential slots', () => {
     await openWith([erpSlot()])
     fireEvent.click(await within(line()).findByRole('button', { name: 'Sign in' }))
     expect(await within(skillRow()).findByRole('alert')).toHaveProperty('textContent', 'No OAuth application on this Cinna server serves erp.example.com. Ask an administrator.')
+  })
+})
+
+describe('Finish setup: a slot the agent and a plugin both declare', () => {
+  const URI = 'https://do.example.com'
+  const app = (id: string, name: string) => ({ id, name, description: null })
+  const own = (over: Partial<CredentialSetupSlot> = {}) => slot({ name: 'company-account', type: 'oauth2_app', oauth: 'authorize', skillSlot: URI, ...over })
+  const theirs = (over: Partial<CredentialSetupSkillSlot> = {}) => skillSlot({ slot: URI, type: 'oauth2_app', skills: [], plugins: ['erp-suite'], oauth: 'authorize', ...over })
+  async function openWith(slots: CredentialSetupSlot[], skillSlots: CredentialSetupSkillSlot[]) {
+    setup = { oauthAccount: true, setupNeeded: true, slots, skillSlots }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await screen.findByTestId('finish-setup-slot-company-account')
+    await waitFor(() => expect(oauthFlow).toHaveBeenCalled())
+  }
+
+  it('is one row naming both, with one Sign in that offers only the matched application', async () => {
+    oauthApps.mockResolvedValue({ ok: true, value: [app('app-1', 'Unrelated'), app('app-2', 'Company ERP')] })
+    slotOAuthApps.mockResolvedValue({ ok: true, value: { matched: true, apps: [app('app-2', 'Company ERP')] } })
+    await openWith([own()], [theirs()])
+    expect(screen.queryByTestId(`finish-setup-skill-slot-${URI}`)).toBeNull()
+    expect(within(dialog()).queryByText('Skills and plugins')).toBeNull()
+    expect(within(row('company-account')).getByText('Needed by this agent and plugin erp-suite · oauth2_app')).toBeTruthy()
+    expect(await within(row('company-account')).findByText('Sign in with Company ERP to connect it.')).toBeTruthy()
+    expect(oauthApps).not.toHaveBeenCalled()
+    expect(within(dialog()).getAllByRole('button', { name: 'Sign in' })).toHaveLength(1)
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Sign in' }))
+    await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith(AGENT, `skill:${URI}`, 'app-2'))
+  })
+
+  it('says only an admin can help when no application serves it', async () => {
+    oauthApps.mockResolvedValue({ ok: true, value: [app('app-1', 'Unrelated')] })
+    slotOAuthApps.mockResolvedValue({ ok: true, value: { matched: true, apps: [] } })
+    await openWith([own()], [theirs()])
+    expect(await within(row('company-account')).findByText('No OAuth application on this Cinna server serves it. Ask an admin.')).toBeTruthy()
+    expect(within(dialog()).queryByRole('button', { name: 'Sign in' })).toBeNull()
+  })
+
+  it('shows a sign-in the chat’s card started for the plugin’s slot as its own, with Cancel', async () => {
+    flowNow = gflow({ slot: `skill:${URI}`, type: 'oauth2_app', provider: 'Company ERP' })
+    await openWith([own()], [theirs()])
+    expect(await within(row('company-account')).findByRole('button', { name: 'Cancel' })).toBeTruthy()
+  })
+
+  it('keeps Cancel for a sign-in started under the plugin’s key after the plugin is removed', async () => {
+    flowNow = gflow({ slot: `skill:${URI}`, type: 'oauth2_app' })
+    await openWith([own({ skillSlot: undefined, serviceUri: URI })], [])
+    fireEvent.click(await within(row('company-account')).findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(cancelOAuth).toHaveBeenCalledWith(AGENT, 'flow-1'))
+  })
+
+  it('keeps Cancel for a sign-in started under the agent’s key once a plugin declares the slot too', async () => {
+    flowNow = gflow({ slot: 'company-account', type: 'oauth2_app' })
+    await openWith([own({ serviceUri: URI })], [theirs()])
+    expect(await within(row('company-account')).findByRole('button', { name: 'Cancel' })).toBeTruthy()
+  })
+
+  it('reads Connected automatically, once, when it was attached for the plugin', async () => {
+    const attached = { credential: record({ name: 'My account', type: 'oauth2_app', serviceUri: URI }), state: 'ready' as const }
+    useFinishSetupStore.setState({ autoAttached: { [AGENT]: [`skill:${URI}`] } })
+    await openWith([own({ state: 'connected', oauth: null, attached })], [theirs({ state: 'connected', oauth: null, attached })])
+    expect(within(dialog()).getAllByText('Connected automatically')).toHaveLength(1)
+  })
+
+  it('reads Missing, not Optional, while the plugin needs it', async () => {
+    await openWith([own({ optional: true })], [theirs()])
+    expect(within(row('company-account')).getByText('Missing')).toBeTruthy()
+  })
+
+  it('stays two rows while credentials/.env fills only the agent’s: a plugin does not read it', async () => {
+    await openWith([own({ type: 'api_token', state: 'env', oauth: null })], [theirs({ type: 'api_token', oauth: null })])
+    expect(within(row('company-account')).getByText('Set on this computer')).toBeTruthy()
+    expect(within(screen.getByTestId(`finish-setup-skill-slot-${URI}`)).getByText('Missing')).toBeTruthy()
   })
 })
 

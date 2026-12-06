@@ -45,6 +45,8 @@ const chatModes = vi.hoisted(() => ({ list: async (): Promise<unknown[]> => [] }
 const providerList = vi.hoisted(() => ({ current: [] as unknown[] }))
 /** One AI credential the agent's runtime does not resolve to, so there is something to choose. */
 const UNRELATED_PROVIDER = { id: 'other', name: 'Other', type: 'openai', enabled: true }
+/** `serviceCredentials`, when a test needs its answers. */
+const credentialApi = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }))
 const openPath = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ success: true })))
 /** What `agentSessions.active` answers: the sessions already running. */
 const runningSessions = vi.hoisted(() => ({ current: [] as unknown[] }))
@@ -104,6 +106,7 @@ const api: Record<string, unknown> = new Proxy(
       if (ns === 'clipboard') return namespace({ writeText: spies.clipboardWrite })
       if (ns === 'localAgents') return namespace({ list: async () => ({ agents: localAgentList.current, errors: [] }), openPath })
       if (ns === 'engine') return namespace({ defaultRuntime: async () => ({ engine: 'opencode' }) })
+      if (ns === 'serviceCredentials' && credentialApi.current) return namespace(credentialApi.current)
       if (ns === 'chatModes') return namespace({ list: () => chatModes.list() })
       if (ns === 'providers') return namespace({ list: async () => providerList.current })
       if (ns === 'localTools') {
@@ -225,6 +228,7 @@ beforeEach(() => {
   agentList.current = []
   localAgentList.current = []
   finishSetupCalls.current = []
+  credentialApi.current = null
   openPath.mockClear()
   chatModes.list = async () => []
   providerList.current = []
@@ -768,6 +772,54 @@ describe('composer notice rows from the folder agent itself', () => {
     const mine = finishSetupCalls.current.filter((call) => call.agentId === 'folder:alpha')
     expect(mine.length).toBeGreaterThan(0)
     expect(mine.every((call) => (call.options as { followRequests?: boolean } | undefined)?.followRequests === false)).toBe(true)
+  })
+
+  describe('an OAuth application slot the agent and a plugin both declare', () => {
+    const URI = 'https://do.example.com'
+    const app = (id: string, name: string): Record<string, unknown> => ({ id, name, description: null })
+    const authorizeSlot = vi.fn(async () => ({ ok: false, code: 'x', message: 'Stopped here.' }))
+    function mountWith(matched: unknown[], account: unknown[], paired = true, options: unknown[] = []): void {
+      authorizeSlot.mockClear()
+      const common = { type: 'oauth2_app', state: 'missing', attached: null, notReady: null, options, account: null, oauth: 'authorize' }
+      credentialApi.current = {
+        setupState: async () => ({ ok: true, value: { oauthAccount: true, setupNeeded: true,
+          slots: [{ ...common, name: 'company-account', optional: false, envPrefix: null, expectedKeys: [], presentKeys: [], ...(paired ? { skillSlot: URI } : {}) }],
+          skillSlots: paired ? [{ ...common, slot: URI, skills: [], plugins: ['erp-suite'], marketplace: true }] : [] } }),
+        oauthFlow: async () => ({ ok: true, value: null }),
+        oauthApps: async () => ({ ok: true, value: account }),
+        slotOAuthApps: async () => ({ ok: true, value: { matched: true, apps: matched } }),
+        authorizeSlot
+      }
+      const reason = 'Add the credentials for company-account.'
+      localAgentList.current = [folderDto({ readiness: 'credentials_needed', readinessReason: reason, credentials: [{ ...slot('company-account', false), type: 'oauth2_app' }] })]
+      mountActive(catalogAgent({ state: 'credentials_needed', reason }))
+    }
+
+    it('signs in with the one application that serves it, whatever else the account has', async () => {
+      mountWith([app('app-2', 'Company ERP')], [app('app-1', 'Unrelated'), app('app-2', 'Company ERP')])
+      fireEvent.click(await screen.findByRole('button', { name: /Sign in/ }))
+      await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith('folder:alpha', `skill:${URI}`, 'app-2'))
+    })
+
+    it('says to ask an admin, with no button, when none serves it', async () => {
+      mountWith([], [app('app-1', 'Unrelated')])
+      expect(await screen.findByTitle(`This agent needs ${URI}, but no OAuth application on this Cinna server serves it. Ask an admin.`)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /Sign in/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Finish setup' })).toBeNull()
+    })
+
+    it('keeps Finish setup when none serves it but a credential the user has fits', async () => {
+      mountWith([], [app('app-1', 'Unrelated')], true, [{ group: 'g', ref: 'r', credential: {} }])
+      await act(async () => { await tick(); await tick() })
+      expect(await screen.findByRole('button', { name: 'Finish setup' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /Sign in/ })).toBeNull()
+    })
+
+    it('an agent slot no plugin declares signs in with the account’s one application', async () => {
+      mountWith([], [app('app-1', 'Only')], false)
+      fireEvent.click(await screen.findByRole('button', { name: /Sign in/ }))
+      await waitFor(() => expect(authorizeSlot).toHaveBeenCalledWith('folder:alpha', 'company-account', 'app-1'))
+    })
   })
 
   it('shows missing credentials beside findings on a folder whose readiness says only `invalid`', async () => {

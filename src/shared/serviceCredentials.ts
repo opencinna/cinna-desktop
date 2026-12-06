@@ -210,6 +210,8 @@ export interface CredentialSetupOption {
  */
 export interface CredentialSetupSlot {
   name: string
+  /** The Service URI the manifest declares for it, if any. */
+  serviceUri?: string
   type: string
   optional: boolean
   envPrefix: string | null
@@ -253,6 +255,11 @@ export interface CredentialSetupSlot {
    * record's). Nothing is chosen from the account's list then.
    */
   renewsApp?: string
+  /**
+   * The Service URI, when a skill or plugin of the agent declares a slot of the same type and this slot's declared
+   * `service_uri`: one credential, listed in `skillSlots` too. An `oauth2_app` sign-in from either is matched alike.
+   */
+  skillSlot?: string
 }
 /** What Authorize does for a missing Google OAuth slot (see `CredentialSetupSlot.oauth`). */
 export type SlotOAuthAction = 'authorize' | 'reconnect'
@@ -320,6 +327,26 @@ export interface CredentialSetupDto {
   setupNeeded: boolean
   /** The active profile has an eligible Cinna account, so a Google OAuth slot can be authorized from here. */
   oauthAccount: boolean
+}
+/** The skill or plugin slot that is the same credential as this agent slot (`CredentialSetupSlot.skillSlot`), or null. */
+export function pairedSkillSlot(setup: Pick<CredentialSetupDto, 'skillSlots'>, slot: Pick<CredentialSetupSlot, 'type' | 'skillSlot'>): CredentialSetupSkillSlot | null {
+  return slot.skillSlot ? setup.skillSlots.find((s) => s.type === slot.type && s.slot === slot.skillSlot) ?? null : null
+}
+/**
+ * The key an agent slot signs in under (`authorizeSlot`, and the flow's `slot`): its skill or plugin slot's when it has
+ * one, so a sign-in started from any surface is the same one; else its name. Its name too when skills declare that
+ * Service URI with several OAuth types, where `skill:<slot>` could mean another type.
+ */
+export function slotSignInKey(setup: Pick<CredentialSetupDto, 'skillSlots'>, slot: Pick<CredentialSetupSlot, 'name' | 'type' | 'skillSlot'>): string {
+  const paired = pairedSkillSlot(setup, slot)
+  return paired && setup.skillSlots.filter((s) => s.slot === paired.slot && isOAuthAuthorizableType(s.type)).length === 1 ? `skill:${paired.slot}` : slot.name
+}
+/**
+ * Every key a sign-in for this agent slot may run under: {@link slotSignInKey} first, then the ones it had or takes when
+ * a plugin declaring it too is added or removed while the sign-in waits.
+ */
+export function slotSignInKeys(setup: Pick<CredentialSetupDto, 'skillSlots'>, slot: Pick<CredentialSetupSlot, 'name' | 'type' | 'skillSlot' | 'serviceUri'>): string[] {
+  return [...new Set([slotSignInKey(setup, slot), slot.name, ...(slot.serviceUri ? [`skill:${slot.serviceUri}`] : [])])]
 }
 /**
  * Why an account a local agent's credentials come from cannot supply them now:

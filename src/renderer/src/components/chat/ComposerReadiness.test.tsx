@@ -272,7 +272,7 @@ describe('skillCredentialsNotice', () => {
   })
 
   it('folds into the folder’s credentials row when there is one: no second row, the skill sentence in its tooltip', () => {
-    const folderRow = { key: 'folder-credentials', tone: 'warning' as const, icon: (() => null) as never, text: 'Missing ACME_KEY.', title: 'Missing ACME_KEY.' }
+    const folderRow = { key: 'folder-credentials', tone: 'warning' as const, icon: (() => null) as never, text: 'Missing ACME_KEY.', title: 'Missing ACME_KEY.', action: 'Finish setup' }
     const prompt = skillCredentialsNotice(agent([skill('erp', [cred('erp-api', false)])]), ['erp'], vi.fn(), vi.fn())
     expect(credentialRows(folderRow, prompt)).toEqual({
       credentials: { ...folderRow, title: 'Missing ACME_KEY. erp needs a credential this agent doesn’t have: erp-api.' },
@@ -280,6 +280,9 @@ describe('skillCredentialsNotice', () => {
     })
     expect(credentialRows(folderRow, null)).toEqual({ credentials: folderRow, skillCredentials: null })
     expect(credentialRows(null, prompt)).toEqual({ credentials: null, skillCredentials: prompt })
+    // "Ask an admin" has no button: the prompt's Finish setup is not folded into it.
+    const { action: _none, ...inert } = folderRow
+    expect(credentialRows(inert, prompt)).toEqual({ credentials: inert, skillCredentials: prompt })
   })
 })
 
