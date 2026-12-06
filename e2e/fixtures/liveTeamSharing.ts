@@ -167,6 +167,16 @@ export class PersonApp {
 
   async start(): Promise<void> {
     this.current = await launch(this.sandbox, [], this.env, this.mainRequire)
+    const proc = this.current.electronApp.process()
+    proc.stdout?.on('data', (chunk) => this.mainLogChunks.push(String(chunk)))
+    proc.stderr?.on('data', (chunk) => this.mainLogChunks.push(String(chunk)))
+  }
+
+  private readonly mainLogChunks: string[] = []
+
+  /** The main process's stdout and stderr so far, across every launch, colour codes stripped (callers redact it). */
+  mainLog(): string {
+    return this.mainLogChunks.join('').replace(/\x1b\[[0-9;]*m/g, '')
   }
 
   async close(): Promise<void> {

@@ -9,6 +9,7 @@ import { LIVE_REQUESTED } from '../fixtures/live'
 import { claudeBinary } from '../fixtures/liveEngine'
 import { writeClaudeEnvGate } from '../fixtures/claudeEnvGate'
 import { redact } from '../fixtures/odooTurnChecks'
+import { chatTurns, type TurnMessage } from '../fixtures/chatTurns'
 import { liveCinnaConfig, preflight, signIn, type LiveCinnaConfig } from '../fixtures/liveCinna'
 import { PersonApp, syncCredentials, openAgent, type SharingPerson, type TeamFixtureBase } from '../fixtures/liveTeamSharing'
 import { repoRoot } from '../playwright.config'
@@ -229,25 +230,15 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
         expect(binary.state === 'ready' ? binary.path : binary.state, 'the app resolved its Claude binary to the env gate').toBe(gate.path)
       })
 
-      const chatState = () => app.page.evaluate(async () => {
-        const rows = await window.api.chat.list()
-        const chat = rows.length === 1 ? await window.api.chat.get(rows[0].id) : null
-        if (!chat) return { chats: rows.length, turns: 0, running: false, answers: [] as string[], errors: [] as string[], tools: [] as string[] }
-        // A turn starts with the person's message or with a `[Cinna]` continuation (a `cinna_notice` part).
-        let turn = -1
-        const answers: string[] = []
-        const errors: string[] = []
-        const tools: string[] = []
-        for (const m of chat.messages) {
-          const notice = Array.isArray(m.parts) && m.parts.length > 0 && (m.parts[0] as { kind?: string }).kind === 'cinna_notice'
-          if (m.role === 'user' || notice) { turn += 1; answers.push(''); continue }
-          if (turn < 0) continue
-          if (m.role === 'assistant') answers[turn] = `${answers[turn]}\n${m.content}`.trim()
-          if (m.role === 'tool_call' && m.toolName) tools.push(`${turn + 1}:${m.toolName}`)
-          if (m.role === 'error') errors.push(`${turn + 1}: ${m.content.slice(0, 400)}`)
-        }
-        return { chats: rows.length, turns: answers.length, running: !!chat.activeRunId, answers, errors, tools }
-      })
+      const chatState = async () => {
+        const raw = await app.page.evaluate(async () => {
+          const rows = await window.api.chat.list()
+          const chat = rows.length === 1 ? await window.api.chat.get(rows[0].id) : null
+          return { chats: rows.length, running: !!chat?.activeRunId, messages: chat ? chat.messages : [] }
+        })
+        const split = chatTurns(raw.messages as TurnMessage[])
+        return { chats: raw.chats, running: raw.running, ...split }
+      }
 
       const secrets = [ANTHROPIC_API_KEY, live.password, person.password]
       const clean = (text: string, max: number): string => redact(text, secrets).slice(0, max)
@@ -277,6 +268,11 @@ test.describe('capability discovery with a Claude agent (billed)', () => {
           const turn = { outcome, answer: state.answers[index] ?? '', errors: state.errors, tools: state.tools.filter((t) => t.startsWith(`${index + 1}:`)) }
           turns.push(turn)
           console.log(`live-capability-discovery turn ${index + 1}: ${JSON.stringify({ outcome: clean(turn.outcome, 600), answer: clean(turn.answer, 2000), errors: turn.errors.map((e) => clean(e, 400)), tools: turn.tools })}`)
+          // A turn that did not end cleanly explains itself: the last of the main process's log (redacted).
+          if (outcome !== 'done') {
+            const tail = app.mainLog().split('\n').slice(-60).join('\n')
+            console.log(`live-capability-discovery turn ${index + 1}: main log tail (redacted)\n${clean(tail, 6000)}\nrunning=${state.running} turns=${state.turns} tools=${JSON.stringify(state.tools)}`)
+          }
         }
         expect(clean(outcome, 600), `turn ${index + 1}`).toBe('done')
       }

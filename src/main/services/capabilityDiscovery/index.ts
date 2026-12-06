@@ -42,6 +42,18 @@ import { createCapabilityService, type CapabilityScope, type CapabilitySession }
 
 const logger = createLogger('capability-discovery')
 
+/** A core call that never answers must not hold a capability tool call (and the agent's turn) open. */
+const CORE_CALL_TIMEOUT_MS = 20_000
+function withinCoreTimeout<T>(call: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`core did not answer within ${CORE_CALL_TIMEOUT_MS / 1000} s`)), CORE_CALL_TIMEOUT_MS)
+    call.then(
+      (value) => { clearTimeout(timer); resolve(value) },
+      (err) => { clearTimeout(timer); reject(err) }
+    )
+  })
+}
+
 function folderAgent(settingsUserId: string, agentId: string): { name: string; engine: string } | null {
   if (isVaultAgent(agentId)) return null
   try {
@@ -69,11 +81,11 @@ export const capabilityService = createCapabilityService({
     return !!user && user.type === 'cinna_user' && !!user.cinnaServerUrl
   },
   coreGet: async (profileUserId, path) => {
-    const answer = await cinnaSend(profileUserId, path, { method: 'GET' })
+    const answer = await withinCoreTimeout(cinnaSend(profileUserId, path, { method: 'GET' }))
     return { status: answer.status, body: answer.body }
   },
   coreSend: async (profileUserId, method, path, json) => {
-    const answer = await cinnaSend(profileUserId, path, { method, ...(json === undefined ? {} : { json }) })
+    const answer = await withinCoreTimeout(cinnaSend(profileUserId, path, { method, ...(json === undefined ? {} : { json }) }))
     return { status: answer.status, body: answer.body }
   },
   directory: addonDirectory,
