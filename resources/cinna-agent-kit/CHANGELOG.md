@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `0c4457472122b1a4`.
+Your current kit is version `fced7bed9dc40cb3`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,15 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.37.1 — Declare a plugin's slot when the agent's own code reads it
+
+Wording only. No manifest, schema, helper or folder role changes.
+
+- Guide 04 §1: when the agent's own scripts or dashboard components read a
+  credential slot that arrived with a plugin or an installed skill, the agent
+  declares it in `cinna-agent.json` `credentials[]` too, with the same `type`
+  and `service_uri`. The `cinna-dashboards` skill and guides 08 and 14 say so.
 
 ## 1.37.0 — Capability discovery: knowledge and agents
 
