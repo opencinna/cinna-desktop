@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronDown, ExternalLink, Laptop, User, Users, XCircle } from 'lucide-react'
+import { describeOpenExternalFailure } from '../../hooks/useSystem'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { secretFileSizeText, shortSha256 } from '../../utils/secretFile'
 import { credentialTypeIcon, credentialTypeName } from './LocalCredentialForm'
@@ -56,12 +57,13 @@ export function AccountReferenceLabel({ reference, onError, className = '', sque
   </span>
 }
 
-/** Opens a URL in the browser, reporting a refused open (`{ success: false }`) or a thrown IPC error. */
-export async function openExternalUrl(url: string, onError: (message: string) => void): Promise<void> {
+/** Opens a URL in the browser, reporting a refused open (`{ success: false }`) or a thrown IPC error. True when it opened. */
+export async function openExternalUrl(url: string, onError: (message: string) => void): Promise<boolean> {
   try {
     const result = await window.api.system.openExternal(url)
-    if (!result.success) onError(result.error)
-  } catch (err) { onError(unwrapIpcError(err)) }
+    if (!result.success) { onError(describeOpenExternalFailure(result.error)); return false }
+    return true
+  } catch (err) { onError(unwrapIpcError(err)); return false }
 }
 
 /** "Manage" for a cloud record: opens Core's page for that credential. */

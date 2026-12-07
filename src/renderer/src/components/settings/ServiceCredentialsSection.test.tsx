@@ -229,14 +229,14 @@ it('never offers an Agent API key among the creatable types', async () => {
 })
 
 it('opens Core’s page for a remote credential and reports a refused open', async () => {
-  openExternal.mockResolvedValueOnce({ success: true }).mockResolvedValueOnce({ success: false, error: 'No browser is available.' })
+  openExternal.mockResolvedValueOnce({ success: true }).mockResolvedValueOnce({ success: false, error: 'open_failed' })
   show(null, true)
   const manage = await screen.findByRole('button', { name: 'Manage Cloud token' })
   fireEvent.click(manage)
   await waitFor(() => expect(openExternal).toHaveBeenCalledWith('https://fixture.test/credential/cloud'))
   expect(screen.queryByRole('alert')).toBeNull()
   fireEvent.click(manage)
-  expect((await screen.findByRole('alert')).textContent).toBe('No browser is available.')
+  expect((await screen.findByRole('alert')).textContent).toBe('Your system could not open that link.')
 })
 
 it('names the profile and links its server in the remote header', async () => {
