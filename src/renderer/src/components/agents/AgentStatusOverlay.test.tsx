@@ -347,6 +347,8 @@ describe('AgentStatusOverlay — muted agents', () => {
     fireEvent.contextMenu(card)
     expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Start chat', 'Refresh', 'Mute'])
     fireEvent.click(screen.getByRole('menuitem', { name: 'Mute' }))
+    // It fades out in place before it goes.
+    await waitFor(() => expect(screen.getByText('Beta').closest('.opacity-0')).toBeTruthy())
     await waitFor(() => expect(screen.queryByText('Beta')).toBeNull())
     expect(setMuted).toHaveBeenCalledWith({ agentId: 'folder:beta', muted: true })
     const button = screen.getByRole('button', { name: 'Muted 1' })
@@ -354,6 +356,9 @@ describe('AgentStatusOverlay — muted agents', () => {
 
     fireEvent.click(button)
     expect(screen.queryByText('Alpha')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Unmuted 1' }))
+    expect(screen.getByText('Alpha')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Muted 1' }))
     fireEvent.contextMenu(screen.getByText('Beta'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Unmute' }))
     expect(await screen.findByText('Alpha')).toBeTruthy()

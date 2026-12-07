@@ -67,6 +67,8 @@ interface StatusCardProps {
   onViewDetails: () => void
   onStartChat: () => void
   onContextMenu: (event: MouseEvent<HTMLDivElement>) => void
+  /** Just muted or unmuted out of this view: fading out before it is removed. */
+  leaving: boolean
 }
 
 export function StatusCard({
@@ -76,7 +78,8 @@ export function StatusCard({
   onRefresh,
   onViewDetails,
   onStartChat,
-  onContextMenu
+  onContextMenu,
+  leaving
 }: StatusCardProps): React.JSX.Element {
   const severity = snapshot.severity ?? 'unknown'
   const reported = snapshot.reportedAt ? new Date(snapshot.reportedAt) : null
@@ -88,7 +91,9 @@ export function StatusCard({
   return (
     <div
       onContextMenu={onContextMenu}
-      className={`flex flex-col rounded-lg border ${SEVERITY_CARD_BORDER[severity]} bg-[color-mix(in_srgb,var(--color-bg-secondary)_65%,transparent)] overflow-hidden hover:bg-[color-mix(in_srgb,var(--color-bg-hover)_75%,transparent)] transition-colors`}
+      className={`flex flex-col rounded-lg border ${SEVERITY_CARD_BORDER[severity]} bg-[color-mix(in_srgb,var(--color-bg-secondary)_65%,transparent)] overflow-hidden hover:bg-[color-mix(in_srgb,var(--color-bg-hover)_75%,transparent)] ${
+        leaving ? 'pointer-events-none scale-95 opacity-0 transition duration-200 ease-out motion-reduce:transition-none' : 'transition-colors'
+      }`}
     >
       <button
         type="button"

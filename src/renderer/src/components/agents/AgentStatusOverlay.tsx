@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { X, RefreshCw, AlertTriangle, ArrowLeft, BellOff } from 'lucide-react'
+import { X, RefreshCw, AlertTriangle, Bell, BellOff } from 'lucide-react'
 import { useUIStore } from '../../stores/ui.store'
 import { useAuthStore } from '../../stores/auth.store'
 import { useCinnaReauth } from '../../hooks/useAuth'
@@ -16,6 +16,8 @@ import { StatusCard, DetailView, sortByUrgency } from './statusViews'
 import { AgentStatusCardMenu } from './AgentStatusCardMenu'
 
 const FADE_MS = 350
+/** A muted or unmuted card's fade-out; matches `duration-200` on `StatusCard`. */
+const CARD_FADE_MS = 200
 
 function ReauthErrorPanel({ onRetry }: { onRetry: () => void }): React.JSX.Element {
   const currentUser = useAuthStore((s) => s.currentUser)
@@ -151,6 +153,18 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
   const detailMute = useSetAgentStatusMuted()
   const [mutedView, setMutedView] = useState(false)
   const [menu, setMenu] = useState<{ x: number; y: number; anchor: HTMLElement; snapshot: AgentStatusSnapshot; muted: boolean } | null>(null)
+  /**
+   * Cards being muted or unmuted out of `view`, still drawn there: held while
+   * main answers, so the new list does not drop the card, then fading.
+   */
+  const [leaving, setLeaving] = useState<ReadonlyMap<string, { view: 'active' | 'muted'; fading: boolean }>>(new Map())
+  const setLeavingCard = (agentId: string, state: { view: 'active' | 'muted'; fading: boolean } | null): void =>
+    setLeaving((prev) => {
+      const next = new Map(prev)
+      if (state) next.set(agentId, state)
+      else next.delete(agentId)
+      return next
+    })
   const closeMenu = useCallback(() => setMenu(null), [])
   const forceRefresh = useForceRefreshAgentStatus()
   const refreshAll = useForceRefreshAllAgentStatuses()
@@ -251,7 +265,8 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
   // failed Cinna leg drops its rows, muted ones too, and one bad poll must not
   // move the user out of the view; the error takes its place there.
   const noneMuted = muted.length === 0
-  const mutedGone = noneMuted && !error
+  // Nor before the last card has faded out.
+  const mutedGone = noneMuted && !error && ![...leaving.values()].some((l) => l.view === 'muted')
   useEffect(() => {
     if (mutedGone) setMutedView(false)
   }, [mutedGone])
@@ -261,8 +276,32 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
     if (!nextMuted && muted.length <= 1) setMutedView(false)
   }
 
-  const sorted = useMemo(() => [...(showMuted ? muted : active)].sort(sortByUrgency), [showMuted, muted, active])
-  const worstMuted = worstSeverity(muted)
+  const view = showMuted ? 'muted' : 'active'
+  const inView = showMuted ? muted : active
+  const sorted = useMemo(
+    () => statuses.filter((s) => inView.includes(s) || leaving.get(s.agentId)?.view === view).sort(sortByUrgency),
+    [statuses, inView, leaving, view]
+  )
+
+  /** Change a card's mute from the grid: the card fades out, then goes. */
+  const setCardMuted = async (agentId: string, next: boolean): Promise<void> => {
+    const from = next ? 'active' : 'muted'
+    setLeavingCard(agentId, { view: from, fading: false })
+    try {
+      await setMuted.mutateAsync({ agentId, muted: next })
+    } catch (err) {
+      setLeavingCard(agentId, null)
+      throw err
+    }
+    setLeavingCard(agentId, { view: from, fading: true })
+    // Not awaited: the menu closes as the fade starts.
+    setTimeout(() => {
+      setLeavingCard(agentId, null)
+      leaveIfLast(next)
+    }, CARD_FADE_MS)
+  }
+  const otherView = showMuted ? active : muted
+  const worstOther = worstSeverity(otherView)
 
   // From every status, not the view's: muting from the detail keeps it open.
   const detail = detailAgentId ? statuses.find((s) => s.agentId === detailAgentId) : null
@@ -358,34 +397,25 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
           <>
             {/* A fixed minimum height: the Muted button comes and goes in it. */}
             <div className="flex min-h-10 items-center gap-2 px-4 py-2 pr-12">
-              {showMuted && (
-                <button
-                  type="button"
-                  onClick={() => setMutedView(false)}
-                  className="p-1 rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
-                  title="Back to all agents"
-                >
-                  <ArrowLeft size={14} />
-                </button>
-              )}
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
-                {showMuted ? 'Muted' : 'Agents'}
+                Agents
               </span>
-              {sorted.length > 0 && (
-                <span className="text-[10px] text-[var(--color-text-muted)]/70">{sorted.length}</span>
+              {inView.length > 0 && (
+                <span className="text-[10px] text-[var(--color-text-muted)]/70">{inView.length}</span>
               )}
               <div className="flex-1" />
-              {!showMuted && !noneMuted && (
+              {/* One button, one place: it names the list it switches to. */}
+              {(showMuted || !noneMuted) && (
                 <button
                   type="button"
-                  onClick={() => setMutedView(true)}
+                  onClick={() => setMutedView(!showMuted)}
                   className="flex h-6 items-center gap-1.5 rounded-md border border-[var(--color-border)] px-2 text-[11px] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)] transition-colors"
-                  title={`Show muted agents${worstMuted ? ` · worst: ${worstMuted}` : ''}`}
+                  title={`Show ${showMuted ? 'unmuted' : 'muted'} agents${worstOther ? ` · worst: ${worstOther}` : ''}`}
                 >
-                  <BellOff size={11} aria-hidden="true" />
-                  Muted {muted.length}
-                  {worstMuted && (
-                    <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${SEVERITY_DOT[worstMuted]}`} />
+                  {showMuted ? <Bell size={11} aria-hidden="true" /> : <BellOff size={11} aria-hidden="true" />}
+                  {showMuted ? 'Unmuted' : 'Muted'} {otherView.length}
+                  {worstOther && (
+                    <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${SEVERITY_DOT[worstOther]}`} />
                   )}
                 </button>
               )}
@@ -429,6 +459,7 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
                       onRefresh={() => refreshAgent(s.agentId)}
                       onViewDetails={() => setDetailAgentId(s.agentId)}
                       onStartChat={() => handleStartChat(s.agentId)}
+                      leaving={leaving.get(s.agentId)?.view === view && leaving.get(s.agentId)?.fading === true}
                       onContextMenu={(e) => {
                         e.preventDefault()
                         setMenu({ x: e.clientX, y: e.clientY, anchor: e.currentTarget, snapshot: s, muted: showMuted })
@@ -454,10 +485,7 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
             refreshing={refreshingIds.has(menu.snapshot.agentId)}
             onStartChat={() => handleStartChat(menu.snapshot.agentId)}
             onRefresh={() => refreshAgent(menu.snapshot.agentId)}
-            onSetMuted={async (next) => {
-              await setMuted.mutateAsync({ agentId: menu.snapshot.agentId, muted: next })
-              leaveIfLast(next)
-            }}
+            onSetMuted={(next) => setCardMuted(menu.snapshot.agentId, next)}
             onClose={closeMenu}
           />
         )}
