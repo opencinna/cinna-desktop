@@ -33,7 +33,7 @@ import { unwrapIpcError } from '../../utils/ipcError'
 const PROVIDER_TYPES = [
   { type: 'anthropic', name: 'Anthropic', description: 'Claude models (Opus, Sonnet, Haiku)' },
   { type: 'openai', name: 'OpenAI', description: 'GPT-4o, o3, o4-mini' },
-  { type: 'gemini', name: 'Google Gemini', description: 'Gemini 2.5 Pro, Flash' },
+  { type: 'gemini', name: 'Google Gemini', description: 'Gemini 4 Hydrogen, Neon, Carbon' },
   { type: 'ollama', name: 'Ollama', description: 'Models running on this machine — no API key' }
 ]
 

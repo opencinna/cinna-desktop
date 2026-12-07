@@ -240,7 +240,7 @@ async function sendAndSettle(app: RealHomeApp, chatId: string | null, text: stri
 }
 
 test('live Antigravity: instructions, in-folder edits and own scripts with no ask, an asked command, a Cinna tool with no ask, and a restart', async () => {
-  test.skip(!REAL_HOME, 'Opt-in: set CINNA_E2E_ANTIGRAVITY_REAL_HOME=1 to run real Gemini Flash turns on your own Antigravity login (the app gets your real HOME; see the file header)')
+  test.skip(!REAL_HOME, 'Opt-in: set CINNA_E2E_ANTIGRAVITY_REAL_HOME=1 to run real Gemini 4 Hydrogen turns on your own Antigravity login (the app gets your real HOME; see the file header)')
   test.skip(!LIVE_REQUESTED, 'live specs run only through make e2e-live or make e2e-one SPEC=<live spec>')
   const server = pinnedServerPath()
   test.skip(server === null, `the pinned Antigravity ${RUNTIME_PINS.antigravity.cli} server is neither in the real app's runtimes folder nor in ~/.cache/cinna-runtimes`)

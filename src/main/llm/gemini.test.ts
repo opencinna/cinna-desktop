@@ -567,6 +567,13 @@ describe('GeminiAdapter.listModels', () => {
     ])
   })
 
+  it('puts the everyday model first, so the silent default is neither Gemma nor an old Gemini', async () => {
+    const ids = ['gemma-4-26b-a4b-it', 'gemini-2.5-pro', 'gemini-3.8-flash', 'gemini-4-carbon', 'gemini-4-hydrogen']
+    installFetch(() => jsonResponse(200, 'OK', { models: ids.map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ['generateContent'] })) }))
+    const models = await new GeminiAdapter(KEY, PROVIDER_ID).listModels()
+    expect(models.map((m) => m.id)).toEqual(['gemini-4-hydrogen', ...ids.slice(0, 4)])
+  })
+
   it('a rejected key surfaces as the friendly sentence, not an empty list', async () => {
     installFetch(() => jsonResponse(401, 'Unauthorized', googleError(401, 'UNAUTHENTICATED', 'bad key')))
     const adapter = new GeminiAdapter(KEY, PROVIDER_ID)

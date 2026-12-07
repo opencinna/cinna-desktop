@@ -47,7 +47,7 @@ export function isDefaultEligibleModelId(id: string): boolean {
  * substring of the id, case-insensitive.
  */
 const NON_CHAT_MODEL =
-  /embedding|whisper|\btts\b|-tts|dall-?e|gpt-image|imagen|stable-diffusion|moderation|davinci|babbage|curie|rerank|-audio|-realtime|-transcribe|-search-|-similarity-|veo|sora|llama-guard/i
+  /embedding|whisper|\btts\b|-tts|dall-?e|gpt-image|gemini-[\w.-]*-image|imagen|stable-diffusion|moderation|davinci|babbage|curie|rerank|-audio|-realtime|-transcribe|-search-|-similarity-|veo|sora|llama-guard/i
 
 /** True when a model id looks usable for chat (not an embedding/audio/image/etc.). */
 export function isChatCapableModelId(id: string): boolean {

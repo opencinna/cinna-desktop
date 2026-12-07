@@ -953,7 +953,12 @@ Five things that answers:
 - **Tool calling survives the route** — 12 tools, the same as any other transport.
 - **`max_tokens` is not sent at all**, because the compatible transport never sends it (§9.5.9). So
   the `limit` on a Gemini entry does not shape the request; it feeds the engine's own context
-  accounting, and Google applies its own default reply ceiling.
+  accounting, and Google applies its own default reply ceiling. **No longer true on 2.2.5**
+  (fake provider, 2026-12-07): the compatible transport sends `max_completion_tokens`, so the
+  Gemini `limit.output` must fit every model (32,768, what the API lists for Gemini 4 Carbon).
+- **Gemini 4 refuses a tool call replayed without its `thought_signature`** (400, real API,
+  2026-12-07). OpenCode 2.2.5 sends `extra_content.google.thought_signature` back unchanged
+  (fake provider, same day).
 
 **Settled live on 3 Sep 2026.** When this section was first written no request had ever reached
 Google, and the body, the bare model id and the key format were inference from Google's published

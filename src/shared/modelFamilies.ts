@@ -208,6 +208,12 @@ const PARAMS_LARGE = /(?<![\d.])(?:[2-9]\d(?:\.\d+)?|\d{3,})b(?:[-_.:]|$)/i
  * Within a tier the order is therefore: Simple luna > mini > nano, Medium terra >
  * other `gpt-*`, Complex sol > o-series (`pro` never auto-chosen). Between mini
  * and nano, version still comes first, as it always has.
+ *
+ * Gemini 4 drops the Flash / Pro names (Google's model and pricing pages, 2026-12):
+ * Hydrogen is the everyday model at Flash's price (Medium), Carbon the most capable
+ * (Complex), Neon a faster, cheaper Complex. Argon is deprecated and Google routes it
+ * to Carbon, so it is in Carbon's family and chosen last. They win over 3.x by
+ * version. Simple stays on Flash-Lite: no Gemini 4 model is near its price.
  */
 const RULES: readonly FamilyRule[] = [
   { family: 'haiku', tier: 'simple', types: ['anthropic'], match: /haiku/i, preference: 0 },
@@ -215,6 +221,10 @@ const RULES: readonly FamilyRule[] = [
   { family: 'opus', tier: 'complex', types: ['anthropic'], match: /opus/i, preference: 0 },
   { family: 'fable', tier: 'complex', types: ['anthropic'], match: /fable/i, preference: 1 },
   { family: 'mythos', tier: 'complex', types: ['anthropic'], match: /mythos/i, preference: 2 },
+  { family: 'hydrogen', tier: 'medium', types: ['gemini'], match: /gemini-[\d.]+-hydrogen/i, preference: 0 },
+  { family: 'carbon', tier: 'complex', types: ['gemini'], match: /gemini-[\d.]+-carbon/i, preference: 0 },
+  { family: 'neon', tier: 'complex', types: ['gemini'], match: /gemini-[\d.]+-neon/i, preference: 1 },
+  { family: 'carbon', tier: 'complex', types: ['gemini'], match: /gemini-[\d.]+-argon/i, preference: 2 },
   { family: 'flash-lite', tier: 'simple', types: ['gemini'], match: /flash-lite/i, preference: 0 },
   { family: 'flash', tier: 'medium', types: ['gemini'], match: /flash/i, preference: 0 },
   { family: 'ultra', tier: 'complex', types: ['gemini'], match: token('ultra'), preference: 1 },

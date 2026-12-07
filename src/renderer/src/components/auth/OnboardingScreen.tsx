@@ -143,7 +143,7 @@ const PROVIDER_OPTIONS: ProviderOption[] = [
   {
     type: 'gemini',
     name: 'Google Gemini',
-    description: 'Gemini (pro, flash)',
+    description: 'Gemini (hydrogen, neon, carbon)',
     pricingUrl: 'https://ai.google.dev/gemini-api/docs/pricing',
     apiKeyUrl: 'https://aistudio.google.com/app/api-keys'
   }

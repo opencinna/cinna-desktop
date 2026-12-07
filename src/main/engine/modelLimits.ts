@@ -93,8 +93,8 @@ export const CUSTOM_MODEL_LIMITS: Readonly<Record<EngineProviderType, EngineMode
     anthropic: Object.freeze({ context: 200_000, output: 32_000 }),
     /** GPT-4o-class: 128k context, 16k output. */
     openai: Object.freeze({ context: 128_000, output: 16_384 }),
-    /** Gemini 2.5's 1M context and 64k output. */
-    gemini: Object.freeze({ context: 1_048_576, output: 65_536 }),
+    /** 1M context; 32k output is what the API lists for Gemini 4 Carbon (2026-12), the smallest of the line-up. */
+    gemini: Object.freeze({ context: 1_048_576, output: 32_768 }),
     /** A gateway is whatever the user pointed it at, so this is the cautious pair. */
     openai_compatible: Object.freeze({ context: 128_000, output: 8_192 }),
     /**

@@ -5,6 +5,7 @@ import { LLMAdapter, LLMError, ModelCapability, MediaPart, ModelInfo, StreamPara
 import { TEXT_EXTRACTABLE_MIMES } from './capabilityMimes'
 import { createReport, toGeminiParameters } from './geminiSchema'
 import { createLogger } from '../logger/logger'
+import { bestInTier } from '../../shared/modelFamilies'
 
 // Gemini accepts images and PDFs natively via `inlineData`. Office formats
 // / CSV / code files go through the shared text extractor and land as a
@@ -106,7 +107,7 @@ export class GeminiAdapter implements LLMAdapter {
       const mapped = this.parseError(err instanceof Error ? err : new Error(String(err)))
       throw new Error(mapped.short)
     }
-    return raw
+    const models = raw
       .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
       .map((m) => ({
         id: m.name.replace(/^models\//, ''),
@@ -114,6 +115,10 @@ export class GeminiAdapter implements LLMAdapter {
         providerId: this.providerId,
         providerType: this.providerType
       }))
+    // Google lists oldest first, with Gemma ahead of every Gemini, and the first
+    // chat model is the silent default (`pickDefaultModelId`): the everyday model leads.
+    const everyday = bestInTier('medium', models, this.providerType)
+    return everyday ? [...models.filter((m) => m.id === everyday), ...models.filter((m) => m.id !== everyday)] : models
   }
 
   async stream(params: StreamParams): Promise<StreamResult> {

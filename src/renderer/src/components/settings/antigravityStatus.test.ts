@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { antigravityDefaultOptionLabel, antigravityModelName, antigravityRunModelLabel } from './antigravityStatus'
 
 describe('the Antigravity model a panel names', () => {
-  it('names the Flash level each tier runs, and the server default without one', () => {
+  it('names the Hydrogen level each tier runs, and the server default without one', () => {
     expect(antigravityRunModelLabel(null, 'simple')).toBe('Gemini 4 Hydrogen (low)')
     expect(antigravityRunModelLabel(null, 'medium')).toBe('Gemini 4 Hydrogen (medium)')
     expect(antigravityRunModelLabel(null, 'complex')).toBe('Gemini 4 Hydrogen (high)')

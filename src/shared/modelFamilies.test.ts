@@ -51,6 +51,11 @@ const cases: [id: string, type: string, tier: WorkComplexity | null, family: str
   ['gemini-2.5-flash-preview-04-17', 'gemini', 'medium', 'flash'],
   ['gemini-2.5-pro', 'gemini', 'complex', 'pro'],
   ['gemini-1.5-pro-002', 'gemini', 'complex', 'pro'],
+  ['gemini-4-hydrogen', 'gemini', 'medium', 'hydrogen'],
+  ['gemini-4-neon', 'gemini', 'complex', 'neon'],
+  ['gemini-4-carbon', 'gemini', 'complex', 'carbon'],
+  ['gemini-4-argon', 'gemini', 'complex', 'carbon'],
+  ['google/gemini-4-hydrogen', 'openai_compatible', 'medium', 'hydrogen'],
   // A gateway is matched against every family, because the id is all there is.
   ['anthropic/claude-3-5-sonnet-20240620', 'openai_compatible', 'medium', 'sonnet'],
   ['gemini-2.0-flash', 'openai_compatible', 'medium', 'flash'],
@@ -240,6 +245,15 @@ describe('bestInTier', () => {
       const models = catalogue('gpt-5.6-pro', 'gpt-5.6-sol', 'o3')
       expect(sameFamilyFallback('gpt-5.4-pro', models, 'openai')).toBe('gpt-5.6-pro')
     })
+  })
+
+  it('resolves the 2026-12 Gemini listing: Flash-Lite, Hydrogen, Carbon, and never an image model', () => {
+    const listed = catalogue('gemini-2.5-pro', 'gemini-3-pro-image', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite-image',
+      'gemini-omni-1.2-flash', 'gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen')
+    expect((['simple', 'medium', 'complex'] as const).map((tier) => bestInTier(tier, listed, 'gemini')))
+      .toEqual(['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-4-carbon'])
+    expect(bestInTier('complex', catalogue('gemini-2.5-pro', 'gemini-3-pro-image'), 'gemini')).toBe('gemini-2.5-pro')
+    expect(sameFamilyFallback('gemini-4-argon', catalogue('gemini-4-neon', 'gemini-4-carbon'), 'gemini')).toBe('gemini-4-carbon')
   })
 
   it('still auto-chooses Gemini pro for Complex', () => {

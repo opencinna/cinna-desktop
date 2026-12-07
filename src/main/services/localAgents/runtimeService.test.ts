@@ -984,7 +984,7 @@ describe('the engine survives a save that is not about it', () => {
 })
 
 describe('Antigravity runtime', () => {
-  it('runs on its own login: no credential, the declared model, else the tier’s Flash level, else the server’s default', () => {
+  it('runs on its own login: no credential, the declared model, else the tier’s Hydrogen level, else the server’s default', () => {
     // Mutation: leave Antigravity out of the own-login branch and it falls into
     // the OpenCode credential ladder, reporting a missing key it never uses.
     expect(runtimeService.resolve({ engine: 'antigravity', complexity: 'simple' }, [])).toMatchObject({

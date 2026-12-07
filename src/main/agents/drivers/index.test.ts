@@ -676,7 +676,7 @@ describe('the Antigravity folder policy’s inputs', () => {
   })
 
   it('marks the model as declared only when the agent’s own runtime names it, so only that one is noted when stale', () => {
-    // Mutation: mark every folder model declared and a tier's Flash level earns a "choose another model" notice.
+    // Mutation: mark every folder model declared and a tier's thinking level earns a "choose another model" notice.
     state.modelSource = 'declared'
     expect(settings()).toMatchObject({ modelDeclared: true })
     state.modelSource = 'tier'

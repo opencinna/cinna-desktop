@@ -225,7 +225,7 @@ describe('buildEngineConfig', () => {
     expect(entry.models).toEqual({
       'gemini-2.5-flash': {
         name: 'Gemini 2.5 Flash',
-        limit: { context: 1_048_576, output: 65_536 }
+        limit: { context: 1_048_576, output: 32_768 }
       }
     })
   })
