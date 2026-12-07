@@ -119,6 +119,26 @@ const STOPPED_THEN_ANSWERS: FakeAcpScript = {
   prompt: { sequence: [HOLDS_UNTIL_STOPPED, { emit: [chunk(AFTER)] }] }
 }
 
+/** Steering advertised; the first turn parks on a question, the next one answers at once. */
+const ASKS_THEN_ANSWERS: FakeAcpScript = {
+  initialize: { response: { ...identity, _meta: { steering: { supported: true } } } },
+  prompt: {
+    sequence: [{
+      emit: [chunk(BEFORE), {
+        kind: 'elicitation',
+        params: {
+          message: 'Which platform comes first?',
+          requestedSchema: {
+            type: 'object',
+            properties: { question_0: { type: 'string', title: 'Platform', oneOf: [{ const: 'macOS', title: 'macOS' }, { const: 'Windows', title: 'Windows' }] } }
+          }
+        }
+      }, { kind: 'awaitCancel' }],
+      response: { stopReason: 'cancelled' }
+    }, { emit: [chunk(AFTER)] }]
+  }
+}
+
 /**
  * As {@link STOPPED_THEN_ANSWERS}, but the stopped prompt answers its cancel
  * 2 s late — inside the driver's 3 s grace (`ACP_CANCEL_GRACE_MS`), so the
@@ -706,4 +726,26 @@ test('12 a plain Stop still holds: after a Send now, stopping the drained turn p
     expect(await queueOf(cinna, chatId)).toEqual({ held: false, items: [] })
     expect(await lastRunStatus(cinna, chatId)).toBe('canceled')
   })
+})
+
+test('13 a message typed while the agent asks a question stops the question and is sent as the next turn', async ({ cinna }) => {
+  test.setTimeout(90_000)
+  const peer = await arrange(cinna, ASKS_THEN_ANSWERS)
+  const chatId = await startTurn(cinna, peer)
+  const answer = cinna.page.getByRole('button', { name: 'Answer', exact: true })
+  await expect(answer).toBeVisible()
+
+  await sendFollowUp(cinna, FOLLOW_UP)
+
+  await expect.poll(() => prompts(peer)).toEqual([text(PROMPT), text(FOLLOW_UP)])
+  expect(peer.received('session/cancel')).toHaveLength(1)
+  expect(peer.received('_session/steering')).toHaveLength(0)
+  await expect(cinna.page.getByText(AFTER, { exact: true })).toBeVisible()
+  await expect(stopButton(cinna)).toHaveCount(0, { timeout: 15_000 })
+  await expect(answer).toHaveCount(0)
+  await expect(queuedRows(cinna)).toHaveCount(0)
+  await expect(composer(cinna, IDLE_PLACEHOLDER)).toHaveValue('')
+  await expect.poll(() => userRows(cinna, chatId)).toEqual([PROMPT, FOLLOW_UP])
+  expect(await queueOf(cinna, chatId)).toEqual({ held: false, items: [] })
+  expect(await lastRunStatus(cinna, chatId)).toBe('completed')
 })

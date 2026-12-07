@@ -6,6 +6,7 @@ import { handingOffChats } from './taskOperationState'
 import { installTaskRunnerHooks } from './taskRunnerBridge'
 import { forgetSentCommand, rememberCommandOf } from '../db/sentCommands'
 import { taskHandoffRepo } from '../db/taskHandoffs'
+import { stopSettlesOwnedWork } from './chatOwnedWork'
 import { settleRefusedStart } from './interruptedTurnService'
 import { chatOwnerFor, ownerOfVisible, visibleChat } from '../auth/chatScope'
 import { createLogger } from '../logger/logger'
@@ -50,7 +51,8 @@ interface ChatQueue {
   /** Starts the bound on the waiting flush once its turn has ended; set only while a flush waits. */
   startFlushGrace: (() => void) | null
   /**
-   * The user asked to send now: the running turn was stopped for the queue,
+   * The user asked to send now, or typed a reply to the question the turn
+   * waited on: the running turn was stopped for the queue,
    * so its `canceled` ending drains instead of holding. Consumed by the next
    * ending (whatever its state) or by the drain that starts.
    */
@@ -307,6 +309,14 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
     void handle.completed.then((outcome) => ended(key, outcome))
   }
 
+  /** Stop the running turn so that its `canceled` ending drains the queue instead of holding it. */
+  const stopForQueue = (key: string, queue: ChatQueue, active: RunHandle): void => {
+    queue.sendNowRequested = true
+    // Its ending must reach `ended`, which settles the queue.
+    watch(key, active)
+    active.cancel()
+  }
+
   return {
     /**
      * Start a turn, or hand the message to the one already running.
@@ -316,6 +326,12 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
      * running turn only when that turn's agent is the one it would go to, and
      * only when nothing is already queued ahead of it — nor being handed to
      * the turn from the queue, which counts as queued until the turn answers.
+     *
+     * A turn waiting on a question is stopped for a message to its own
+     * answerer: the user replied in words instead of picking an answer.
+     * Queued, that reply would wait for the very question it replies to. Not
+     * where a stop would settle work that is waited on elsewhere
+     * (`stopSettlesOwnedWork`), nor for a prompt pressed on a dashboard tile.
      */
     async submit(scope: RunScope, payload: RunSendPayload, options: QueueStartOptions): Promise<RunStartResult> {
       const { chatId } = payload
@@ -346,10 +362,14 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
       payload = rememberCommandOf(payload)
       const target = runExecutionService.answererOf(chat, payload)
       const forRunningTurn = target.kind === 'agent' && !!active?.agentId && target.agentId === active.agentId
+      // Read before any steer is asked: a question that opens later is one the
+      // user had not seen when they sent this.
+      const repliesToQuestion = forRunningTurn && !!active?.askingQuestion && !payload.keepQuestion &&
+        !stopSettlesOwnedWork(scope.profileUserId, chatId)
       const aheadOfIt = !!queues.get(key)?.items.length || !!queues.get(key)?.flushing
       // A steer takes text only: a message with files or a dashboard panel's
       // context is queued for the drain, which delivers them.
-      const steered = !!active && forRunningTurn && !aheadOfIt && !attachments && !payload.dashboardContext
+      const steered = !!active && !repliesToQuestion && forRunningTurn && !aheadOfIt && !attachments && !payload.dashboardContext
       if (active && forRunningTurn && !aheadOfIt && !attachments && payload.dashboardContext) {
         logger.debug('a message with dashboard context is queued for the drain instead of steered', { chatId })
       }
@@ -381,6 +401,10 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
       }
       queue.items.push(item)
       announce(key)
+      if (active && repliesToQuestion && !queue.held) {
+        stopForQueue(key, queue, active)
+        return { kind: 'queued', queuedId: item.id }
+      }
       // The turn may have ended while the steer was being asked.
       settle(key)
       // Or it can take messages again already — including when this message
@@ -433,15 +457,13 @@ export function createRunQueueService(serviceOptions: RunQueueServiceOptions = {
       const key = chatKey(scope, chatId)
       const queue = queues.get(key)
       if (!queue || queue.held || !queue.items.some((item) => item.id === id)) return false
-      queue.sendNowRequested = true
       const active = activeRunsByChat.get(chatId)
       if (active) {
-        // Its ending must reach `ended`, which settles the queue.
-        watch(key, active)
-        active.cancel()
-      } else if (!queue.flushing) {
+        stopForQueue(key, queue, active)
+      } else {
+        queue.sendNowRequested = true
         // Nothing to stop; a flush in flight settles the queue once answered.
-        settle(key)
+        if (!queue.flushing) settle(key)
       }
       return true
     },

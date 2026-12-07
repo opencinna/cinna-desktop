@@ -54,6 +54,12 @@ A message typed while an agent or model is still answering is neither refused no
 2. The turn is stopped. Its `canceled` ending drains the queue instead of holding it: from its head, so the first message goes with the second, joined as any drain joins them.
 3. The merged message starts a new turn. The bubbles leave as on any drain.
 
+### Replying in words to a question
+
+1. A local agent is waiting on a question: its card shows **Answer** or **Answer questions**. Instead of opening it, the user types a reply and presses Enter.
+2. The turn is stopped, and the question's record reads "Not answered — the turn was stopped."
+3. The reply, after anything already queued, starts the next turn, with any files it carries.
+
 ### Stopping with messages queued
 
 1. The user presses Stop, or Esc Esc, with two messages queued.
@@ -75,7 +81,12 @@ A message typed while an agent or model is still answering is neither refused no
 - **Known gap: a hand-off answered after those 3 s can reach the agent twice.** The messages are already back in the queue by then, and nothing takes text back from an agent. Main only logs it.
 - **Who answers is settled at queue time.** An unaddressed message in a `human` chat follows the last addressed one; by the time it drains, that can be a message queued after it, which would silently re-point it at somebody else.
 - **A drain is one turn per agent run.** Consecutive messages for the same agent are joined with blank lines and sent as one message; a message for a different agent waits for that turn to end and drains next. Splitting would cost a full turn per line; merging across agents would hand one agent another's instructions. **A message starting with `/` is the exception and goes alone**, in a drain and in a hand-over to the running turn: joined, a plugin command took the next message as its arguments, a command after plain text reached no engine as a command, and Antigravity's `/logout` refusal (an exact match on the bare command) was bypassed.
-- **Only a finished turn drains, or one stopped by Send now.** `completed` and `needs_input` drain; `canceled`, `failed` and `budget` hold, except that a `canceled` ending the user asked for with Send now drains (see Sending a queued message now). Sending the next message into a conversation that just stopped — most of all one the user just stopped — carries forward work nobody asked to continue. Returning the text to the input is also what Claude Code does on an interrupt.
+- **A typed message stops the question its agent waits on.** Queued, the reply would wait for the very question it replies to; a question is a tool call in flight, so it could not be steered either. The stop drains the queue as Send now does. It applies only to a message for the agent that is asking. These still wait:
+  - a message during a permission ask or an artifact's Publish card, which are decisions typed text does not make;
+  - a message sent before the question opened, until the next one typed takes it along;
+  - a prompt pressed on a dashboard tile, which is not a reply;
+  - any message in a chat whose turn belongs to a live job run, an open delegation or file handover, or a task the agent's queue started. Those read a stopped turn as the work being cancelled, and the next turn does not undo that. The question is answered from its card there.
+- **Only a finished turn drains, or one stopped by Send now or by a reply to its question.** `completed` and `needs_input` drain; `canceled`, `failed` and `budget` hold, except that a `canceled` ending the user asked for with Send now drains (see Sending a queued message now). Sending the next message into a conversation that just stopped — most of all one the user just stopped — carries forward work nobody asked to continue. Returning the text to the input is also what Claude Code does on an interrupt.
 - **A refused drain holds too.** If the drained start throws — the profile changed, a task runner took the chat — the messages go back to the head of the queue and it is held, so the user finds them in the composer rather than behind a queue that silently never sends.
 - **A message with files is never steered.** Files, images and notes can be sent while a turn runs in an active chat, through the same path as an idle send (a note becomes a `.md` file there), so the upload's ingest scope is decided at the send, not at the drain. A steer has no attachment channel, so main queues such a message and it leaves when the turn ends, with the files it carries. A hand-off stops before the first message with files, and one at the head is not handed in at all: text queued behind a file waits with it, or it would reach the agent first. A drain joins the texts of the leading run that are not empty and sends all their files, in order, as one message. The message may have no text; an edit empties the text only of a message that carries files. The new-chat screen still takes no files until its first send has landed: it has no chat to queue into.
 - **Chats something else drives are never queued into.** A chat a task runner owns (autonomous or script), one being handed off, or one with an unresolved handoff receipt goes straight to the ordinary start, which refuses it in its own words.
@@ -141,6 +152,7 @@ A message typed while an agent or model is still answering is neither refused no
 ChatInput (turn running) -> useChatStream.startRun -> run:start
   -> runQueueService.submit
        idle chat, runner-owned chat, handoff    -> runExecutionService.start          -> started
+       for the running agent, which waits on a question -> queue, stop the turn, drain  -> queued
        for the running agent, nothing queued or being handed in
                                                  -> RunHandle.steer -> ACP _session/steering
             injected    -> RunEvent user_message -> live hub -> bubble where it landed
@@ -155,7 +167,7 @@ ChatInput (turn running) -> useChatStream.startRun -> run:start
             unavailable, or no answer 3 s after the turn ended -> back at the head of the queue
   RunHandle.completed
        completed / needs_input  -> drain the leading same-agent run -> runExecutionService.start
-       canceled (unless Send now) / failed / budget -> held -> ChatInput run:queue-take -> composer text and files
+       canceled (unless Send now or a reply to a question) / failed / budget -> held -> ChatInput run:queue-take -> composer text and files
 ```
 
 ## Integration Points

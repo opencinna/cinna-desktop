@@ -45,6 +45,11 @@ export interface RunSendPayload {
    * reaches the engine.
    */
   command?: CliCommand | null
+  /**
+   * Not typed as a reply (a prompt pressed on a dashboard tile): queue it
+   * behind a question the running turn waits on rather than stop the turn.
+   */
+  keepQuestion?: boolean
 }
 
 /**

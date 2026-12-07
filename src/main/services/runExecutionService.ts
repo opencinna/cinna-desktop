@@ -12,6 +12,7 @@ import { syncRepo } from '../db/sync'
 import { messageRepo } from '../db/messages'
 import { forgetSentCommand, rememberCommandOf } from '../db/sentCommands'
 import { executorInputs } from './executorInputs'
+import { createOpenQuestions } from './openQuestions'
 import { chatRepo } from '../db/chats'
 import { ownerOfVisible, visibleChat } from '../auth/chatScope'
 import { chatAgentCursorRepo } from '../db/chatAgentCursors'
@@ -93,6 +94,8 @@ export interface RunHandle {
    * neither closed nor cancelled. Listeners are dropped when the run closes.
    */
   onSteerable(listener: () => void): () => void
+  /** The turn waits for the user to answer its agent's question; false once it is being stopped. */
+  readonly askingQuestion: boolean
   /** The agent answering this turn, once resolved; null for the local model or before routing. */
   readonly agentId: string | null
 }
@@ -185,6 +188,7 @@ export const runExecutionService = {
       chatRepo.listMessageIds(chatId).filter((id) => !hidden.has(id)))
     live.setAgentId(agentId)
     const controller = new AbortController()
+    const questions = createOpenQuestions()
     let complete!: (outcome: RunOutcome) => void
     let closed = false
     let terminalPosted = false
@@ -200,6 +204,7 @@ export const runExecutionService = {
       },
       agentId,
       steerable: false,
+      get askingQuestion() { return !closed && !controller.signal.aborted && questions.any },
       onSteerable: () => () => {},
       steer: async () => 'unavailable'
     }
@@ -214,6 +219,7 @@ export const runExecutionService = {
         if (controller.signal.aborted) a2aStreamingService.cancel(requestId)
       }
       if (event.type === 'done' || event.type === 'error') terminalPosted = true
+      questions.track(event)
       live.push(event)
     }
     const observe = (event: RunEvent): void => {
@@ -353,6 +359,7 @@ export const runExecutionService = {
     let terminalObserved = false
     let steerFn: SteerFn | null = null
     const steerableListeners = new Set<() => void>()
+    const questions = createOpenQuestions()
     const handle: RunHandle = {
       id: runId,
       accepted: new Promise<void>((resolve, reject) => { accept = resolve; refuse = reject }),
@@ -369,6 +376,9 @@ export const runExecutionService = {
       },
       get steerable() {
         return !!steerFn && !closed && !cancelRequested
+      },
+      get askingQuestion() {
+        return !closed && !cancelRequested && questions.any
       },
       onSteerable(listener) {
         if (closed) return () => {}
@@ -421,6 +431,7 @@ export const runExecutionService = {
           if (cancelRequested) handle.cancel()
         }
         if (event.type === 'error') failure = event.error
+        questions.track(event)
         live.push(event)
         try { for (const safe of subscriberRedactor.push(event)) options.port?.postMessage(safe) } catch {
           // A closed view is only a lost subscriber. Persistence and asks live on.

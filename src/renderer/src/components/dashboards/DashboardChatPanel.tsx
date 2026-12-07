@@ -379,7 +379,7 @@ function PanelChat({
       onPromptSent(pendingPrompt.seq)
       return
     }
-    void submit(pendingPrompt.prompt).finally(() => onPromptSent(pendingPrompt.seq))
+    void submit(pendingPrompt.prompt, undefined, null, { keepQuestion: true }).finally(() => onPromptSent(pendingPrompt.seq))
   }, [pendingPrompt, chat, chatId, agentId, submit, onPromptSent])
 
   const top = (

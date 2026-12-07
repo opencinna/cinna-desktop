@@ -29,6 +29,8 @@ export interface StartRunOptions {
   dashboardContext?: DashboardContext | null
   /** The `/` entry the message opens with, for its command card; main checks it and keeps it on the user row. */
   command?: CliCommand | null
+  /** See `RunSendPayload.keepQuestion`. */
+  keepQuestion?: boolean
 }
 
 /** Apply the shared event vocabulary to the selected chat's projection. */
@@ -164,7 +166,8 @@ export function useChatStream(): {
     void window.api.run.start({ chatId, content, attachments: opts?.attachments,
       addressedAgentId: opts?.target?.kind === 'agent' ? opts.target.agentId : null,
       ...(opts?.dashboardContext ? { dashboardContext: opts.dashboardContext } : {}),
-      ...(opts?.command ? { command: opts.command } : {})
+      ...(opts?.command ? { command: opts.command } : {}),
+      ...(opts?.keepQuestion ? { keepQuestion: true } : {})
     }).then((result) => {
       const current = useChatStore.getState()
       if (result.kind === 'started') {

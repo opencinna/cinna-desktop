@@ -8,6 +8,8 @@ const answererOf = vi.hoisted(() => vi.fn((_chat?: unknown, _sent?: Pick<RunSend
 const unresolvedHandoff = vi.hoisted(() => vi.fn(() => false))
 const ownedChat = vi.hoisted(() => vi.fn((): unknown => ({ id: 'chat-1' })))
 const warn = vi.hoisted(() => vi.fn())
+const ownedWork = vi.hoisted(() => vi.fn(() => false))
+vi.mock('./chatOwnedWork', () => ({ stopSettlesOwnedWork: ownedWork }))
 vi.mock('./runExecutionService', () => ({ runExecutionService: { start, answererOf } }))
 vi.mock('../db/taskHandoffs', () => ({ taskHandoffRepo: { unresolvedForChat: unresolvedHandoff } }))
 vi.mock('../db/chats', () => ({ chatRepo: { getOwned: ownedChat } }))
@@ -29,6 +31,8 @@ interface FakeRun {
   end(state: RunOutcome['state']): void
   /** The driver offers mid-turn delivery again, as an ACP turn does when its tool call ends. */
   offer(): void
+  /** The turn parks on a question, or stops waiting on one. */
+  ask(open?: boolean): void
 }
 
 let runs: FakeRun[] = []
@@ -41,6 +45,7 @@ function fakeRun(
   let complete!: (outcome: RunOutcome) => void
   const steerFn = vi.fn(steer)
   let steerable = false
+  let asking = false
   const listeners = new Set<() => void>()
   const handle: RunHandle = {
     id,
@@ -50,6 +55,7 @@ function fakeRun(
     cancel: vi.fn(),
     steer: steerFn,
     get steerable() { return steerable },
+    get askingQuestion() { return asking },
     onSteerable(listener) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -58,6 +64,7 @@ function fakeRun(
   const run = {
     handle,
     steer: steerFn,
+    ask(open = true) { asking = open },
     offer() {
       steerable = true
       for (const listener of [...listeners]) listener()
@@ -92,6 +99,7 @@ beforeEach(() => {
   taskRunnersByChat.clear()
   vi.clearAllMocks()
   unresolvedHandoff.mockReturnValue(false)
+  ownedWork.mockReturnValue(false)
   ownedChat.mockReturnValue({ id: CHAT })
   answererOf.mockReturnValue({ kind: 'agent', agentId: 'agent-a' })
   start.mockImplementation((_scope, sent: RunSendPayload) => {
@@ -864,5 +872,64 @@ describe('runQueueService.sendNow', () => {
     expect(service.sendNow(SCOPE, CHAT, queued.queuedId)).toBe(true)
     expect(active.handle.cancel).not.toHaveBeenCalled()
     expect(start.mock.calls.map((call) => call[1].content)).toEqual(['first'])
+  })
+})
+
+describe('runQueueService.submit while the turn waits on a question', () => {
+  it('stops the turn and sends the message as the next one, never steering it', async () => {
+    const service = createRunQueueService()
+    const active = running(async () => 'injected')
+    active.offer()
+    active.ask()
+    expect(await service.submit(SCOPE, payload('neither, use teal'), options)).toMatchObject({ kind: 'queued' })
+    expect(active.steer).not.toHaveBeenCalled()
+    expect(active.handle.cancel).toHaveBeenCalledTimes(1)
+    active.end('canceled')
+    await flush()
+    expect(start.mock.calls.map((call) => call[1].content)).toEqual(['neither, use teal'])
+    expect(service.list(SCOPE, CHAT)).toEqual({ items: [], held: false })
+  })
+
+  it('takes messages already queued along, in order', async () => {
+    const service = createRunQueueService()
+    const active = running()
+    await service.submit(SCOPE, payload('first'), options)
+    expect(active.handle.cancel).not.toHaveBeenCalled()
+    active.ask()
+    await service.submit(SCOPE, payload('second', { attachments: [FILE_1] }), options)
+    active.end('canceled')
+    await flush()
+    expect(start.mock.calls.map((call) => [call[1].content, call[1].attachments])).toEqual([['first\n\nsecond', [FILE_1]]])
+  })
+
+  it('only queues where a stop would settle work owned elsewhere, and for a tile prompt', async () => {
+    const service = createRunQueueService()
+    const active = running()
+    active.ask()
+    ownedWork.mockReturnValue(true)
+    await service.submit(SCOPE, payload('for the job'), options)
+    ownedWork.mockReturnValue(false)
+    await service.submit(SCOPE, payload('from a tile', { keepQuestion: true }), options)
+    expect(active.handle.cancel).not.toHaveBeenCalled()
+    expect(service.list(SCOPE, CHAT).items).toHaveLength(2)
+  })
+
+  it('leaves the question open for a message to another agent', async () => {
+    const service = createRunQueueService()
+    answererOf.mockReturnValue({ kind: 'agent', agentId: 'agent-b' })
+    const active = running()
+    active.ask()
+    await service.submit(SCOPE, payload('for b'), options)
+    expect(active.handle.cancel).not.toHaveBeenCalled()
+    expect(service.list(SCOPE, CHAT).items).toHaveLength(1)
+  })
+
+  it('only queues once the question is answered', async () => {
+    const service = createRunQueueService()
+    const active = running()
+    active.ask()
+    active.ask(false)
+    await service.submit(SCOPE, payload('later'), options)
+    expect(active.handle.cancel).not.toHaveBeenCalled()
   })
 })

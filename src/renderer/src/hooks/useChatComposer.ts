@@ -26,7 +26,7 @@ type OnDemandAgents = Awaited<ReturnType<typeof window.api.chat.listOnDemandAgen
  * answer is the one that runs.
  */
 export function useChatComposer(chatId: string | null): {
-  submit: (input: string, attachments?: MessageAttachment[], command?: CliCommand | null) => Promise<boolean>
+  submit: (input: string, attachments?: MessageAttachment[], command?: CliCommand | null, options?: { keepQuestion?: boolean }) => Promise<boolean>
 } {
   const queryClient = useQueryClient()
   const { startRun } = useChatStream()
@@ -35,7 +35,7 @@ export function useChatComposer(chatId: string | null): {
   const extras = useContext(ComposerSendExtrasContext)
 
   const submit = useCallback(
-    async (input: string, attachments?: MessageAttachment[], command?: CliCommand | null): Promise<boolean> => {
+    async (input: string, attachments?: MessageAttachment[], command?: CliCommand | null, options?: { keepQuestion?: boolean }): Promise<boolean> => {
       const trimmed = input.trim()
       if ((!trimmed && !attachments?.length) || !chatId) return false
       const chat = queryClient.getQueryData<CachedChat>(['chat', chatId])
@@ -46,7 +46,8 @@ export function useChatComposer(chatId: string | null): {
         attachments,
         target: answererFor(queryClient, chat, chatId, addressedAgentByChat[chatId]),
         ...(dashboardContext ? { dashboardContext } : {}),
-        ...(command ? { command } : {})
+        ...(command ? { command } : {}),
+        ...(options?.keepQuestion ? { keepQuestion: true } : {})
       })
       return true
     },
