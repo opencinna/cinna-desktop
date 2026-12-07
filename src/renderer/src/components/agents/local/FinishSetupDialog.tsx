@@ -101,9 +101,10 @@ export function finishSetupStatus(slot: CredentialSetupSlot, autoAttached: reado
   return slot.optional ? 'Optional' : 'Missing'
 }
 
-/** A skill slot's status: never `.env`, and remembered under `skill:<slot>` when attached without asking. */
+/** A skill slot's status: `.env` only through the agent's own slot, and remembered under `skill:<slot>` when attached without asking. */
 export function skillSlotStatus(slot: CredentialSetupSkillSlot, autoAttached: readonly string[]): FinishSetupStatus {
   if (slot.state === 'connected') return autoAttached.includes(autoAttachedKey({ slot: slot.slot, skill: true })) ? 'Connected automatically' : 'Connected'
+  if (slot.state === 'env') return 'Set on this computer'
   if (slot.state === 'account_unavailable') return 'Account unavailable'
   if (slot.state === 'other_build') return 'Enter again'
   return 'Missing'
@@ -111,7 +112,7 @@ export function skillSlotStatus(slot: CredentialSetupSkillSlot, autoAttached: re
 
 /**
  * The skill or plugin slot an agent slot's row stands for too: the same credential in the same state. Null when the
- * states differ, so a row never calls filled what a plugin still lacks (`credentials/.env` fills only the agent's).
+ * states differ, so a row never calls filled what a plugin still lacks (`credentials/.env` fills the agent's and its authored skills', never a plugin's or a catalog skill's).
  */
 function mergedSkillSlot(setup: CredentialSetupDto | undefined, slot: CredentialSetupSlot): CredentialSetupSkillSlot | null {
   const paired = setup ? pairedSkillSlot(setup, slot) : null

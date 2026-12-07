@@ -1189,6 +1189,24 @@ describe('skill slots: auto-attach, provision-local and the Finish setup state',
     expect(s.attached!.credential).not.toHaveProperty('state')
   })
 
+  it('an authored skill’s slot the agent declares too is the agent’s row: .env fills it, and nothing is attached over it', async () => {
+    const a = skillAgent([skill('erp-orders', [{ slot: 'erp-api' }])])
+    const own = { name: 'erp-api', type: 'api_token', optional: false, envPrefix: 'ERP_', serviceUri: null, expectedKeys: ['ERP_API_TOKEN'], presentKeys: ['ERP_API_TOKEN'], attachment: null, satisfied: true }
+    a.credentials = [own]
+    world.metadata = [rec('erp-1', 'ERP', 'erp-api')]
+    await login('account-b')
+    expect(await service.autoAttachSkills(a.id)).toEqual([])
+    const verdict = () => { const v = service.setupState(a.id); return [v.slots[0].state, v.slots[0].skillSlot, v.skillSlots[0].state] }
+    expect(verdict()).toEqual(['env', 'erp-api', 'env'])
+    a.credentials = [{ ...own, presentKeys: [], satisfied: false }]
+    expect(verdict()).toEqual(['missing', 'erp-api', 'missing'])
+    // A catalog skill declaring it too reads only attached records: its row stays, and is filled as before.
+    a.credentials = [own]
+    a.skills = [...a.skills, catalog('erp-report', [{ slot: 'erp-api' }])]
+    expect(verdict()).toEqual(['env', undefined, 'missing'])
+    expect(await service.autoAttachSkills(a.id)).toHaveLength(1)
+  })
+
   it('treats a skill slot a logged-out account fills as claimed, and names the account in the setup state', async () => {
     const a = skillAgent([skill('erp-orders', [{ slot: 'erp-api' }])])
     world.metadata = [rec('erp-a', 'ERP', 'erp-api')]

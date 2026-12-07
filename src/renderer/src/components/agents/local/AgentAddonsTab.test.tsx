@@ -431,7 +431,7 @@ describe('the Skills section', () => {
             { slot: 'mail.example.com', type: 'api_token', description: null, filled: false, attachment: null }
           ]
         }),
-        skill('done', { credentials: [{ slot: 'ok.example.com', type: 'api_token', description: null, filled: true }] }),
+        skill('done', { credentials: [{ slot: 'ok.example.com', type: 'api_token', description: null, filled: true, attachment: null }] }),
         skill('broken', {
           deliverable: false,
           credentials: [{ slot: 'never.example.com', type: 'api_token', description: null, filled: false }]
@@ -445,12 +445,17 @@ describe('the Skills section', () => {
     expect(within(docs).getByRole('img', { name: 'A credential for docs.example.com is attached' })).toBeTruthy()
     expect(within(docs).getByRole('img', { name: 'No credential for mail.example.com is attached yet' }).className).toContain('--color-warning')
     expect(docs.title).toContain('mail.example.com (api_token) · not attached')
-    fireEvent.click(within(docs).getByRole('button', { name: 'Finish setup' }))
+    // The title line's first action, left of Reveal (and Publish).
+    const finishIn = (name: string): HTMLElement | null => within(document.querySelector(`[data-skill-row="${name}"]`) as HTMLElement).queryByRole('button', { name: 'Finish setup' })
+    expect(within(docs).queryByRole('button')).toBeNull()
+    expect(finishIn('docs')!.parentElement!.firstElementChild).toBe(finishIn('docs'))
+    fireEvent.click(finishIn('docs')!)
     expect(onFinishSetup).toHaveBeenCalledTimes(1)
     // All attached, or a skill no session gets (Finish setup does not list it): no way in.
-    expect(within(done).queryByRole('button', { name: 'Finish setup' })).toBeNull()
+    expect(finishIn('done')).toBeNull()
+    expect(within(done).getByRole('img', { name: 'ok.example.com is set in credentials/.env' })).toBeTruthy()
     expect(within(broken).getByRole('img', { name: 'No credential for never.example.com is attached yet' })).toBeTruthy()
-    expect(within(broken).queryByRole('button', { name: 'Finish setup' })).toBeNull()
+    expect(finishIn('broken')).toBeNull()
   })
 
   it('clamps a long description to two lines with the full text on hover', async () => {

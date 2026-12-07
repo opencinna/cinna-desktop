@@ -10,12 +10,18 @@
  * slot's type **and** its Service URI is the slot, exactly — no name
  * fallback, unlike an agent slot without `service_uri`.
  *
+ * One exception, for a skill written in the agent's own folder: a slot the agent
+ * declares too ({@link ownSlotFor}) is that agent slot, so `credentials/.env` or a
+ * record attached for it fills the skill's as well. Such a skill reads it through the
+ * agent's `scripts/cinna_credentials.py`, or through the shim, which falls back to the
+ * agent's slot for a script under `<agent>/skills/`. Change the two together.
+ *
  * Skill slots never block the agent or a turn, as in Core: a missing one is a
  * warning, and the script fails at call time with a sentence naming the slot.
  *
  * Pure: skill rows and attachment metadata in, states out. No values.
  */
-import { ACCOUNT_UNAVAILABLE, type LocalAgentPluginCredentials, type LocalAgentSkill, type LocalAgentSkillCredential } from '../../../shared/localAgents'
+import { ACCOUNT_UNAVAILABLE, type LocalAgentCredentialState, type LocalAgentPluginCredentials, type LocalAgentSkill, type LocalAgentSkillCredential } from '../../../shared/localAgents'
 import type { ServiceCredentialDto } from '../../../shared/serviceCredentials'
 import type { SlotSpec } from './slotMatch'
 
@@ -29,6 +35,8 @@ export interface SkillSlot {
   plugins: string[]
   /** A marketplace plugin or a marketplace skill is among the declaring ones. */
   marketplace: boolean
+  /** Only skills written in the agent's folder declare it, so the agent's own slot may stand for it ({@link ownSlotFor}). */
+  authoredOnly: boolean
   description: string | null
   /** The pinned catalog revisions among the declaring skills, for `provision-local`. */
   catalog: { packageUuid: string; revisionNumber: number }[]
@@ -48,7 +56,7 @@ export function collectSkillSlots(skills: readonly LocalAgentSkill[] | undefined
     const key = `${declared.type}\n${declared.slot}`
     let entry = out.get(key)
     if (!entry) {
-      entry = { slot: declared.slot, type: declared.type, skills: [], plugins: [], marketplace: false, description: declared.description, catalog: [] }
+      entry = { slot: declared.slot, type: declared.type, skills: [], plugins: [], marketplace: false, authoredOnly: true, description: declared.description, catalog: [] }
       out.set(key, entry)
     }
     if (entry.description === null) entry.description = declared.description
@@ -59,6 +67,7 @@ export function collectSkillSlots(skills: readonly LocalAgentSkill[] | undefined
     for (const declared of skill.credentials) {
       const entry = entryOf(declared)
       if (!entry.skills.includes(skill.name)) entry.skills.push(skill.name)
+      if (skill.source !== 'authored') entry.authoredOnly = false
       if (skill.source === 'marketplace' || skill.source === 'plugin') entry.marketplace = true
       if (skill.source === 'catalog' && skill.packageUuid && typeof skill.revisionNumber === 'number'
         && !entry.catalog.some((c) => c.packageUuid === skill.packageUuid && c.revisionNumber === skill.revisionNumber)) {
@@ -70,6 +79,7 @@ export function collectSkillSlots(skills: readonly LocalAgentSkill[] | undefined
     for (const declared of plugin.credentials) {
       const entry = entryOf(declared)
       if (!entry.plugins.includes(plugin.plugin)) entry.plugins.push(plugin.plugin)
+      entry.authoredOnly = false
       entry.marketplace = true
     }
   }
@@ -115,12 +125,41 @@ export function slotClaimed(slot: Pick<LocalAgentSkillCredential, 'slot'>, attac
   return attached.some((record) => record.serviceUri === slot.slot)
 }
 
-/** The skill rows with each declared slot judged against the attachments (the scan's `filled`). */
-export function judgeSkillRows(skills: LocalAgentSkill[], attached: readonly AttachedMetadata[]): LocalAgentSkill[] {
+/** The types whose values `credentials/.env` can hold whole; the shim's `_ENV_TYPES` is the same list. */
+const ENV_TYPES: ReadonlySet<string> = new Set(['api_token', 'email_imap', 'email_smtp', 'odoo', 'ssh_key'])
+
+/**
+ * The agent's own slot that is the same credential as an authored skill's: the same type, and its
+ * Service URI is the skill's slot, or its name is when it declares no Service URI. Null for a type
+ * `.env` cannot hold (OAuth, key files, issued keys): those keep the strict match.
+ */
+export function ownSlotFor<T extends Pick<LocalAgentCredentialState, 'name' | 'type' | 'serviceUri'>>(
+  slot: Pick<LocalAgentSkillCredential, 'slot' | 'type'>,
+  own: readonly T[]
+): T | null {
+  if (!ENV_TYPES.has(slot.type)) return null
+  return own.find((s) => s.type === slot.type && (s.serviceUri ? s.serviceUri === slot.slot : s.name === slot.slot)) ?? null
+}
+
+/** Whether an agent slot holds its values: its attachment is ready, or with none `.env` fills it. Optional does not count as filled. */
+export function ownSlotFilled(slot: Pick<LocalAgentCredentialState, 'attachment' | 'expectedKeys' | 'presentKeys'>): boolean {
+  if (slot.attachment) return slot.attachment.state === 'ready'
+  return slot.presentKeys.length > 0 && slot.presentKeys.length >= slot.expectedKeys.length
+}
+
+/**
+ * The skill rows with each declared slot judged against the attachments (the scan's `filled`), an
+ * authored skill's also against the agent's `own` slots ({@link ownSlotFor}).
+ */
+export function judgeSkillRows(skills: LocalAgentSkill[], attached: readonly AttachedMetadata[], own: readonly LocalAgentCredentialState[] = []): LocalAgentSkill[] {
   for (const skill of skills) {
     skill.credentials = skill.credentials.map((declared) => {
       const { attachment, filled } = judgeSkillSlot(declared, attached)
-      return { ...declared, filled, attachment: attachment ? { credentialId: attachment.id, state: attachment.state } : null }
+      const strict = attachment ? { credentialId: attachment.id, state: attachment.state } : null
+      const ownSlot = !filled && skill.source === 'authored' ? ownSlotFor(declared, own) : null
+      if (!ownSlot) return { ...declared, filled, attachment: strict }
+      const held = ownSlot.attachment ? { credentialId: ownSlot.attachment.credentialId, state: ownSlot.attachment.state } : null
+      return ownSlotFilled(ownSlot) ? { ...declared, filled: true, attachment: held } : { ...declared, filled, attachment: strict ?? held }
     })
   }
   return skills

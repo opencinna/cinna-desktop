@@ -81,6 +81,15 @@ A skill finds its credential by **slot**: the credential's non-secret
 :class:`CredentialMissing` with a message that names the slot and the fix, so a
 script can fail in a way the agent can relay to the user verbatim.
 
+A skill in the agent's own folder (the running script is under
+``<agent>/skills/<name>/``) may declare a slot the agent declares too in
+``cinna-agent.json``. :meth:`_Credentials.by_slot` and
+:meth:`_Credentials.require_slot` then answer for that agent slot, as the kit's
+``cinna_credentials.py`` does: the attached credential matching it, usable or
+not, and only with none attached its ``credentials/.env`` values in the shape a
+delivered entry has (an ``api_token`` as its HTTP header). Catalog and
+marketplace skills run from outside the folder and keep the strict lookup.
+
 This module must stay importable with no network and without ``requests``:
 ``AgentApiSession`` is defined on first use; the token endpoint is called with
 stdlib ``urllib``.
@@ -95,6 +104,7 @@ import json
 import logging
 import os
 import re
+import sys
 import tempfile
 import time
 import urllib.error
@@ -631,6 +641,118 @@ def _get_agent_api_session_class() -> type:
     return AgentApiSession
 
 
+#: Types whose values ``credentials/.env`` can hold whole (Desktop's ``ENV_TYPES``).
+_ENV_TYPES = frozenset({"api_token", "email_imap", "email_smtp", "odoo", "ssh_key"})
+
+
+def _own_agent_root() -> Path | None:
+    """The agent folder when the running script is one of its own skills'."""
+    main = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not main:
+        return None
+    try:
+        for skill_dir in Path(main).resolve().parents:
+            root = skill_dir.parent.parent
+            if skill_dir.parent.name == "skills" and (root / "cinna-agent.json").is_file():
+                return root
+    except OSError:
+        pass
+    return None
+
+
+def _own_slot(root: Path, slot: str) -> dict | None:
+    """The agent's declared slot that is ``slot``: by its ``service_uri``, or by
+    its name when it declares none."""
+    try:
+        manifest = json.loads((root / "cinna-agent.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    declared = manifest.get("credentials") if isinstance(manifest, dict) else None
+    for own in declared if isinstance(declared, list) else []:
+        if isinstance(own, dict) and own.get("type") in _ENV_TYPES \
+                and (own.get("service_uri") or own.get("name")) == slot:
+            return own
+    return None
+
+
+def _env_file_values(path: Path) -> dict[str, str]:
+    """``credentials/.env`` as the kit's ``_parse_env_file`` reads it."""
+    values: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return values
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key:
+            values[key] = value
+    return values
+
+
+def _env_field(field: str, raw: str) -> Any:
+    """A ``.env`` value typed as the kit's ``_coerce`` types it."""
+    if field == "port" or field.endswith("_port"):
+        try:
+            return int(raw.strip())
+        except ValueError:
+            return raw
+    if field.startswith(("is_", "use_")):
+        if raw.strip().lower() in ("true", "yes", "1", "on"):
+            return True
+        if raw.strip().lower() in ("false", "no", "0", "off"):
+            return False
+    return raw
+
+
+def _env_entry(root: Path, own: dict, slot: str) -> dict | None:
+    """The agent slot's ``.env`` values as a delivered entry, or None when a
+    declared field is missing."""
+    name = str(own.get("name") or "")
+    prefix = own.get("env_prefix")
+    if not (isinstance(prefix, str) and prefix):
+        cleaned = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").upper()
+        if not cleaned:
+            return None
+        prefix = (cleaned if cleaned[0].isalpha() else "C_" + cleaned) + "_"
+    merged = {**_env_file_values(root / "credentials" / ".env"), **os.environ}
+    data: dict[str, Any] = {
+        key[len(prefix):].lower(): _env_field(key[len(prefix):].lower(), value)
+        for key, value in merged.items() if key.startswith(prefix) and value != ""
+    }
+    fields = own.get("fields")
+    wanted = [f.lower() for f in fields if isinstance(f, str)] if isinstance(fields, list) else []
+    if own.get("type") == "api_token":
+        # Unset, they mean a plain bearer token; Desktop does not ask for them either.
+        wanted = [f for f in wanted if f not in ("api_token_type", "api_token_template")]
+    if not data or any(field not in data for field in wanted):
+        return None
+    if own.get("type") == "api_token":
+        if "api_token" not in data:
+            return None
+        template = "Authorization: Bearer {TOKEN}"
+        if data.get("api_token_type") == "custom":
+            template = str(data.get("api_token_template") or template)
+        header, colon, value = template.replace("{TOKEN}", str(data["api_token"])).partition(":")
+        data = {"http_header_name": header.strip(), "http_header_value": value.strip()} if colon \
+            else {"http_header_name": "Authorization", "http_header_value": header}
+    return {
+        "id": f"env:{name}", "name": name, "type": own["type"], "notes": None,
+        "service_uri": slot, "is_placeholder": False, "credential_data": data,
+    }
+
+
+def _usable(entry: dict) -> bool:
+    return entry.get("is_placeholder") is not True and not entry.get("unavailable_reason")
+
+
 class _Credentials:
     """Typed accessor over credentials.json. Reads the file fresh on each call."""
 
@@ -979,7 +1101,7 @@ class _Credentials:
         (``unavailable_reason``) one and over any remaining placeholder.
         Synthetic entries never match.
         """
-        return self._find_slot(self._load(slot), slot)
+        return self._find_slot_or_own(self._load(slot), slot)
 
     def require_slot(self, slot: str) -> dict:
         """
@@ -1025,6 +1147,24 @@ class _Credentials:
                 session.set_credential_header(header, token)
         return session
 
+    @classmethod
+    def _find_slot_or_own(cls, entries: list[dict], slot: str) -> dict | None:
+        """:meth:`_find_slot`, and for an own skill the agent's own slot (module
+        note). An attached credential decides: one that is sealed, unavailable or
+        not filled in is answered as such, never replaced by ``.env``."""
+        root = _own_agent_root()
+        own = _own_slot(root, slot) if root else None
+        if root is None or own is None:
+            return cls._find_slot(entries, slot)
+        typed = [e for e in entries if isinstance(e, dict) and e.get("type") == own["type"]]
+        matches = [cls._find_slot(typed, slot)]
+        if not own.get("service_uri"):
+            named = [e for e in typed if e.get("name") == own.get("name")]
+            matches += sorted(named, key=lambda e: not _usable(e))
+        found = [e for e in matches if e is not None]
+        return next((e for e in found if _usable(e)), None) or (found[0] if found else None) \
+            or _env_entry(root, own, slot) or cls._find_slot(entries, slot)
+
     @staticmethod
     def _find_slot(entries: list[dict], slot: str) -> dict | None:
         """The best entry for ``slot``: an available, filled one first, then an
@@ -1050,7 +1190,7 @@ class _Credentials:
 
     @classmethod
     def _require_slot_in(cls, entries: list[dict], slot: str) -> dict:
-        entry = cls._find_slot(entries, slot)
+        entry = cls._find_slot_or_own(entries, slot)
         if entry is None:
             raise CredentialMissing(slot, "not_linked")
         if entry.get("is_placeholder") is True:

@@ -481,11 +481,12 @@ export interface LocalAgentSkillCredential {
   description: string | null
   /**
    * Whether an attached credential of this `type` whose Service URI is exactly `slot` is ready
-   * (strict, as Core's `require_slot`). Set by the scan of a kit agent; absent elsewhere. Never
+   * (strict, as Core's `require_slot`), or, on an authored skill, the agent's own slot of the same
+   * type and Service URI (or name) is filled, by `credentials/.env` too. Set by the scan of a kit agent; absent elsewhere. Never
    * decides readiness: an unfilled skill slot is a warning.
    */
   filled?: boolean
-  /** The strictly matching attachment it was judged by, ready one first; null when none. */
+  /** The attachment it was judged by, ready one first; null when none (with `filled`: `credentials/.env` fills it). */
   attachment?: { credentialId: string; state: string } | null
 }
 

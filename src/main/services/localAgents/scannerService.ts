@@ -601,11 +601,11 @@ export const scannerService = {
       // Listed whatever the readiness: a broken skill is a row with its issue,
       // and skills do not decide whether the agent runs.
       // Each declared credential slot says whether a strictly matching
-      // attachment fills it; a gap is a warning on the row, never readiness.
+      // attachment (or, for an authored skill, the agent's own slot) fills it; a gap is a warning on the row, never readiness.
       // A pin refused as not available (404) is worded by this agent's own tracked state: a
       // `shared_remote` link to a Cinna team agent reads "update to the team's version", any
       // other "access withdrawn" (`catalogSkillCache.resolverFor`).
-      skills: judgeSkillRows(ownSkills, attached),
+      skills: judgeSkillRows(ownSkills, attached, credentials),
       pluginCredentials,
       status: readStatus(agentDir, layout.layout.agent.status_file),
       validation: toValidation(report),

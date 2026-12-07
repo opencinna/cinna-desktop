@@ -37,7 +37,7 @@ A kit agent can add a **plugin** from a plugin marketplace connected to Cinna's 
 - **The cached copy was changed on disk — Update to restore it** — the files no longer match what was unpacked. The plugin is not delivered and its servers are not started until Update downloads it again
 - **Blocked by your admin** — against hooks and local servers when the account's policy forbids them ([Agent Addons](addons.md#the-admins-policy))
 - **Off for this agent** — a muted badge and a muted title line, with the plugin's switch off. Nothing of it is delivered and it needs no attention: it adds nothing to the tab badge's problems, and its parts' switches wait until it is on again
-- **Needs a credential** — the plugin row's Needs line, the one the Skills row has: each unfilled slot as code with its glyph, `+N` for more, and **Finish setup** at the end. It counts toward the Addons tab's badge and is not a banner
+- **Needs a credential** — the plugin row's Needs line, the one the Skills row has: each unfilled slot as code with its glyph, `+N` for more, and **Finish setup** as the first button of the title line's actions, not on the line. It counts toward the Addons tab's badge and is not a banner
 - **Could not read .cinna-plugin/plugin.json: *why*** — the file is there but declares nothing (not a JSON object, a `schema` this build does not read, or invalid `credentials`). A warning on the row; the plugin still works and its skills' own slots still count
 - **Hooks run on Claude only, not on *engine*** — a muted fact of the engine, not a problem: partly compatible is healthy and does not count toward the tab's badge
 

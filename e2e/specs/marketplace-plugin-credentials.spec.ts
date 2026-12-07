@@ -264,7 +264,7 @@ test('one matching application: Add prompts "needs <app>" with Authorize, consen
       const line = tab.locator('[data-plugin-credentials]')
       await expect(line).toContainText('Needs')
       await expect(line.locator('code')).toHaveText(SLOT)
-      await expect(line.getByRole('button', { name: 'Finish setup', exact: true })).toBeVisible()
+      await expect(tab.locator('[data-plugin-row]').getByRole('button', { name: 'Finish setup', exact: true })).toBeVisible()
       await shot(cinna, tab, 'plugin-row-needs-credential')
     })
 

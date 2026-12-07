@@ -49,7 +49,7 @@ describe('PluginRow credential lines', () => {
     expect(pluginHasProblem(pin({ off: true }), [], creds([cred('a', false)]))).toBe(false)
   })
 
-  it('draws the Skills row’s Needs line: each unfilled slot as code with its own glyph, then Finish setup', () => {
+  it('draws the Skills row’s Needs line: each unfilled slot as code with its own glyph; Finish setup is the title line’s first action', () => {
     const finish = vi.fn()
     renderRow(creds([cred('erp.example.com', false), cred('mail.example.com', true)]), finish)
     const line = row().querySelector<HTMLElement>('[data-plugin-credentials]')!
@@ -57,7 +57,10 @@ describe('PluginRow credential lines', () => {
     expect(within(line).getByText('erp.example.com').tagName).toBe('CODE')
     expect(within(line).getByLabelText('No credential for erp.example.com is attached yet')).toBeTruthy()
     expect(within(line).queryByText('mail.example.com')).toBeNull()
-    fireEvent.click(within(line).getByRole('button', { name: 'Finish setup' }))
+    expect(within(line).queryByRole('button')).toBeNull()
+    const button = within(row()).getByRole('button', { name: 'Finish setup' })
+    expect(button.parentElement!.firstElementChild).toBe(button)
+    fireEvent.click(button)
     expect(finish).toHaveBeenCalledTimes(1)
   })
 

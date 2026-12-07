@@ -260,6 +260,68 @@ except ValueError as e:
     }
   })
 
+  it('an own skill’s script falls back to the agent’s slot (record, then .env); a script elsewhere does not', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cinna-own-skill-'))
+    try {
+      const script = `import sys; sys.path.insert(0, ${JSON.stringify(SHIM)})
+from core.cinna_api import credentials
+import json
+print(json.dumps([(credentials.by_slot(s) or {}).get('credential_data') for s in sys.argv[1:]]))
+`
+      const own = join(dir, 'agent', 'skills', 'erp', 'scripts')
+      const cached = join(dir, 'cache', 'skills', 'erp', 'scripts')
+      for (const folder of [own, cached, join(dir, 'agent', 'credentials')]) mkdirSync(folder, { recursive: true })
+      for (const folder of [own, cached]) writeFileSync(join(folder, 'read.py'), script)
+      writeFileSync(join(dir, 'agent', 'cinna-agent.json'), JSON.stringify({ credentials: [
+        { name: 'erp-api', type: 'api_token', env_prefix: 'ERP_', fields: ['email', 'api_token_type', 'api_token_template', 'api_token'] },
+        { name: 'Custom', type: 'api_token', service_uri: 'custom.example' },
+        { name: 'mail', type: 'email_imap', fields: ['host', 'port', 'is_ssl'] },
+        { name: 'half', type: 'odoo', fields: ['url', 'login'] },
+        { name: 'google', type: 'gmail_oauth' }
+      ] }))
+      writeFileSync(join(dir, 'agent', 'credentials', '.env'), [
+        'ERP_EMAIL=me@example.test', 'ERP_API_TOKEN="t1"',
+        'CUSTOM_API_TOKEN=t2', 'CUSTOM_API_TOKEN_TYPE=custom', 'CUSTOM_API_TOKEN_TEMPLATE=X-Api-Key: {TOKEN}',
+        'export MAIL_HOST=imap.example', 'MAIL_PORT=993', 'MAIL_IS_SSL=true', 'HALF_URL=https://x', 'GOOGLE_X=1'
+      ].join('\n'))
+      const read = (folder: string, env: Record<string, string> = {}) => JSON.parse(execFileSync('python3', ['-B', join(folder, 'read.py'), 'erp-api', 'custom.example', 'mail', 'half', 'google', 'Custom'],
+        { env: { PATH: process.env.PATH, ...env } as NodeJS.ProcessEnv, encoding: 'utf8' }))
+      expect(read(own)).toEqual([
+        { http_header_name: 'Authorization', http_header_value: 'Bearer t1' },
+        { http_header_name: 'X-Api-Key', http_header_value: 't2' },
+        { host: 'imap.example', port: 993, is_ssl: true },
+        null, null, null
+      ])
+      expect(read(cached)).toEqual([null, null, null, null, null, null])
+      // Attached for the agent's slot by name (what Credentials Lock makes): over .env. One carrying the slot: first.
+      const file = join(dir, 'credentials.json')
+      const named = { id: 'n', name: 'erp-api', type: 'api_token', service_uri: null, is_placeholder: false, credential_data: { from: 'name' } }
+      writeFileSync(file, JSON.stringify([named]))
+      expect(read(own, { CINNA_SLOTS_FILE: file })[0]).toEqual({ from: 'name' })
+      writeFileSync(file, JSON.stringify([named, { ...named, id: 's', name: 'x', service_uri: 'erp-api', credential_data: { from: 'slot' } }]))
+      expect(read(own, { CINNA_SLOTS_FILE: file })[0]).toEqual({ from: 'slot' })
+      // Attached but sealed or not filled in: said so, never an older .env value. A record of another type decides nothing.
+      const requires = `import sys; sys.path.insert(0, ${JSON.stringify(SHIM)})
+from core.cinna_api import credentials, CredentialMissing
+try:
+    print(credentials.require_slot('erp-api')['id'])
+except CredentialMissing as e:
+    print(e.reason)
+`
+      writeFileSync(join(own, 'require.py'), requires)
+      const required = (entry: Record<string, unknown>) => {
+        writeFileSync(file, JSON.stringify([{ ...named, ...entry }]))
+        return execFileSync('python3', ['-B', join(own, 'require.py')], { env: { PATH: process.env.PATH, CINNA_SLOTS_FILE: file } as NodeJS.ProcessEnv, encoding: 'utf8' }).trim()
+      }
+      expect(required({ unavailable_reason: 'sealed' })).toBe('sealed')
+      expect(required({ name: 'x', service_uri: 'erp-api', unavailable_reason: 'sealed' })).toBe('sealed')
+      expect(required({ is_placeholder: true })).toBe('not_configured')
+      expect(required({ type: 'odoo', service_uri: 'erp-api' })).toBe('env:erp-api')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('reads the file by its new name, by the old one when the new is empty, and the new one first', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cinna-skill-runtime-'))
     try {

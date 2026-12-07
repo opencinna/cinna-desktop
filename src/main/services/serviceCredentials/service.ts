@@ -25,7 +25,7 @@ import { createCredentialTokenServer, type CredentialTokenAnswer, type Credentia
 import type { CinnaSendResult } from '../cinna-http'
 import { listedFileFacts, localBundle, localFieldsOf, secretFileInfo, secretFileOf, secretFilesOverTotal, secretFilesTotalRefusal, validateLocal } from './transforms'
 import { autoMatch, isDeadKey, slotCandidates, type SlotSpec } from './slotMatch'
-import { collectSkillSlots, judgeSkillSlot, skillSlotSpec, slotClaimed, type SkillSlot } from './skillSlots'
+import { collectSkillSlots, judgeSkillSlot, ownSlotFor, skillSlotSpec, slotClaimed, type SkillSlot } from './skillSlots'
 import { AGENT_API_KEY_PAUSED_STATUSES, NO_MATCHING_OAUTH_APP, SERVICE_CREDENTIALS_CHANGED, OAUTH_APP_TYPE, type SlotOAuthAppsDto, isGoogleOAuthType, isOAuthAuthorizableType, type OAuthAppDto, type OAuthConnectFlow, type OAuthCredentialStatus, type SlotOAuthAction, type AutoAttachedCredential, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type SkillProvisionOutcome, type UnavailableCredentialAccount, type SkillProvisionSlot, type ServiceCredentialAttachOptions, type ServiceCredentialAttachments, type ServiceCredentialAttachmentRef, type ServiceCredentialAttachmentDto, type ServiceCredentialBundle, type ServiceCredentialDto, type ServiceCredentialEntry, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
 import { ACCOUNT_UNAVAILABLE, missingCredentialSlots, type LocalAgentCredentialState, type LocalAgentDto } from '../../../shared/localAgents'
 import { refuseVaultAgent } from '../../vault/isVaultAgent'
@@ -2299,9 +2299,14 @@ export const serviceCredentialService = {
       if (!account) return []
       // A slot an unavailable account holds is claimed too: attaching another would duplicate it.
       const claimed = (a: LocalAgentDto) => [...attachedMetadata(a), ...heldRecords(a).map(h => h.dto)]
+      // Nor one the agent's own slot already fills: a record attached now would be read over its `.env`.
+      const ownFilled = (a: LocalAgentDto, slot: SkillSlot): boolean => {
+        const own = slot.authoredOnly ? ownSlotFor(slot, a.credentials) : null
+        return own !== null && slotState(own) !== 'missing'
+      }
       const open = (): SkillSlot[] => {
         const a = agent(id), attached = claimed(a)
-        return collectSkillSlots(a.skills, a.pluginCredentials).filter(slot => !slotClaimed(slot, attached))
+        return collectSkillSlots(a.skills, a.pluginCredentials).filter(slot => !slotClaimed(slot, attached) && !ownFilled(a, slot))
       }
       const wanted = open()
       if (!wanted.length) return []
@@ -2332,7 +2337,7 @@ export const serviceCredentialService = {
         const slot = picks.get(ref)!.slot
         // The agent is read again under the lock: a slot removed meanwhile (Add then Remove) is not attached.
         const now = agent(id)
-        const declared = collectSkillSlots(now.skills, now.pluginCredentials).some(open => open.slot === slot.slot && open.type === slot.type)
+        const declared = collectSkillSlots(now.skills, now.pluginCredentials).some(open => open.slot === slot.slot && open.type === slot.type && !ownFilled(now, open))
         return declared && !slotClaimed(slot, claimed(now)) && !soFar.some(other => picks.get(other)!.slot.slot === slot.slot)
       }, ref => ({ slot: picks.get(ref)!.slot.slot }))
       if (!appended.length) return []
@@ -2445,6 +2450,9 @@ export const serviceCredentialService = {
       const judgedSkill = judgeSkillSlot(slot, [...attached, ...held.map(h => h.dto)])
       const heldSkill = judgedSkill.attachment?.state === ACCOUNT_UNAVAILABLE ? heldBy(judgedSkill.attachment.id) : null
       const { filled, typeMismatch } = judgedSkill, attachment = heldSkill ? null : judgedSkill.attachment
+      // Only authored skills declare it and the agent does too: the agent's slot is the same credential, so its state is this one's.
+      const own = slot.authoredOnly ? ownSlotFor(slot, a.credentials) : null
+      if (own) slots[a.credentials.indexOf(own)].skillSlot = slot.slot
       const otherBuild = !filled && !heldSkill && attachment?.state === 'sealed_other_build'
       const options = filled ? [] : offered(skillSlotSpec(slot))
       const notLocal = filled || options.length > 0 ? null : pool.find(m => m.relation !== 'owned' && m.type === slot.type && m.serviceUri === slot.slot && !m.localUseAllowed) ?? null
@@ -2454,7 +2462,7 @@ export const serviceCredentialService = {
       return {
         slot: slot.slot, type: slot.type, skills: slot.skills, plugins: slot.plugins, marketplace: slot.marketplace, description: slot.description,
         // Sealed by another build: set, so never missing (nothing attaches a second record), as an agent slot.
-        state: filled ? 'connected' : heldSkill ? ACCOUNT_UNAVAILABLE : otherBuild ? 'other_build' : 'missing',
+        state: filled ? 'connected' : own ? slotState(own) : heldSkill ? ACCOUNT_UNAVAILABLE : otherBuild ? 'other_build' : 'missing',
         attached: attachment ? { credential: withoutState(attachment), state: attachment.state, ...sealedByOf(attachment.state) } : null,
         account: heldSkill,
         typeMismatch: typeMismatch ? withoutState(typeMismatch) : null,

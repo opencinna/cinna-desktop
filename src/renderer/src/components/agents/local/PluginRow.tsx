@@ -41,7 +41,7 @@ export const PLUGIN_ROW_TEXT = {
   connectorNeeds: (server: string, need: string) => `${server}: ${need.charAt(0).toLowerCase()}${need.slice(1)}`,
   /** Its credential slots nothing fills yet: the one named, several counted. */
   finishSetup: 'Finish setup',
-  finishSetupTitle: (plugin: string) => `Attach the credentials ${plugin} needs`,
+  finishSetupTitle: (plugin: string) => `Connect the credentials ${plugin} needs`,
   /** Its `.cinna-plugin/plugin.json` is there but declares nothing: why. */
   manifestFile: '.cinna-plugin/plugin.json',
   manifestProblem: (problem: string) => `Could not read .cinna-plugin/plugin.json: ${problem}`,
@@ -415,6 +415,11 @@ export function PluginRow({
       muted={off}
       actions={
         <>
+          {missing.length > 0 && onFinishSetup && (
+            <SettingsButton onClick={onFinishSetup} title={PLUGIN_ROW_TEXT.finishSetupTitle(title)}>
+              {PLUGIN_ROW_TEXT.finishSetup}
+            </SettingsButton>
+          )}
           {!actions.readOnly && update && (
             <SettingsIconButton
               onClick={actions.onUpdate}
@@ -471,14 +476,12 @@ export function PluginRow({
               </p>
             )}
             {missing.length > 0 && (
-              // The Skills row's Needs line itself: the slots as code with their glyphs, +N, Finish setup at the end.
+              // The Skills row's Needs line itself: the slots as code with their glyphs, +N. Finish setup is the title line's first action.
               <div className="-mx-4 -mb-2.5 mt-1">
                 <SlotNeedsLine
                   dataAttr="data-plugin-credentials"
                   slots={missing}
                   title={missingTitle}
-                  onFinishSetup={onFinishSetup}
-                  finishSetupTitle={PLUGIN_ROW_TEXT.finishSetupTitle(title)}
                 />
               </div>
             )}

@@ -292,8 +292,8 @@ export interface CredentialSetupSkillSlot {
   marketplace: boolean
   /** The first declaring skill's (else plugin's) description of it, if any. */
   description: string | null
-  /** `connected`: a strictly matching attachment is ready; `account_unavailable`: held, and `other_build`: sealed by another build, as `CredentialSetupSlot.state`. */
-  state: 'connected' | 'account_unavailable' | 'other_build' | 'missing'
+  /** `connected`: a strictly matching attachment is ready; `env`: only authored skills declare it and `credentials/.env` fills the agent's own slot for it (that slot's state stands for it); `account_unavailable`: held, and `other_build`: sealed by another build, as `CredentialSetupSlot.state`. */
+  state: 'connected' | 'env' | 'account_unavailable' | 'other_build' | 'missing'
   /** The strictly matching attachment the slot is judged by, ready when `connected`; `sealedBy` as `CredentialSetupSlot.attached`. */
   attached: { credential: ServiceCredentialDto; state: ServiceCredentialAttachmentState; sealedBy?: HelperFlavor | null } | null
   /** An attached record with this Service URI but another type: the skill's `by_slot` would find it, and it does not fit. */

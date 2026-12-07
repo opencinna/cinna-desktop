@@ -116,12 +116,14 @@ const MAX_SLOT_CHIPS = 2
 
 /**
  * A declared slot's state as the shared status glyph draws it, from the scan's
- * `filled` (a ready attachment of its type whose Service URI is the slot).
+ * `filled` (a ready attachment of its type whose Service URI is the slot, or
+ * on an authored skill the agent's own slot, which `credentials/.env` can fill).
  * Null where the scan did not judge it. Never an error: an unfilled skill slot
  * is a warning, and never blocks the agent.
  */
 function slotHealth(credential: LocalAgentSkillCredential): CredentialHealth | null {
   if (credential.filled === undefined) return null
+  if (credential.filled && credential.attachment === null) return { tone: 'ok', label: `${credential.slot} is set in credentials/.env` }
   if (credential.filled) return { tone: 'ok', label: `A credential for ${credential.slot} is attached` }
   if (credential.attachment) return { tone: 'warning', label: `The credential attached for ${credential.slot} is not ready` }
   return { tone: 'warning', label: `No credential for ${credential.slot} is attached yet` }
@@ -129,14 +131,12 @@ function slotHealth(credential: LocalAgentSkillCredential): CredentialHealth | n
 
 /**
  * The Needs line of a skill or plugin: each declared slot as code with its own glyph once the scan judged it, `+N`
- * past {@link MAX_SLOT_CHIPS}, and Finish setup at the end when offered. The Plugins row draws it the same way.
+ * past {@link MAX_SLOT_CHIPS}. The Plugins row draws it the same way. Finish setup is the title line's first action.
  */
-export function SlotNeedsLine({ slots, title, dataAttr, onFinishSetup, finishSetupTitle }: {
+export function SlotNeedsLine({ slots, title, dataAttr }: {
   slots: readonly LocalAgentSkillCredential[]
   title: string
   dataAttr: 'data-skill-slots' | 'data-plugin-credentials'
-  onFinishSetup: (() => void) | null | undefined
-  finishSetupTitle: string
 }): React.JSX.Element {
   const shown = slots.slice(0, MAX_SLOT_CHIPS)
   const hidden = slots.length - shown.length
@@ -155,16 +155,6 @@ export function SlotNeedsLine({ slots, title, dataAttr, onFinishSetup, finishSet
         )
       })}
       {hidden > 0 && <span className="shrink-0 text-[var(--color-text-muted)]">+{hidden}</span>}
-      {onFinishSetup && (
-        <button
-          type="button"
-          onClick={onFinishSetup}
-          title={finishSetupTitle}
-          className="ml-auto shrink-0 font-medium text-[var(--color-accent)] underline-offset-2 hover:underline"
-        >
-          Finish setup
-        </button>
-      )}
     </div>
   )
 }
@@ -185,7 +175,8 @@ export function SlotNeedsLine({ slots, title, dataAttr, onFinishSetup, finishSet
  * status glyph. Each chip wears its own glyph once the scan judged it — a ✓
  * where a ready attachment fills it, a triangle where none does — as a
  * credential row says *connected* (rule 13). A deliverable skill with an
- * unfilled slot ends the line with Finish setup, which lists exactly those.
+ * unfilled slot starts its title line's actions with a Finish setup button,
+ * whose dialog lists exactly those.
  *
  * An authored skill shared to the catalog shows, to a maintainer of its
  * package (the listing's access), a Who can use icon that opens the skill's
@@ -277,12 +268,13 @@ export function SkillRow({
   const hasFile = !skill.issues.some((issue) => issue.code === 'missing_skill_md' || issue.code === 'not_a_directory')
   const slotsTitle = skill.credentials
     .map((credential) => {
-      const state = credential.filled === undefined ? '' : credential.filled ? ' · attached' : ' · not attached'
+      const state = credential.filled === undefined ? '' : credential.filled ? (credential.attachment === null ? ' · set in credentials/.env' : ' · attached') : ' · not attached'
       return `${credential.slot} (${credential.type})${state}${credential.description ? ` — ${credential.description}` : ''}`
     })
     .join('\n')
-  const finishSetup =
-    onFinishSetup && skill.deliverable && skill.credentials.some((credential) => credential.filled === false) ? onFinishSetup : null
+  // An authored skill's sealed record is Connected in that dialog (it waits for Unseal on the Credentials tab): nothing to finish there.
+  const unfinished = skill.credentials.some((c) => c.filled === false && !(skill.source === 'authored' && c.attachment?.state === 'sealed'))
+  const finishSetup = onFinishSetup && skill.deliverable && unfinished ? onFinishSetup : null
   const marketplaceUpdate = marketplace && marketplaceStatus?.state === 'update_available' ? marketplaceStatus : null
   // A catalog pin (never a marketplace one) carries the person's access to its package from the listing.
   const pinAccess = skill.source === 'catalog' ? (skill.access ?? null) : null
@@ -338,6 +330,11 @@ export function SkillRow({
       status={<CredentialStatusGlyph health={skillHealth(skill)} />}
       actions={
         <>
+        {finishSetup && (
+          <SettingsButton onClick={finishSetup} title={`Connect the credentials ${skill.name} needs`}>
+            Finish setup
+          </SettingsButton>
+        )}
         {newer && syncActions && skill.sync === 'behind' && (
           <SettingsIconButton
             onClick={syncActions.onGet}
@@ -483,8 +480,6 @@ export function SkillRow({
           dataAttr="data-skill-slots"
           slots={skill.credentials}
           title={`Credentials this skill declares:\n${slotsTitle}`}
-          onFinishSetup={finishSetup}
-          finishSetupTitle={`Attach the credentials ${skill.name} needs`}
         />
       )}
       {skill.issues.length > 0 && (

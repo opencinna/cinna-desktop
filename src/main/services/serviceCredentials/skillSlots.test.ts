@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { LocalAgentSkill } from '../../../shared/localAgents'
+import type { LocalAgentCredentialState, LocalAgentSkill } from '../../../shared/localAgents'
 import { autoMatch, slotCandidates } from './slotMatch'
 import { collectSkillSlots, judgePluginCredentials, judgeSkillRows, judgeSkillSlot, skillSlotSpec, slotClaimed } from './skillSlots'
 
@@ -21,8 +21,8 @@ describe('collecting skill slots', () => {
       skill('unpinned', [{ slot: 'erp-api' }], { source: 'catalog', packageUuid: 'p9', revisionNumber: null })
     ])
     expect(slots).toEqual([
-      { slot: 'erp-api', type: 'api_token', skills: ['a', 'b', 'c', 'unpinned'], plugins: [], marketplace: false, description: 'ERP read key', catalog: [{ packageUuid: 'p1', revisionNumber: 2 }] },
-      { slot: 'erp-api', type: 'odoo', skills: ['a'], plugins: [], marketplace: false, description: null, catalog: [] }
+      { slot: 'erp-api', type: 'api_token', skills: ['a', 'b', 'c', 'unpinned'], plugins: [], marketplace: false, authoredOnly: false, description: 'ERP read key', catalog: [{ packageUuid: 'p1', revisionNumber: 2 }] },
+      { slot: 'erp-api', type: 'odoo', skills: ['a'], plugins: [], marketplace: false, authoredOnly: true, description: null, catalog: [] }
     ])
     expect(collectSkillSlots(undefined)).toEqual([])
   })
@@ -36,8 +36,8 @@ describe('collecting skill slots', () => {
       { plugin: 'reports', entryUuid: 'u2', problem: null, credentials: [{ slot: 'https://erp.example.com', type: 'oauth2_app', description: null }] }
     ]
     expect(collectSkillSlots([skill('a', [{ slot: 'erp-api' }])], plugins)).toEqual([
-      { slot: 'erp-api', type: 'api_token', skills: ['a'], plugins: ['erp'], marketplace: true, description: 'From the plugin', catalog: [] },
-      { slot: 'https://erp.example.com', type: 'oauth2_app', skills: [], plugins: ['erp', 'reports'], marketplace: true, description: 'Sign in to the ERP', catalog: [] }
+      { slot: 'erp-api', type: 'api_token', skills: ['a'], plugins: ['erp'], marketplace: true, authoredOnly: false, description: 'From the plugin', catalog: [] },
+      { slot: 'https://erp.example.com', type: 'oauth2_app', skills: [], plugins: ['erp', 'reports'], marketplace: true, authoredOnly: false, description: 'Sign in to the ERP', catalog: [] }
     ])
     expect(collectSkillSlots(undefined, plugins).map((s) => s.slot)).toEqual(['erp-api', 'https://erp.example.com'])
   })
@@ -78,6 +78,38 @@ describe('the strict match', () => {
       { slot: 'erp-api', type: 'api_token', description: null, filled: true, attachment: { credentialId: 'x', state: 'ready' } },
       { slot: 'crm', type: 'odoo', description: null, filled: false, attachment: null }
     ])
+  })
+})
+
+describe('an authored skill’s slot the agent declares too', () => {
+  const own = (over: Partial<LocalAgentCredentialState> = {}): LocalAgentCredentialState => ({
+    name: 'erp-api', type: 'api_token', optional: false, envPrefix: 'ERP_API_', serviceUri: null,
+    expectedKeys: ['ERP_API_API_TOKEN'], presentKeys: ['ERP_API_API_TOKEN'], attachment: null, satisfied: true, ...over
+  })
+  const judged = (slots: LocalAgentCredentialState[], over: Partial<LocalAgentSkill> = {}, type = 'api_token') =>
+    judgeSkillRows([skill('a', [{ slot: 'erp-api', type }], over)], [], slots)[0].credentials[0]
+
+  it('is filled by credentials/.env, by name or by Service URI', () => {
+    expect(judged([own()])).toMatchObject({ filled: true, attachment: null })
+    expect(judged([own({ name: 'ERP', serviceUri: 'erp-api' })])).toMatchObject({ filled: true })
+    // A declared Service URI decides over the name.
+    expect(judged([own({ serviceUri: 'other' })])).toMatchObject({ filled: false })
+  })
+  it('is filled by the record attached for the agent’s slot, and follows its state', () => {
+    expect(judged([own({ presentKeys: [], attachment: { credentialId: 'x', state: 'ready' } })])).toMatchObject({ filled: true, attachment: { credentialId: 'x' } })
+    expect(judged([own({ attachment: { credentialId: 'x', state: 'incomplete' } })])).toMatchObject({ filled: false, attachment: { credentialId: 'x', state: 'incomplete' } })
+  })
+  it('stays unfilled with values missing, optional or not, with another type, and for a type .env cannot hold', () => {
+    expect(judged([own({ presentKeys: [], optional: true })])).toMatchObject({ filled: false, attachment: null })
+    expect(judged([own({ expectedKeys: ['ERP_API_EMAIL', 'ERP_API_API_TOKEN'] })])).toMatchObject({ filled: false })
+    expect(judged([own({ type: 'odoo' })])).toMatchObject({ filled: false })
+    expect(judged([own({ type: 'gmail_oauth' })], {}, 'gmail_oauth')).toMatchObject({ filled: false })
+  })
+  it('never fills a catalog or marketplace skill’s slot, nor one they declare too', () => {
+    expect(judged([own()], { source: 'catalog' })).toMatchObject({ filled: false })
+    expect(judged([own()], { source: 'marketplace' })).toMatchObject({ filled: false })
+    expect(collectSkillSlots([skill('a', [{ slot: 'erp-api' }])])[0].authoredOnly).toBe(true)
+    expect(collectSkillSlots([skill('a', [{ slot: 'erp-api' }]), skill('b', [{ slot: 'erp-api' }], { source: 'catalog' })])[0].authoredOnly).toBe(false)
   })
 })
 

@@ -519,7 +519,7 @@ export function createCapabilityService(deps: CapabilityDeps) {
       (slot) => (item.kind === 'plugin' && slot.plugins.includes(item.name)) || slot.skills.some((name) => skills.has(name))
     )
     return mine.flatMap((slot) => {
-      if (slot.state === 'connected' || slot.state === 'other_build') return []
+      if (slot.state === 'connected' || slot.state === 'env' || slot.state === 'other_build') return []
       const need = item.requires.credentials.find((credential) => credential.slot === slot.slot)
       return [{
         slot: `skill:${slot.slot}`,
