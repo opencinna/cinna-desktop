@@ -51,7 +51,9 @@ Status sources own reported data and refresh policy independently of agent trans
 | Data hook (batch poll, re-raises partial failure) | `src/renderer/src/hooks/useAgentStatus.ts` — `useAgentStatus()` |
 | Per-agent force refresh | `src/renderer/src/hooks/useAgentStatus.ts` — `useForceRefreshAgentStatus()` |
 | Passive and after-turn reads | `src/renderer/src/hooks/useAgentStatus.ts` — `useRereadAgentStatus()`, `useAfterTurnAgentStatus()` |
-| Mass refresh intent | `src/renderer/src/hooks/useAgentStatus.ts` — `useForceRefreshAllAgentStatuses()` |
+| Mass refresh intent | `src/renderer/src/hooks/useAgentStatus.ts` — `useForceRefreshAllAgentStatuses()`, taking the view (`'active'` or `'muted'`) so a refresh of the main list never wakes a muted agent's environment |
+| Mutes: split, set, cross-window sync | `useAgentStatus.ts` — `useAgentStatus()` returns `data` (every status), `active`, `muted`; `useSetAgentStatusMuted()`, `useAgentStatusMuteSync()` (mounted by `TrayPanel`) |
+| Card right-click menu (Start chat, Refresh, Mute/Unmute) | `src/renderer/src/components/agents/AgentStatusCardMenu.tsx` |
 | Cache shape + patch | `src/renderer/src/hooks/useAgentStatus.ts` — `AgentStatusCache`, `patchAgentStatusCache()` |
 | Typed client-side error | `src/renderer/src/hooks/useAgentStatus.ts` — `AgentStatusRequestError` |
 | Severity palette, rank, `worstSeverity()` | `src/renderer/src/constants/agentSeverity.ts:6`, `:63` |
@@ -69,7 +71,7 @@ Status sources own reported data and refresh policy independently of agent trans
 
 ## Database Schema
 
-No status schema changes. The remote leg matches backend UUIDs against `agents.remote_target_id`; the folder leg reads `agents` rows with `source = 'folder'` and takes everything else off disk. **Files are the truth, the database is an index** — nothing here writes to SQLite.
+One table of its own, `agent_status_mutes` (`migrations/agent-status-mutes.ts`): `(user_id, agent_id)` primary key plus `created_at`; a row means muted. Keyed by the profile that muted, no FK to `agents.id` (same reasons as `agent_colors`: survives a sync remove and re-add). Repo: `agentStatusMuteRepo` in `db/agents.ts`. Dropped by `agentService.delete` (`deleteForAgent`, every profile), by `userRepo.deleteWithCascade`, and repointed by the folder-agent re-key transaction. Otherwise no status schema changes. The remote leg matches backend UUIDs against `agents.remote_target_id`; the folder leg reads `agents` rows with `source = 'folder'` and takes everything else off disk. **Files are the truth, the database is an index** — nothing here writes to SQLite.
 
 ## IPC Channels
 
@@ -77,6 +79,10 @@ No status schema changes. The remote leg matches backend UUIDs against `agents.r
 |---------|------|--------|---------|
 | `agent-status:list` | handle | — | `{ success: true, items: AgentStatusSnapshot[], remoteError: { code, message } \| null }` or `{ success: false, code, error }` |
 | `agent-status:get` | handle | `{ agentId, intent?: StatusRefreshIntent }` (default `read`) | `{ success: true, item: AgentStatusSnapshot \| null }` or `{ success: false, code, error }` |
+
+`agent-status:list` and `agent-status:get` also return `mutedAgentIds: string[]`, read *after* the network wait so a mute made meanwhile is in; `get` carries it because its answer can seed the cache before any list loaded. `items` still contains muted agents; the renderer splits.
+
+| `agent-status:set-muted` | handle | `{ agentId, muted }` | `{ success: true, mutedAgentIds }` or `{ success: false, code, error }`. Muting an unknown agent is `not_found`; unmuting never fails on it, so a stale id can be cleared. Publishes `agent-status:mutes-changed` (`AGENT_STATUS_MUTES_CHANNEL`, `src/shared/agentStatus.ts`) to all windows with the new list, because the tray popup has its own query cache; preload exposes it as `agentStatus.onMutesChanged` |
 
 Error `code` values: `reauth_required` · `not_found` · `forbidden` · `remote_unreachable` · `unknown`. 7b added **no new channel**, so preload registration tests were untouched; `remoteError` is an added field on the existing list result (`agent_status.ipc.ts:53`).
 
@@ -200,7 +206,9 @@ Anchored on `update_status.py:34` (`VALID_STATUSES = ("ok", "info", "warning", "
 | per-agent refresh error | `AgentStatusOverlay.tsx:266` | `perAgentError` — the previously silent failure path. `useForceRefreshAgentStatus` resolves `{success:false}` rather than rejecting (IPC error codes do not survive a thrown `invoke`), and the only consumer was an `onSuccess` that early-returned on it. |
 | `TrayPanel` | `TrayPanel.tsx:71`, `:118` | Same `degraded` rule, same strip; `reauth_required` gets its own wording since the popup cannot run OAuth. Refresh-all tooltip at `:110`. |
 | `useLiveRunWatch` post-turn pull | `useLiveRunWatch.ts` | Calls `useAfterTurnAgentStatus` only for live terminal events; snapshot replay has no refresh side effect. |
-| `useTrayIcon` | `useTrayIcon.ts` | Paints the glyph + worst-severity dot to a canvas and pushes it to main. Reads the same hook, so it inherits the widened gate. |
+| `useTrayIcon` | `useTrayIcon.ts` | Paints the glyph + worst-severity dot to a canvas and pushes it to main. Reads the same hook (`active` only, so muted agents leave the dot), so it inherits the widened gate. |
+
+The top-bar button and tray read `active`; the overlay reads all three. The detail view looks its agent up in `data`, not the current view, so muting from the detail keeps it open. A mute failure from the card menu is said in the menu; from the detail's button, in the footer strip (`detailMute` is a separate mutation instance for that).
 
 Both "Refresh all" tooltips now read *"Refresh all — wakes Cinna environments; re-reads local agents' STATUS.md"* (`AgentStatusOverlay.tsx:348`, `TrayPanel.tsx:110`). They previously claimed "force refresh from running environments", which was never true for an agent with no environment.
 
@@ -216,6 +224,7 @@ The rows below are not decoration. Three claims **this document makes** — that
 | `src/main/services/agentStatusService.join.test.ts` | The **one** unmocked end-to-end test: a real STATUS.md, in the bytes `render_status()` emits, through to a `list()` result. The suites either side of that seam mock each other, and a convention mismatch hiding in the join is exactly how the `timestamp` defect survived one level down. |
 | `src/renderer/src/hooks/useAgentStatus.test.tsx` | The query is issued for a purely local account, for one not signed in yet, and still for a Cinna account — the three the dropped gate would have silenced; partial failure re-raised while `data` stays populated; the two per-agent fetches proven to be different requests; semantic batch fan-out; delayed success/error and batch results cannot patch a replacement profile. |
 | `src/renderer/src/components/agents/AgentStatusOverlay.test.tsx` | Strip vs panel by row count; reauth strip; the per-agent failure message — as a **differential pair** whose two halves differ by one line (`agentStatusDetailId`), because the grid test passed while the detail view said nothing. Also the concurrency tests for per-card refresh state. One test here was **thrown away rather than kept**: it clicked a refreshing card twice and asserted one call, and deleting the guard it was written for failed nothing, because the button's own `disabled` already swallowed the second click. It now asserts the mechanism that actually stops the second run — the button going disabled — and dies under two mutations. |
+| `src/main/services/agentStatusService.mutes.test.ts`, `e2e/specs/agent-status-mute.spec.ts` | Mute set/list/publish; mute, restart, Muted view, unmute. |
 | `src/renderer/src/components/tray/TrayPanel.test.tsx` | Same degradation rule in the popup. |
 | `src/renderer/src/components/layout/TopBar.agentStatusButton.test.tsx` | Header order for local/Cinna profiles, availability with the sidebar collapsed or no reporting agents, severity dot, pressed state and refresh only on opening. |
 | `src/renderer/src/components/layout/Sidebar.settings.test.tsx` | No duplicate status button in the sidebar; local/Cinna agent settings scope remains intact. |

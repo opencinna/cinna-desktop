@@ -6,6 +6,7 @@ import {
   agentOverrideRepo,
   agentShortcutRepo,
   agentColorRepo,
+  agentStatusMuteRepo,
   agentPinnedFileRepo,
   AgentRow,
   RemoteTarget
@@ -462,6 +463,7 @@ export const agentService = {
     agentRepo.delete(userId, agentId)
     agentShortcutRepo.deleteForAgent(agentId)
     agentColorRepo.deleteForAgent(agentId)
+    agentStatusMuteRepo.deleteForAgent(agentId)
     agentPinnedFileRepo.deleteForAgent(agentId)
     agentReadinessService.forget(agentId)
     logger.info('agent deleted', { agentId })

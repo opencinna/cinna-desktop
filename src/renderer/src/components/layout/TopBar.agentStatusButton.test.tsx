@@ -123,6 +123,18 @@ describe('TopBar — agent status', () => {
   })
 })
 
+it('leaves muted agents out of the status dot and count', async () => {
+  list.mockResolvedValue({
+    success: true,
+    remoteError: null,
+    mutedAgentIds: ['folder:alpha'],
+    items: [{ agentId: 'folder:alpha', name: 'Alpha', severity: 'error' }, { agentId: 'folder:beta', name: 'Beta', severity: 'ok' }]
+  })
+  render(createElement(TopBar), { wrapper })
+  const status = await screen.findByRole('button', { name: 'Agent status — 1 agent · worst: ok' })
+  expect(status.querySelector('span')?.className).toContain('severity-ok')
+})
+
 describe('TopBar — Tasks button', () => {
   it('sits right of the sidebar toggle and left of Agent Status, and opens the Tasks view', async () => {
     render(createElement(TopBar), { wrapper })

@@ -8,6 +8,7 @@ import {
   agentOverrides,
   agentShortcuts,
   agentColors,
+  agentStatusMutes,
   agentPinnedFiles,
   agentTaskDispatch,
   agentTaskDispatchRuns,
@@ -799,6 +800,15 @@ export const agentRepo = {
           .where(eq(agentColors.agentId, oldId))
           .run().changes
       )
+      // And the status mute, keyed by the profile that muted it.
+      count(
+        'agent_status_mutes',
+        tx
+          .update(agentStatusMutes)
+          .set({ agentId: newId })
+          .where(eq(agentStatusMutes.agentId, oldId))
+          .run().changes
+      )
       // And the pinned files, keyed by the profile that pinned them.
       count(
         'agent_pinned_files',
@@ -1040,6 +1050,34 @@ export const agentColorRepo = {
    */
   deleteForAgent(agentId: string): void {
     getDb().delete(agentColors).where(eq(agentColors.agentId, agentId)).run()
+  }
+}
+
+/** Agents a profile muted in the status overlay. A row means muted. */
+export const agentStatusMuteRepo = {
+  listForUser(userId: string): string[] {
+    return getDb()
+      .select({ agentId: agentStatusMutes.agentId })
+      .from(agentStatusMutes)
+      .where(eq(agentStatusMutes.userId, userId))
+      .all()
+      .map((row) => row.agentId)
+  },
+
+  set(userId: string, agentId: string, muted: boolean): void {
+    if (muted) {
+      getDb().insert(agentStatusMutes).values({ userId, agentId }).onConflictDoNothing().run()
+      return
+    }
+    getDb()
+      .delete(agentStatusMutes)
+      .where(and(eq(agentStatusMutes.userId, userId), eq(agentStatusMutes.agentId, agentId)))
+      .run()
+  },
+
+  /** Drop a deleted agent's mute in every profile; only for agents really gone (see {@link agentColorRepo}). */
+  deleteForAgent(agentId: string): void {
+    getDb().delete(agentStatusMutes).where(eq(agentStatusMutes.agentId, agentId)).run()
   }
 }
 

@@ -47,11 +47,18 @@ export function registerAgentStatusHandlers(): void {
       // it reads the session, and a session that is not activated has no reason
       // to answer that question either.
       userActivation.requireActivated()
-      const { items, remoteError } = await agentStatusService.list(statusScope())
+      const scope = statusScope()
+      const { items, remoteError } = await agentStatusService.list(scope)
       // A *partial* success: the Cinna leg failed but folder agents answered
       // from disk. `success: true` because there are rows to show; `remoteError`
       // because the rows that are missing must not go missing silently.
-      return { success: true as const, items, remoteError }
+      // Mutes are read after the network wait, so a mute made during it is in.
+      return {
+        success: true as const,
+        items,
+        remoteError,
+        mutedAgentIds: agentStatusService.listMuted(scope.profileUserId)
+      }
     } catch (err) {
       if (err instanceof CinnaReauthRequired) {
         return { success: false as const, code: 'reauth_required' as const, error: err.message }
@@ -67,7 +74,7 @@ export function registerAgentStatusHandlers(): void {
       _event,
       data: { agentId: string; intent?: StatusRefreshIntent }
     ): Promise<
-      | { success: true; item: AgentStatusSnapshot | null }
+      | { success: true; item: AgentStatusSnapshot | null; mutedAgentIds: string[] }
       | { success: false; code: string; error: string }
     > => {
       try {
@@ -77,12 +84,14 @@ export function registerAgentStatusHandlers(): void {
         userActivation.requireActivated()
         const intent = data.intent ?? 'read'
         if (!isStatusRefreshIntent(intent)) throw new Error('Unknown agent status refresh intent.')
+        const scope = statusScope()
         const item = await agentStatusService.get(
-          statusScope(),
+          scope,
           data.agentId,
           intent
         )
-        return { success: true as const, item }
+        // This answer can seed the renderer's cache before any list loaded.
+        return { success: true as const, item, mutedAgentIds: agentStatusService.listMuted(scope.profileUserId) }
       } catch (err) {
         if (err instanceof CinnaReauthRequired) {
           return { success: false as const, code: 'reauth_required', error: err.message }
@@ -92,4 +101,15 @@ export function registerAgentStatusHandlers(): void {
       }
     }
   )
+
+  ipcHandle('agent-status:set-muted', async (_event, data: { agentId: string; muted: boolean }) => {
+    try {
+      userActivation.requireActivated()
+      const mutedAgentIds = agentStatusService.setMuted(statusScope(), data.agentId, data.muted)
+      return { success: true as const, mutedAgentIds }
+    } catch (err) {
+      const e = ipcErrorShape(err)
+      return { success: false as const, code: e.code, error: e.message }
+    }
+  })
 }

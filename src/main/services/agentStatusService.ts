@@ -1,9 +1,10 @@
 import { runtimeHost } from '../host/runtimeHost'
-import { agentRepo, agentOverrideRepo } from '../db/agents'
+import { publishEvent } from '../host/events'
+import { agentRepo, agentOverrideRepo, agentStatusMuteRepo } from '../db/agents'
 import { CinnaReauthRequired } from '../auth/cinna-oauth'
 import { AgentStatusError, ipcErrorShape } from '../errors'
 import { createLogger } from '../logger/logger'
-import { isStatusRefreshIntent, type AgentStatusSnapshot, type StatusRefreshIntent } from '../../shared/agentStatus'
+import { AGENT_STATUS_MUTES_CHANNEL, isStatusRefreshIntent, type AgentStatusSnapshot, type StatusRefreshIntent } from '../../shared/agentStatus'
 import { statusSourceFor } from '../agents/status'
 import { getCinnaContext, errorFromStatus, toSnapshot, type AgentStatusPublicRaw } from '../agents/status/cinnaStatusSource'
 import { agentService } from './agentService'
@@ -233,6 +234,27 @@ export const agentStatusService = {
     const found = agentService.findAgent(scope.defaultUserId, scope.profileUserId, agentId)
     if (!found) return null
     return statusSourceFor(found.userId, found.row)?.read(intent) ?? null
+  },
+
+  /** Ids this profile muted; may name agents with no status, or none at all. */
+  listMuted(profileUserId: string): string[] {
+    return agentStatusMuteRepo.listForUser(profileUserId)
+  },
+
+  /**
+   * Mute or unmute an agent's status for this profile, on this computer only:
+   * nothing is sent to Cinna. Answers the new list, and publishes it because
+   * the menu-bar popup is a window with its own cache.
+   */
+  setMuted(scope: AgentStatusScope, agentId: string, muted: boolean): string[] {
+    if (muted && !agentService.findAgent(scope.defaultUserId, scope.profileUserId, agentId)) {
+      throw new AgentStatusError('not_found', 'Agent not found')
+    }
+    agentStatusMuteRepo.set(scope.profileUserId, agentId, muted)
+    const mutedAgentIds = agentStatusMuteRepo.listForUser(scope.profileUserId)
+    publishEvent(AGENT_STATUS_MUTES_CHANNEL, mutedAgentIds, 'all')
+    logger.info('agent status mute set', { agentId, muted })
+    return mutedAgentIds
   }
 }
 

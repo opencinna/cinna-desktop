@@ -559,6 +559,19 @@ export const agentColors = sqliteTable(
   (table) => [primaryKey({ columns: [table.userId, table.agentId] })]
 )
 
+/** Agents a profile muted in the status overlay; a row means muted — see `migrations/agent-status-mutes.ts`. */
+export const agentStatusMutes = sqliteTable(
+  'agent_status_mutes',
+  {
+    userId: text('user_id').notNull(),
+    agentId: text('agent_id').notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date())
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.agentId] })]
+)
+
 /**
  * Files a profile pinned for an agent — see `migrations/agent-pinned-files.ts`.
  * `path` is relative to the agent folder when `inside`, absolute otherwise.

@@ -27,6 +27,7 @@ import { migrateA2aSessions } from './a2a-sessions'
 import { migrateAgentOverrides } from './agent-overrides'
 import { migrateAgentShortcuts } from './agent-shortcuts'
 import { migrateAgentColors } from './agent-colors'
+import { migrateAgentStatusMutes } from './agent-status-mutes'
 import { migrateAgentPinnedFiles } from './agent-pinned-files'
 import { migrateAgentMcpProviders } from './agent-mcp-providers'
 import { migrateAgentAddonOff } from './agent-addon-off'
@@ -112,6 +113,7 @@ export function runAllMigrations(sqlite: Database.Database): void {
   migrateAgentOverrides(sqlite)
   migrateAgentShortcuts(sqlite)
   migrateAgentColors(sqlite)
+  migrateAgentStatusMutes(sqlite)
   // Per-profile pinned files of an agent; creation only, no FK, no DML.
   migrateAgentPinnedFiles(sqlite)
   // Folder-agent MCP addons reference `agents` and `mcp_providers`; creation only.

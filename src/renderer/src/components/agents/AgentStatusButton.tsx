@@ -5,14 +5,14 @@ import { SEVERITY_DOT, worstSeverity } from '../../constants/agentSeverity'
 
 /**
  * Fixed-size top-bar button that opens the agent-status overlay and shows a
- * severity dot for the worst current status. Shown for every account: a folder
+ * severity dot for the worst current status, muted agents left out. Shown for every account: a folder
  * agent reports a status without a Cinna account, and with nothing to report the
  * button is a plain glyph with no dot.
  */
 export function AgentStatusButton({ className = '' }: { className?: string }): React.JSX.Element {
   const agentStatusOpen = useUIStore((s) => s.agentStatusOpen)
   const setAgentStatusOpen = useUIStore((s) => s.setAgentStatusOpen)
-  const { data: statuses, refetch } = useAgentStatus()
+  const { active: statuses, refetch } = useAgentStatus()
   const worst = worstSeverity(statuses)
   const title =
     statuses.length === 0

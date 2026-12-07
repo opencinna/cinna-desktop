@@ -37,6 +37,7 @@ Parents before children; pure table-creation before backfills; legacy-table back
 10. `migrateAgentOverrides` — `agent_overrides` (no FK, survives resync)
     - Followed by `migrateAgentShortcuts` (`migrations/agent-shortcuts.ts`) — `agent_shortcuts` (no FK, same reason; creation only). See [Keyboard Shortcuts](../../ui/keyboard_shortcuts/keyboard_shortcuts_tech.md#database-schema)
     - Then `migrateAgentColors` (`migrations/agent-colors.ts`) — `agent_colors` (no FK, same reason; creation only). See [Agent Colors](../../agents/agents/agent_colors_tech.md#database-schema)
+    - Then `migrateAgentStatusMutes` (`migrations/agent-status-mutes.ts`) — `agent_status_mutes` (no FK, same reason; creation only). See [Agent Status](../../agents/agent_status/agent_status_tech.md#database-schema)
 11. `migrateA2aSessions` — `a2a_sessions` (FK → agents), `managed_agent_sessions`, and its `hasColumn`-gated `kickoff_event_id` / `kickoff_message_id` columns
 12. `migrateChatFiles` — chat file tables
 13. `migrateJobs` — `jobs`, `job_mcp_providers`, `job_runs`, `job_folders`, `job_agents` (FK → jobs/chats/mcp_providers/agents)

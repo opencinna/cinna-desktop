@@ -324,7 +324,7 @@ describe('Refresh all asks the two agent kinds different questions', () => {
 
     const { result } = renderHook(() => useForceRefreshAllAgentStatuses(), { wrapper: seeded })
     await act(async () => {
-      await result.current.mutateAsync()
+      await result.current.mutateAsync('active')
     })
 
     // A menu-bar click must not start every folder agent's status script at
@@ -389,7 +389,7 @@ describe('refresh completion belongs to its captured profile', () => {
     const wrap = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children)
     const { result } = renderHook(() => useForceRefreshAllAgentStatuses(), { wrapper: wrap })
     let pending!: ReturnType<typeof result.current.mutateAsync>
-    act(() => { pending = result.current.mutateAsync() })
+    act(() => { pending = result.current.mutateAsync('active') })
     await waitFor(() => expect(api.get).toHaveBeenCalledWith({ agentId: 'folder:alpha', intent: 'batch' }))
     signInAs('cinna_user')
     const current = { items: [{ agentId: 'current' }], remoteError: null }

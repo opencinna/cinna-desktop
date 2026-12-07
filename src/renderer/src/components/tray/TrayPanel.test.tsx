@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 
@@ -45,7 +45,7 @@ const folderRow = {
 function setApi(listResult: unknown): void {
   ;(window as unknown as { api: Record<string, unknown> }).api = {
     app: { setTheme: async () => undefined },
-    agentStatus: { list: vi.fn().mockResolvedValue(listResult), get: vi.fn() },
+    agentStatus: { list: vi.fn().mockResolvedValue(listResult), get: vi.fn(), onMutesChanged: () => () => undefined },
     tray: { startChat: vi.fn(), openStatusDetail: vi.fn(), hidePopup: vi.fn() }
   }
 }
@@ -98,5 +98,25 @@ describe('TrayPanel — a remote failure with local rows to show', () => {
     await waitFor(() =>
       expect(screen.queryByText('No agents have reported status yet.')).toBeNull()
     )
+  })
+})
+
+describe('TrayPanel — muted agents', () => {
+  it('leaves a muted agent out, and follows a mute made in the main window', async () => {
+    setApi({
+      success: true,
+      items: [folderRow, { ...folderRow, agentId: 'folder:beta', name: 'Beta' }],
+      remoteError: null,
+      mutedAgentIds: ['folder:beta']
+    })
+    let changed: (ids: string[]) => void = () => undefined
+    Object.assign((window.api as unknown as { agentStatus: object }).agentStatus, {
+      onMutesChanged: (cb: typeof changed) => { changed = cb; return () => undefined }
+    })
+    render(createElement(TrayPanel), { wrapper })
+    expect(await screen.findByText('Alpha')).toBeTruthy()
+    expect(screen.queryByText('Beta')).toBeNull()
+    act(() => changed(['folder:alpha', 'folder:beta']))
+    expect(await screen.findByText('All agents are muted.')).toBeTruthy()
   })
 })

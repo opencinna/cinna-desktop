@@ -1,3 +1,4 @@
+import type { MouseEvent } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { markdownComponents } from '../../utils/markdownComponents'
@@ -10,7 +11,9 @@ import {
   CheckCircle2,
   Info as InfoIcon,
   HelpCircle,
-  Bot
+  Bot,
+  Bell,
+  BellOff
 } from 'lucide-react'
 import type { AgentStatusSnapshot } from '../../hooks/useAgentStatus'
 import {
@@ -63,6 +66,7 @@ interface StatusCardProps {
   onRefresh: () => void
   onViewDetails: () => void
   onStartChat: () => void
+  onContextMenu: (event: MouseEvent<HTMLDivElement>) => void
 }
 
 export function StatusCard({
@@ -71,7 +75,8 @@ export function StatusCard({
   refreshing,
   onRefresh,
   onViewDetails,
-  onStartChat
+  onStartChat,
+  onContextMenu
 }: StatusCardProps): React.JSX.Element {
   const severity = snapshot.severity ?? 'unknown'
   const reported = snapshot.reportedAt ? new Date(snapshot.reportedAt) : null
@@ -82,6 +87,7 @@ export function StatusCard({
 
   return (
     <div
+      onContextMenu={onContextMenu}
       className={`flex flex-col rounded-lg border ${SEVERITY_CARD_BORDER[severity]} bg-[color-mix(in_srgb,var(--color-bg-secondary)_65%,transparent)] overflow-hidden hover:bg-[color-mix(in_srgb,var(--color-bg-hover)_75%,transparent)] transition-colors`}
     >
       <button
@@ -167,6 +173,8 @@ interface DetailViewProps {
   onRefresh: () => void
   onBack: () => void
   onStartChat: () => void
+  muted: boolean
+  onToggleMute: () => void
 }
 
 export function DetailView({
@@ -175,7 +183,9 @@ export function DetailView({
   refreshing,
   onRefresh,
   onBack,
-  onStartChat
+  onStartChat,
+  muted,
+  onToggleMute
 }: DetailViewProps): React.JSX.Element {
   // The parent re-reads the snapshot from the live React Query cache; the
   // mutation's onSuccess patches that cache, so refreshes propagate down
@@ -203,6 +213,14 @@ export function DetailView({
           {snapshot.name}
         </span>
         <div className="flex-1" />
+        <button
+          onClick={onToggleMute}
+          className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-[var(--color-text-muted)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)] transition-colors"
+          title={muted ? 'Count this agent in the status indicator again' : 'Leave this agent out of the status indicator'}
+        >
+          {muted ? <Bell size={12} aria-hidden="true" /> : <BellOff size={12} aria-hidden="true" />}
+          {muted ? 'Unmute' : 'Mute'}
+        </button>
         <button
           onClick={onRefresh}
           disabled={refreshing}

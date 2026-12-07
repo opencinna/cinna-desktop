@@ -12,6 +12,7 @@ import {
   agentOverrides,
   agentShortcuts,
   agentColors,
+  agentStatusMutes,
   agentPinnedFiles,
   managedOverrides,
   inboxDismissals,
@@ -186,6 +187,7 @@ export const userRepo = {
       tx.delete(agentOverrides).where(eq(agentOverrides.userId, id)).run()
       tx.delete(agentShortcuts).where(eq(agentShortcuts.userId, id)).run()
       tx.delete(agentColors).where(eq(agentColors.userId, id)).run()
+      tx.delete(agentStatusMutes).where(eq(agentStatusMutes.userId, id)).run()
       tx.delete(agentPinnedFiles).where(eq(agentPinnedFiles.userId, id)).run()
       // Managed providers/modes are profile-scoped (deleted via llmProviders /
       // chatModes above); drop their local enable/disable overrides too.

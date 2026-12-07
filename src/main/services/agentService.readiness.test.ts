@@ -56,6 +56,7 @@ vi.mock('../db/agents', () => ({
   agentOverrideRepo: { listForUser: () => db.overrides, set: db.overrideSet },
   agentShortcutRepo: { deleteForAgent: () => {} },
   agentColorRepo: { deleteForAgent: () => {} },
+  agentStatusMuteRepo: { deleteForAgent: () => {} },
   agentPinnedFileRepo: { deleteForAgent: () => {} }
 }))
 

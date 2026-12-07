@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { X, RefreshCw, AlertTriangle } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { X, RefreshCw, AlertTriangle, ArrowLeft, BellOff } from 'lucide-react'
 import { useUIStore } from '../../stores/ui.store'
 import { useAuthStore } from '../../stores/auth.store'
 import { useCinnaReauth } from '../../hooks/useAuth'
@@ -7,9 +7,13 @@ import { useRelativeNow } from '../../hooks/useRelativeNow'
 import {
   useAgentStatus,
   useForceRefreshAgentStatus,
-  useForceRefreshAllAgentStatuses
+  useForceRefreshAllAgentStatuses,
+  useSetAgentStatusMuted,
+  type AgentStatusSnapshot
 } from '../../hooks/useAgentStatus'
+import { SEVERITY_DOT, worstSeverity } from '../../constants/agentSeverity'
 import { StatusCard, DetailView, sortByUrgency } from './statusViews'
+import { AgentStatusCardMenu } from './AgentStatusCardMenu'
 
 const FADE_MS = 350
 
@@ -112,19 +116,22 @@ function FailureStrips({
   reauthNeeded,
   error,
   perAgentError,
+  muteError,
   onReauthRetry
 }: {
   reauthNeeded: boolean
   error: { message: string } | null
   perAgentError: string | null
+  muteError: string | null
   onReauthRetry: () => void
 }): React.JSX.Element | null {
-  if (!reauthNeeded && !error && !perAgentError) return null
+  if (!reauthNeeded && !error && !perAgentError && !muteError) return null
   return (
     <>
       {reauthNeeded && <ReauthErrorStrip onRetry={onReauthRetry} />}
       {error && !reauthNeeded && <FailureStrip message={error.message} />}
       {perAgentError && <FailureStrip message={perAgentError} />}
+      {muteError && <FailureStrip message={muteError} />}
     </>
   )
 }
@@ -138,7 +145,13 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
     agentStatusDetailId: detailAgentId,
     setAgentStatusDetailId: setDetailAgentId
   } = useUIStore()
-  const { data: statuses, isLoading, error, refetch } = useAgentStatus()
+  const { data: statuses, active, muted, isLoading, error, refetch } = useAgentStatus()
+  const setMuted = useSetAgentStatusMuted()
+  // Its own instance: a failed pick in the card menu is said there, not in the detail.
+  const detailMute = useSetAgentStatusMuted()
+  const [mutedView, setMutedView] = useState(false)
+  const [menu, setMenu] = useState<{ x: number; y: number; anchor: HTMLElement; snapshot: AgentStatusSnapshot; muted: boolean } | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
   const forceRefresh = useForceRefreshAgentStatus()
   const refreshAll = useForceRefreshAllAgentStatuses()
   /**
@@ -216,21 +229,44 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
       if (e.key === 'Escape' && agentStatusOpen) {
         e.preventDefault()
         if (detailAgentId) setDetailAgentId(null)
+        else if (mutedView) setMutedView(false)
         else setAgentStatusOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [agentStatusOpen, detailAgentId, setAgentStatusOpen])
+  }, [agentStatusOpen, detailAgentId, mutedView, setAgentStatusOpen])
 
-  // Reset detail view when overlay closes
+  // Reset to the main list when the overlay closes
   useEffect(() => {
-    if (!agentStatusOpen) setDetailAgentId(null)
+    if (agentStatusOpen) return
+    setDetailAgentId(null)
+    setMutedView(false)
+    setMenu(null)
   }, [agentStatusOpen])
 
-  const sorted = useMemo(() => [...statuses].sort(sortByUrgency), [statuses])
+  useEffect(() => detailMute.reset(), [detailAgentId])
 
-  const detail = detailAgentId ? sorted.find((s) => s.agentId === detailAgentId) : null
+  // With no muted agent left the main list comes back. Not during a failure: a
+  // failed Cinna leg drops its rows, muted ones too, and one bad poll must not
+  // move the user out of the view; the error takes its place there.
+  const noneMuted = muted.length === 0
+  const mutedGone = noneMuted && !error
+  useEffect(() => {
+    if (mutedGone) setMutedView(false)
+  }, [mutedGone])
+  const showMuted = mutedView && !mutedGone
+  /** Unmuting the last one leads back even during a failure. */
+  const leaveIfLast = (nextMuted: boolean): void => {
+    if (!nextMuted && muted.length <= 1) setMutedView(false)
+  }
+
+  const sorted = useMemo(() => [...(showMuted ? muted : active)].sort(sortByUrgency), [showMuted, muted, active])
+  const worstMuted = worstSeverity(muted)
+
+  // From every status, not the view's: muting from the detail keeps it open.
+  const detail = detailAgentId ? statuses.find((s) => s.agentId === detailAgentId) : null
+  const detailMuted = !!detail && muted.includes(detail)
 
   // A per-agent Refresh that failed. `useForceRefreshAgentStatus` resolves to
   // `{success:false}` rather than rejecting (IPC error codes do not survive a
@@ -253,6 +289,9 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
         ? refreshResult.error ?? 'Could not refresh that agent.'
         : null
 
+  // The detail's Mute button has no menu to keep open with the reason.
+  const muteError = detail && detailMute.isError ? detailMute.error.message : null
+
   // Which shape the failure takes is decided by whether there is anything left
   // to look at, and *only* by that. With rows on screen a full-panel error would
   // hide good data — a folder agent's status is read from local disk and is
@@ -261,7 +300,7 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
   // snapshots. With nothing on screen the error is the whole answer and stays
   // full-panel, exactly as before. Nothing is softened either way: the same
   // message, the same colour, the same reauth button.
-  const degraded = sorted.length > 0
+  const degraded = sorted.length > 0 || !!detail
 
   // Status list is derived server-side from agents the user owns (and
   // client-side filtered through `agentRepo.listRemote`), so any agentId we
@@ -306,20 +345,52 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
               onRefresh={() => refreshAgent(detail.agentId)}
               onBack={() => setDetailAgentId(null)}
               onStartChat={() => handleStartChat(detail.agentId)}
+              muted={detailMuted}
+              onToggleMute={() =>
+                detailMute.mutate(
+                  { agentId: detail.agentId, muted: !detailMuted },
+                  { onSuccess: () => leaveIfLast(!detailMuted) }
+                )
+              }
             />
           </div>
         ) : (
           <>
-            <div className="flex items-center gap-2 px-4 pt-3 pb-2 pr-12">
+            {/* A fixed minimum height: the Muted button comes and goes in it. */}
+            <div className="flex min-h-10 items-center gap-2 px-4 py-2 pr-12">
+              {showMuted && (
+                <button
+                  type="button"
+                  onClick={() => setMutedView(false)}
+                  className="p-1 rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
+                  title="Back to all agents"
+                >
+                  <ArrowLeft size={14} />
+                </button>
+              )}
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
-                Agents
+                {showMuted ? 'Muted' : 'Agents'}
               </span>
               {sorted.length > 0 && (
                 <span className="text-[10px] text-[var(--color-text-muted)]/70">{sorted.length}</span>
               )}
               <div className="flex-1" />
+              {!showMuted && !noneMuted && (
+                <button
+                  type="button"
+                  onClick={() => setMutedView(true)}
+                  className="flex h-6 items-center gap-1.5 rounded-md border border-[var(--color-border)] px-2 text-[11px] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)] transition-colors"
+                  title={`Show muted agents${worstMuted ? ` · worst: ${worstMuted}` : ''}`}
+                >
+                  <BellOff size={11} aria-hidden="true" />
+                  Muted {muted.length}
+                  {worstMuted && (
+                    <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${SEVERITY_DOT[worstMuted]}`} />
+                  )}
+                </button>
+              )}
               <button
-                onClick={() => refreshAll.mutate()}
+                onClick={() => refreshAll.mutate(showMuted ? 'muted' : 'active')}
                 disabled={refreshAll.isPending}
                 className="p-1 rounded text-[var(--color-text-muted)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)] transition-colors disabled:opacity-50"
                 title="Refresh all — wakes Cinna environments; re-reads local agents' STATUS.md"
@@ -344,7 +415,7 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
                 </div>
               ) : sorted.length === 0 ? (
                 <div className="h-full flex items-center justify-center text-xs text-[var(--color-text-muted)]">
-                  No agents have reported status yet.
+                  {noneMuted ? 'No agents have reported status yet.' : 'All agents are muted.'}
                 </div>
               ) : (
                 <>
@@ -358,6 +429,10 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
                       onRefresh={() => refreshAgent(s.agentId)}
                       onViewDetails={() => setDetailAgentId(s.agentId)}
                       onStartChat={() => handleStartChat(s.agentId)}
+                      onContextMenu={(e) => {
+                        e.preventDefault()
+                        setMenu({ x: e.clientX, y: e.clientY, anchor: e.currentTarget, snapshot: s, muted: showMuted })
+                      }}
                     />
                   ))}
                 </div>
@@ -366,12 +441,33 @@ export function AgentStatusOverlay(): React.JSX.Element | null {
             </div>
           </>
         )}
-        {degraded && (reauthNeeded || error || perAgentError) && (
+        {/* Inside the panel: a click in the portaled menu still bubbles through React, and the backdrop closes on one. */}
+        {menu && (
+          <AgentStatusCardMenu
+            key={`${menu.snapshot.agentId}:${menu.x}:${menu.y}`}
+            x={menu.x}
+            y={menu.y}
+            anchor={menu.anchor}
+            name={menu.snapshot.name}
+            refreshDescription={menu.snapshot.refreshDescription}
+            muted={menu.muted}
+            refreshing={refreshingIds.has(menu.snapshot.agentId)}
+            onStartChat={() => handleStartChat(menu.snapshot.agentId)}
+            onRefresh={() => refreshAgent(menu.snapshot.agentId)}
+            onSetMuted={async (next) => {
+              await setMuted.mutateAsync({ agentId: menu.snapshot.agentId, muted: next })
+              leaveIfLast(next)
+            }}
+            onClose={closeMenu}
+          />
+        )}
+        {degraded && (reauthNeeded || error || perAgentError || muteError) && (
           <div className="shrink-0 max-h-[40%] overflow-y-auto px-4 pt-3" role="status">
             <FailureStrips
               reauthNeeded={reauthNeeded}
               error={error}
               perAgentError={perAgentError}
+              muteError={muteError}
               onReauthRetry={handleReauthRetry}
             />
           </div>

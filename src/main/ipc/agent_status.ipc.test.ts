@@ -49,8 +49,9 @@ vi.mock('../auth/scope', () => ({
 
 const listMock = vi.hoisted(() => vi.fn())
 const getMock = vi.hoisted(() => vi.fn())
+const setMutedMock = vi.hoisted(() => vi.fn())
 vi.mock('../services/agentStatusService', () => ({
-  agentStatusService: { list: listMock, get: getMock }
+  agentStatusService: { list: listMock, get: getMock, listMuted: () => ['folder:quiet'], setMuted: setMutedMock }
 }))
 
 vi.mock('electron', () => ({ net: { fetch: vi.fn() }, shell: {}, app: { on: () => undefined } }))
@@ -149,4 +150,20 @@ it('validates status intent before calling the service', async () => {
 it('defaults a status request to a passive read', async () => {
   await invoke('agent-status:get', { agentId: 'folder:alpha' })
   expect(getMock).toHaveBeenCalledWith({ defaultUserId: '__default__', profileUserId: 'u-named-profile' }, 'folder:alpha', 'read')
+})
+
+describe('muting', () => {
+  it('sends the profile’s muted ids with the list', async () => {
+    expect(await invoke('agent-status:list')).toMatchObject({ success: true, mutedAgentIds: ['folder:quiet'] })
+  })
+
+  it('answers the new list, and a failure as data', async () => {
+    setMutedMock.mockReturnValueOnce(['folder:alpha'])
+    expect(await invoke('agent-status:set-muted', { agentId: 'folder:alpha', muted: true }))
+      .toEqual({ success: true, mutedAgentIds: ['folder:alpha'] })
+    expect(setMutedMock).toHaveBeenCalledWith({ defaultUserId: '__default__', profileUserId: 'u-named-profile' }, 'folder:alpha', true)
+    activated.current = false
+    expect(await invoke('agent-status:set-muted', { agentId: 'folder:alpha', muted: true })).toMatchObject({ success: false })
+    expect(setMutedMock).toHaveBeenCalledTimes(1)
+  })
 })

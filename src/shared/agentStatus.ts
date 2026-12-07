@@ -28,3 +28,6 @@ export interface AgentStatusSnapshot {
   prevSeverity: string | null
   severityChangedAt: string | null
 }
+
+/** Main → every window: the active profile's muted agent ids (`string[]`) after a change. */
+export const AGENT_STATUS_MUTES_CHANNEL = 'agent-status:mutes-changed'

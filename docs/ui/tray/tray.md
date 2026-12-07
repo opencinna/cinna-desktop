@@ -6,7 +6,7 @@ A macOS menu-bar (status-bar) icon with a small popover window that surfaces age
 
 ## Core Concepts
 
-- **Tray Icon** — The menu-bar icon (Electron `Tray`). A monochrome glyph plus a severity dot reflecting the **worst** status across the user's agents. Mirrors the top-bar `AgentStatusButton`.
+- **Tray Icon** — The menu-bar icon (Electron `Tray`). A monochrome glyph plus a severity dot reflecting the **worst** status across the user's unmuted agents (see Mute in [Agent Status](../../agents/agent_status/agent_status.md)). Mirrors the top-bar `AgentStatusButton`.
 - **Tray Popup** — A frameless, always-on-top popover window anchored under the icon. On macOS it uses native vibrancy (frosted-glass material) with rounded corners and a native shadow; it fades in and out.
 - **Severity Dot** — Colored badge on the icon: error→red, warning→amber, info→sky, ok→emerald, unknown→muted. Absent when no agent has published a status.
 - **Renderer-push icon** — The main window computes the worst severity and pushes a rendered icon image to the main process. There is **no** main-process polling.
@@ -42,6 +42,7 @@ A macOS menu-bar (status-bar) icon with a small popover window that surfaces age
 - **No main-process polling.** Severity is pushed from the main window's existing agent-status poll. With no main window there is no tray, so this is sufficient.
 - **Not Cinna-gated.** Since Phase 7b of Local Agents a **folder agent** reports a status from its own `app-data/storage/STATUS.md`, with no Cinna server involved. Folder agents are default-scope shared resources — available regardless of which profile is currently active — so the popup and the dot have something to show whether or not the active profile is Cinna-linked; the gate is scope, never the account's type. (This rule previously said the opposite, and the renderer matched it: `useAgentStatus` ran only for `cinna_user`, which kept the whole tray empty for exactly the local-only user folder agents exist for.) A user with no reporting agents still sees the base icon with no dot and an empty popup.
 - **A failed poll no longer blanks the popup.** When the Cinna leg fails but folder rows survive, the popup shows the rows with a red strip above them instead of an error in place of the list; with nothing left to show, the error is still the whole panel. `reauth_required` gets its own wording here, since the popup cannot run OAuth — the user is told to open the app.
+- **Muted agents are not listed.** The popup shows only unmuted agents, says "All agents are muted." when that is why it is empty, and its Refresh all covers the same set. Muting happens in the overlay only; the main process broadcasts the new list so an open popup follows at once.
 - **Own store/query instances.** The popup is a separate renderer; it re-hydrates the active user on window focus and relies on focus-refetch to refresh statuses each time it is shown.
 - **Card click opens detail in the main window**, not in the popup — the popup is a launcher, not a detail surface.
 - **Platform fallback.** macOS gets vibrancy + native rounded corners/shadow; other platforms fall back to a translucent CSS-rounded panel without blur, positioned near the cursor.

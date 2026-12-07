@@ -44,14 +44,14 @@ function renderTrayIcon(worst: Severity | null, systemDark: boolean): string {
 
 /**
  * Drives the menu-bar tray icon from the main window. Renders a glyph + a
- * severity-colored dot (worst severity across the user's agents) to a canvas
+ * severity-colored dot (worst severity across the user's unmuted agents) to a canvas
  * and pushes it to the main process, which owns the `Tray`. Also wires the tray
  * popup's "Start Chat" action back into the in-app preselect flow.
  *
  * Mount once, in the main window only.
  */
 export function useTrayIcon(): void {
-  const { data: statuses } = useAgentStatus()
+  const { active: statuses } = useAgentStatus()
   const worst = worstSeverity(statuses)
   const setActiveView = useUIStore((s) => s.setActiveView)
   const setPendingAgentId = useUIStore((s) => s.setPendingAgentId)

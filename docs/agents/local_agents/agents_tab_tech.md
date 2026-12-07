@@ -189,6 +189,7 @@ The rest of the app uses the older convention — a **returned** `{success:false
 | `agent_overrides.agent_id` | no |
 | `agent_shortcuts.agent_id` | no — repointed for **every** profile, not filtered by `userId`: a folder row lives in the default scope while any profile may bind it |
 | `agent_colors.agent_id` | no — every profile, for the same reason: keyed by the profile that chose the color |
+| `agent_status_mutes.agent_id` | no — every profile: keyed by the profile that muted the agent's status |
 | `messages.addressed_agent_id` | no |
 | `messages.source_agent_id` | no |
 | `messages.tool_agent_id` | no |

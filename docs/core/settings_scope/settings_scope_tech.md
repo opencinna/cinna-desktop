@@ -14,7 +14,7 @@
 - `src/main/db/agents.ts` — `agentOverrideRepo.{listForUser, get, set}`; `agentRepo` unchanged.
 - `src/main/db/agents.ts` — `agentShortcutRepo.{listForUser, set, deleteForAgent}` for the per-profile `⌘1`–`⌘9` bindings.
 - `src/main/db/agents.ts` — `agentColorRepo.{listForUser, set, deleteForAgent}` for the per-profile agent color presets.
-- `src/main/db/users.ts` — `deleteWithCascade(id)` includes `agent_overrides`, `agent_shortcuts` and `agent_colors` in the same transaction as the other Profile-scope deletions.
+- `src/main/db/users.ts` — `deleteWithCascade(id)` includes `agent_overrides`, `agent_shortcuts`, `agent_colors` and `agent_status_mutes` in the same transaction as the other Profile-scope deletions.
 - `src/main/db/schema.ts` — `agentOverrides` table; composite primary key `(userId, agentId)`.
 - `src/main/db/migrations/agent-overrides.ts` — table creation with documented absence of FK/cascade.
 - `src/main/services/agentService.ts` — `listMerged()`, `findAgent()`, `setEnabled()`. `agentService.list(userId)` removed.
@@ -55,6 +55,8 @@
 - `agent_shortcuts` (migration: `src/main/db/migrations/agent-shortcuts.ts`)
   - PK `(user_id, slot)`, `UNIQUE (user_id, agent_id)`; columns `agent_id`, `updated_at`
   - Keyed by the profile that bound the digit, not by the agent row's owner. No FK to `agents.id`, same reason as `agent_overrides`. Details: [Keyboard Shortcuts — Technical Details](../../ui/keyboard_shortcuts/keyboard_shortcuts_tech.md#database-schema)
+- `agent_status_mutes` (migration: `src/main/db/migrations/agent-status-mutes.ts`)
+  - `(user_id, agent_id)` primary key, keyed by the profile that muted; no FK to `agents.id`. Details: [Agent Status — Technical Details](../../agents/agent_status/agent_status_tech.md#database-schema)
 - `agent_colors` (migration: `src/main/db/migrations/agent-colors.ts`)
   - PK `(user_id, agent_id)`; columns `preset` (a preset id), `updated_at`
   - Keyed by the profile that chose the color. No FK to `agents.id`, same reason as `agent_overrides`. Details: [Agent Colors — Technical Details](../../agents/agents/agent_colors_tech.md#database-schema)

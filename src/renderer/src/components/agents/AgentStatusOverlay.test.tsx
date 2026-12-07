@@ -1,6 +1,6 @@
 import { FOLDER_STATUS_REFRESH_DESCRIPTION, type AgentStatusSnapshot } from '../../../../shared/agentStatus'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor, fireEvent } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 
@@ -321,5 +321,109 @@ describe('AgentStatusOverlay — over a hover-docked sidebar', () => {
 
     expect(await screen.findByText('Alpha')).toBeTruthy()
     expect(sidebarCloseBlocked(null)).toBe(true)
+  })
+})
+
+describe('AgentStatusOverlay — muted agents', () => {
+  const beta: AgentStatusSnapshot = { ...folderRow, agentId: 'folder:beta', name: 'Beta', severity: 'error', summary: 'disk full' }
+
+  function setMuteApi(mutedAgentIds: string[]): ReturnType<typeof vi.fn> {
+    setApi({ success: true, items: [folderRow, beta], remoteError: null, mutedAgentIds })
+    let current = mutedAgentIds
+    const setMuted = vi.fn(async ({ agentId, muted }: { agentId: string; muted: boolean }) => {
+      current = muted ? [...current, agentId] : current.filter((id) => id !== agentId)
+      return { success: true, mutedAgentIds: current }
+    })
+    Object.assign((window.api as unknown as { agentStatus: object }).agentStatus, { setMuted })
+    return setMuted
+  }
+
+  it('mutes from the card menu, then unmutes the last one and returns to the main list for good', async () => {
+    const setMuted = setMuteApi([])
+    render(createElement(AgentStatusOverlay), { wrapper })
+    const card = await screen.findByText('Beta')
+    expect(screen.queryByRole('button', { name: /^Muted/ })).toBeNull()
+
+    fireEvent.contextMenu(card)
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Start chat', 'Refresh', 'Mute'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Mute' }))
+    await waitFor(() => expect(screen.queryByText('Beta')).toBeNull())
+    expect(setMuted).toHaveBeenCalledWith({ agentId: 'folder:beta', muted: true })
+    const button = screen.getByRole('button', { name: 'Muted 1' })
+    expect(button.querySelector('span')?.className).toContain('severity-error')
+
+    fireEvent.click(button)
+    expect(screen.queryByText('Alpha')).toBeNull()
+    fireEvent.contextMenu(screen.getByText('Beta'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unmute' }))
+    expect(await screen.findByText('Alpha')).toBeTruthy()
+    expect(screen.getByText('Beta')).toBeTruthy()
+
+    fireEvent.contextMenu(screen.getByText('Beta'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Mute' }))
+    await screen.findByRole('button', { name: 'Muted 1' })
+    expect(screen.getByText('Alpha')).toBeTruthy()
+  })
+
+  it('refreshes only the agents of the view it is pressed in', async () => {
+    setMuteApi(['folder:beta'])
+    render(createElement(AgentStatusOverlay), { wrapper })
+    await screen.findByText('Alpha')
+    fireEvent.click(screen.getByTitle(/^Refresh all/))
+    await waitFor(() => expect(get.mock.calls).toEqual([[{ agentId: 'folder:alpha', intent: 'batch' }]]))
+    fireEvent.click(screen.getByRole('button', { name: 'Muted 1' }))
+    await waitFor(() => expect(screen.getByTitle(/^Refresh all/)).toHaveProperty('disabled', false))
+    fireEvent.click(screen.getByTitle(/^Refresh all/))
+    await waitFor(() => expect(get.mock.calls[1]).toEqual([{ agentId: 'folder:beta', intent: 'batch' }]))
+  })
+
+  it('says all agents are muted, and Escape leaves the muted view before the overlay', async () => {
+    setMuteApi(['folder:alpha', 'folder:beta'])
+    render(createElement(AgentStatusOverlay), { wrapper })
+    expect(await screen.findByText('All agents are muted.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Muted 2' }))
+    expect(screen.getByText('Alpha')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.getByText('All agents are muted.')).toBeTruthy()
+    expect(useUIStore.getState().agentStatusOpen).toBe(true)
+  })
+
+  it('keeps the detail open when muted from it, and shows why a mute failed', async () => {
+    const setMuted = setMuteApi([])
+    render(createElement(AgentStatusOverlay), { wrapper })
+    fireEvent.click(await screen.findByText('Beta'))
+    fireEvent.click(screen.getByRole('button', { name: 'Mute' }))
+    const unmute = await screen.findByRole('button', { name: 'Unmute' })
+    setMuted.mockResolvedValueOnce({ success: false, code: 'unknown', error: 'database is locked' })
+    fireEvent.click(unmute)
+    expect(await screen.findByText('database is locked')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Unmute' })).toBeTruthy()
+  })
+
+  it('stays in the muted view when a failed poll drops its remote rows', async () => {
+    setMuteApi(['folder:beta'])
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(createElement(QueryClientProvider, { client }, createElement(AgentStatusOverlay)))
+    fireEvent.click(await screen.findByRole('button', { name: 'Muted 1' }))
+    list.mockResolvedValueOnce({
+      success: true, items: [folderRow], mutedAgentIds: ['folder:beta'],
+      remoteError: { code: 'remote_unreachable', message: 'Failed to reach Cinna backend' }
+    })
+    await act(() => client.refetchQueries({ queryKey: ['agent-status'] }))
+    expect(await screen.findByText('Failed to reach Cinna backend')).toBeTruthy()
+    expect(screen.queryByText('Alpha')).toBeNull()
+    await act(() => client.refetchQueries({ queryKey: ['agent-status'] }))
+    expect(await screen.findByText('Beta')).toBeTruthy()
+    expect(screen.queryByText('Alpha')).toBeNull()
+  })
+
+  it('keeps a muted agent muted when its own refresh answers before any list has', async () => {
+    const { useAgentStatus, useAfterTurnAgentStatus } = await import('../../hooks/useAgentStatus')
+    setApi({ success: false, code: 'unknown', error: 'down' }, { success: true, item: beta, mutedAgentIds: ['folder:beta'] })
+    const { result } = renderHook(() => ({ status: useAgentStatus(), turn: useAfterTurnAgentStatus() }), { wrapper })
+    await waitFor(() => expect(result.current.status.error).toBeTruthy())
+    await act(async () => { await result.current.turn.mutateAsync('folder:beta') })
+    await waitFor(() => expect(result.current.status.muted).toHaveLength(1))
+    expect(result.current.status.active).toEqual([])
   })
 })

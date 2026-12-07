@@ -16,6 +16,7 @@ Cross-cutting model that splits app data into two scopes: **Default** (shared ac
 | **Shared Local Chat** | A chat owned by the default profile, listed and usable in every profile while `showLocalDataInAllProfiles` is on (the default): chats made while signed out, and new chats whose runtime is entirely local. |
 | **Agent Override** | Per-profile boolean preference (`agent_overrides` table) that overlays the `enabled` flag of a sync-managed agent so the user's toggle survives subsequent syncs. |
 | **Agent Shortcut** | Per-profile binding of a digit 1–9 to one agent (`agent_shortcuts` table), set on the agent page's Interface tab and used as `⌘1`–`⌘9`. Any agent the profile can see may be bound, including a Default-scope local agent. See [Keyboard Shortcuts](../../ui/keyboard_shortcuts/keyboard_shortcuts.md) |
+| **Agent Status Mute** | Per-profile choice to keep one agent out of the status dot, menu-bar dot and the overlay's main list (`agent_status_mutes` table; a row means muted), set from the Agent Status overlay. This computer only, never sent to Cinna. See [Agent Status](../../agents/agent_status/agent_status.md) |
 | **Agent Color** | Per-profile color preset of one agent (`agent_colors` table), set on the same Interface tab. Any agent the profile can see may be colored; several may share a color. See [Agent Colors](../../agents/agents/agent_colors.md) |
 | **Sidebar Groups** | The Settings sidebar shows two headed sections: "Default" and "Profile {name}" (only when the active profile has profile-scope settings to offer). |
 
@@ -81,6 +82,7 @@ Cross-cutting model that splits app data into two scopes: **Default** (shared ac
 - **Override survives sync.** `agent_overrides` has no FK / no cascade against `agents.id` — if sync removes and re-adds the same remote agent, the override re-applies on the next list.
 - **Override does NOT survive profile deletion.** `userRepo.deleteWithCascade` deletes all override rows owned by the user being removed.
 - **Agent shortcuts are profile data about agents of either scope.** Two profiles sharing the same folder agents each keep their own digits. They sit in their own table rather than on `agent_overrides`, because an override row made only to hold a digit would carry an `enabled` value and switch a disabled agent back on. Like overrides they have no FK to `agents.id` and survive a sync remove+re-add; they go with the profile on deletion, go in every profile when a hand-added connection is deleted, and follow a folder agent that is re-keyed.
+- **Status mutes follow the same rules as colors**, in a table of their own: no FK, repointed with a re-keyed folder agent, dropped with the profile and when the agent is really deleted.
 - **Agent colors follow the same rules, in a table of their own for the same reason.** An override row made only to hold a color would switch a disabled agent back on just as one made for a digit would. No FK, survive a sync remove+re-add, go with the profile, go in every profile when a hand-added connection is deleted, follow a re-keyed folder agent.
 - **Reload on activation loads Default-scope providers/MCP.** The adapter registry and `mcpManager` are populated from Default scope on every activation, so the set never depends on which profile is active.
 - **Profile group visibility.** The sidebar only renders "Profile {name}" when the active profile is a Cinna user (only profile-scope settings shipped so far). When hidden, the renderer auto-resets `settingsTab` to a Default-scope tab.
@@ -130,7 +132,7 @@ Sidebar (Settings view)
 ## Integration Points
 
 - [Resource Activation](../resource_activation/resource_activation.md) — activation now loads Default-scope providers/MCP, and starts remote sync for the Profile if applicable.
-- [User Accounts](../../auth/user_accounts/user_accounts.md) — `userRepo.deleteWithCascade` cleans up both Profile-scope data, `agent_overrides`, `agent_shortcuts` and `agent_colors`.
+- [User Accounts](../../auth/user_accounts/user_accounts.md) — `userRepo.deleteWithCascade` cleans up both Profile-scope data, `agent_overrides`, `agent_shortcuts`, `agent_colors` and `agent_status_mutes`.
 - [Settings](../../ui/settings/settings.md) — sidebar splits menu items into Default and Profile groups.
 - [Chat Modes](../../chat/chat_modes/chat_modes.md), [Adapters](../../llm/adapters/adapters.md), [MCP Connections](../../mcp/connections/connections.md) — all live in Default scope and are mutated only via Default scope.
 - [Agents](../../agents/agents/agents.md), [Remote Agents](../../agents/remote_agents/remote_agents.md) — local agents live in Default scope; remote agents live in Profile scope with overrides for enable/disable.

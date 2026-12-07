@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw, AlertTriangle } from 'lucide-react'
 import { useRelativeNow } from '../../hooks/useRelativeNow'
-import { useAgentStatus, useForceRefreshAllAgentStatuses } from '../../hooks/useAgentStatus'
+import { useAgentStatus, useAgentStatusMuteSync, useForceRefreshAllAgentStatuses } from '../../hooks/useAgentStatus'
 import { useTrayActions } from '../../hooks/useTrayActions'
 import { sortByUrgency } from '../agents/statusViews'
 import { TrayStatusCard } from './TrayStatusCard'
@@ -13,7 +13,8 @@ const MIN_SPIN_MS = 500
 const FLASH_HOLD_MS = 500
 
 export function TrayPanel(): React.JSX.Element {
-  const { data: statuses, isLoading, error } = useAgentStatus()
+  const { active: statuses, muted, isLoading, error } = useAgentStatus()
+  useAgentStatusMuteSync()
   const refreshAll = useForceRefreshAllAgentStatuses()
   const tray = useTrayActions()
   const now = useRelativeNow()
@@ -35,7 +36,7 @@ export function TrayPanel(): React.JSX.Element {
     setSpinning(true)
     setFlash(null)
     const started = Date.now()
-    refreshAll.mutateAsync().then(
+    refreshAll.mutateAsync('active').then(
       (res) => finishRefresh(started, res.failed === 0),
       () => finishRefresh(started, false)
     )
@@ -92,7 +93,7 @@ export function TrayPanel(): React.JSX.Element {
             </div>
           ) : sorted.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-[var(--color-text-muted)] text-center px-4">
-              No agents have reported status yet.
+              {muted.length > 0 ? 'All agents are muted.' : 'No agents have reported status yet.'}
             </div>
           ) : (
             <>

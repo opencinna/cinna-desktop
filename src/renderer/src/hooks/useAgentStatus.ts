@@ -1,3 +1,4 @@
+import { useEffect, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { StatusRefreshIntent } from '../../../shared/agentStatus'
 import { useAuthStore } from '../stores/auth.store'
@@ -16,6 +17,20 @@ const AGENT_STATUS_KEY = ['agent-status'] as const
 interface AgentStatusCache {
   items: AgentStatusSnapshot[]
   remoteError: { code: string; message: string } | null
+  /** Agents this profile muted. Absent reads as none. */
+  mutedAgentIds?: string[]
+}
+
+/** Which half of the list a surface shows: the unmuted agents, or the muted ones. */
+export type AgentStatusView = 'active' | 'muted'
+
+function splitByMute(cache: AgentStatusCache | undefined): Record<AgentStatusView, AgentStatusSnapshot[]> {
+  const mutedIds = new Set(cache?.mutedAgentIds)
+  const items = cache?.items ?? []
+  return {
+    active: items.filter((s) => !mutedIds.has(s.agentId)),
+    muted: items.filter((s) => mutedIds.has(s.agentId))
+  }
 }
 
 /**
@@ -91,7 +106,11 @@ function toRequestError(
 }
 
 export function useAgentStatus(): {
+  /** Every reported status, muted or not. */
   data: AgentStatusSnapshot[]
+  /** What the indicators and the main list show. */
+  active: AgentStatusSnapshot[]
+  muted: AgentStatusSnapshot[]
   isLoading: boolean
   error: AgentStatusRequestError | null
   /** Resolves `true` when the refetch succeeded, `false` on any error. */
@@ -107,7 +126,11 @@ export function useAgentStatus(): {
           result.error ?? 'Failed to fetch agent statuses'
         )
       }
-      return { items: result.items ?? [], remoteError: result.remoteError ?? null }
+      return {
+        items: result.items ?? [],
+        remoteError: result.remoteError ?? null,
+        mutedAgentIds: result.mutedAgentIds ?? []
+      }
     },
     refetchInterval: 45_000,
     refetchOnWindowFocus: true,
@@ -120,8 +143,10 @@ export function useAgentStatus(): {
   // changes is that `data` can be non-empty *at the same time*, which is why
   // the consumers render the error above the rows rather than instead of them.
   const partial = query.data?.remoteError ?? null
+  const split = useMemo(() => splitByMute(query.data), [query.data])
   return {
     data: query.data?.items ?? [],
+    ...split,
     isLoading: query.isLoading,
     error: toRequestError(query.error, partial),
     refetch: async () => {
@@ -143,7 +168,7 @@ function useAgentStatusFetch(intent: StatusRefreshIntent) {
       try {
         const result = await window.api.agentStatus.get({ agentId, intent })
         if (useAuthStore.getState().currentUser !== profile) return { success: true as const, item: null }
-        if (result.success && result.item) patchAgentStatusCache(queryClient, [result.item])
+        if (result.success && result.item) patchAgentStatusCache(queryClient, [result.item], result.mutedAgentIds)
         return result
       } catch (error) {
         if (useAuthStore.getState().currentUser !== profile) return { success: true as const, item: null }
@@ -168,6 +193,38 @@ export function useAfterTurnAgentStatus() {
   return useAgentStatusFetch('after_turn')
 }
 
+/**
+ * Put a new mute list in the cache. No cancel of a running poll is needed: main
+ * reads the mutes as it answers, so an answer with the older list arrives first.
+ */
+function applyMutes(queryClient: ReturnType<typeof useQueryClient>, mutedAgentIds: string[]): void {
+  queryClient.setQueryData<AgentStatusCache>(AGENT_STATUS_KEY, (prev) => prev && { ...prev, mutedAgentIds })
+}
+
+/** Mute or unmute one agent's status on this computer. Rejects with the reason. */
+export function useSetAgentStatusMuted() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ agentId, muted }: { agentId: string; muted: boolean }) => {
+      const profile = useAuthStore.getState().currentUser
+      const result = await window.api.agentStatus.setMuted({ agentId, muted })
+      if (!result.success) {
+        throw new AgentStatusRequestError(result.code ?? 'unknown', result.error ?? 'Could not change mute.')
+      }
+      if (useAuthStore.getState().currentUser === profile) applyMutes(queryClient, result.mutedAgentIds ?? [])
+    }
+  })
+}
+
+/** Follow mutes made in another window: the menu-bar popup has its own cache. */
+export function useAgentStatusMuteSync(): void {
+  const queryClient = useQueryClient()
+  useEffect(
+    () => window.api.agentStatus.onMutesChanged((ids) => applyMutes(queryClient, ids)),
+    [queryClient]
+  )
+}
+
 /** Outcome of a "Refresh all" fan-out, so callers can give honest feedback. */
 export interface ForceRefreshAllResult {
   /** Agents whose snapshot was successfully re-fetched and patched in. */
@@ -178,13 +235,16 @@ export interface ForceRefreshAllResult {
   reauthRequired: boolean
 }
 
-/** Refresh the visible set. Main enforces each source's passive batch policy. */
+/**
+ * Refresh one view's agents, so a refresh of the main list never wakes a muted
+ * agent's environment. Main enforces each source's passive batch policy.
+ */
 export function useForceRefreshAllAgentStatuses() {
   const queryClient = useQueryClient()
-  return useMutation<ForceRefreshAllResult>({
-    mutationFn: async () => {
+  return useMutation<ForceRefreshAllResult, Error, AgentStatusView>({
+    mutationFn: async (view) => {
       const profile = useAuthStore.getState().currentUser
-      const cached = queryClient.getQueryData<AgentStatusCache>(AGENT_STATUS_KEY)?.items ?? []
+      const cached = splitByMute(queryClient.getQueryData<AgentStatusCache>(AGENT_STATUS_KEY))[view]
       const agentIds = cached.map((s) => s.agentId)
       if (agentIds.length === 0) {
         // No envs to force — fall back to the cache-only list. Its own error
@@ -224,7 +284,8 @@ export function useForceRefreshAllAgentStatuses() {
 /** Upsert fresh snapshots into the shared batch cache, keyed by `agentId`. */
 function patchAgentStatusCache(
   queryClient: ReturnType<typeof useQueryClient>,
-  fresh: AgentStatusSnapshot[]
+  fresh: AgentStatusSnapshot[],
+  mutedAgentIds?: string[]
 ): void {
   if (fresh.length === 0) return
   queryClient.setQueryData<AgentStatusCache>(AGENT_STATUS_KEY, (prev) => {
@@ -236,6 +297,10 @@ function patchAgentStatusCache(
     }
     // A fresh per-agent snapshot says nothing about the batch route's health,
     // so a standing partial-failure marker survives the patch.
-    return { items: next, remoteError: prev?.remoteError ?? null }
+    return {
+      items: next,
+      remoteError: prev?.remoteError ?? null,
+      mutedAgentIds: mutedAgentIds ?? prev?.mutedAgentIds
+    }
   })
 }

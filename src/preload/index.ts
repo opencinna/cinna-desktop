@@ -538,7 +538,7 @@ export interface AgentData {
 }
 
 export type { AgentStatusSeverity, AgentStatusSnapshot } from '../shared/agentStatus'
-import type { AgentStatusSnapshot, StatusRefreshIntent } from '../shared/agentStatus'
+import { AGENT_STATUS_MUTES_CHANNEL, type AgentStatusSnapshot, type StatusRefreshIntent } from '../shared/agentStatus'
 import type { HourCycle } from '../shared/hourCycle'
 
 export interface UserData {
@@ -1294,6 +1294,8 @@ const api = {
        * `useAgentStatus` — so a degraded panel is never a quiet one.
        */
       remoteError?: { code: string; message: string } | null
+      /** Agents this profile muted; `items` still carries them. */
+      mutedAgentIds?: string[]
     }> => ipcRenderer.invoke('agent-status:list'),
     get: (data: {
       agentId: string
@@ -1301,9 +1303,21 @@ const api = {
     }): Promise<{
       success: boolean
       item?: AgentStatusSnapshot | null
+      mutedAgentIds?: string[]
       code?: string
       error?: string
-    }> => ipcRenderer.invoke('agent-status:get', data)
+    }> => ipcRenderer.invoke('agent-status:get', data),
+    /** Local to this computer and profile. Answers the new list of muted ids. */
+    setMuted: (data: {
+      agentId: string
+      muted: boolean
+    }): Promise<{ success: boolean; mutedAgentIds?: string[]; code?: string; error?: string }> =>
+      ipcRenderer.invoke('agent-status:set-muted', data),
+    onMutesChanged: (cb: (mutedAgentIds: string[]) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, mutedAgentIds: string[]): void => cb(mutedAgentIds)
+      ipcRenderer.on(AGENT_STATUS_MUTES_CHANNEL, listener)
+      return () => { ipcRenderer.removeListener(AGENT_STATUS_MUTES_CHANNEL, listener) }
+    }
   },
 
   mcp: {
