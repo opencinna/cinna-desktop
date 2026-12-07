@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ANTIGRAVITY_API_KEY_TIER_MODEL, antigravityModelName, isEngineLoginId, type AgentEngine } from '../../shared/engine'
-import type {
-  RuntimeEffortChoice,
-  RuntimeModelCatalog,
-  RuntimeModelChoice,
-  RuntimeModelCatalogRefresh
+import {
+  asVaultStandIn,
+  vaultDefaultModelId,
+  type RuntimeEffortChoice,
+  type RuntimeModelCatalog,
+  type RuntimeModelChoice,
+  type RuntimeModelCatalogRefresh
 } from '../../shared/runtimeModelCatalog'
 import { runtimeModelCatalogRepo } from '../db/runtimeModelCatalogs'
 import { runtimeHost } from '../host/runtimeHost'
@@ -114,6 +116,14 @@ export function parseRuntimeModelCatalog(metadata: unknown, engine?: AgentEngine
   if (modelOption && Array.isArray(modelOption.options)) {
     addOptions(modelOption.options)
     if (typeof modelOption.currentValue === 'string' && modelOption.currentValue) currentModel = modelOption.currentValue
+    // codex-acp puts a current model Codex does not list on top with a null
+    // description; a listed one always has a string, if an empty one
+    // (contract `codex.config.unlisted-model`).
+    if (engine === 'codex') {
+      const added = modelOption.options.map(record).find(item => item?.value === currentModel && item?.description === null)
+      const model = added && models.find(entry => entry.id === added.value)
+      if (model) model.unlisted = true
+    }
   } else if (legacy && Array.isArray(legacy.availableModels)) {
     addOptions(legacy.availableModels)
     if (typeof legacy.currentModelId === 'string' && legacy.currentModelId) currentModel = legacy.currentModelId
@@ -151,6 +161,12 @@ export function recordRuntimeModelCatalog(
   const parsed = parseRuntimeModelCatalog(metadata, engine)
   if (!parsed) return
   const previous = storedCatalog(userId, engine, vaultId)
+  // A default only the user's Codex config names is in the answer only while the
+  // session is on it: keep it, or the refresh's own walk and the next turn on
+  // another model would lose it.
+  const configured = options.defaultModel ? undefined
+    : previous?.models.find(model => model.unlisted && model.id === previous.defaultModelId)
+  if (configured && !parsed.models.some(model => model.id === configured.id)) parsed.models.unshift(configured)
   // Only the current model's entry moves: a turn on a model with no effort
   // option must not erase what other models offer.
   const effortsByModel: Record<string, RuntimeEffortChoice[]> = {}
@@ -233,7 +249,7 @@ export async function getVaultRuntimeModelCatalog(userId: string, engine: AgentE
       defaultModelId: complex, source: 'session', updatedAt: null, standIn: 'built-in'
     }
   }
-  return { ...(await getRuntimeModelCatalog(userId, engine)), standIn: 'host' }
+  return asVaultStandIn(await getRuntimeModelCatalog(userId, engine))
 }
 
 /**
@@ -246,11 +262,11 @@ function withHostDetails(own: RuntimeModelCatalog, host: RuntimeModelCatalog): R
     const efforts = effortsByModel[id] ?? host.effortsByModel?.[id]
     if (efforts) effortsByModel[id] = efforts
   }
-  const defaultModelId = own.defaultModelId ?? host.defaultModelId
+  const defaultModelId = vaultDefaultModelId(own.models, own.defaultModelId ?? host.defaultModelId)
   return {
     ...own,
     ...(Object.keys(effortsByModel).length > 0 ? { effortsByModel } : {}),
-    ...(defaultModelId && own.models.some((model) => model.id === defaultModelId) ? { defaultModelId } : {})
+    ...(defaultModelId ? { defaultModelId } : {})
   }
 }
 

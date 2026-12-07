@@ -355,6 +355,13 @@ export const CODEX_CONTRACT: readonly ContractEntry[] = [
     feature: 'Switching a chat’s model has no effect until the process is replaced.',
     flow: { steps: ['none'], note: 'no step switches the model' }
   },
+  {
+    id: 'codex.config.unlisted-model', area: 'models & config', surface: 'ACP field', name: 'configOptions model, current model not listed',
+    expectation: 'A session model that `model/list` lacks is the first `model` option, with `description: null`, and goes once the session moves to another model. A listed model always has a string description, empty when the catalogue has none.',
+    owners: ['src/main/services/runtimeModelCatalog.ts#parseRuntimeModelCatalog'],
+    feature: 'A retired or custom model passes for Codex’s default in the Runs with and vault panels, or a listed one stops being it.',
+    flow: { steps: ['none'], note: 'no step runs an unlisted model' }
+  },
 
   /* -------------------------------------------------- restricted chat policy */
   {

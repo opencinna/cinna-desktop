@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { catalogDefaultModel, isModelOffered } from '../../shared/runtimeModelCatalog'
 import { createTestDatabase, type TestDatabase } from '../db/testSupport/nodeSqlite'
 
 const holder = vi.hoisted(() => ({ db: null as TestDatabase | null, codexHome: '' }))
@@ -143,6 +144,49 @@ describe('runtime model catalog', () => {
     const vault = await getVaultRuntimeModelCatalog('vf', 'codex', 'v1')
     expect(Object.keys(vault.effortsByModel ?? {})).toEqual(['a', 'b'])
     expect(vault.defaultModelId).toBe('b')
+  })
+
+  describe('a Codex model only the session names', () => {
+    /** As codex-acp 2.5.0 answers: a current model Codex does not list goes on top with a null description. */
+    const codexSession = (current: string, listed = ['a', 'b']) => ({ configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: current, options: [
+      ...(listed.includes(current) ? [] : [{ value: current, name: current, description: null }]),
+      ...listed.map((value) => ({ value, name: value, description: '' }))
+    ] }] })
+    const unlisted = (catalog: { models: { id: string; unlisted?: true }[] }) => catalog.models.filter((m) => m.unlisted).map((m) => m.id)
+
+    it('is marked, still offered, and never the default of a vault', async () => {
+      // Mutation: drop the marking in `parseRuntimeModelCatalog` and the vault panel calls the retired model Codex's default.
+      recordRuntimeModelCatalog('u1', 'codex', codexSession('x'), { vaultId: 'v1' })
+      resetRuntimeModelCatalogsForTests()
+      const vault = await getVaultRuntimeModelCatalog('u1', 'codex', 'v1')
+      expect(unlisted(vault)).toEqual(['x'])
+      expect(isModelOffered(vault, 'x')).toBe(true)
+      expect(catalogDefaultModel(vault)).toBe('a')
+      // This computer's Codex config naming the same model says nothing about the vault, a listed default does.
+      recordRuntimeModelCatalog('u1', 'codex', codexSession('x'), { defaultModel: true })
+      expect(catalogDefaultModel(await getVaultRuntimeModelCatalog('u1', 'codex', 'v1'))).toBe('a')
+      recordRuntimeModelCatalog('u1', 'codex', codexSession('b'), { defaultModel: true })
+      expect(catalogDefaultModel(await getVaultRuntimeModelCatalog('u1', 'codex', 'v1'))).toBe('b')
+    })
+
+    it('marks nothing on a listed model without a description, or on another engine', async () => {
+      recordRuntimeModelCatalog('u2', 'codex', codexSession('a'))
+      recordRuntimeModelCatalog('u2', 'claude', codexSession('x'))
+      expect(unlisted(await getRuntimeModelCatalog('u2', 'codex'))).toEqual([])
+      expect(unlisted(await getRuntimeModelCatalog('u2', 'claude'))).toEqual([])
+    })
+
+    it('stays known as the default the user’s Codex config names, through the refresh’s walk and later turns', async () => {
+      // Mutation: drop `configured` in `recordRuntimeModelCatalog` and the walk's next answer loses the configured model.
+      recordRuntimeModelCatalog('u3', 'codex', codexSession('custom'), { defaultModel: true })
+      for (const current of ['a', 'b', 'x', 'a']) recordRuntimeModelCatalog('u3', 'codex', codexSession(current))
+      const host = await getRuntimeModelCatalog('u3', 'codex')
+      expect(host.models.map((m) => m.id)).toEqual(['custom', 'a', 'b'])
+      expect(catalogDefaultModel(host)).toBe('custom')
+      // The config names another model now.
+      recordRuntimeModelCatalog('u3', 'codex', codexSession('b'), { defaultModel: true })
+      expect((await getRuntimeModelCatalog('u3', 'codex')).models.map((m) => m.id)).toEqual(['a', 'b'])
+    })
   })
 
   it('Antigravity on a real login: the flat per-variant list, never the grouped picker that replaces it', async () => {

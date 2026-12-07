@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { AgentEngine } from '../../../shared/engine'
-import type { RuntimeModelCatalog, RuntimeModelCatalogRefresh } from '../../../shared/runtimeModelCatalog'
+import { asVaultStandIn, type RuntimeModelCatalog, type RuntimeModelCatalogRefresh } from '../../../shared/runtimeModelCatalog'
 import { useAuthStore } from '../stores/auth.store'
 import { useAntigravityAuth, useClaudeAuth, useCodexAuth } from './useLocalTools'
 import { useAntigravityBinary, useClaudeBinary, useCodexBinary } from './useEngine'
@@ -75,7 +75,7 @@ export function useRuntimeModelCatalogRefresh(engine: AgentEngine | null | undef
         queryClient.setQueryData(catalogKey(profile, engine), result.catalog)
         // A vault that has not run yet shows this computer's list: it gets the fresh one too.
         queryClient.setQueriesData<RuntimeModelCatalog>({ queryKey: catalogKey(profile, engine) },
-          (old) => (old?.standIn === 'host' ? { ...result.catalog, standIn: 'host' } : old))
+          (old) => (old?.standIn === 'host' ? asVaultStandIn(result.catalog) : old))
       }
       return result
     },

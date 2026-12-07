@@ -2473,6 +2473,17 @@ describe('Advanced on the CLI runtimes', () => {
     expect(runtimeSaved()).toEqual({ credential: null, modelId: null, complexity: 'simple' })
   })
 
+  it('asks Codex again when its list cannot name the default, for an agent on a tier too', () => {
+    // Mutation: drop `cliDefaultUnknown` from `wantCliRefresh` and the tier never converts while turns keep the list fresh.
+    cliCatalogs.codex = { ...CODEX_CATALOG, defaultModelId: 'gone', updatedAt: Date.now() }
+    render(<RuntimePanel agent={agent({ engine: 'codex', complexity: 'medium' })} />)
+    expect(refreshWanted.at(-1)).toEqual(['codex', true])
+    cleanup()
+    cliCatalogs.codex = { ...CODEX_CATALOG, updatedAt: Date.now() }
+    render(<RuntimePanel agent={agent({ engine: 'codex', complexity: 'medium' })} />)
+    expect(refreshWanted.at(-1)).toEqual(['codex', false])
+  })
+
   it('converts an Antigravity tier to its thinking level and back', () => {
     cliCatalogs.antigravity = AGY_CATALOG
     render(<RuntimePanel agent={agent({ engine: 'antigravity', complexity: 'medium' })} />)

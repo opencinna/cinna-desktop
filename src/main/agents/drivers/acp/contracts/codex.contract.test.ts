@@ -78,6 +78,7 @@ const writeSnapshot = process.env['CINNA_CONTRACT_WRITE_SNAPSHOT'] === '1'
 
 const MODEL = 'gpt-5.5'
 const NEXT_MODEL = 'gpt-6-astra'
+const UNLISTED_MODEL = 'gpt-0-cinna-unlisted'
 /** The model the CLI names threads on (0.155.0 and 0.162.1 alike). Not configured by Cinna, and not the conversation's. */
 const TITLE_MODEL = 'gpt-5.6-luna'
 const FIRST_PROMPT = 'Answer OK.'
@@ -114,6 +115,8 @@ const seen = {
   wrapperRan: false,
   initialize: null as AdapterMessage | null,
   sessionNew: null as AdapterMessage | null,
+  /** The `model` option of a session on a model Codex does not list, then after it moved to a listed one. */
+  unlistedModel: { before: null as Json | null, after: null as Json | null },
   setModes: {} as Record<string, boolean>,
   firstTurn: null as ProviderTurn | null,
   /** The folder session's first prompt answer, and the one after the model change. */
@@ -463,6 +466,34 @@ async function policyScenario(binary: string, versionOutput: string): Promise<vo
 }
 
 /* -------------------------------------------------------------- scenario C */
+
+/** Promptless: a session started on {@link UNLISTED_MODEL}, beside a listed model with no description. */
+async function unlistedModelScenario(binary: string): Promise<void> {
+  const scratch = makeScratch('cinna-contract-unlisted-')
+  let provider: FakeProvider | undefined
+  let connection: AdapterConnection | undefined
+  try {
+    provider = await startFakeProvider(() => ({ kind: 'text', text: 'OK' }))
+    const catalog = JSON.parse(runCli(binary, ['debug', 'models', '--bundled'], scratch.env, scratch.cwd).stdout) as { models: Json[] }
+    for (const model of catalog.models) if (model.slug === MODEL) model.description = null
+    const catalogPath = join(scratch.home, 'catalog.json')
+    writeFileSync(catalogPath, JSON.stringify(catalog))
+    writeProviderConfig(scratch.codexHome, provider.port, MODEL, [`model_catalog_json = ${JSON.stringify(catalogPath)}`])
+    connection = spawnAdapter({
+      adapterPath: adapter, cwd: scratch.cwd, answer: allowOnce,
+      env: { ...scratch.env, CODEX_PATH: binary, MODEL_PROVIDER: 'probe', CODEX_CONFIG: JSON.stringify({ model: UNLISTED_MODEL, model_provider: 'probe' }) }
+    })
+    await connection.rpc('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'cinna-desktop', version: '1' } })
+    const created = await connection.rpc('session/new', { cwd: scratch.cwd, mcpServers: [] })
+    seen.unlistedModel.before = configOption(created, 'model')
+    seen.unlistedModel.after = configOption(await connection.rpc('session/set_config_option',
+      { sessionId: String(created.result?.sessionId ?? ''), configId: 'model', value: MODEL }), 'model')
+  } finally {
+    await connection?.close()
+    await provider?.close()
+    scratch.dispose()
+  }
+}
 
 /** The subagent the fake model spawns, and the root path the CLI gives it. */
 const SUBAGENT_NAME = 'helper'
@@ -980,6 +1011,7 @@ describe.skipIf(!binaryRef)('Codex interface contract', () => {
     } finally { scratch.dispose() }
     await folderScenario(binary)
     await policyScenario(binary, seen.versionOutput)
+    await unlistedModelScenario(binary)
     await subagentScenario(binary)
     await subagentScenario(binary, 'v1')
     await denyScenario(binary)
@@ -1292,6 +1324,18 @@ describe.skipIf(!binaryRef)('Codex interface contract', () => {
     expect(conversation.length).toBeGreaterThan(0)
     expect(conversation.map((turn) => turn.model)).toEqual(conversation.map(() => NEXT_MODEL))
     expect(conversation.some((turn) => turn.userText.includes(NEXT_MODEL_PROMPT))).toBe(true)
+  })
+
+  it(entry('codex.config.unlisted-model'), () => {
+    const { before, after } = seen.unlistedModel
+    const [added, ...listed] = (before?.options as Json[] | undefined) ?? []
+    expect(before?.currentValue).toBe(UNLISTED_MODEL)
+    expect(added).toMatchObject({ value: UNLISTED_MODEL, description: null })
+    expect(listed.length).toBeGreaterThan(0)
+    expect(listed.every((option) => typeof option.description === 'string')).toBe(true)
+    expect(listed.find((option) => option.value === MODEL)?.description).toBe('')
+    expect(after?.currentValue).toBe(MODEL)
+    expect((after?.options as Json[]).map((option) => option.value)).toEqual(listed.map((option) => option.value))
   })
 
   it(entry('codex.policy.feature-flags'), async () => {

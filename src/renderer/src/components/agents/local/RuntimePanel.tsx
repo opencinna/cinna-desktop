@@ -901,7 +901,9 @@ export function RuntimePanel({
    * waits, disabled, and says nothing it would have to take back.
    */
   const cliSessionList = cliCatalog?.source === 'session'
-  const cliConversionPending = onCodex && declaredModel !== null && (!cliSessionList || catalogDefaultModel(cliCatalog) === null)
+  /** A session's list that cannot name the default: asked for at once, so a tier converts too. */
+  const cliDefaultUnknown = onCodex && cliSessionList && catalogDefaultModel(cliCatalog) === null
+  const cliConversionPending = onCodex && declaredModel !== null && (!cliSessionList || cliDefaultUnknown)
 
   /**
    * Which picker this agent gets.
@@ -1095,7 +1097,7 @@ export function RuntimePanel({
    * no list is known at all (so the stale warning has something to judge by).
    * Main opens a session with no prompt; nothing is billed.
    */
-  const wantCliRefresh = cliEngine !== null && cliCatalog !== undefined && (cliConversionPending ||
+  const wantCliRefresh = cliEngine !== null && cliCatalog !== undefined && (cliConversionPending || (!compact && cliDefaultUnknown) ||
     ((!compact && advanced && !pickerUnknown && catalogNeedsRefresh(cliCatalog)) || (declaredModel !== null && !cliCatalogKnown)))
   const cliRefresh = useRuntimeModelCatalogRefresh(cliEngine, wantCliRefresh)
   /** Nothing to list yet: the catalogue query, or a refresh of a missing one, is in flight. */

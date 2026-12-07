@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  asVaultStandIn,
   catalogDefaultModel,
   catalogNeedsRefresh,
   effortsFor,
@@ -89,9 +90,25 @@ describe('cliModelTier', () => {
 describe('catalogue helpers', () => {
   it('the default is the recorded one when listed, else the first that is not `default`', () => {
     expect(catalogDefaultModel(codex)).toBe('gpt-6-luna')
-    expect(catalogDefaultModel({ ...codex, defaultModelId: 'gone' })).toBe('gpt-6-luna')
+    // Codex: its default left the list, so the first one would be a guess.
+    expect(catalogDefaultModel({ ...codex, defaultModelId: 'gone' })).toBeNull()
+    expect(catalogDefaultModel({ ...claude, defaultModelId: 'gone' })).toBe('opus')
     expect(catalogDefaultModel(claude)).toBe('opus')
     expect(catalogDefaultModel(undefined)).toBeNull()
+  })
+
+  it('a model Codex does not list is still offered, and the default only when a fresh session started on it', () => {
+    // Mutation: drop the `unlisted` check in `catalogDefaultModel` and a retired model passes for Codex's default.
+    const models = [{ id: 'gpt-4.9', name: '4.9', unlisted: true as const }, ...codex.models]
+    const unknown = { ...codex, models, defaultModelId: undefined }
+    expect(isModelOffered(unknown, 'gpt-4.9')).toBe(true)
+    expect(catalogDefaultModel(unknown)).toBeNull()
+    expect(cliModelTier('codex', 'gpt-4.9', null, unknown)).toBeNull()
+    expect(catalogDefaultModel({ ...codex, models })).toBe('gpt-6-luna')
+    expect(catalogDefaultModel({ ...codex, models, defaultModelId: 'gpt-4.9' })).toBe('gpt-4.9')
+    // Mutation: pass the host's default through in `asVaultStandIn` and a vault that has not run shows this computer's configured model as its default.
+    for (const defaultModelId of ['gpt-4.9', 'gone', undefined]) expect(catalogDefaultModel(asVaultStandIn({ ...codex, models, defaultModelId }))).toBe('gpt-6-luna')
+    expect(catalogDefaultModel(asVaultStandIn({ ...codex, models, defaultModelId: 'gpt-5.6-terra' }))).toBe('gpt-5.6-terra')
   })
 
   it('needs a refresh when missing, unavailable or older than a day', () => {

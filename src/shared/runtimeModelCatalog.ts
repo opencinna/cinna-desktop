@@ -5,6 +5,14 @@ export interface RuntimeModelChoice {
   id: string
   name: string
   description?: string
+  /**
+   * Codex only: the session runs on this model but Codex's own list lacks it,
+   * so the adapter added it. Not a sign that it is gone: a hidden model, one
+   * newer than an API-key login's built-in list, and one the user's Codex
+   * config names all look the same. So it still counts as offered
+   * ({@link isModelOffered}); it is only never guessed to be the default.
+   */
+  unlisted?: true
 }
 
 /** One reasoning-effort value a runtime offers (Claude's `effort`, Codex's `reasoning_effort`). */
@@ -238,9 +246,32 @@ const CLI_TIER_OF: Readonly<Record<'claude' | 'codex' | 'antigravity', TierOf>> 
   }
 }
 
-/** The catalogue's default model: the one a fresh session started on, else the first listed. */
+/**
+ * The catalogue's default model: the one a fresh session started on, else the
+ * first listed. Null where that would be a guess only a refresh can settle, on
+ * Codex: the known default left the list, or none is known and the last session
+ * ran on an `unlisted` model (the agent's choice, or the user's Codex config's).
+ */
 export function catalogDefaultModel(catalog: RuntimeModelCatalog | undefined | null): string | null {
   if (!catalog || catalog.source === 'unavailable') return null
   if (catalog.defaultModelId && catalog.models.some((m) => m.id === catalog.defaultModelId)) return catalog.defaultModelId
+  if (catalog.engine === 'codex' && (catalog.defaultModelId || catalog.models.some((m) => m.unlisted))) return null
   return catalog.models.find((m) => m.id !== 'default')?.id ?? null
+}
+
+/**
+ * The default inside a vault, as a catalogue says it. A vault has no Codex
+ * config of the user's, so an `unlisted` model is never its default: the
+ * `known` one if Codex lists it, else the first listed.
+ */
+export function vaultDefaultModelId(models: readonly RuntimeModelChoice[], known: string | undefined): string | undefined {
+  const listed = models.filter((m) => !m.unlisted)
+  return (listed.find((m) => m.id === known) ?? listed.find((m) => m.id !== 'default'))?.id
+}
+
+/** This computer's list standing in for a vault that has not run yet. */
+export function asVaultStandIn(host: RuntimeModelCatalog): RuntimeModelCatalog {
+  const { defaultModelId: known, ...rest } = host
+  const defaultModelId = vaultDefaultModelId(host.models, known)
+  return { ...rest, ...(defaultModelId ? { defaultModelId } : {}), standIn: 'host' }
 }
