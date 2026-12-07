@@ -8,15 +8,16 @@ import type { ToolStepPreview } from '../../utils/toolStepPairs'
 
 export type CollapsibleStatus = 'pending' | 'done' | 'error'
 /**
- * Only tool-ish steps and the desktop's own `[Cinna]` messages (`cinna_notice`,
- * a blue dot, red for a failure) fold into a dots group. Thinking is a standalone block
- * in every mode: folded in, a long agent turn read as one row of dots.
+ * Only tool-ish steps, the desktop's own `[Cinna]` messages (`cinna_notice`, a
+ * blue dot, red for a failure) and an agent's info notices (`agent_notice`, a
+ * blue dot) fold into a dots group. Thinking is a standalone block in every
+ * mode: folded in, a long agent turn read as one row of dots.
  */
-export type CollapsibleKind = 'tool_narration' | 'tool_call' | 'tool_result' | 'cinna_notice'
+export type CollapsibleKind = 'tool_narration' | 'tool_call' | 'tool_result' | 'cinna_notice' | 'agent_notice'
 
 export interface CollapsibleGroupItem {
   key: string
-  /** Stays a dot even when alone: a combined call/result, a `[Cinna]` message. */
+  /** Stays a dot even when alone: a combined call/result, a `[Cinna]` message, an agent notice. */
   groupWhenAlone?: boolean
   kind: CollapsibleKind
   status?: CollapsibleStatus
@@ -44,7 +45,7 @@ interface CollapsibleGroupProps {
 function dotClass(item: CollapsibleGroupItem): string {
   if (item.status === 'pending') return 'bg-[var(--color-warning)]/45'
   if (item.status === 'error') return 'bg-[var(--color-danger)]/45'
-  if (item.kind === 'cinna_notice') return 'bg-[var(--color-severity-info)]/70'
+  if (item.kind === 'cinna_notice' || item.kind === 'agent_notice') return 'bg-[var(--color-severity-info)]/70'
   if (item.status === 'done') return 'bg-[var(--color-success)]/45'
   return 'bg-[var(--color-text-muted)]/50'
 }
@@ -410,6 +411,7 @@ export function CollapsibleGroup({ items }: CollapsibleGroupProps): React.JSX.El
               <span
                 key={it.key}
                 data-step-dot={it.key}
+                data-dot-kind={it.kind}
                 data-cinna-notice-dot={it.noticeId}
                 data-previewed={previewed ? '' : undefined}
                 {...preview.dotProps(it.key)}

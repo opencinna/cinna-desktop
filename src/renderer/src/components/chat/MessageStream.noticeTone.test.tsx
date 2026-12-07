@@ -1,5 +1,5 @@
 vi.hoisted(() => { Object.assign(window, { api: { app: { setTheme: async () => {} }, system: { openExternal: async () => ({ success: true }) } } }) })
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useChatStore } from '../../stores/chat.store'
 import { useUIStore } from '../../stores/ui.store'
@@ -43,7 +43,49 @@ describe('a saved notice row in compact mode', () => {
     const warnings = container.querySelectorAll('[data-notice-tone="warning"]')
     expect(warnings).toHaveLength(1)
     expect(warnings[0].textContent).toBe(WARNING)
-    expect(screen.getAllByRole('button', { name: 'Show agent notice' })).toHaveLength(1)
+    expect(container.querySelectorAll('[data-dot-kind="agent_notice"]')).toHaveLength(1)
     expect(screen.queryByText('Starting up')).toBeNull()
+  })
+
+  const groups = (): (string | null)[] =>
+    screen.getAllByRole('button', { name: /^Expand \d+ steps?$/ }).map((b) => b.getAttribute('aria-label'))
+  const cinnaRow = { id: 's1', role: 'system', content: '[Cinna] x', parts: [{ kind: 'cinna_notice', text: '', notice: { kind: 'building_mode' } }] }
+
+  it('puts a [Cinna] message, the notice after it and the turn’s steps in one group', async () => {
+    data.messages = [
+      cinnaRow,
+      { id: 'n1', role: 'agent_transition', content: 'Starting up', parts: null },
+      { id: 'a1', role: 'assistant', content: 'Done.', parts: [
+        { kind: 'tool', text: '', toolId: 't1', toolName: 'Read' },
+        { kind: 'tool_result', text: 'out', toolId: 't1', toolStream: 'stdout' },
+        { kind: 'text', text: 'Done.' }
+      ] }
+    ]
+    const { container } = render(<MessageStream chatId="chat" />)
+    expect(groups()).toEqual(['Expand 4 steps'])
+    fireEvent.mouseEnter(container.querySelector('[data-dot-kind="agent_notice"]')!)
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Starting up')
+    fireEvent.click(screen.getByRole('button', { name: 'Expand 4 steps' }))
+    expect(container.querySelector('[data-notice-text]')!.textContent).toBe('Starting up')
+  })
+
+  it('keeps a live notice readable until something follows it, then folds it into the same group', () => {
+    data.messages = [cinnaRow]
+    const notice = { type: 'text' as const, kind: 'notice' as const, content: 'Starting up' }
+    useChatStore.setState({ isStreaming: true, streamingBlocks: [notice] })
+    render(<MessageStream chatId="chat" />)
+    expect(screen.getByText('Starting up')).toBeTruthy()
+    expect(groups()).toEqual(['Expand 1 step'])
+    act(() => useChatStore.setState({ streamingBlocks: [notice, { type: 'text', kind: 'text', content: 'Hello' }] }))
+    expect(screen.queryByText('Starting up')).toBeNull()
+    expect(groups()).toEqual(['Expand 2 steps'])
+  })
+
+  it('keeps every notice a readable row of its own in verbose mode', () => {
+    useUIStore.setState({ verboseMode: true })
+    data.messages = [{ id: 'n1', role: 'agent_transition', content: 'Starting up', parts: null }]
+    const { container } = render(<MessageStream chatId="chat" />)
+    expect(screen.getByText('Starting up').closest('button')).toBeNull()
+    expect(container.querySelector('[data-step-dot]')).toBeNull()
   })
 })

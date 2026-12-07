@@ -30,7 +30,7 @@ No new IPC or preload field exists. handbackEligible is an internal runner/execu
 
 ## Renderer Components
 
-There is no new editor, button or marker parser in the renderer. Existing transcript rendering shows the preserved answer and ownership notice. NoticeBlock permits its text flex item to shrink and wrap unbroken words in both live and expanded persisted views; long path/token notes previously overflowed the conversation. Collapsed preview behavior is unchanged, and the Inbox retains its normal question precedence. Script steps and ordinary delegates do not gain a coordinator destination.
+There is no new editor, button or marker parser in the renderer. Existing transcript rendering shows the preserved answer and ownership notice. NoticeBlock permits its text flex item to shrink and wrap unbroken words; long path/token notes previously overflowed the conversation. In compact mode the note is a dot in the dots group, whose hover preview clips it, and the Inbox retains its normal question precedence. Script steps and ordinary delegates do not gain a coordinator destination.
 
 ## Configuration
 

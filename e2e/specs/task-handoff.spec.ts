@@ -1,3 +1,4 @@
+import { agentNoticeDots, openAgentNotice } from '../fixtures/agentNotice'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { test, expect, type CinnaApp } from '../fixtures/app'
@@ -263,11 +264,9 @@ test('an existing desktop task hands off once and preserves its recipient and no
     expect(receipts).toHaveLength(1)
     expect(receipts[0].content).toBe(RECEIPT)
     await openTaskChat(cinna.page)
-    // Persisted transition notices are collapsed in the default compact mode.
-    const notice = cinna.page.getByRole('button', { name: 'Show agent notice', exact: true })
-    await expect(notice).toHaveAttribute('title', RECEIPT)
-    await notice.click()
-    await expect(cinna.page.getByText(RECEIPT, { exact: true })).toBeVisible()
+    // Persisted transition notices are dots in the default compact mode.
+    await expect(agentNoticeDots(cinna.page)).toHaveCount(1)
+    await expect(await openAgentNotice(cinna.page, RECEIPT)).toBeVisible()
     // Stay on the job page while the actual adapter/surface polls complete the
     // original local attempt. A manual refresh/navigation must not assist it.
     await cinna.page.getByRole('button', { name: `From job ${TITLE}`, exact: true }).click()

@@ -40,9 +40,9 @@ A global UI preference that toggles between a **compact** (default) chat view �
 ### Agent notice rows (`agent_transition`)
 
 1. The agent emits a `cinna.content_kind: 'notice'` part (e.g. "Starting up the agent environment…") — see [Agent Notices](../../chat/agent_notices/agent_notices.md)
-2. **Live (both modes)**: the streaming notice renders as a left-aligned `Info`+text row so the user can see the in-flight ping
-3. **Compact mode (persisted)**: once the stream completes and the row persists, the notice collapses to a small info-toned blue dot. Click expands to the same `Info`+text row.
-4. **Verbose mode (persisted)**: the persisted notice row stays expanded inline, matching the rest of verbose mode's surfaced meta. Click still toggles back to the collapsed dot. A **warning** notice (a provider error, the 90 s no-reply note) is never collapsed, in either mode: it is the same amber row live and saved.
+2. **Live**: the streaming notice renders as a left-aligned `Info`+text row so the user can see the in-flight ping. In compact mode it folds into the dots group once a later block follows; in verbose mode it stays a row
+3. **Compact mode (persisted)**: the notice is a blue dot in the dots group, joining adjacent `[Cinna]` and tool dots; hovering shows its text, expanding the group shows the `Info`+text row.
+4. **Verbose mode (persisted)**: the notice is a static `Info`+text row with no toggle, matching the rest of verbose mode's surfaced meta. A **warning** notice (a provider error, the 90 s no-reply note) is never folded, in either mode: it is the same amber row live and saved.
 
 ### Tool narration headers (A2A structured tool input)
 

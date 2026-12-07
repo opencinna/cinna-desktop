@@ -1,3 +1,4 @@
+import { openAgentNotice } from '../fixtures/agentNotice'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { answerAgentsFolder, test, expect, type CinnaApp } from '../fixtures/app'
@@ -223,15 +224,13 @@ test('a declared model Claude Code no longer offers: the panel line, the compose
   await test.step('a turn runs on the tool’s default and the chat says so', async () => {
     await composer(cinna).press('Enter')
     await expect(cinna.page.getByText(REPLY, { exact: true })).toBeVisible({ timeout: 60_000 })
-    // Once the turn is saved the note is an agent notice, folded in compact
-    // mode to a dot whose tooltip is its first 117 characters; opening it shows
-    // the whole sentence.
-    const folded = cinna.page.getByRole('button', { name: 'Show agent notice', exact: true })
-      .and(cinna.page.getByTitle(`${STALE_NOTE.slice(0, 117)}…`, { exact: true }))
-    await expect(folded).toHaveCount(1, { timeout: 15_000 })
-    await folded.click()
-    await expect(cinna.page.getByRole('button', { name: 'Hide agent notice', exact: true }).filter({ hasText: STALE_NOTE }))
-      .toHaveText(STALE_NOTE)
+    // Once the reply follows it the note is a dot in compact mode; expanding
+    // its group shows the whole sentence. Opened on the saved row: the live
+    // turn's group is replaced when the turn is saved.
+    await expect(cinna.page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0, { timeout: 15_000 })
+    await expect(cinna.page.locator('[data-dot-kind="agent_notice"]:not([data-step-dot^="stream-"])')).not.toHaveCount(0, { timeout: 15_000 })
+    await expect(await openAgentNotice(cinna.page, STALE_NOTE)).toHaveCount(1)
+    await expect(await openAgentNotice(cinna.page, STALE_NOTE)).toBeVisible()
     // The CLI was started on the stale model (it rode in session/new's
     // options), so the session's own default is re-asserted before the
     // prompt — the real CLI answers a prompt on an unknown --model with an

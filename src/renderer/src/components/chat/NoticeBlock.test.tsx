@@ -5,12 +5,11 @@ import { NoticeBlock } from './NoticeBlock'
 /**
  * A warning notice (a provider error, a turn gone silent) is one expanded row
  * in the warning colour with a triangle, live and persisted alike — never the
- * collapsed dot an info notice folds to in compact mode.
+ * dot an info notice folds to in compact mode.
  */
 describe('NoticeBlock tone', () => {
-  it('draws a persisted warning expanded in compact mode, with no toggle', () => {
-    // Mutation: drop the `tone === 'warning'` branch → the collapsed "Show agent notice" dot.
-    const { container } = render(<NoticeBlock content="Gemini answered an error (503)." tone="warning" defaultExpanded={false} />)
+  it('draws a warning as a row, with no toggle', () => {
+    const { container } = render(<NoticeBlock content="Gemini answered an error (503)." tone="warning" />)
     const row = container.querySelector('[data-notice-tone="warning"]') as HTMLElement
     expect(row).toBeTruthy()
     expect(row.textContent).toBe('Gemini answered an error (503).')
@@ -21,9 +20,9 @@ describe('NoticeBlock tone', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
-  it('draws the live warning as the same row, adding the Stop hint only while live', () => {
-    // Mutation: drop the `live &&` guard on the hint → the saved row still says "Stop ends the turn."
-    const { container } = render(<NoticeBlock content="No reply yet." tone="warning" live />)
+  it('draws the live warning as the same row, adding the Stop hint only while the turn can be stopped', () => {
+    // Mutation: drop the `stoppable &&` guard on the hint → the saved row still says "Stop ends the turn."
+    const { container } = render(<NoticeBlock content="No reply yet." tone="warning" stoppable />)
     const row = container.querySelector('[data-notice-tone="warning"]') as HTMLElement
     expect(row.textContent).toBe('No reply yet. Stop ends the turn.')
     expect(row.getAttribute('role')).toBeNull()
@@ -38,9 +37,10 @@ describe('NoticeBlock tone', () => {
     expect(container.querySelector('svg')!.getAttribute('class')).toContain('text-[var(--color-warning)]')
   })
 
-  it('keeps an info notice as it was: collapsed to the dot in compact mode', () => {
-    const { container } = render(<NoticeBlock content="Starting up" />)
-    expect(screen.getByRole('button', { name: 'Show agent notice' })).toBeTruthy()
+  it('draws an info notice as a muted row, never with the Stop hint', () => {
+    const { container } = render(<NoticeBlock content="Starting up" stoppable />)
+    expect(container.textContent).toBe('Starting up')
+    expect(container.querySelector('svg.lucide-info')).toBeTruthy()
     expect(container.querySelector('[data-notice-tone]')).toBeNull()
   })
 })

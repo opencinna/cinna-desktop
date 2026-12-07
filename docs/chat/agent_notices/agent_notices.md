@@ -12,7 +12,7 @@ Transcript notices are the agent's own words. The composer's *account* rows (a C
 
 - **Notice** — A TextPart sent by a Cinna agent with `metadata['cinna.content_kind'] = 'notice'`. Unlike `text` / `thinking` / `tool` / `tool_result` parts, notices do NOT join the assistant message's `parts[]` — they land on their own `agent_transition` row.
 - **`agent_transition` row** — A `messages.role` value reserved for agent-emitted system notices. Excluded by role from the LLM history rebuild.
-- **Streaming notice block** — The live counterpart of an `agent_transition` row. While a stream is in flight, notice deltas flow into `chat.store.streamingBlocks` as `text`-type blocks with `kind: 'notice'` and render as the expanded muted system-message pill. Once the stream completes and the chat re-fetches, the streaming block is cleared and the persisted `agent_transition` row takes its place — rendered by `NoticeBlock` as a collapsed accent-coloured dot (expand on click).
+- **Streaming notice block** — The live counterpart of an `agent_transition` row. While a stream is in flight, notice deltas flow into `chat.store.streamingBlocks` as `text`-type blocks with `kind: 'notice'` and render as a muted `Info`+text row. Once the stream completes and the chat re-fetches, the streaming block is cleared and the persisted `agent_transition` row takes its place — in compact mode a blue dot in the dots group.
 - **Collapsed dot** — The persisted-notice visual: a single small accent-coloured dot centred in the transcript. Clicking it expands to the original notice text in a muted system-message pill (same look as the live streaming view). The dot exists so the notice survives reload for inspection without permanently consuming vertical space, since after the in-flight ping has served its purpose the user mostly wants their answer to be the visible content.
 - **Notice tone** — `info` (the default) or `warning`, from `metadata['cinna.notice_tone'] = 'warning'` on the part. Any notice part carrying `cinna.notice_tone: 'warning'` is drawn as a warning, whatever sent it — an A2A agent may set it too; the key is not stripped for non-ACP sources (it only changes colour and collapse, never routing). The desktop sets it on the ACP driver's provider-error notes ("Gemini answered an error (503): …") and the 90 s "No reply from <engine> …" note, host and vault turns alike. A warning reads in `--color-severity-warning-text` with an `AlertTriangle` in `--color-warning` (as `ComposerWarning`), live and persisted, and **never collapses to the dot** — compact mode included. Its saved text says only what happened; the live row alone appends " Stop ends the turn." (`LIVE_WARNING_HINT`), since there is nothing to stop once the turn is over.
 - **Notice persistence ordering** — Each unique `(messageId | artifactId, partIndex)` produces one persisted notice row. Notices are saved before the assistant message they preceded on the wire, so transcript order matches stream order.
@@ -48,17 +48,17 @@ Transcript notices are the agent's own words. The composer's *account* rows (a C
 
 ### Rendering
 
-- Both live and persisted notices render through `NoticeBlock`. Left-aligned in the transcript column (not centred), so visually they sit alongside the green collapsible-group dots from `tool` / `tool_result` parts rather than floating in the middle.
-- **Live (streaming):** `<NoticeBlock content={…} live />` — forced expanded view, no collapse affordance, since the user is actively waiting on the in-flight ping. Renders as a left-aligned `Info`+text row in `--color-text-muted`.
-- **Persisted (compact mode):** `<NoticeBlock content={…} defaultExpanded={false} />` — collapses to a small info-toned dot (`--color-severity-info` at 70% opacity, brightens on hover — blue in both light and dark themes). Hovering the dot exposes a 120-char preview via the native `title` attribute; clicking expands to the same `Info`+text row the live view used; clicking again collapses back.
-- **Persisted (verbose mode):** `<NoticeBlock content={…} defaultExpanded={true} />` — stays expanded inline, matching the rest of verbose mode's surfaced meta. Clicking still toggles back to the collapsed dot.
-- The swap from live row to persisted view happens when the chat detail query invalidates after stream `done` — `clearStreamingBlocks()` removes the live block on the next frame, and the now-saved `agent_transition` row renders via `NoticeBlock` with `defaultExpanded={verboseMode}`. The shared expanded styling means the verbose-mode swap is seamless; in compact mode the row collapses to a dot.
-- **Warning tone** (`tone="warning"`): one non-interactive row, the same live and persisted, in compact and verbose mode alike — `AlertTriangle` + text in `--color-severity-warning-text` (not muted), `data-notice-tone="warning"`, no role (the transcript's one visually hidden `role="status"` region, `NoticeWarningAnnouncer`, present and empty from the start, reads each distinct live warning out once per chat and turn — never again on a re-render or remount). Its left inset is `pl-1`, so the triangle starts where an info dot does. No Show/Hide toggle and no dot, so a provider error or a silent turn stays readable after the turn ends. Two notices never merge live: the accumulator opens each notice part with `newPart: true`, so two in a row are two live blocks (and two rows), and `continuesPart` also splits on tone.
-- Notices do not participate in the `CollapsibleGroup` run-merging used for `tool` / `tool_result` parts; each notice owns its own dot so the user can disambiguate individual notices when there are multiple in a turn.
+- Both live and persisted notices render through `NoticeBlock`, a plain icon+text row that never folds by itself. `agentNoticeNode` (same file) picks the transcript slot: a `plain` row, or a `collapsible` dots-group item of kind `agent_notice`. Left-aligned in the transcript column (not centred), its `px-2` inset matching the dots group's, so the icon lines up with the group's chevron.
+- **Live (streaming):** readable text while it is the newest thing in the turn. Once any later block follows it (nested blocks included), compact mode folds it into the dots group, the way the saved row will be. Waiting for the turn's end instead would pull the finished answer up.
+- **Persisted (compact mode):** a blue dot (`--color-severity-info` at 70% opacity, the same as the desktop's `[Cinna]` dots) inside the dots group, joining adjacent `[Cinna]` and tool dots; alone it is a group of one (`groupWhenAlone`). The group's hover preview shows the notice text (clipped at 12 lines / 800 characters); expanding the group shows the full `Info`+text row, with no toggle of its own.
+- **Persisted (verbose mode):** a static `Info`+text row, never a dot and with no toggle, matching the rest of verbose mode's surfaced meta.
+- The swap from live row to persisted view happens when the chat detail query invalidates after stream `done` — `clearStreamingBlocks()` removes the live block on the next frame, and the now-saved `agent_transition` row renders through `agentNoticeNode`. The row is the same in verbose mode, so that swap is seamless; in compact mode it is already a dot by then unless nothing followed the notice.
+- **Warning tone** (`tone="warning"`): one non-interactive row, the same live and persisted, in compact and verbose mode alike — `AlertTriangle` + text in `--color-severity-warning-text` (not muted), `data-notice-tone="warning"`, no role (the transcript's one visually hidden `role="status"` region, `NoticeWarningAnnouncer`, present and empty from the start, reads each distinct live warning out once per chat and turn — never again on a re-render or remount). Never folded (`agentNoticeNode` ignores `fold` for it): no dot and no toggle, so a provider error or a silent turn stays readable after the turn ends. Two notices never merge live: the accumulator opens each notice part with `newPart: true`, so two in a row are two live blocks (and two rows), and `continuesPart` also splits on tone.
+- An info notice is one dot among the group's others, so a notice between tool steps no longer splits them into separate rows; the hover preview tells individual notices apart.
 
 ### Verbose mode
 
-- Verbose mode keeps the persisted notice row expanded inline (`defaultExpanded={true}` to `NoticeBlock`). Compact mode collapses an info notice to a dot; a warning notice stays expanded in both. Either way the live (streaming) view stays expanded.
+- Verbose mode shows every notice as a static row. Compact mode folds an info notice into a dot; a warning notice stays a row in both.
 - Notice rows do not carry a `MessageMetaFooter` (no timestamp / kind label) because they are not authored content.
 
 ### Legacy compatibility
@@ -78,7 +78,7 @@ Renderer:
   useRunEventHandler → chat.store.appendDelta(text, 'notice')
     └─ streamingBlocks: TextBlock{ kind:'notice' }
          ↓
-  MessageStream → NoticeBlock live (forced-expanded Info+text row)
+  MessageStream → agentNoticeNode (Info+text row; a dot in the group once a later block follows, compact only)
 
 Stream completes:
   Main: a2aStreamingService.streamToAgent
@@ -86,9 +86,9 @@ Stream completes:
     └─ messageRepo.saveAssistant() for the actual answer
          ↓
   Renderer: 'done' → invalidate ['chat', chatId] → clearStreamingBlocks
-    └─ MessageStream renders agent_transition row via NoticeBlock
-        defaultExpanded={verboseMode}
-        (compact: collapsed info-tone dot; verbose: expanded Info+text row)
+    └─ MessageStream renders agent_transition row via agentNoticeNode
+        fold={!verboseMode}
+        (compact: info-tone dot in the dots group; verbose: Info+text row)
 ```
 
 ## Integration Points

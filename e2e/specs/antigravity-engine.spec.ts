@@ -1,3 +1,4 @@
+import { agentNoticeDots } from '../fixtures/agentNotice'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -367,7 +368,7 @@ test.describe('signed in, on Ask for approval', () => {
     // no dot to open, nothing to click.
     expect((await page.evaluate((id) => window.api.chat.get(id), chat.id))?.messages[1].parts)
       .toEqual([{ kind: 'notice', text: PROVIDER_NOTE, tone: 'warning' }])
-    await expect(page.getByRole('button', { name: 'Show agent notice', exact: true })).toHaveCount(0)
+    await expect(agentNoticeDots(page)).toHaveCount(0)
     await expect(warning).toHaveCount(1)
     await expect(warning).toHaveText(PROVIDER_NOTE)
     await expect(warning).toHaveCSS('color', await warningTextColor(cinna))

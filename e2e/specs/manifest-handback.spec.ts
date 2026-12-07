@@ -1,3 +1,4 @@
+import { openAgentNotice } from '../fixtures/agentNotice'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -141,9 +142,7 @@ for (const typed of [true, false]) {
       await openTaskChat(cinna.page)
       await expect(cinna.page.getByText(SUMMARY, { exact: true })).toHaveCount(1)
       await expect(cinna.page.getByText(`/handback ${NOTE}`, { exact: false })).toHaveCount(1)
-      const preview = notice.length > 120 ? `${notice.slice(0, 117)}…` : notice
-      await cinna.page.getByRole('button', { name: 'Show agent notice', exact: true }).and(cinna.page.getByTitle(preview, { exact: true })).click()
-      await expect(cinna.page.getByRole('button', { name: 'Hide agent notice', exact: true })).toHaveText(notice)
+      await expect(await openAgentNotice(cinna.page, notice)).toBeVisible()
       const finished = await cinna.page.evaluate((id) => window.api.chat.get(id), chatId)
       expect(finished?.messages.filter((message) => message.role === 'error')).toEqual([])
       expect(finished?.messages.filter((message) => message.role === 'assistant' && message.content === SUMMARY)).toHaveLength(1)

@@ -43,7 +43,7 @@ import { CommandToolFrame } from './CommandToolFrame'
 import { CinnaCliBlock } from './CinnaCliBlock'
 import { pairCinnaCliTools } from '../../utils/cinnaCli'
 import { buildToolStepPreview, pairToolSteps, toolStepPreview } from '../../utils/toolStepPairs'
-import { NoticeBlock } from './NoticeBlock'
+import { agentNoticeNode } from './NoticeBlock'
 import { NoticeWarningAnnouncer } from './NoticeWarningAnnouncer'
 import { SystemTurnBlock } from './SystemTurnBlock'
 import { AskUserQuestionBlock } from './AskUserQuestionBlock'
@@ -1138,19 +1138,14 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
       // `agent_transition` rows are agent-side system messages — the
       // streaming pipeline persists `cinna.content_kind: 'notice'` parts
       // here (e.g. "Starting up the agent environment, this may take a
-      // moment..."). In compact mode the persisted row collapses to a
-      // small info-toned dot so it doesn't crowd the transcript; in
-      // verbose mode it stays inline alongside the rest of the surfaced
-      // meta. Excluded from catch-up replay + LLM history rebuilds by role.
+      // moment..."). In compact mode the persisted row is a blue dot in
+      // the dots group, joining the steps around it; in verbose mode it
+      // stays inline alongside the rest of the surfaced meta. Excluded from catch-up replay + LLM history rebuilds by role.
       // A warning notice (its tone kept as a one-part `parts` list) never
-      // collapses; a row without that part — every older row — reads as info.
+      // folds; a row without that part — every older row — reads as info.
       if (msg.role === 'agent_transition') {
         const tone = Array.isArray(msg.parts) && msg.parts.some((part) => part.kind === 'notice' && part.tone === 'warning') ? 'warning' : undefined
-        renderNodes.push({
-          slot: 'plain',
-          key: msg.id,
-          node: <NoticeBlock content={msg.content} defaultExpanded={verboseMode} tone={tone} />
-        })
+        renderNodes.push(agentNoticeNode({ key: msg.id, content: msg.content, tone, fold: !verboseMode }))
         continue
       }
       if (msg.role === 'tool_call') {
@@ -1908,16 +1903,17 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
               }
               if (block.kind === 'notice') {
                 // Live streaming agent-side system message (startup ping etc.).
-                // Renders through NoticeBlock with `live` so the layout matches
-                // the expanded persisted form (left-aligned Info+text row).
-                // After the stream completes, the persisted `agent_transition`
-                // row takes over via the same component without `live`, which
-                // switches it to the collapsed-dot default.
-                renderNodes.push({
-                  slot: 'plain',
+                // Readable text while it is the newest thing in the turn; once
+                // anything follows (nested blocks included), compact mode folds
+                // it into the dots, as the saved row will be. Waiting for the
+                // turn's end instead would pull the finished answer up.
+                renderNodes.push(agentNoticeNode({
                   key: `stream-notice-${i}`,
-                  node: <NoticeBlock content={block.content} live tone={block.tone} stoppable={isStreaming} />
-                })
+                  content: block.content,
+                  tone: block.tone,
+                  stoppable: isStreaming,
+                  fold: !verboseMode && liveNested.origin[i] < streamingBlocks.length - 1
+                }))
                 return
               }
               if (block.kind === 'command_result') {

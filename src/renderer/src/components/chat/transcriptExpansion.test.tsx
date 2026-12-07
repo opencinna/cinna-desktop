@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { AgentToolSubThread } from './AgentToolSubThread'
 import { CollapsibleGroup } from './CollapsibleGroup'
-import { NoticeBlock } from './NoticeBlock'
+import { DisclosureBlock } from './DisclosureBlock'
 import { ToolResultBlock } from './ToolResultBlock'
 import {
   TranscriptExpansionContext,
@@ -51,8 +51,8 @@ describe('transcript expansion registry', () => {
 
   it('unregisters a counted block when it unmounts', () => {
     const store = createTranscriptExpansionStore()
-    const { unmount } = render(<NoticeBlock content="Starting up" />, { wrapper: inTranscript(store) })
-    fireEvent.click(screen.getByRole('button', { name: 'Show agent notice' }))
+    const { unmount } = render(<DisclosureBlock header="Starting up">body</DisclosureBlock>, { wrapper: inTranscript(store) })
+    fireEvent.click(screen.getByRole('button', { name: 'Starting up' }))
     expect(store.hasExpanded()).toBe(true)
     unmount()
     expect(store.hasExpanded()).toBe(false)
@@ -63,14 +63,14 @@ describe('transcript expansion registry', () => {
     render(
       <CollapsibleGroup
         items={[
-          { key: 'n', kind: 'tool_narration', preview: () => ({ hasCall: true, status: 'done' }), node: <NoticeBlock content="Starting up" /> },
+          { key: 'n', kind: 'tool_narration', preview: () => ({ hasCall: true, status: 'done' }), node: <DisclosureBlock header="Starting up">body</DisclosureBlock> },
           { key: 'o', kind: 'tool_narration', preview: () => ({ hasCall: true, status: 'done' }), node: <span>other step</span> }
         ]}
       />,
       { wrapper: inTranscript(store) }
     )
     fireEvent.click(screen.getByRole('button', { name: 'Expand 2 steps' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Show agent notice' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Starting up' }))
     fireEvent.click(screen.getByRole('button', { name: 'Collapse 2 steps' }))
     expect(store.hasExpanded()).toBe(false)
     // Opening the group again brings both back into sight, and into the count.
@@ -81,10 +81,11 @@ describe('transcript expansion registry', () => {
   })
 
   it('is plain local state outside a transcript', () => {
-    render(<NoticeBlock content="Starting up" />)
-    fireEvent.click(screen.getByRole('button', { name: 'Show agent notice' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Hide agent notice' }))
-    expect(screen.getByRole('button', { name: 'Show agent notice' })).toBeTruthy()
+    render(<DisclosureBlock header="Starting up">body</DisclosureBlock>)
+    fireEvent.click(screen.getByRole('button', { name: 'Starting up' }))
+    expect(screen.getByText('body')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Starting up' }))
+    expect(screen.queryByText('body')).toBeNull()
   })
 
   it('notifies subscribers only when "anything expanded" flips', () => {
