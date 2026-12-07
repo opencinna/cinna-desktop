@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 
@@ -118,5 +118,24 @@ describe('TrayPanel — muted agents', () => {
     expect(screen.queryByText('Beta')).toBeNull()
     act(() => changed(['folder:alpha', 'folder:beta']))
     expect(await screen.findByText('All agents are muted.')).toBeTruthy()
+  })
+})
+
+describe('TrayPanel — where a card click goes', () => {
+  it('opens the status once from the body and the footer, and Start chat only starts a chat', async () => {
+    setApi({ success: true, items: [folderRow], remoteError: null })
+    const tray = (window.api as unknown as { tray: Record<string, ReturnType<typeof vi.fn>> }).tray
+    render(createElement(TrayPanel), { wrapper })
+
+    fireEvent.click(await screen.findByText('Alpha'))
+    expect(tray.openStatusDetail).toHaveBeenCalledTimes(1)
+
+    const chat = screen.getByTitle('Start a chat with this agent')
+    fireEvent.click(chat.parentElement!)
+    expect(tray.openStatusDetail).toHaveBeenCalledTimes(2)
+
+    fireEvent.click(chat)
+    expect(tray.startChat).toHaveBeenCalledTimes(1)
+    expect(tray.openStatusDetail).toHaveBeenCalledTimes(2)
   })
 })

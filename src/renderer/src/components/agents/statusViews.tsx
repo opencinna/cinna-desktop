@@ -88,16 +88,19 @@ export function StatusCard({
     snapshot.body?.split('\n').find((l) => l.trim() && !l.startsWith('#')) ??
     '(no summary)'
 
+  // The whole card opens the details. The handler is on the card, and the inner
+  // button (there for the keyboard) reaches it by bubbling; the footer's
+  // actions stop theirs.
   return (
     <div
+      onClick={onViewDetails}
       onContextMenu={onContextMenu}
-      className={`flex flex-col rounded-lg border ${SEVERITY_CARD_BORDER[severity]} bg-[color-mix(in_srgb,var(--color-bg-secondary)_65%,transparent)] overflow-hidden hover:bg-[color-mix(in_srgb,var(--color-bg-hover)_75%,transparent)] ${
+      className={`flex flex-col cursor-pointer rounded-lg border ${SEVERITY_CARD_BORDER[severity]} bg-[color-mix(in_srgb,var(--color-bg-secondary)_65%,transparent)] overflow-hidden hover:bg-[color-mix(in_srgb,var(--color-bg-hover)_75%,transparent)] ${
         leaving ? 'pointer-events-none scale-95 opacity-0 transition duration-200 ease-out motion-reduce:transition-none' : 'transition-colors'
       }`}
     >
       <button
         type="button"
-        onClick={onViewDetails}
         className="flex-1 text-left p-3 cursor-pointer"
       >
         <div className="flex items-center gap-2 mb-2 min-w-0">
@@ -141,13 +144,10 @@ export function StatusCard({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 cursor-default" onClick={(e) => e.stopPropagation()}>
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              onRefresh()
-            }}
+            onClick={onRefresh}
             disabled={refreshing}
             className="w-7 h-7 rounded-md flex items-center justify-center border border-transparent text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)] hover:border-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors disabled:opacity-50"
             title={snapshot.refreshDescription}
@@ -156,10 +156,7 @@ export function StatusCard({
           </button>
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              onStartChat()
-            }}
+            onClick={onStartChat}
             className="w-7 h-7 rounded-md flex items-center justify-center border border-transparent text-[var(--color-accent)] hover:bg-[var(--color-bg-tertiary)] hover:border-[var(--color-accent)] transition-colors"
             title="Start a chat with this agent"
           >

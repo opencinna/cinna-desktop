@@ -35,13 +35,16 @@ export function TrayStatusCard({
     snapshot.body?.split('\n').find((l) => l.trim() && !l.startsWith('#')) ??
     '(no summary)'
 
+  // The whole card opens the details. The handler is on the card, and the inner
+  // button (there for the keyboard) reaches it by bubbling; the footer's
+  // actions stop theirs.
   return (
     <div
-      className={`flex flex-col rounded-lg border ${SEVERITY_CARD_BORDER[severity]} bg-[color-mix(in_srgb,var(--color-bg-tertiary)_45%,transparent)] hover:bg-[var(--color-bg-hover)] transition-colors`}
+      onClick={onViewDetails}
+      className={`flex flex-col rounded-lg cursor-pointer border ${SEVERITY_CARD_BORDER[severity]} bg-[color-mix(in_srgb,var(--color-bg-tertiary)_45%,transparent)] hover:bg-[var(--color-bg-hover)] transition-colors`}
     >
       <button
         type="button"
-        onClick={onViewDetails}
         className="text-left px-2.5 pt-2 pb-1 cursor-pointer"
       >
         <div className="flex items-center gap-1.5 min-w-0">
@@ -71,7 +74,10 @@ export function TrayStatusCard({
         </span>
         <button
           type="button"
-          onClick={onStartChat}
+          onClick={(e) => {
+            e.stopPropagation()
+            onStartChat()
+          }}
           className="w-6 h-6 rounded-md flex items-center justify-center border border-transparent text-[var(--color-accent)] hover:bg-[var(--color-bg-tertiary)] hover:border-[var(--color-accent)] transition-colors"
           title="Start a chat with this agent"
         >

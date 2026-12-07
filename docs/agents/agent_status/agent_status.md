@@ -62,7 +62,7 @@ Phase 7b of Local Agents added the folder leg. Before it, this feature was Cinna
 
 ### Inspecting details
 
-1. Clicking a card opens the detail view: back arrow, avatar with severity dot, name, Refresh and Start Chat
+1. Clicking anywhere on a card, footer included, except its Refresh and chat buttons opens the detail view: back arrow, avatar with severity dot, name, Refresh and Start Chat
 2. Below: severity label, summary, `reported_at` (and, for a remote agent, `fetched_at`) as relative times with the absolute in parentheses, a `Changed from <prev_severity>` line if the severity moved within the last hour, and — **only when the snapshot really has no environment** — the "Environment is not running — showing last cached status" notice
 3. The body (STATUS.md with frontmatter stripped) renders as GitHub-flavoured markdown
 4. `Esc` returns to the grid; a second `Esc`, a click outside, or the close button closes the overlay

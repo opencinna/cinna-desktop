@@ -25,7 +25,7 @@ A macOS menu-bar (status-bar) icon with a small popover window that surfaces age
 3. A refresh-all control re-fetches; clicking outside the popup (losing focus) fades it out.
 
 ### Viewing a status detail (redirect to main window)
-1. The user clicks a card body.
+1. The user clicks anywhere on a card except its chat button.
 2. The popup closes, the main window is raised, and the in-app Agent Status overlay opens directly at that agent's detail view.
 
 ### Starting a chat from a card
@@ -62,7 +62,7 @@ Main window renderer (useTrayIcon)
 
 Menu-bar Tray click → trayService.toggle() → Tray Popup window (trayPanel.html)
    Tray Popup (useAgentStatus) → [agent-status:list]  (existing IPC, reused)
-   card body   → [tray:open-status] → Main raises window + [tray:focus-status] → overlay opens at agent
+   card        → [tray:open-status] → Main raises window + [tray:focus-status] → overlay opens at agent
    chat button → [tray:start-chat]  → Main raises window + [tray:focus-chat]   → chat opens (overlays closed)
 ```
 

@@ -432,3 +432,20 @@ describe('AgentStatusOverlay — muted agents', () => {
     expect(result.current.status.active).toEqual([])
   })
 })
+
+describe('AgentStatusOverlay — where a card click goes', () => {
+  it('opens the detail from the footer, while Refresh leaves the grid up', async () => {
+    setApi({ success: true, items: [folderRow], remoteError: null })
+    render(createElement(AgentStatusOverlay), { wrapper })
+    await screen.findByText('Alpha')
+
+    fireEvent.click(screen.getByTitle(FOLDER_STATUS_REFRESH_DESCRIPTION))
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1))
+    expect(screen.getByTitle('Start a chat with this agent')).toBeTruthy()
+    expect(useUIStore.getState().agentStatusDetailId).toBeNull()
+
+    const footer = screen.getByTitle('Start a chat with this agent').parentElement!.parentElement!
+    fireEvent.click(footer)
+    expect(useUIStore.getState().agentStatusDetailId).toBe('folder:alpha')
+  })
+})
