@@ -666,18 +666,18 @@ it('offers A2A setup without requiring a local agents folder', () => {
 })
 
 describe('NewLocalAgentModal — the choice step', () => {
-  it('offers Install from catalog first, focused, only when given onCatalog', () => {
+  it('offers New agent first, focused, then Install from catalog when given onCatalog', () => {
     const onCatalog = vi.fn()
     render(createElement(NewLocalAgentModal, { onClose: vi.fn(), onCatalog }))
     const catalog = screen.getByRole('button', { name: /^Install from catalog/ })
     const newAgent = screen.getByRole('button', { name: /^New agent/ })
-    expect(catalog.compareDocumentPosition(newAgent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(document.activeElement).toBe(catalog)
+    expect(newAgent.compareDocumentPosition(catalog) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(document.activeElement).toBe(newAgent)
     fireEvent.click(catalog)
     expect(onCatalog).toHaveBeenCalledOnce()
   })
 
-  it('has no catalog card without onCatalog, and focuses New agent instead', () => {
+  it('has no catalog card without onCatalog, and still focuses New agent', () => {
     openChoice()
     expect(screen.queryByRole('button', { name: /Install from catalog/i })).toBeNull()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /^New agent/ }))

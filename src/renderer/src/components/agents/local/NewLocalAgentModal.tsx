@@ -85,8 +85,8 @@ const DIALOG_LABEL: Record<Step['kind'], string> = {
  * `choose` → `name` | `advanced`, and `advanced` → `folder`. Both `name` and
  * `folder` end the dialog: they close it and land on the agent they produced.
  *
- * `choose` offers the two paths most people want — Install from catalog (Cinna
- * accounts only; it hands off to the catalog modal) and New agent. Everything
+ * `choose` offers the two paths most people want — New agent and Install from
+ * catalog (Cinna accounts only; it hands off to the catalog modal). Everything
  * else — adding an existing folder, A2A, remote ACP, command-line and Managed
  * agents — sits one click further, on `advanced`, as a grid of tiles. The
  * folder step's Back returns to `advanced`, which is where the user came from.
@@ -487,21 +487,11 @@ export function NewLocalAgentModal({
             {/* Side by side and the same size: two equal ways in. New agent
                 takes the full width when there is no catalog to offer. */}
             <div className={`grid gap-2 ${onCatalog ? 'grid-cols-2' : 'grid-cols-1'}`}>
-              {onCatalog && (
-                <Tile
-                  icon={Store}
-                  title="Install from catalog"
-                  sub="Browse agents published on your Cinna server."
-                  autoFocus
-                  settled
-                  onClick={onCatalog}
-                />
-              )}
               <Tile
                 icon={Sparkles}
                 title="New agent"
                 sub="A folder of its own to chat with and shape as you go."
-                autoFocus={!onCatalog}
+                autoFocus
                 settled
                 onClick={() => {
                   if (onCreateFolder && !onCreateFolder()) return
@@ -509,6 +499,15 @@ export function NewLocalAgentModal({
                   setStep({ kind: 'name' })
                 }}
               />
+              {onCatalog && (
+                <Tile
+                  icon={Store}
+                  title="Install from catalog"
+                  sub="Browse agents published on your Cinna server."
+                  settled
+                  onClick={onCatalog}
+                />
+              )}
             </div>
             {/* Nothing on this step can fail, so it has no error slot: a refused
                 folder is reported on the advanced step, where it was picked. */}
