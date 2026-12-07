@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, type Dirent } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { ANTIGRAVITY_TIER_MODEL } from '../../../../../shared/engine'
+import { ANTIGRAVITY_API_KEY_TIER_MODEL, ANTIGRAVITY_TIER_MODEL } from '../../../../../shared/engine'
 
 /**
  * Every Antigravity model id Cinna hard-codes is one the last real-login
@@ -27,6 +27,7 @@ const listing = JSON.parse(readFileSync(join(here, 'snapshots', 'antigravity-log
 }
 const offered = listing.models.map((model) => model.id)
 const apiKeyListing = JSON.parse(readFileSync(join(here, 'snapshots', 'antigravity-api-key-models.json'), 'utf8')) as {
+  defaultModel: string | null
   models: { id: string }[]
 }
 const offeredToKey = apiKeyListing.models.map((model) => model.id)
@@ -81,6 +82,11 @@ describe('Antigravity model ids against the last login listing', () => {
     const ids = e2eAntigravityIds()
     expect(ids.some((entry) => entry.where.endsWith('liveEngine.ts'))).toBe(true)
     for (const { id, where } of ids) expect(offered, where).toContain(id)
+  })
+
+  it('a vault agent’s tiers name models the Gemini API key offers, Complex its default', () => {
+    for (const [tier, id] of Object.entries(ANTIGRAVITY_API_KEY_TIER_MODEL)) expect(offeredToKey, `tier ${tier}`).toContain(id)
+    expect(apiKeyListing.defaultModel).toBe(ANTIGRAVITY_API_KEY_TIER_MODEL.complex)
   })
 
   it('the vault lanes name models the Gemini API key offers', () => {

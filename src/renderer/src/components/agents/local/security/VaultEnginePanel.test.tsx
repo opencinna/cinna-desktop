@@ -268,6 +268,14 @@ describe('VaultEnginePanel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
+  it('names the Flash level an Antigravity vault runs on its API key, not the Google login’s Hydrogen', async () => {
+    status = { ...status, engine: 'antigravity' }
+    engines = engines.map((e) => (e.engine === 'antigravity' ? { ...e, setUp: true, version: '1.4.5' } : e))
+    renderPanel(agent('unlocked', { engine: 'antigravity', complexity: 'simple' }))
+    expect(await screen.findByText('Runs inside the vault on Gemini 3.8 Flash (low).')).toBeTruthy()
+    expect(complexity().options[0].textContent).toBe('Default (Flash high)')
+  })
+
   it('offers Unlock on the locked line, and opens once the vault unlocks', async () => {
     status = { ...status, state: 'locked' }
     renderPanel(agent('locked'))

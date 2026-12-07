@@ -190,7 +190,7 @@ describe('model, effort and work complexity from the vault (the host launchersâ€
     expect(await effortOf({})).toEqual([{ configId: 'reasoning_effort', value: 'medium', optional: true }])
   })
 
-  it('Antigravity: a complexity runs on its Flash level; a named model wins', async () => {
+  it('Antigravity: a complexity names the level an API key offers; a named model wins', async () => {
     const agVault = (launch: Record<string, unknown>): Vault => ({
       state: 'unlocked', runtimes: [{ engine: 'antigravity', version: '1.4.5', kind: 'archive', sha256: 'a9a9' }],
       auth: { antigravity: { loggedIn: true, method: 'api_key', keyName: 'GEMINI_API_KEY' } },
@@ -201,7 +201,7 @@ describe('model, effort and work complexity from the vault (the host launchersâ€
       if (!('spec' in result)) throw new Error(JSON.stringify(result))
       return result.setup
     }
-    expect(await setupOf({ complexity: 'simple' })).toEqual({ modeId: 'default', configOptions: [{ configId: 'model', value: 'gemini-4-hydrogen-low', optional: true }] })
+    expect(await setupOf({ complexity: 'simple' })).toEqual({ modeId: 'default', configOptions: [{ configId: 'model', value: 'gemini-3.8-flash-low', optional: true }] })
     expect(await setupOf({ model: 'gemini-3.8-pro', complexity: 'simple' })).toEqual({ modeId: 'default', configOptions: [{ configId: 'model', value: 'gemini-3.8-pro', optional: true }] })
     expect(await setupOf({})).toEqual({ modeId: 'default' })
   })

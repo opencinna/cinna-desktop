@@ -1,7 +1,7 @@
 {
   "note": "Models a Gemini API key (the vault lanes' login) offered on a promptless session/new. Written by `make antigravity-models AUTH=api-key`; checked by antigravityLoginModels.test.ts.",
   "server": "1.4.5",
-  "listedOn": "2026-12-04",
+  "listedOn": "2026-12-07",
   "defaultModel": "gemini-3.8-flash-high",
   "models": [
     {

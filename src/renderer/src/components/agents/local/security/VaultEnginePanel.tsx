@@ -25,7 +25,7 @@ import {
   type VaultLaunchProvider
 } from '../../../../../../shared/vault/protocol'
 import {
-  ANTIGRAVITY_TIER_MODEL,
+  ANTIGRAVITY_API_KEY_TIER_MODEL,
   CLAUDE_TIER_ALIAS,
   codexEffortForComplexity,
   ENGINE_LOGIN_NAMES,
@@ -61,7 +61,7 @@ import { useAppSettings, useSetAppSetting } from '../../../../hooks/useAppSettin
 import { useRuntimeModelCatalog, useRuntimeModelCatalogRefresh } from '../../../../hooks/useRuntimeModelCatalog'
 import { openAgentTab } from '../../../../utils/agentNavigation'
 import { StableLabel } from '../../../chat/ComposerNoticePanel'
-import { antigravityDefaultOptionLabel, antigravityRunModelLabel } from '../../../settings/antigravityStatus'
+import { antigravityDefaultOptionLabel, antigravityModelName } from '../../../settings/antigravityStatus'
 import { FIELD, FIELD_IN_ROW, LABEL, LINE_BUTTON } from '../fieldClasses'
 import { ClaudeStatus } from '../EngineCell'
 import { CANCEL, DIALOG_LABEL, DIALOG_NOTE, DialogFooter, FIELD_BASE, PRIMARY } from '../sharing/ShareDialogs'
@@ -105,7 +105,7 @@ const ADVANCED_UNSET_RUNS: Record<CliEngine, (catalog: RuntimeModelCatalog | und
     const model = catalog?.source === 'session' ? catalogDefaultModel(catalog) : null
     return model ? `${nameOf(model)} (Codex default)` : 'Codex default'
   },
-  antigravity: () => antigravityRunModelLabel(null, null)
+  antigravity: () => antigravityModelName(ANTIGRAVITY_API_KEY_TIER_MODEL.complex)
 }
 /** The Engine cell's name for what runs inside, as the host panel names the same CLI. */
 const STATUS_LABEL: Record<VaultEngine, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'opencode' }
@@ -119,7 +119,7 @@ const TIER_NEEDS_SESSION_LIST: Record<CliEngine, boolean> = { claude: false, cod
  */
 const TIER_PIN: Record<CliEngine, (tier: WorkComplexity, catalog: RuntimeModelCatalog | undefined) => { model: string; effort: string | null } | null> = {
   claude: (tier) => ({ model: CLAUDE_TIER_ALIAS[tier], effort: null }),
-  antigravity: (tier) => ({ model: ANTIGRAVITY_TIER_MODEL[tier], effort: null }),
+  antigravity: (tier) => ({ model: ANTIGRAVITY_API_KEY_TIER_MODEL[tier], effort: null }),
   codex: (tier, catalog) => {
     const model = catalog?.source === 'session' ? catalogDefaultModel(catalog) : null
     if (!model) return null
@@ -132,7 +132,7 @@ const TIER_PIN: Record<CliEngine, (tier: WorkComplexity, catalog: RuntimeModelCa
 const TIER_UNSET: Record<CliEngine, () => string> = {
   claude: () => 'Not set — Claude Code default',
   codex: () => 'Default (medium effort)',
-  antigravity: antigravityDefaultOptionLabel
+  antigravity: () => antigravityDefaultOptionLabel(ANTIGRAVITY_API_KEY_TIER_MODEL.complex)
 }
 
 /** What the agent runs on inside, for the healthy line; `nameOf` gives a model the catalogue's name. */
@@ -146,8 +146,7 @@ const RUNS_ON_TEXT: Record<CliEngine, (launch: VaultRunsWithOptions, nameOf: (id
       : `Codex’s default model, ${codexEffortForComplexity(complexity)} effort`,
   antigravity: ({ model, complexity }, nameOf) =>
     model ? nameOf(model)
-      : complexity ? nameOf(ANTIGRAVITY_TIER_MODEL[complexity])
-        : antigravityRunModelLabel(null, null)
+      : antigravityModelName(ANTIGRAVITY_API_KEY_TIER_MODEL[complexity ?? 'complex'])
 }
 
 const capitalised = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1)

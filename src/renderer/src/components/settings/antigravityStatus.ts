@@ -45,8 +45,8 @@ export function antigravityRunModelLabel(declaredModel: string | null, complexit
 }
 
 /** The tier select's empty option: `Default (Hydrogen high)`, the server default's family and level. */
-export function antigravityDefaultOptionLabel(): string {
-  const match = /^gemini-[\d.]+-([a-z]+)-(low|medium|high)$/.exec(ANTIGRAVITY_SERVER_DEFAULT_MODEL)
+export function antigravityDefaultOptionLabel(serverDefault: string = ANTIGRAVITY_SERVER_DEFAULT_MODEL): string {
+  const match = /^gemini-[\d.]+-([a-z]+)-(low|medium|high)$/.exec(serverDefault)
   if (!match) return 'Default'
   return `Default (${match[1][0].toUpperCase()}${match[1].slice(1)} ${match[2]})`
 }

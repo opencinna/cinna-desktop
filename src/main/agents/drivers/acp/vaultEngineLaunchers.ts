@@ -15,7 +15,7 @@
  * answers `initialize`, and `session/new` asks for a login) and signs in with
  * the vault's Gemini API key; its Google sign-in cannot be completed there yet.
  */
-import { antigravityModelForComplexity, codexEffortForRuntime } from '../../../../shared/engine'
+import { ANTIGRAVITY_API_KEY_TIER_MODEL, codexEffortForRuntime } from '../../../../shared/engine'
 import { airClientMeta } from './acpActivity'
 import { ANTIGRAVITY_ISOLATED_DISABLED_TOOLS, antigravityPreamble } from './antigravityLauncher'
 import type { AcpLauncher, AcpPlanResult } from './acpLaunchers'
@@ -132,8 +132,8 @@ export function createVaultAntigravityLauncher(deps: VaultLauncherDeps): AcpLaun
       // Only the key method is offered inside; anything else is Google's sign-in.
       if (auth.method !== 'api_key') return { error: VAULT_ANTIGRAVITY_SIGNED_OUT }
       const cwd = deps.agentCwd?.(info.vaultId) ?? VAULT_AGENT_CWD
-      // The vault's model, else its complexity's thinking level (the host's mapping); none: the server's default.
-      const model = launch.model ?? antigravityModelForComplexity(launch.complexity)
+      // The vault's model, else its complexity's thinking level (what an API key offers); none: the server's default.
+      const model = launch.model ?? (launch.complexity ? ANTIGRAVITY_API_KEY_TIER_MODEL[launch.complexity] : null)
       return {
         spec: {
           vault: { agentId: ctx.agentId, vaultId: info.vaultId, engine: 'antigravity', extraEnv: {}, authMethod: VAULT_ANTIGRAVITY_AUTH_METHOD },

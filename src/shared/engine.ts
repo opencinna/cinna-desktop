@@ -332,6 +332,18 @@ export const ANTIGRAVITY_TIER_MODEL: Readonly<Record<WorkComplexity, string>> = 
   complex: 'gemini-4-hydrogen-high'
 })
 
+/**
+ * The same tiers for an Antigravity signed in with a Gemini API key, the only
+ * sign-in a vault has: its list has no Hydrogen (2026-12-07). `complex` is that
+ * server's default. Checked against `snapshots/antigravity-api-key-models.json`
+ * (`make antigravity-models AUTH=api-key`).
+ */
+export const ANTIGRAVITY_API_KEY_TIER_MODEL: Readonly<Record<WorkComplexity, string>> = Object.freeze({
+  simple: 'gemini-3.8-flash-low',
+  medium: 'gemini-3.8-flash-medium',
+  complex: 'gemini-3.8-flash-high'
+})
+
 export function antigravityModelForComplexity(complexity: WorkComplexity | null): string | null {
   return complexity ? ANTIGRAVITY_TIER_MODEL[complexity] : null
 }
