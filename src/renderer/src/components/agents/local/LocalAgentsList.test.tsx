@@ -509,8 +509,8 @@ describe('LocalAgentsList — the row’s right-click menu', () => {
       'Reveal folder',
       'Open uploads folder',
       'Open terminal here',
-      'Rename agent…',
-      'Delete agent…'
+      'Rename',
+      'Delete'
     ])
     expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(1)
     expect(setActiveLocalAgentId).not.toHaveBeenCalled()
@@ -545,12 +545,12 @@ describe('LocalAgentsList — the row’s right-click menu', () => {
   it('opens the rename and the delete dialogs from the menu', () => {
     renderList()
     fireEvent.contextMenu(screen.getByRole('button', { name: 'Alpha' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename agent…' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
     expect(screen.queryByRole('menu')).toBeNull()
     expect(screen.getByRole('dialog', { name: 'Rename agent' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     fireEvent.contextMenu(screen.getByRole('button', { name: 'Alpha' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete agent…' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
     expect(screen.getByRole('dialog', { name: 'Delete agent' })).toBeTruthy()
   })
 
@@ -569,7 +569,7 @@ describe('LocalAgentsList — the row’s right-click menu', () => {
     AGENTS = [{ ...AGENT, kind: 'bare', identity: 'external' } as LocalAgentDto]
     const { unmount } = renderList()
     fireEvent.contextMenu(screen.getByRole('button', { name: 'Alpha' }))
-    expect(screen.getByRole('menuitem', { name: 'Remove agent…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Remove' })).toBeTruthy()
     unmount()
     AGENTS = [{ ...AGENT, kind: 'kit', identity: 'manifest' } as LocalAgentDto]
     shareStatuses = [{ agentId: 'folder:alpha' } as AgentShareStatus]
@@ -864,8 +864,8 @@ describe('LocalAgentsList — Credentials Lock', () => {
       'Open uploads folder',
       'Open terminal here',
       'Lock credentials now',
-      'Rename agent…',
-      'Delete agent…'
+      'Rename',
+      'Delete'
     ])
     lockStatus = { enabled: true, state: 'locked' }
     await act(async () => {

@@ -379,7 +379,7 @@ test('removing a bare agent from the list leaves the folder, and Settings puts i
 
   await test.step('the confirm offers two choices, and the button follows the choice', async () => {
     await page.getByRole('button', { name: 'More actions' }).click()
-    await page.getByRole('menuitem', { name: 'Remove agent…' }).click()
+    await page.getByRole('menuitem', { name: 'Remove', exact: true }).click()
 
     // "Remove agent", not "Delete agent": for a bare agent the accessible name
     // matches the heading, the menu item and the button, and the default option

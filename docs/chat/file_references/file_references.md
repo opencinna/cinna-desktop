@@ -214,7 +214,7 @@ A folder agent works inside its folder and names files all the time: `data/refor
 - **A folder** is always revealed.
 - **A binary document** goes to its system app, even when a default editor is set, because an editor would show its bytes. The types: `pdf`, `xlsx`, `xls`, `docx`, `doc`, `pptx`, `ppt`, `numbers`, `pages`, `key`, `png`, `jpg`, `jpeg`, `gif`, `webp`, `heic`.
 - **Text and code** try each of these in turn:
-  1. the user's [Default Tool](../../agents/local_agents/open_in_tools.md), when that is an installed editor (a CLI assistant as default does not count);
+  1. the user's [Default Editor](../../agents/local_agents/open_in_tools.md) (Settings → Agents → Runtime → **Open files with**), when it is an installed editor (a stored CLI assistant id reads as none);
   2. the system app, for `csv`, `tsv`, `md`, `markdown`, `txt`, `log`, `json`, `yaml` and `yml`;
   3. macOS's default text editor (`open -t`);
   4. off macOS, the file is only selected in the file manager.
@@ -334,7 +334,7 @@ For file paths, IPC signatures and method-level detail see [File References — 
 
 - [File Preview](../file_preview/file_preview.md): the modal a file opens in, including its entrance, focus and error states. Attachments and file references share it.
 - [Agent Drivers & Readiness](../../agents/drivers/drivers.md): `capabilities.cwd` decides which agents' chats link.
-- [Open in Tools](../../agents/local_agents/open_in_tools.md): the Default Tool that **Open** prefers. The editor launch is the one the agent page uses.
+- [Open in Tools](../../agents/local_agents/open_in_tools.md): the Default Editor that **Open** prefers. The editor launch is the one the agent page uses.
 - [The Agents Folder Question](../../agents/local_agents/home_access.md): owns the guarded-location check this feature reuses, so the resolver never probes a guarded folder.
 - [Kit Contract](../../agents/local_agents/kit_contract.md): the `credentials/` folder convention the credential rule follows.
 - [Run Commands](../run_commands/run_commands.md): a command in a reply shares the reference's box with its own edge colour, and code that is a reference is never read as a command.

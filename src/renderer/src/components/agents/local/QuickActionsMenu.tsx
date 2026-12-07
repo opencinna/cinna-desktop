@@ -1,38 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Check,
+  Blocks,
+  CalendarClock,
   ChevronDown,
   ClipboardCheck,
   ClipboardCopy,
-  Code2,
   FolderOpen,
+  Key,
   KeyRound,
-  TerminalSquare
+  TerminalSquare,
+  Zap
 } from 'lucide-react'
+import { MENU_ITEM, MENU_SURFACE } from '../../ui/menuClasses'
 import { usePopover } from '../../ui/usePopover'
-import { useDefaultTool, useOpenIn, useSetDefaultTool } from '../../../hooks/useLocalTools'
+import { useOpenIn } from '../../../hooks/useLocalTools'
 import { useCopyAgentInitPrompt, useOpenAgentCredentials } from '../../../hooks/useLocalAgents'
 import { EDIT_CREDENTIALS_TITLE, useEditCredentials } from './useEditCredentials'
-import { actionForTool, type DetectedTool } from '../../../../../shared/localTools'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
 import { unwrapIpcError } from '../../../utils/ipcError'
-
-/** One row of the menu. */
-export const MENU_ITEM =
-  'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs ' +
-  'text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-hover)] ' +
-  'disabled:cursor-not-allowed disabled:opacity-40'
-
-export const MENU_SURFACE =
-  'app-popover-surface z-50 w-56 rounded-lg border border-[var(--color-border)] p-1 shadow-xl'
-
-const SPLIT_LEFT =
-  'flex items-center gap-1.5 rounded-l-md border border-[var(--color-border)] px-2.5 py-1.5 ' +
-  'text-xs font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-hover)]'
-const SPLIT_RIGHT =
-  'flex items-center rounded-r-md border border-l-0 border-[var(--color-border)] px-1.5 py-1.5 ' +
-  'text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)]'
 
 /**
  * How long "Copied" stands before the label reverts. The same number as the
@@ -41,30 +27,20 @@ const SPLIT_RIGHT =
  */
 const COPIED_REVERT_MS = 1500
 
-function ToolIcon({ tool }: { tool: DetectedTool }): React.JSX.Element {
-  return tool.kind === 'editor' ? <Code2 size={12} /> : <TerminalSquare size={12} />
-}
+/** What the Quick actions menu can start: the settings tab that owns each add dialog. */
+export type AgentAddTarget = 'credentials' | 'addons' | 'schedules'
 
 /**
- * "Open in <tool>": the folder handed to the user's own tool in one click.
- *
- * Most people build every agent with the same assistant, so the button's
- * primary action is the default tool and the menu behind the chevron is for
- * the exception. Picking from the menu **also makes that tool the default** —
- * the setting exists so the button says the right thing next time, and the
- * pick is the clearest statement of what "right" is. Settings → Agents
- * can change or clear it.
- *
- * With no default (never picked, or the tool was uninstalled) the primary is
- * the menu itself, labelled "Open in…". A machine with no assistant or editor
- * at all still gets Terminal, Reveal, and the prompt to paste into whatever it
- * does have — the menu can only *launch* the tools the desktop detects, so the
- * copy is how every other assistant reaches the same folder.
+ * The header's **Quick actions** button: the first block gives the agent something (a
+ * credential, an addon, a schedule), each opening its settings tab with that
+ * tab's own add dialog up. Below it, the folder: Terminal, Reveal, the secrets
+ * file, and the prompt to paste into an assistant this app cannot launch. The
+ * tools it can launch are in the ⋯ menu's Open in (`AgentActionsMenu`).
  *
  * Main re-validates the folder against the registered agents roots, so a
  * refusal here is expected and shown rather than swallowed.
  */
-interface OpenInMenuProps {
+interface QuickActionsMenuProps {
   agent: LocalAgentDto
   /**
    * Where a refusal is shown. The page owns one error slot for every header
@@ -81,11 +57,11 @@ interface OpenInMenuProps {
    * what its label says and nothing went wrong either — see `openEnv`.
    */
   onNote: (message: string | null) => void
+  /** Open the target's settings tab with its add dialog. */
+  onAdd: (target: AgentAddTarget) => void
 }
 
-export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.JSX.Element {
-  const { tool: defaultTool, launchable } = useDefaultTool()
-  const setDefaultTool = useSetDefaultTool()
+export function QuickActionsMenu({ agent, onError, onNote, onAdd }: QuickActionsMenuProps): React.JSX.Element {
   const openIn = useOpenIn()
   const copyInitPrompt = useCopyAgentInitPrompt()
   const openCredentials = useOpenAgentCredentials()
@@ -130,9 +106,10 @@ export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.J
     })
   }
 
-  const launchTool = (tool: DetectedTool): void => {
-    if (tool.id !== defaultTool?.id) setDefaultTool(tool.id)
-    launch({ folder: agent.path, toolId: tool.id, action: actionForTool(tool) })
+  const add = (target: AgentAddTarget): void => {
+    onError(null)
+    menu.setOpen(false)
+    onAdd(target)
   }
 
   /**
@@ -216,22 +193,22 @@ export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.J
 
   const items = (
     <>
-      {launchable.map((tool) => (
-        <button
-          key={tool.id}
-          type="button"
-          role="menuitem"
-          className={MENU_ITEM}
-          onClick={() => launchTool(tool)}
-        >
-          <ToolIcon tool={tool} />
-          <span className="flex-1 truncate">{tool.label}</span>
-          {tool.id === defaultTool?.id && (
-            <Check size={12} className="text-[var(--color-accent)]" aria-label="Default" />
-          )}
+      <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => add('credentials')}>
+        <Key size={12} />
+        Add credential
+      </button>
+      <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => add('addons')}>
+        <Blocks size={12} />
+        Add addon
+      </button>
+      {/* A bare folder has no Schedules tab. */}
+      {agent.kind !== 'bare' && (
+        <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => add('schedules')}>
+          <CalendarClock size={12} />
+          Add schedule
         </button>
-      ))}
-      {launchable.length > 0 && <div className="my-1 border-t border-[var(--color-border)]" />}
+      )}
+      <div className="my-1 border-t border-[var(--color-border)]" />
       <button
         type="button"
         role="menuitem"
@@ -267,8 +244,7 @@ export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.J
           <KeyRound size={12} />
           {/*
             The whole name, as every other surface on this page says it (rule 7):
-            the menu is announced as "Open this folder in", and "Open .env"
-            after that named a file nothing else here calls that. A locked agent's
+            "Open .env" named a file nothing else here calls that. A locked agent's
             values are not in that file: the item edits them in Cinna.
           */}
           {editCredentials.locked ? 'Edit credentials' : 'Open credentials/.env'}
@@ -286,10 +262,6 @@ export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.J
           Three states, all inside the row the item already occupies, so none of
           them grows the menu (rule 1): dimmed-and-unchanged would read as
           *unavailable* rather than working.
-
-          `ClipboardCheck` and not a bare `Check`, because inside *this* menu an
-          accent check already means "this is your default tool" (rule 8), and
-          the two would otherwise appear together either side of the list.
 
           And not "Copy init prompt": this page's Prompts tab holds the agent's
           own prompt documents, so "prompt" here already means
@@ -314,28 +286,14 @@ export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.J
         {copied ? 'Copied' : ''}
       </span>
       {/*
-        The prose tail, after every control: appearing pushes nothing the user
-        is about to click, and the popover grows downward away from its trigger.
-        Ruled off, because otherwise the two paragraphs abut the last menu row
-        and the no-tools state reads as five lines of glued prose.
+        After every control: appearing pushes nothing the user is about to
+        click, and the popover grows downward away from its trigger.
       */}
-      {(copyError || launchable.length === 0) && (
+      {copyError && (
         <div className="mt-1 border-t border-[var(--color-border)] pt-1.5">
-          {/*
-            The reason first: the note below is advice about something else, and
-            it must not sit between the user and why their click failed.
-          */}
-          {copyError && (
-            <div role="alert" className="px-2 pb-1 text-[10px] text-[var(--color-danger)]">
-              {copyError}
-            </div>
-          )}
-          {launchable.length === 0 && (
-            <div className="px-2 pb-1 text-[10px] text-[var(--color-text-muted)]">
-              No coding assistant or editor found. Install one, then Refresh in Settings →
-              Agents.
-            </div>
-          )}
+          <div role="alert" className="px-2 pb-1 text-[10px] text-[var(--color-danger)]">
+            {copyError}
+          </div>
         </div>
       )}
     </>
@@ -343,53 +301,26 @@ export function OpenInMenu({ agent, onError, onNote }: OpenInMenuProps): React.J
 
   return (
     <div>
-      <div className="flex">
-        {defaultTool ? (
-          <>
-            <button
-              type="button"
-              className={SPLIT_LEFT}
-              onClick={() => launchTool(defaultTool)}
-              disabled={openIn.isPending}
-              title={`Open this folder in ${defaultTool.label}`}
-            >
-              <ToolIcon tool={defaultTool} />
-              Open in {defaultTool.label}
-            </button>
-            <button
-              ref={menu.triggerRef}
-              type="button"
-              className={SPLIT_RIGHT}
-              onClick={() => menu.setOpen(!menu.open)}
-              aria-haspopup="menu"
-              aria-expanded={menu.open}
-              aria-label="More ways to open this folder"
-            >
-              <ChevronDown size={12} />
-            </button>
-          </>
-        ) : (
-          <button
-            ref={menu.triggerRef}
-            type="button"
-            className={`${SPLIT_LEFT} rounded-r-md`}
-            onClick={() => menu.setOpen(!menu.open)}
-            aria-haspopup="menu"
-            aria-expanded={menu.open}
-          >
-            <FolderOpen size={12} />
-            Open in…
-            <ChevronDown size={12} className="text-[var(--color-text-muted)]" />
-          </button>
-        )}
-      </div>
+      <button
+        ref={menu.triggerRef}
+        type="button"
+        className="flex items-center gap-1.5 rounded-md border border-[var(--color-border)] px-2.5 py-1.5
+          text-xs font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-hover)]"
+        onClick={() => menu.setOpen(!menu.open)}
+        aria-haspopup="menu"
+        aria-expanded={menu.open}
+      >
+        <Zap size={12} />
+        Quick actions
+        <ChevronDown size={12} className="text-[var(--color-text-muted)]" />
+      </button>
       {menu.open &&
         menu.style &&
         createPortal(
           <div
             ref={menu.popoverRef}
             role="menu"
-            aria-label="Open this folder in"
+            aria-label="Quick actions"
             style={menu.style}
             className={MENU_SURFACE}
           >

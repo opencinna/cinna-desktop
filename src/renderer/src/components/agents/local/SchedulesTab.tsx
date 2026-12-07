@@ -10,7 +10,7 @@ import { unwrapIpcError } from '../../../utils/ipcError'
 import { SettingsInfoTip, SettingsSection } from '../../settings/SettingsLayout'
 import { usePopover } from '../../ui/usePopover'
 import { switchThumbClass, switchTrackClass } from '../../ui/SwitchTrack'
-import { MENU_ITEM, MENU_SURFACE } from './OpenInMenu'
+import { MENU_ITEM, MENU_SURFACE } from '../../ui/menuClasses'
 import { ScheduleEditor, catchUpExplanation, scheduleButtonClass as buttonClass, scheduleDialogClass, scheduleTimingLabel } from './ScheduleEditor'
 import { ScheduleHistory, scheduleStatusLabels, scheduleTime } from './ScheduleHistory'
 import { relativeTimeUntil, useNow } from './scheduleClock'
@@ -88,13 +88,20 @@ export function ScheduleActions({ item, disabled, onEdit, onDelete, onHistory, h
   </div>
 }
 
-function SchedulesContent({ agentId, profileUserId }: { agentId: string; profileUserId: string | null }) {
+interface SchedulesTabProps {
+  agentId: string
+  /** The header's Quick actions asked for New schedule; `onAddHandled` once it opened, or cannot. */
+  addRequested?: boolean
+  onAddHandled?: () => void
+}
+
+function SchedulesContent({ agentId, profileUserId, addRequested = false, onAddHandled }: SchedulesTabProps & { profileUserId: string | null }) {
   const client = useQueryClient()
   const openTask = useOpenTask()
   const key = ['local-schedules', profileUserId, agentId]
   // Always refetched on mount: opening the tab must show what the scheduler
   // did since, not a cached list from a few seconds ago.
-  const query = useQuery({ queryKey: key, queryFn: () => window.api.localSchedules.editor(agentId), refetchInterval: 5000, refetchOnMount: 'always', retry: 1 })
+  const query = useQuery({ queryKey: key, queryFn: () => window.api.localSchedules.editor(agentId), networkMode: 'always', refetchInterval: 5000, refetchOnMount: 'always', retry: 1 })
   const now = useNow()
   const [editor, setEditor] = useState<{ item?: LocalScheduleItem; stamp: FileStamp } | null>(null)
   const [remove, setRemove] = useState<{ item: LocalScheduleItem; stamp: FileStamp } | null>(null)
@@ -128,9 +135,17 @@ function SchedulesContent({ agentId, profileUserId }: { agentId: string; profile
     finally { pendingRef.current = false; setPending(null) }
   }
   const busy = !!pending || !!editor || !!remove
+  const canAdd = !busy && !!query.data && !query.error && !!profileUserId
+  // Waits for this mount's own read: a cached stamp may be of an older file, and the save would be refused.
+  const { isFetchedAfterMount, data: list } = query
+  useEffect(() => {
+    if (!addRequested || !isFetchedAfterMount) return
+    if (canAdd && list) setEditor({ stamp: list.stamp })
+    onAddHandled?.()
+  }, [addRequested, isFetchedAfterMount, canAdd, list, onAddHandled])
   return <section aria-label="Local schedules">
     <SettingsSection title="Schedules on this device" info={<SettingsInfoTip label="How schedules run">{catchUpExplanation} Disabling stops future runs. Use Stop in execution history or in the task for work already started.</SettingsInfoTip>}
-      action={<button type="button" disabled={busy || !query.data || !!query.error || !profileUserId} onClick={() => setEditor({ stamp: query.data!.stamp })} className={buttonClass}>New schedule</button>}>
+      action={<button type="button" disabled={!canAdd} onClick={() => setEditor({ stamp: query.data!.stamp })} className={buttonClass}>New schedule</button>}>
       {query.isPending && <p className="text-[13px] text-[var(--color-text-muted)]">Loading schedules…</p>}
       {!query.error && query.data?.items.length === 0 && <p className="text-[13px] text-[var(--color-text-muted)]">No schedules yet. Create one to run this agent at selected times.</p>}
       {query.data?.items.map((item, index) => <article key={`${item.name}:${index}`} aria-label={item.name}
@@ -165,7 +180,7 @@ function SchedulesContent({ agentId, profileUserId }: { agentId: string; profile
   </section>
 }
 
-export function SchedulesTab({ agentId }: { agentId: string }) {
+export function SchedulesTab({ agentId, addRequested, onAddHandled }: SchedulesTabProps) {
   const profileUserId = useAuthStore((state) => state.currentUser?.id ?? null)
-  return <SchedulesContent key={`${profileUserId}:${agentId}`} agentId={agentId} profileUserId={profileUserId} />
+  return <SchedulesContent key={`${profileUserId}:${agentId}`} agentId={agentId} profileUserId={profileUserId} addRequested={addRequested} onAddHandled={onAddHandled} />
 }

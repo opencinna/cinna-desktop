@@ -29,7 +29,12 @@ function attachmentName(a: ServiceCredentialAttachmentDto): string {
   if (a.state === 'account_unavailable') return 'Hidden until its account is available'
   return a.credential?.name ?? 'Missing credential'
 }
-export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
+export function ServiceCredentialsTab({ agent, addRequested = false, onAddHandled }: {
+  agent: LocalAgentDto
+  /** The header's Quick actions asked for this tab's add dialog; `onAddHandled` once it opened, or cannot. */
+  addRequested?: boolean
+  onAddHandled?: () => void
+}) {
   const attached = useCredentialAttachments(agent.id)
   const env = useOpenCredentialsFile(agent)
   const helper = useCredentialHelperStatus(agent.id, agent.kind === 'kit')
@@ -60,6 +65,13 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
    */
   const [lockEditing, setLockEditing] = useState<Record<string, boolean>>({})
   const rowEditing = Object.values(lockEditing).some(Boolean)
+  // Where Attach is disabled the request is dropped: the tab shows why.
+  const attachBlocked = pending || rowEditing
+  useEffect(() => {
+    if (!addRequested) return
+    if (!attachBlocked) setPicking(true)
+    onAddHandled?.()
+  }, [addRequested, attachBlocked, onAddHandled])
   /** An Edit opens nothing until the lock status is known, nor while a row holds a form. */
   const editBlocked = pending || rowEditing || editCredentials.pending
   // Reconnect starts the flow here and opens the attach modal on it: the modal shows a waiting flow.
@@ -156,7 +168,7 @@ export function ServiceCredentialsTab({ agent }: { agent: LocalAgentDto }) {
           : <> — <code>credentials/credentials.json</code> in this agent’s folder</>}. The agent’s scripts find it through <code>CINNA_SLOTS_FILE</code> (older helpers read <code>CINNA_CREDENTIALS_PATH</code>); values never go into environment variables or the prompt, which lists only names, types, Service URIs and availability.</p>
         <p className="mt-2">Attach credentials stored on this computer or shared from a signed-in Cinna account. Values in the file are readable by the executing agent{agent.kind === 'kit' && <>, and attached credentials take precedence over matching fields in <code>.env</code></>}.</p>
         <p className="mt-2">Detach removes a credential from the generated file; the credential itself remains.</p>
-      </SettingsInfoTip>} action={<SettingsButton disabled={pending || rowEditing} onClick={() => setPicking(true)}><Plus size={14} />Attach</SettingsButton>}>
+      </SettingsInfoTip>} action={<SettingsButton disabled={attachBlocked} onClick={() => setPicking(true)}><Plus size={14} />Attach</SettingsButton>}>
     {attached.data?.length === 0 && !flow && <p className="text-[var(--color-text-muted)]">No credentials attached.</p>}
     {groups.map(group => <section key={group.key} aria-label={group.label} className="space-y-2">
       <h4 className="flex items-center gap-2 text-[12px] font-semibold text-[var(--color-text-muted)]">{(() => {

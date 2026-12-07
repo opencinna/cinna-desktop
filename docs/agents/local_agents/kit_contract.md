@@ -316,7 +316,7 @@ No IPC, no renderer, no SQLite in this layer.
 
 ## Integration Points
 
-- [Open in… (Local Agent Tools)](open_in_tools.md) — Phase 4 of the same feature; hands a validated agent folder to the user's own assistant or editor. Shares the Agents Root concept
+- [Open in (Local Agent Tools)](open_in_tools.md) — Phase 4 of the same feature; hands a validated agent folder to the user's own assistant or editor. Shares the Agents Root concept
 - [Agents Home, Scanner & Folder Index](folder_index.md) — owns the workshops, and with them the install of the bundled kit into a `.cinna-kit/` that is missing, broken or the desktop's own
 - [Bare Agents & External Roots](bare_agents.md) — the other kind of folder agent: what a folder with only an instructions file is, and everything in this document it does not keep
 - [Main-Process Layering](../../development/main_layering/main_layering_llm.md) — `KitError` follows the standard `DomainError` code convention

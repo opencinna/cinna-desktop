@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useId, useRef, useState, type C
 import { AtSign, Blocks, Bot, ChevronRight, FolderOpen, Lock, Paperclip, SquareArrowOutUpRight, Workflow, X } from 'lucide-react'
 import { CONTEXT_MENU_ITEM, ContextMenu, useContextMenuAction } from '../ui/ContextMenu'
 import { MenuSwitchItem } from '../ui/MenuSwitchItem'
-import { MENU_SURFACE } from '../agents/local/OpenInMenu'
+import { MENU_SURFACE } from '../ui/menuClasses'
 import { ContextSubmenuItem } from '../ui/ContextSubmenu'
 import { ADDON_KIND } from '../agents/local/AddonRow'
 import { addonListItems } from '../agents/local/AgentAddonsTab'

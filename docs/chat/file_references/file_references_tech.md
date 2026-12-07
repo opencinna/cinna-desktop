@@ -383,7 +383,7 @@ None.
 - `MAX_AGENT_FILE_TEXT_BYTES` = 4 MB (`src/shared/agentFiles.ts`): the Save to Notes whole-file read cap, and the default for a read with no `use`; its `too_large` message is built from it.
 - `MAX_CLIPBOARD_TEXT_LENGTH` (`src/main/host/desktop/clipboard.ts`) is defined as `MAX_AGENT_FILE_COPY_BYTES`, so raising the copy cap raises the clipboard limit with it; set it below the copy cap and a file that read cleanly fails at the clipboard.
 - Resolve `staleTime` = 30 s (`useAgentFileRefs.ts`).
-- `localAgentsDefaultTool`: the Default Tool setting **Open** consults.
+- `localAgentsDefaultTool`: the Default Editor setting **Open** consults; written only by Settings → **Open files with**.
 - `DARWIN_DATA_VOLUME` and `VOLUME_ROOT_DEPTH`: the data-volume prefix, and mount depths for volume roots.
 
 ## Security

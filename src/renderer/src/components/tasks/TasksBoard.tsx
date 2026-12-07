@@ -14,7 +14,7 @@ import { normalizeStatusWord, type TaskBoardColumn } from '../../../../shared/fo
 import { useAgents } from '../../hooks/useAgents'
 import { useOpenTask, useSetTaskStatus } from '../../hooks/useTasks'
 import { unwrapIpcError } from '../../utils/ipcError'
-import { MENU_ITEM, MENU_SURFACE } from '../agents/local/OpenInMenu'
+import { MENU_ITEM, MENU_SURFACE } from '../ui/menuClasses'
 import { usePopover } from '../ui/usePopover'
 import { TaskStatusIcon } from './TaskStatusIcon'
 import { TaskAssigneeChip, taskAssigneeAgent } from './TaskAssigneeChip'

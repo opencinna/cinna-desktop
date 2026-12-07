@@ -140,7 +140,7 @@ test('A’s Remove sharing with delete is refused while B holds it; after B remo
   await test.step('B removes it from this computer: core drops B’s local install', async () => {
     await openAgent(b, name)
     await b.page.getByRole('button', { name: 'More actions' }).click()
-    await b.page.getByRole('menu', { name: 'Agent actions' }).getByRole('menuitem', { name: 'Remove from this computer…' }).click()
+    await b.page.getByRole('menu', { name: 'Agent actions' }).getByRole('menuitem', { name: 'Remove from this computer' }).click()
     const dialog = b.page.getByRole('dialog', { name: 'Remove from this computer' })
     await dialog.getByRole('button', { name: 'Remove from this computer', exact: true }).click()
     await expect(dialog).toHaveCount(0, { timeout: 60_000 })

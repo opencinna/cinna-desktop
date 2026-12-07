@@ -574,7 +574,7 @@ export async function runCommand(app: PersonApp, name: string, command: string):
   await row.getByRole('button', { name: 'Run', exact: true }).click()
 }
 
-/** ⋯ → Share with the team…, with each of `people` added at `access`, then Share. */
+/** ⋯ → Share with the team, with each of `people` added at `access`, then Share. */
 export async function shareWithTeam(
   app: PersonApp,
   name: string,
@@ -582,7 +582,7 @@ export async function shareWithTeam(
 ): Promise<void> {
   await openAgent(app, name)
   await app.page.getByRole('button', { name: 'More actions' }).click()
-  await app.page.getByRole('menu', { name: 'Agent actions' }).getByRole('menuitem', { name: 'Share with the team…' }).click()
+  await app.page.getByRole('menu', { name: 'Agent actions' }).getByRole('menuitem', { name: 'Share with the team' }).click()
   const dialog = app.page.getByRole('dialog', { name: 'Share with the team' })
   await expect(dialog.getByRole('textbox')).toHaveValue(name)
   for (const { person, access } of people) {

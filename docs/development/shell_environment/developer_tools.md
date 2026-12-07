@@ -33,7 +33,7 @@ Keep the app — and every engine, custom agent and MCP server it starts — wor
 ## Business Rules
 
 ### Never execute a stub
-- **Every caller about to execute a looked-up tool uses the usable-tool lookup, not `which()`.** Tool detection, the agent-folder git view and the handover git checks all do. `which()` keeps plain `PATH` semantics because the terminal and "Open in…" launch the user's own tools, and a stub there is the user's business
+- **Every caller about to execute a looked-up tool uses the usable-tool lookup, not `which()`.** Tool detection, the agent-folder git view and the handover git checks all do. `which()` keeps plain `PATH` semantics because the terminal and "Open in" launch the user's own tools, and a stub there is the user's business
 - **The handover check does not spawn a stub at all.** With no usable git it falls back as it does for a missing git — the static check for the handovers directory, `unknown` for a credential path — rather than popping a dialog per check
 - **Only `/usr/bin` names on the fixed list are stubs, and only on macOS.** A Homebrew `git` is never one. The list is the 78 hard links of the `xcrun` shim on a real macOS 15 `/usr/bin`
 - **An `unknown` tools state reads as absent for shimming, but never triggers a download.** Shimming a working git costs an agent a git; a wrong "installed" costs the user the dialog. Downloading 60 MB onto a machine that may well have a git is the one step that needs a real answer

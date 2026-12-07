@@ -211,7 +211,7 @@ export const SHARE_UI_TEXT = {
   keptCopy: (name: string) => `Your version is kept as ${name}.`,
   keptCopyUnnamed: 'Your version is kept as a copy beside this agent.',
   notCarried: (files: string) => `Some of this computer’s files didn’t come across: ${files}.`,
-  shareWithTeam: 'Share with the team…',
+  shareWithTeam: 'Share with the team',
   shareWithTeamTitle: 'Share with the team',
   shareWithTeamBody:
     'Put this agent in the catalog for the people you choose here, or for everyone on this server. You can change who has it later.',
@@ -307,7 +307,7 @@ export const SHARE_UI_TEXT = {
   deleteNoAccess: 'Only a maintainer can delete it from the catalog.',
   noLongerSharedNote: (name: string) => `${name} is no longer shared with the team.`,
   removeFromComputer: 'Remove from this computer',
-  removeFromComputerMenu: 'Remove from this computer…',
+  removeFromComputerMenu: 'Remove from this computer',
   removeFromComputerBody: (name: string) =>
     `Remove ${name} from this computer? Its folder goes to the Trash and can be put back from there. The team’s version stays in the catalog, untouched — you can Get it again any time.`,
   get: 'Get',

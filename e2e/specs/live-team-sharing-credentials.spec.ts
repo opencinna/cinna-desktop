@@ -251,7 +251,7 @@ test('a tracked .env at the agent root refuses Share with the team before anythi
 
   await openAgent(a, name)
   await a.page.getByRole('button', { name: 'More actions' }).click()
-  await a.page.getByRole('menu', { name: 'Agent actions' }).getByRole('menuitem', { name: 'Share with the team…' }).click()
+  await a.page.getByRole('menu', { name: 'Agent actions' }).getByRole('menuitem', { name: 'Share with the team' }).click()
   const dialog = a.page.getByRole('dialog', { name: 'Share with the team' })
   await expect(dialog.getByRole('textbox')).toHaveValue(name)
   await dialog.getByRole('button', { name: 'Share', exact: true }).click()

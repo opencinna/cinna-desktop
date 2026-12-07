@@ -22,7 +22,7 @@ import {
   ENGINE_AUTH_KEY
 } from './engineQueryKeys'
 import { APP_SETTINGS_KEY, useAppSettings, useSetAppSetting } from './useAppSettings'
-import { launchableTools, resolveDefaultTool } from '../utils/localAgents'
+import { launchableTools } from '../utils/localAgents'
 import { unwrapIpcError } from '../utils/ipcError'
 
 export const LOCAL_TOOLS_KEY = ['local-tools'] as const
@@ -429,32 +429,28 @@ export function useOpenIn() {
   })
 }
 
-/**
- * The tool a folder opens in by default, resolved against what is installed.
- *
- * `tool` is null both when nothing is set and when the set tool is no longer
- * detected — either way the page has to ask. `launchable` is every installed
- * assistant and editor, in the order the Open-in menu lists them.
- */
-export function useDefaultTool(): {
-  tool: DetectedTool | null
-  launchable: DetectedTool[]
-} {
+/** Every installed assistant and editor, in the fixed order ⋯ → Open in lists them. */
+export function useLaunchableTools(): DetectedTool[] {
   const { data: tools } = useLocalTools()
-  const { data: settings } = useAppSettings()
-  return useMemo(() => {
-    const launchable = launchableTools(tools ?? [])
-    const tool = resolveDefaultTool(launchable, settings?.localAgentsDefaultTool ?? '')
-    return { tool, launchable }
-  }, [tools, settings?.localAgentsDefaultTool])
+  return useMemo(() => launchableTools(tools ?? []), [tools])
 }
 
 /**
- * Remember a tool as the default. Called from the Open-in menu on every pick —
- * the last choice is the default — and from Settings, where `null` clears it
- * back to "ask".
+ * The editor a file clicked in chat opens in (main's `findDefaultEditor`), and
+ * the installed editors to choose from. `editor` is null when none is set or
+ * the set tool is not an installed editor: main then uses the system's choice.
  */
-export function useSetDefaultTool(): (toolId: LocalToolId | null) => void {
+export function useDefaultEditor(): { editor: DetectedTool | null; editors: DetectedTool[] } {
+  const editors = useAvailableTools('editor')
+  const { data: settings } = useAppSettings()
+  return {
+    editor: editors.find((tool) => tool.id === settings?.localAgentsDefaultTool) ?? null,
+    editors
+  }
+}
+
+/** Set the editor files open in; `null` clears it. Written from Settings only. */
+export function useSetDefaultEditor(): (toolId: LocalToolId | null) => void {
   const setSetting = useSetAppSetting()
   return (toolId) => {
     setSetting.mutate({ key: 'localAgentsDefaultTool', value: toolId ?? '' })

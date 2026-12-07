@@ -110,3 +110,16 @@ it('has no Refresh button and refetches whenever the tab is opened', async () =>
   render(<QueryClientProvider client={client}><SchedulesTab agentId="agent" /></QueryClientProvider>)
   await waitFor(() => expect(editor).toHaveBeenCalledTimes(1))
 })
+it('opens New schedule for the header Add only on this mount\'s own read, never a cached stamp', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['local-schedules', 'profile', 'agent'], { items: [item], stamp: { ...stamp, hash: 'old' } })
+  let answer: (value: unknown) => void = () => {}
+  editor.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+  const handled = vi.fn()
+  render(<QueryClientProvider client={client}><SchedulesTab agentId="agent" addRequested onAddHandled={handled} /></QueryClientProvider>)
+  expect(screen.queryByRole('dialog', { name: 'New schedule' })).toBeNull()
+  expect(handled).not.toHaveBeenCalled()
+  await act(async () => answer({ items: [item], stamp }))
+  expect(await screen.findByRole('dialog', { name: 'New schedule' })).toBeTruthy()
+  expect(handled).toHaveBeenCalled()
+})

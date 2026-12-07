@@ -14,7 +14,7 @@ import { linkSandboxAccount } from '../fixtures/jobRemoteService'
  * keeps only the decision that is actually the desktop's — whether this machine
  * shows the agent at all — so the menu is exactly **Open on the server**, then
  * **Disable in Desktop App**, and nothing destructive. The regression this
- * guards is the menu that used to offer both `Delete agent…` and
+ * guards is the menu that used to offer both `Delete` and
  * `Uninstall agent…`, the second of them even for an agent the user created on
  * the server themselves (cinna-server stamps a non-null `bundle_id` on every
  * remote agent, so "has a bundle" never meant "is somebody's catalog install").
@@ -178,7 +178,7 @@ test('a Cinna-hosted agent offers its page on the server and nothing destructive
       await page.getByRole('button', { name: 'More actions', exact: true }).click()
       const menu = page.getByRole('menu', { name: 'Agent actions', exact: true })
       await expect(menu.getByRole('menuitem')).toHaveText(['Open on the server', 'Disable in Desktop App'])
-      await expect(menu.getByRole('menuitem', { name: 'Delete agent…' })).toHaveCount(0)
+      await expect(menu.getByRole('menuitem', { name: 'Delete', exact: true })).toHaveCount(0)
       await expect(menu.getByRole('menuitem', { name: /Uninstall/ })).toHaveCount(0)
       await page.screenshot({ path: testInfo.outputPath('remote-agent-actions.png') })
     })
@@ -210,7 +210,7 @@ test('a Cinna-hosted agent offers its page on the server and nothing destructive
       await expect(page.getByRole('heading', { name: A2A_AGENT, level: 1 })).toBeVisible()
       await page.getByRole('button', { name: 'More actions', exact: true }).click()
       const menu = page.getByRole('menu', { name: 'Agent actions', exact: true })
-      await expect(menu.getByRole('menuitem')).toHaveText(['Delete agent…'])
+      await expect(menu.getByRole('menuitem')).toHaveText(['Delete'])
       await expect(menu.getByRole('menuitem', { name: 'Open on the server' })).toHaveCount(0)
     })
 

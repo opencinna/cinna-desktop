@@ -110,7 +110,7 @@ Its corollary is the rule the pruning code is written around: **a scan can only 
 
 `addRoot` refuses a folder that **contains, or is contained by**, a root already registered.
 
-- Every registered root is handed to the "Open in…" path guard as an allowed area. Adopting `~/Documents` — the parent of the default home — would widen that guard to the whole subtree, so anything that can reach the open-in channel could open any folder beneath it. The guard is careful, but it is only ever as good as the roots it is given, and nothing else validates those. See [Open in Tools](open_in_tools.md)
+- Every registered root is handed to the "Open in" path guard as an allowed area. Adopting `~/Documents` — the parent of the default home — would widen that guard to the whole subtree, so anything that can reach the open-in channel could open any folder beneath it. The guard is careful, but it is only ever as good as the roots it is given, and nothing else validates those. See [Open in Tools](open_in_tools.md)
 - Overlap also sets the per-root prune scoping against itself: two roots would claim the same folders, and each scan would see the other's agents as absent
 
 The rule is kept identically by `addExternalRoot`, and it matters *more* there: an external root is by definition somewhere outside the agents home, so it is the one a user is most likely to point at a parent of. It is also checked **first** in the adopt preview, before anything about what the folder contains.
@@ -317,7 +317,7 @@ Files on disk  ── truth ──►  agents rows + agent_roots rows  ── de
 - [The Agents Folder Question](home_access.md) — the gate in front of the *first* creation of the home on macOS: why the app asks before the system does, and what the rest of the app shows while the question stands
 - [Bare Agents & External Roots](bare_agents.md) — the second kind of root: what the walk finds, where a manifest-less agent's identity and state come from, and everything a folder gives up by keeping none of the contract
 - [Agents Folder Updates](folder_updates.md) — fast-forwarding a registered root that is a git working tree, and the rescan that follows
-- [Open in… (Local Agent Tools)](open_in_tools.md) — the registered roots are exactly the allowed area of its path guard, registered by this slice at IPC registration. Until that runs, open-in refuses everything
+- [Open in (Local Agent Tools)](open_in_tools.md) — the registered roots are exactly the allowed area of its path guard, registered by this slice at IPC registration. Until that runs, open-in refuses everything
 - [Agents](../agents/agents.md) — folder agents join the same merged agents list, the same id-prefix scope resolution, and the same `enabled` toggle
 - [Agent Drivers & Readiness](../drivers/drivers.md) — the `driver` and `driver_config` columns the scan writes, the driver that re-reads the folder's engine on every turn, and folder readiness as the first rung of an agent's readiness
 - [Settings Scope](../../core/settings_scope/settings_scope.md) — folder agents are machine-local and live in the default (settings) scope

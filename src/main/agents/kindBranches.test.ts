@@ -382,10 +382,10 @@ const OWNERSHIP: { file: string; category: Category; count: number; why: string 
     why: 'shared by the task page (assignee, handover origin) and the job page (its agents): a server-owned row hidden from the desktop has a name and no page, and a folder id opens the local page where any other opens the external one — the sidebar’s own split; nothing is run or sent'
   },
   {
-    file: 'src/renderer/src/components/agents/local/OpenInMenu.tsx',
+    file: 'src/renderer/src/components/agents/local/QuickActionsMenu.tsx',
     category: 'kind',
-    count: 1,
-    why: 'offers "Open credentials/.env" only where the folder format has that file: a bare folder declares no credential slots and the desktop never seeds one — the same format fact that hides the Folder tab’s Credentials card'
+    count: 2,
+    why: 'offers "Open credentials/.env" only where the folder format has that file: a bare folder declares no credential slots and the desktop never seeds one — the same format fact that hides the Folder tab’s Credentials card — and "Add schedule" only where the page has a Schedules tab, which a bare folder’s does not'
   }
 ]
 

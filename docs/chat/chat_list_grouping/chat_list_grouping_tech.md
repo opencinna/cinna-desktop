@@ -7,7 +7,7 @@
 - Renderer — pure logic: `src/renderer/src/components/chat/chatGroups.ts`; the Active block's test reuses `unreadResultIndicator` from `src/renderer/src/components/ui/runResultIndicators.ts`.
 - Renderer — components: `src/renderer/src/components/chat/ChatList.tsx` (`ChatList`, `GroupChatsMenu`, `usePointerOnList`), `src/renderer/src/components/chat/ChatGroupHeader.tsx` (`ChatGroupHeader`, `StartChatButton`), `WhoIcon` exported from `src/renderer/src/components/chat/ChatItemTooltip.tsx`.
 - Renderer — state: `src/renderer/src/stores/ui.store.ts`; `src/renderer/src/stores/chat.store.ts` (`activeChatId`, `isStreaming`) for the Active block; the `renaming` flag in `src/renderer/src/components/chat/chatDragContext.ts`; the one-shot consumer in `src/renderer/src/components/layout/ChatWorkspace.tsx`.
-- Shared with other surfaces: `usePopover('right')` from `src/renderer/src/components/ui/usePopover.ts`, `MENU_ITEM` from `src/renderer/src/components/agents/local/OpenInMenu.tsx`.
+- Shared with other surfaces: `usePopover('right')` from `src/renderer/src/components/ui/usePopover.ts`, `MENU_ITEM` from `src/renderer/src/components/ui/menuClasses.ts`.
 
 ## Database Schema
 

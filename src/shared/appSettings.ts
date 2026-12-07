@@ -129,17 +129,13 @@ export interface AppSettingsSchema {
    */
   localAgentsAntigravityPath: string
   /**
-   * The developer tool a local agent folder opens in by default — a
-   * {@link LocalToolId} of a `cli-assistant` or `editor`, or empty for "ask".
-   * The agent page's Open-in button launches it in one click, and picking a
-   * tool from that button's menu (or from the new-agent flow) rewrites it:
-   * most people build every agent with the same assistant, so the last
-   * choice is the right default and nobody should have to go to Settings to
-   * say so. Settings → Local Agents can still set or clear it explicitly.
+   * The editor a text or code file clicked in chat opens in — a
+   * {@link LocalToolId}, or empty for the system's choice. Set in Settings →
+   * Agents only. An older install may hold a `cli-assistant` id here, from
+   * when this was also the tool agent folders opened in: it reads as none.
    *
-   * Validated against the known ids, not against what is installed: a tool
-   * can be uninstalled after being chosen, and the renderer resolves the id
-   * against the detected list on every read, falling back to "ask".
+   * Validated against the known ids, not against what is installed: main
+   * (`findDefaultEditor`) and the renderer resolve it on every read.
    */
   localAgentsDefaultTool: string
   /**

@@ -25,27 +25,12 @@ export { describedAs }
 
 /**
  * The installed tools a folder can be opened with, assistants before editors,
- * in detection order within each kind. The order the Open-in menu shows and
- * the new-agent flow offers.
+ * in detection order within each kind. The order ⋯ → Open in shows.
  */
 export function launchableTools(tools: readonly DetectedTool[]): DetectedTool[] {
   return LAUNCHABLE_TOOL_KINDS.flatMap((kind) =>
     tools.filter((tool) => tool.available && tool.kind === kind)
   )
-}
-
-/**
- * The default tool, if it is set **and** installed. A setting naming a tool
- * that has since been uninstalled (or was set on another machine's idea of
- * PATH) resolves to null — "ask" — rather than to a button that fails after
- * the click.
- */
-export function resolveDefaultTool(
-  launchable: readonly DetectedTool[],
-  settingId: string
-): DetectedTool | null {
-  if (settingId === '') return null
-  return launchable.find((tool) => tool.id === settingId) ?? null
 }
 
 /**

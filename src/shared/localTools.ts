@@ -52,8 +52,7 @@ export type LocalToolKind = 'cli-assistant' | 'editor' | 'runtime'
 export type LocalToolSource = 'path' | 'app-bundle' | 'managed'
 
 /**
- * The kinds a folder can be *opened with*, and so the only kinds that may be
- * the user's default tool. A `runtime` tool is detected for feature gating
+ * The kinds a folder can be *opened with*. A `runtime` tool is detected for feature gating
  * and never launched.
  */
 export const LAUNCHABLE_TOOL_KINDS: readonly LocalToolKind[] = ['cli-assistant', 'editor']

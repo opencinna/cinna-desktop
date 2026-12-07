@@ -62,7 +62,7 @@ import { MANIFEST_FILE } from '../../src/shared/kit/manifest'
  *     (write-only; the next read gets the new value, no prompt), Reveal behind the prompt (shown,
  *     then masked; refused, nothing shown), Remove (in-card confirm; the row goes and the record
  *     is detached).
- *   - X2 (round 3): on a locked agent the Credentials card header, the Open in menu, the Folder
+ *   - X2 (round 3): on a locked agent the Credentials card header, the Quick actions menu, the Folder
  *     tab's `credentials/.env` row and the runtime panel's secrets link each open the `Edit
  *     credentials` dialog, with nothing handed to the OS shell and no `credentials/.env` created;
  *     a protected row's Edit opens it focused on that slot's row. Screenshots under
@@ -1100,9 +1100,9 @@ test('X2 a locked agent’s entry points read Edit credentials and open the dial
     await expectDialogOnly()
   })
 
-  await test.step('Open in menu: the item reads Edit credentials', async () => {
-    await page().getByRole('button', { name: 'More ways to open this folder' }).or(page().getByRole('button', { name: 'Open in…' })).click()
-    const menu = page().getByRole('menu', { name: 'Open this folder in' })
+  await test.step('Quick actions menu: the item reads Edit credentials', async () => {
+    await page().getByRole('button', { name: 'Quick actions', exact: true }).click()
+    const menu = page().getByRole('menu', { name: 'Quick actions', exact: true })
     await expect(menu.getByRole('menuitem', { name: 'Open credentials/.env', exact: true })).toHaveCount(0)
     await menu.getByRole('menuitem', { name: 'Edit credentials', exact: true }).click()
     await expect(menu).toBeHidden()

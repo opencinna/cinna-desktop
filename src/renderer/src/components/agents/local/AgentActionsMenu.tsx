@@ -1,6 +1,9 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  AppWindow,
+  ChevronRight,
+  Code2,
   Fingerprint,
   FolderOpen,
   MoreHorizontal,
@@ -11,6 +14,8 @@ import {
   Trash2,
   Users
 } from 'lucide-react'
+import { CONTEXT_MENU_ITEM } from '../../ui/ContextMenu'
+import { ContextSubmenuItem } from '../../ui/ContextSubmenu'
 import { usePopover } from '../../ui/usePopover'
 import { useUIStore } from '../../../stores/ui.store'
 import {
@@ -21,11 +26,12 @@ import {
   useRescanLocalAgents,
   useStampAgentIdentity
 } from '../../../hooks/useLocalAgents'
-import { useOpenIn } from '../../../hooks/useLocalTools'
+import { useLaunchableTools, useOpenIn } from '../../../hooks/useLocalTools'
+import { actionForTool, type DetectedTool } from '../../../../../shared/localTools'
 import { MANIFEST_FILE } from '../../../../../shared/kit/manifest'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
 import { unwrapIpcError } from '../../../utils/ipcError'
-import { MENU_ITEM, MENU_SURFACE } from './OpenInMenu'
+import { MENU_ITEM, MENU_SURFACE } from '../../ui/menuClasses'
 import { useListedShareStatus, useShareWithTeam, useTeamLibrary } from '../../../hooks/useSharing'
 import { useAuthStore } from '../../../stores/auth.store'
 import { SHARE_UI_TEXT, shareRefusalSentence } from '../../../utils/shareText'
@@ -35,9 +41,10 @@ import { DeleteAgentDialog, RenameAgentDialog, deleteActionLabel, hasTeamVersion
 /**
  * The ⋯ menu: everything a user does to an agent *occasionally*.
  *
- * Rescan, reveal and a bare terminal used to be header buttons; they earned
- * their space poorly against Start chat and Open in, which are what the page is
- * for. Stamp identity only appears for a legacy folder — it is the one write
+ * Open in comes first: a submenu of the installed assistants and editors, in
+ * a fixed order; a pick launches the tool at the folder and is not remembered.
+ * The launch mutation is this component's, as the submenu unmounts with the pick.
+ * Stamp identity only appears for a legacy folder — it is the one write
  * here, and the banner above the tabs still explains why it is offered.
  * Rename and Delete come last, after a separator, and both open a dialog.
  *
@@ -52,7 +59,7 @@ import { DeleteAgentDialog, RenameAgentDialog, deleteActionLabel, hasTeamVersion
  */
 interface AgentActionsMenuProps {
   agent: LocalAgentDto
-  /** The page's single error slot — shared with `OpenInMenu`. */
+  /** The page's single error slot — shared with `QuickActionsMenu`. */
   onError: (message: string | null) => void
 }
 
@@ -60,6 +67,7 @@ export function AgentActionsMenu({ agent, onError }: AgentActionsMenuProps): Rea
   const menu = usePopover<HTMLButtonElement>('below-right')
   const rescan = useRescanLocalAgents()
   const openIn = useOpenIn()
+  const tools = useLaunchableTools()
   const uploads = useOpenAgentUploads()
   const stamp = useStampAgentIdentity()
   const setActiveLocalAgentId = useUIStore((s) => s.setActiveLocalAgentId)
@@ -115,6 +123,14 @@ export function AgentActionsMenu({ agent, onError }: AgentActionsMenuProps): Rea
   }
   const report = (err: unknown, fallback: string): void => onError(unwrapIpcError(err, fallback))
 
+  const launchTool = (tool: DetectedTool): void =>
+    run(() =>
+      openIn.mutate(
+        { folder: agent.path, toolId: tool.id, action: actionForTool(tool) },
+        { onError: (err) => report(err, 'Could not open that.') }
+      )
+    )
+
   // Invariant 3 applies to stamping like every other write: the stamp handed
   // back is the one this render read, not one taken at click time.
   const manifestStamp = agent.stamps[MANIFEST_FILE] ?? null
@@ -144,6 +160,35 @@ export function AgentActionsMenu({ agent, onError }: AgentActionsMenuProps): Rea
             style={menu.style}
             className={MENU_SURFACE}
           >
+            <ContextSubmenuItem
+              label="Open in"
+              trigger={
+                <>
+                  <AppWindow size={12} aria-hidden="true" />
+                  <span className="flex-1">Open in</span>
+                  <ChevronRight size={12} aria-hidden="true" className="text-[var(--color-text-muted)]" />
+                </>
+              }
+            >
+              {tools.map((tool) => (
+                <button
+                  key={tool.id}
+                  type="button"
+                  role="menuitem"
+                  className={CONTEXT_MENU_ITEM}
+                  disabled={openIn.isPending}
+                  onClick={() => launchTool(tool)}
+                >
+                  {tool.kind === 'editor' ? <Code2 size={12} /> : <TerminalSquare size={12} />}
+                  <span className="flex-1 truncate">{tool.label}</span>
+                </button>
+              ))}
+              {tools.length === 0 && (
+                <div className="px-2 py-1 text-[10px] text-[var(--color-text-muted)]">
+                  No coding assistant or editor found. Install one, then Refresh in Settings → Agents.
+                </div>
+              )}
+            </ContextSubmenuItem>
             <button
               type="button"
               role="menuitem"
@@ -256,7 +301,7 @@ export function AgentActionsMenu({ agent, onError }: AgentActionsMenuProps): Rea
               onClick={() => run(() => setRenaming(true))}
             >
               <Pencil size={12} />
-              Rename agent…
+              Rename
             </button>
             <button
               type="button"

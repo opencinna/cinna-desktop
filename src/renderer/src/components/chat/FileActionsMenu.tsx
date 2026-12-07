@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Check, Copy, Download, ExternalLink, FolderOpen, Globe, Loader2, MoreHorizontal, Pin, PinOff, Upload } from 'lucide-react'
 import { usePopover } from '../ui/usePopover'
 import { MODAL_HEADER_ICON } from '../ui/modalHeader'
-import { MENU_ITEM, MENU_SURFACE } from '../agents/local/OpenInMenu'
+import { MENU_ITEM, MENU_SURFACE } from '../ui/menuClasses'
 
 /**
  * Marks a surface the file preview owns although it is portaled outside the

@@ -133,7 +133,7 @@ Eligibility requires a remote `agent` target and target ID, excludes explicit `c
 
 1. **Default → Local Development** shows the managed cinna-cli executable path and the version that executable reports. An editable checkout can differ from a server pin or an older installation stamp; the readout must describe the executable, not the stamp. Missing installation and an installed executable with an unknown version are distinct states.
 2. **Developer Tools** on that page reports detected tools and the bundled kit contract. When the managed Cinna CLI is installed, its row uses that executable's version and path and says **(managed)**; a newer shell `cinna` must not make the desktop appear compatible. Without a managed installation the row retains the detected tool result. OpenCode reports the engine resolver's actual binary, including a configured or downloaded copy.
-3. **OpenCode Path** below the table changes the installation-wide executable override. Runtime selection and Open agents with remain under Default → Agents → Runtime. See [engine configuration](../local_agents/engine_tech.md#configuration).
+3. **OpenCode Path** below the table changes the installation-wide executable override. Runtime selection and Open files with remain under Default → Agents → Runtime. See [engine configuration](../local_agents/engine_tech.md#configuration).
 4. **Profile → Local Development** renders workspace status, setup/repair, Open folder and the server's consent. It remounts on account changes so pending page controls do not carry over. The profile page never uses shared CLI presence as proof that this account's workspace is ready.
 
 ### Updating the managed Cinna CLI

@@ -89,7 +89,7 @@ Let a team work on the same folder agent from several machines. A `Local/<slug>/
 
 ### Sharing an agent with the team for the first time
 
-1. **⋯ → Share with the team…** on a kit agent that is not shared yet, on a Cinna account whose catalog listing answered
+1. **⋯ → Share with the team** on a kit agent that is not shared yet, on a Cinna account whose catalog listing answered
 2. The dialog asks a **Name**, pre-filled from the manifest, then who gets it: **Who can use it** with a **Make public** button (globe) on the heading's right — the People list's own button, and the skill Share dialog's — and **People**, found by name or email and each added as **Can use** unless changed. The list starts as **Only you, for now.**, or **No one named — add people who may change it.** while it is public. Pressing **Make public** puts an **Everyone on this server** row, with a globe and an X, at the top of the chosen list and takes the button away; the X turns it off again. Focus moves between the button and that X, so the keyboard never lands on nothing, and a second removal within 500 ms is ignored (a double click would otherwise take the next row too). Unlike a skill, a person at **Can use** is still sent beside Everyone and is not struck through: core keeps an agent's grants under `public`, so removing Everyone later (its X, or in People) leaves them their access. There is no description field: the manifest's description is sent as it is. **Share** creates the agent in the catalog for the sharer (as maintainer) and the people chosen — one request, so it exists for nobody else at any moment — and only then sends this folder as its first version. The folder stays where it is. An agent whose `cinna-agent.json` has no `id` is refused before anything reaches the server, since the catalog binds the entry to that id for good
 3. An agent whose team version was **deleted from the library** is offered Share with the team again. Its badge reads "No longer shared". Main first re-reads the library rather than trusting the cache. The restart goes ahead only when all three hold:
    - that read was a real listing, not a `404`/`403` standing in as empty
@@ -101,7 +101,7 @@ Let a team work on the same folder agent from several machines. A `Local/<slug>/
 
 ### Removing a shared agent
 
-1. **⋯ → Remove from this computer…** opens a dialog of that title: the folder goes to the Trash, the team's version stays in the catalog, untouched, and the user can Get it again any time
+1. **⋯ → Remove from this computer** opens a dialog of that title: the folder goes to the Trash, the team's version stays in the catalog, untouched, and the user can Get it again any time
 2. While this machine has changes the team does not have, main refuses and names up to three of the files: removing would lose them
 
 ### Removing sharing
@@ -368,7 +368,7 @@ Catalog (Runs on your computer tiles) / share badge / Bring together banner / Sh
 
 ## Integration Points
 
-- [Agents Tab & Agent Page](agents_tab.md) — the share badge in the chat-mode runtime row, the **Sharing** settings tab, the ⋯ menu's **Share with the team…** and **Remove from this computer…**
+- [Agents Tab & Agent Page](agents_tab.md) — the share badge in the chat-mode runtime row, the **Sharing** settings tab, the ⋯ menu's **Share with the team** and **Remove from this computer**
 - [Bundles Catalog](../bundles_catalog/bundles_catalog.md) — the Catalog dialog that lists shared agents among every other kind of item, from the same cached listing
 - [Agents Folder Updates](folder_updates.md) — the root-level git panel, whose never-write rule still holds for roots
 - [Local Agents Are Not Synced](local_only.md) — the product position this is a deliberate exception to, for shared agents only

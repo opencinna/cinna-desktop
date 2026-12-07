@@ -5,7 +5,7 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { AnimatedCollapse } from '../ui/AnimatedCollapse'
 import { usePopover } from '../ui/usePopover'
-import { MENU_ITEM } from '../agents/local/OpenInMenu'
+import { MENU_ITEM } from '../ui/menuClasses'
 
 /**
  * `accent` is an offer, not a problem (a skill link's Add to agent): a panel

@@ -92,8 +92,12 @@ vi.mock('./ReadinessStrip', () => ({
   ReadinessStrip: ({ drafting }: { drafting: boolean }) =>
     createElement('div', { 'data-marker': 'readiness-strip', 'data-drafting': String(drafting) })
 }))
-// The menu classes stay: the shared ContextMenu (through the sharing lists) builds on them.
-vi.mock('./OpenInMenu', () => ({ OpenInMenu: marker('open-in'), MENU_ITEM: '', MENU_SURFACE: '' }))
+vi.mock('./QuickActionsMenu', () => ({
+  QuickActionsMenu: ({ onAdd }: { onAdd: (target: string) => void }) =>
+    createElement('div', { 'data-marker': 'add-menu' }, 'add-menu',
+      ...['credentials', 'addons', 'schedules'].map((target) =>
+        createElement('button', { key: target, type: 'button', onClick: () => onAdd(target) }, `add ${target}`)))
+}))
 vi.mock('./AgentActionsMenu', () => ({ AgentActionsMenu: marker('actions') }))
 vi.mock('./sharing/AgentShareBadge', () => ({
   AgentShareBadge: ({ onOpenSharing }: { onOpenSharing: () => void }) =>
@@ -165,7 +169,8 @@ vi.mock('./PermissionsCard', () => ({ PermissionsCard: marker('permissions-card'
 vi.mock('./security/AgentVaultSection', () => ({ AgentVaultSection: marker('agent-vault-section') }))
 const addonsBadge: { count: number; problems: number; skills?: number } = { count: 0, problems: 0 }
 vi.mock('./AgentAddonsTab', () => ({
-  AgentAddonsTab: marker('addons-tab'),
+  AgentAddonsTab: ({ addRequested, onAddHandled }: { addRequested?: boolean; onAddHandled?: () => void }) =>
+    createElement('div', { 'data-marker': 'addons-tab', 'data-add': String(addRequested), onClick: onAddHandled }, 'addons-tab'),
   useAddonsBadge: () => addonsBadge
 }))
 
@@ -216,9 +221,9 @@ describe('LocalAgentPage — an agent in a vault', () => {
     renderPage(vaulted())
     const title = screen.getByRole('heading', { level: 1 })
     expect(within(title).getByRole('img', { name: 'In a vault' })).toBeTruthy()
-    // Open in…, the ⋯ menu (reveal, terminal, rename, trash) and the path's
+    // Add, the ⋯ menu (reveal, terminal, rename, trash) and the path's
     // Reveal all act on a folder that is inside the vault, not on this Mac.
-    expect(screen.queryByText('open-in')).toBeNull()
+    expect(screen.queryByText('add-menu')).toBeNull()
     expect(screen.queryByText('actions')).toBeNull()
     expect(screen.queryByRole('button', { name: /reveal/i })).toBeNull()
   })
@@ -272,7 +277,7 @@ describe('LocalAgentPage — an agent in a vault', () => {
   it('draws a host agent without the lock and with its folder actions', () => {
     renderPage(agent())
     expect(screen.queryByRole('img', { name: 'In a vault' })).toBeNull()
-    expect(screen.getByText('open-in')).toBeTruthy()
+    expect(screen.getByText('add-menu')).toBeTruthy()
     expect(screen.getByText('actions')).toBeTruthy()
   })
 })
@@ -456,9 +461,23 @@ describe('LocalAgentPage — drafting', () => {
 })
 
 describe('LocalAgentPage — layout', () => {
-  it('puts Open in, Start chat, the actions menu and the runtime panel above the tabs', () => {
+  it('Add opens the settings tab with a one-shot request, dropped when the user leaves the tab first', () => {
     renderPage()
-    expect(screen.getByText('open-in')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'add addons' }))
+    expect(screen.getByText('addons-tab').dataset.add).toBe('true')
+    // The tab opened its dialog.
+    fireEvent.click(screen.getByText('addons-tab'))
+    expect(screen.getByText('addons-tab').dataset.add).toBe('false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'add addons' }))
+    fireEvent.click(screen.getByRole('tab', { name: /overview/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /addons/i }))
+    expect(screen.getByText('addons-tab').dataset.add).toBe('false')
+  })
+
+  it('puts Add, Start chat, the actions menu and the runtime panel above the tabs', () => {
+    renderPage()
+    expect(screen.getByText('add-menu')).toBeTruthy()
     expect(screen.getByText('actions')).toBeTruthy()
     expect(screen.getByText('runtime')).toBeTruthy()
     expect(screen.getByRole('tablist', { name: /agent details/i })).toBeTruthy()

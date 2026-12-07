@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import type { LocalAgentDto, LocalAgentPluginCredentials, LocalAgentSkill } from '../../../../../shared/localAgents'
 import type { AddonKind } from '../../../../../shared/addons/directory'
@@ -202,11 +202,16 @@ const PLUGIN_TEXT = {
  */
 export function AgentAddonsTab({
   agent,
-  onFinishSetup
+  onFinishSetup,
+  addRequested = false,
+  onAddHandled
 }: {
   agent: LocalAgentDto
   /** Opens the agent's Finish setting up dialog, which the page owns. */
   onFinishSetup?: () => void
+  /** The header's Quick actions asked for this tab's add dialog; `onAddHandled` once it opened, or cannot. */
+  addRequested?: boolean
+  onAddHandled?: () => void
 }): React.JSX.Element {
   const { data: ids, error: idsError } = useAgentMcpProviders(agent.id)
   const { data: providers } = useMcpProviders()
@@ -216,6 +221,11 @@ export function AgentAddonsTab({
   const openPath = useOpenAgentPath()
   // Open, and at which entry: a manifest connector's Set up opens it straight at that entry's detail.
   const [picking, setPicking] = useState<false | { initial?: { ref: AddonRef | null; query: string } }>(false)
+  useEffect(() => {
+    if (!addRequested) return
+    setPicking({})
+    onAddHandled?.()
+  }, [addRequested, onAddHandled])
   // The engine the agent runs on, as the launcher decides it: a plugin's "Works with" lists it first.
   const engine = agent.resolvedRuntime.engine
   const [kindFilter, setKindFilter] = useState<AddonKind | 'all'>('all')

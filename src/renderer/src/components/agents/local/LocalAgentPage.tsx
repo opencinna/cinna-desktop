@@ -19,7 +19,7 @@ import { VaultEnginePanel } from './security/VaultEnginePanel'
 import { useAgentGrants } from '../../../hooks/useVault'
 import { AgentsEmptyPane } from './AgentsEmptyPane'
 import { ReadinessStrip } from './ReadinessStrip'
-import { OpenInMenu } from './OpenInMenu'
+import { QuickActionsMenu, type AgentAddTarget } from './QuickActionsMenu'
 import { AgentTypeIcon } from '../AgentTypeIcon'
 import { AgentActionsMenu } from './AgentActionsMenu'
 import { AgentDetailsButton } from '../AgentDetailsButton'
@@ -102,8 +102,8 @@ function addonsBadgeTitle(count: number, skills: number, problems: number): stri
 /**
  * A folder agent's page.
  *
- * Above the fold: what the user *does* with an agent — open its folder in
- * their own tool, start a chat, and choose what it runs with. The page used to
+ * Above the fold: what the user *does* with an agent — add to it, start a
+ * chat, and choose what it runs with. The page used to
  * be eleven stacked cards, each a viewer over one file, which was faithful to
  * the folder and useless as a control surface: the runtime picker was the
  * seventh card down. Everything that is information rather than a control now
@@ -155,7 +155,18 @@ export function LocalAgentPage(): React.JSX.Element {
     setTab(tabRequest)
     setTabRequest(null)
   }, [tabRequest, setTabRequest])
-  // One slot for every header action's refusal (Open in, Rescan, Reveal,
+  /**
+   * The header's Quick actions: which tab should open its add dialog, and for which
+   * agent. One-shot — the tab clears it — and dropped when the user leaves
+   * that tab or agent first, so a dialog never opens on a later visit.
+   */
+  const [addRequest, setAddRequest] = useState<{ agentId: string; target: AgentAddTarget } | null>(null)
+  const clearAddRequest = useCallback((): void => setAddRequest(null), [])
+  useEffect(() => {
+    if (!addRequest) return
+    if (mode !== 'settings' || tab !== addRequest.target || activeLocalAgentId !== addRequest.agentId) setAddRequest(null)
+  }, [addRequest, mode, tab, activeLocalAgentId])
+  // One slot for every header action's refusal (Quick actions, Open in, Rescan, Reveal,
   // Terminal, Stamp). Two menus each drawing their own absolutely-positioned
   // message produced two unreadable overlapping boxes; and an old message
   // must not outlive the next action.
@@ -318,6 +329,10 @@ export function LocalAgentPage(): React.JSX.Element {
   // Falling back for the render only — `setTab` is untouched, so going back to
   // a kit agent returns to Commands.
   const activeTab = tabs.some((entry) => entry.id === tab) ? tab : 'overview'
+  const addProps = (target: AgentAddTarget): { addRequested: boolean; onAddHandled: () => void } => ({
+    addRequested: addRequest?.target === target && addRequest.agentId === agent.id,
+    onAddHandled: clearAddRequest
+  })
 
   return (
     <div className="flex flex-1 flex-col overflow-y-auto pt-[var(--topbar-h)] [scrollbar-gutter:stable]">
@@ -398,7 +413,18 @@ export function LocalAgentPage(): React.JSX.Element {
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {!inVault && <OpenInMenu agent={agent} onError={reportError} onNote={reportNote} />}
+            {!inVault && (
+              <QuickActionsMenu
+                agent={agent}
+                onError={reportError}
+                onNote={reportNote}
+                onAdd={(target) => {
+                  setMode('settings')
+                  setTab(target)
+                  setAddRequest({ agentId: agent.id, target })
+                }}
+              />
+            )}
             {/* The folder's (or vault's) own docs/AGENT_DETAILS file, when it has one. */}
             <AgentDetailsButton
               key={agent.id}
@@ -582,11 +608,11 @@ export function LocalAgentPage(): React.JSX.Element {
           {/* A vault agent's slots are judged from inside its vault, and it takes no new attachments. */}
           {activeTab === 'credentials' && (inVault
             ? <VaultCredentialsTab key={agent.id} agent={agent} />
-            : <ServiceCredentialsTab key={agent.id} agent={agent} />)}
-          {activeTab === 'schedules' && <SchedulesTab agentId={agent.id} />}
+            : <ServiceCredentialsTab key={agent.id} agent={agent} {...addProps('credentials')} />)}
+          {activeTab === 'schedules' && <SchedulesTab agentId={agent.id} {...addProps('schedules')} />}
           {activeTab === 'tasks' && <AgentTasksTab key={agent.id} agent={agent} />}
           {activeTab === 'dashboards' && <AgentDashboardsTab key={agent.id} agent={agent} />}
-          {activeTab === 'addons' && <AgentAddonsTab key={agent.id} agent={agent} onFinishSetup={finishSetup.open} />}
+          {activeTab === 'addons' && <AgentAddonsTab key={agent.id} agent={agent} onFinishSetup={finishSetup.open} {...addProps('addons')} />}
           {activeTab === 'overview' &&
             /* Three of the kit cards name a file only a kit folder has:
                `app-data/storage/STATUS.md`, and the manifest twice. A card is a

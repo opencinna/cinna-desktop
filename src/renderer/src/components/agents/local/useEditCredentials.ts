@@ -23,7 +23,7 @@ export interface EditCredentials {
 
 /**
  * Every "Open credentials/.env" entry point of a locked agent becomes **Edit credentials**
- * (Credentials Lock round 3, R3-3 and R3-5): the Credentials card's header, the Open in menu,
+ * (Credentials Lock round 3, R3-3 and R3-5): the Credentials card's header, the Quick actions menu,
  * the Folder tab's Files row and the runtime panel's secrets link. They all live on the agent
  * page, whose `useFinishSetup` answers the request (`finishSetup.store`'s `editing`). Never for a
  * vault agent: its credentials are inside the vault, not under the lock.

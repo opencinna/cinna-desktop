@@ -19,7 +19,7 @@ Typing, tabbing between fields, clicking through a wizard, toggling a switch —
 
 What the user can *do* is above the fold; what they can *know* is discoverable behind tabs, a ⋯ menu or a details section.
 
-- At most two or three visible primary actions (Open in…, Start chat). Occasional actions (Rescan, Reveal, Stamp identity, Delete) go in a **⋯ menu**, last and separated for the destructive one.
+- At most two or three visible primary actions (Quick actions, Start chat). Occasional actions (Rescan, Reveal, Stamp identity, Delete) go in a **⋯ menu**, last and separated for the destructive one.
 - Informational content that is "FYI" — file contents, identity, validation findings, publication history — lives under **tabs**. Tab selection persists across items of the same kind, so someone working through the same tab on several items does not re-select it each time.
 - Hidden-but-relevant content is announced with a **count badge** on its tab (Commands `1`, Folder `2`), never with a banner.
 - A **banner appears only when something needs attention**. A healthy state is a dot next to the title, not a green strip. Every page that greeted the user with a banner taught them to skip banners.
@@ -35,11 +35,11 @@ Creating something asks for the one field it cannot invent, creates immediately,
 - A derived value the user might care about (the folder name) is shown as a live preview, editable on demand, never a required confirmation.
 - **Create is the last step.** Nothing stands between the user and the thing created — no follow-up step offering to open it somewhere the page it lands on already offers.
 
-**Origin:** the New agent form asked for a sentence, a name, a folder and a root. The agent is built after it exists — in chat on its page, or in the user's own tool — and that is where the description gets written anyway. A later "Build it with…" step after Create offered the same tools as the agent page's Open-in button, one dialog away from it, and was removed for the same reason.
+**Origin:** the New agent form asked for a sentence, a name, a folder and a root. The agent is built after it exists — in chat on its page, or in the user's own tool — and that is where the description gets written anyway. A later "Build it with…" step after Create offered the same tools as the agent page's Open in, one dialog away from it, and was removed for the same reason.
 
 ## 4. Remember the last choice, offer an explicit override
 
-Where a user makes the same choice repeatedly (which tool opens a folder), the last pick becomes the default and the primary action uses it in one click. A menu behind a chevron holds the alternatives; picking one rewrites the default. Settings exposes the same value with a way to clear it back to "ask".
+Where a user makes the same choice repeatedly, the last pick becomes the default and the primary action uses it in one click. A menu behind a chevron holds the alternatives; picking one rewrites the default. Settings exposes the same value with a way to clear it back to "ask".
 
 - **Auto-use is opt-in.** Skipping a step on the user's behalf needs an explicit choice, offered at the moment the user makes it and visible — and reversible — in Settings afterwards. A folder agent's permission ask offers **Always allow** beside Allow once; the grant it writes is listed on the agent's Permissions tab (under its Settings) with a revoke.
 - A remembered choice that is no longer valid (the tool was uninstalled) degrades to "ask", never to a button that fails after the click.
@@ -67,7 +67,7 @@ Where a user makes the same choice repeatedly (which tool opens a folder), the l
 
 ## 8. Menus and popovers
 
-- Split button for "default action + alternatives": primary half runs the default, chevron half opens the menu. With no valid default, the whole button is the menu (`Open in…`).
+- Split button for "default action + alternatives": primary half runs the default, chevron half opens the menu. With no valid default, the whole button is the menu (labelled with what it does, not `…`).
 - Menus are portaled via `usePopover` and marked `role="menu"` / `role="menuitem"` with an `aria-label`; every test and every E2E spec finds them by that name.
 - The current default is marked with a check inside the menu; the menu never explains itself in prose unless it is empty.
 - An on/off setting inside a menu is one item with a switch (rule 14), never a pair of check-marked items that cancel each other.
@@ -207,11 +207,11 @@ This is rule 13 turned around. Rule 13 is one object drawn the same in every pla
 
 A row that holds a message and its actions on one line (a composer notice row, a status strip, a list row with buttons) exists to say something. Its buttons take the width they need and the message gets what is left, so long or many buttons squeeze the message to a few truncated words, or to nothing at a narrow width — and the row stops saying what it is for.
 
-- **One labelled action on the line.** The default action is a button; every alternative goes behind the chevron of a split button (rule 8), the way *Open in…* holds the other tools on the agent page. Two labelled buttons side by side on such a row is a finding.
+- **One labelled action on the line.** The default action is a button; every alternative goes behind the chevron of a split button (rule 8). Two labelled buttons side by side on such a row is a finding.
 - **Short labels: a verb, at most one short word after it.** *Add*, *Reveal*, *Finish setup*, *Update to v3* — not *Add to Finance assistant*, *Update to Version 3*, *New agent with this skill*. Names of agents, skills and versions in full go in the sentence or the button's `title`, never the label. A label the row cannot hold at the narrowest width is a finding.
 - **Secondary controls are icons.** A details toggle, a dismiss, a copy: an icon button with a `title` and an `aria-label` naming what it does (*Show 3 more findings*), not a text link such as *Details ▾* or *3 more ▾*. Opening a row's details also lets its sentence wrap in full: what was cut at *…* is the first thing the user opened it to read.
 - **Every labelled action carries its icon**, as the menu items behind its chevron do (*+ Add*, *Update to v3* with its refresh glyph, *Finish setup* with its key).
-- **The chevron's menu opens below the button, on an opaque surface**, as *Open in…* does: it is a control over the composer, not glass over the transcript.
+- **The chevron's menu opens below the button, on an opaque surface**, as the agent page's Quick actions menu does: it is a control over the composer, not glass over the transcript.
 - **An action that cannot run gives the default to one that can.** A disabled primary beside a live alternative reads as the row's answer being "no"; when Add is refused, the row's default becomes the alternative (*New agent*), and the refusal is said in the sentence.
 - **Measure it.** At the narrowest width the surface allows, the message keeps at least half the row. Less is a finding, with the widths.
 

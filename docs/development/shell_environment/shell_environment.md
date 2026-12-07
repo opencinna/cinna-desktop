@@ -4,7 +4,7 @@
 
 Recover the user's **login-shell environment** — above all its `PATH` — inside a GUI-launched Electron app, and be the single place every main-process child spawn draws its environment from. Without it the app cannot see anything the user installed through Homebrew, mise, nvm, pyenv, cargo or `~/.local/bin`, even though those tools are plainly installed.
 
-This is general infrastructure, not agent-specific. Installed-tool detection, the "Open in…" launchers and the stdio MCP spawn all sit on top of it, and **future spawn sites must use it rather than reaching for `process.env`**.
+This is general infrastructure, not agent-specific. Installed-tool detection, the "Open in" launchers and the stdio MCP spawn all sit on top of it, and **future spawn sites must use it rather than reaching for `process.env`**.
 
 ## Core Concepts
 

@@ -1,6 +1,7 @@
 import { act, render, screen, fireEvent, within } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { DetectedTool } from '../../../../../shared/localTools'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
 import type {
   AgentShareResult,
@@ -45,8 +46,16 @@ vi.mock('../../../hooks/useLocalAgents', () => ({
 }))
 // No runtime conflict in these agents; the warning's own tests are ShareChangesDialog's.
 vi.mock('./runtimeConflict', () => ({ useRuntimeConflict: () => null, RUNTIME_CONFLICT_BUSY: '' }))
+const tool = (id: DetectedTool['id'], kind: DetectedTool['kind'], label: string): DetectedTool => ({
+  id, kind, label, path: `/bin/${id}`, available: true, version: null, source: 'path'
+})
+const CLAUDE = tool('claude', 'cli-assistant', 'Claude Code')
+const CODE = tool('code', 'editor', 'VS Code')
+let launchable: DetectedTool[] = [CLAUDE, CODE]
+const openIn = vi.fn()
 vi.mock('../../../hooks/useLocalTools', () => ({
-  useOpenIn: () => ({ mutate: vi.fn() })
+  useLaunchableTools: () => launchable,
+  useOpenIn: () => ({ mutate: openIn, isPending: false })
 }))
 
 /**
@@ -100,6 +109,7 @@ function lastDeleteOptions(): DeleteOptions {
 afterEach(() => {
   vi.clearAllMocks()
   removePending = false
+  launchable = [CLAUDE, CODE]
   hookOptions = undefined
   listed = null
   library = null
@@ -128,6 +138,34 @@ function sharedStatus(): AgentShareStatus {
 }
 
 const LIBRARY: LibraryListingDto = { host: 'https://core.test', agents: [], fetchedAt: '2026-10-09T00:00:00Z' }
+
+describe('AgentActionsMenu — Open in', () => {
+  const openSubmenu = (onError = vi.fn()): HTMLElement => {
+    render(createElement(AgentActionsMenu, { agent: agent(), onError }))
+    fireEvent.click(screen.getByRole('button', { name: /more actions/i }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open in' }))
+    return screen.getByRole('menu', { name: 'Open in' })
+  }
+
+  it('stays open through a press in the submenu; a pick launches and reports a refusal', () => {
+    const onError = vi.fn()
+    const submenu = openSubmenu(onError)
+    const item = within(submenu).getByRole('menuitem', { name: 'VS Code' })
+    fireEvent.mouseDown(item)
+    expect(screen.getByRole('menu', { name: 'Agent actions' })).toBeTruthy()
+    fireEvent.click(item)
+    expect(screen.queryByRole('menu')).toBeNull()
+    const [request, options] = openIn.mock.calls[0] as [unknown, { onError: (err: Error) => void }]
+    expect(request).toEqual({ folder: agent().path, toolId: 'code', action: 'editor' })
+    act(() => options.onError(new Error('Terminal automation was denied.')))
+    expect(onError).toHaveBeenLastCalledWith('Terminal automation was denied.')
+  })
+
+  it('says where to look when no tool is installed', () => {
+    launchable = []
+    expect(openSubmenu().textContent).toContain('No coding assistant or editor found')
+  })
+})
 
 describe('AgentActionsMenu — the uploads folder', () => {
   it('opens it after Reveal folder, and hands a refusal to the page\'s error slot', () => {
@@ -375,7 +413,7 @@ describe('AgentActionsMenu — Share with the team’s people', () => {
 describe('AgentActionsMenu — delete', () => {
   it('asks before deleting, then deletes and clears the selection', () => {
     openMenu()
-    fireEvent.click(screen.getByRole('menuitem', { name: /delete agent/i }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
     expect(remove).not.toHaveBeenCalled()
     expect(screen.getByRole('dialog', { name: /delete agent/i })).toBeTruthy()
 
@@ -395,7 +433,7 @@ describe('AgentActionsMenu — delete', () => {
   it('cannot be dismissed while the delete is in flight', () => {
     removePending = true
     openMenu()
-    fireEvent.click(screen.getByRole('menuitem', { name: /delete agent/i }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
     fireEvent.keyDown(window, { key: 'Escape' })
     fireEvent.mouseDown(document.body)
     expect(screen.getByRole('dialog', { name: /delete agent/i })).toBeTruthy()
@@ -406,7 +444,7 @@ describe('AgentActionsMenu — delete', () => {
 
   it('explains a mid-turn refusal as busy and keeps the dialog open', () => {
     openMenu()
-    fireEvent.click(screen.getByRole('menuitem', { name: /delete agent/i }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
     fireEvent.click(screen.getByRole('button', { name: /move to trash/i }))
 
     const busy = Object.assign(new Error('This agent is busy right now.'), {
@@ -420,7 +458,7 @@ describe('AgentActionsMenu — delete', () => {
 
   it('cancels without deleting', () => {
     openMenu()
-    fireEvent.click(screen.getByRole('menuitem', { name: /delete agent/i }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
     fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
     expect(remove).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog', { name: /delete agent/i })).toBeNull()
@@ -451,7 +489,7 @@ describe('AgentActionsMenu — removing a bare agent', () => {
 
   function openDialog(): void {
     openMenu(bare())
-    fireEvent.click(screen.getByRole('menuitem', { name: /Remove agent/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }))
   }
 
   it('defaults to the recoverable choice and never trashes on the first click', () => {
@@ -495,7 +533,7 @@ describe('AgentActionsMenu — removing a bare agent', () => {
     // be undone by the next scan, so it is not offered rather than refused
     // after the click.
     openMenu()
-    fireEvent.click(screen.getByRole('menuitem', { name: /Delete agent/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
     expect(screen.queryByLabelText(/Remove from the list only/i)).toBeNull()
     expect(screen.getByRole('button', { name: 'Move to Trash' })).toBeTruthy()
     // And a kit agent keeps the word it has always used.
@@ -508,9 +546,9 @@ describe('AgentActionsMenu — rename', () => {
     openMenu()
     const menu = screen.getByRole('menu')
     const items = within(menu).getAllByRole('menuitem').map((el) => el.textContent)
-    expect(items.slice(-2)).toEqual(['Rename agent…', 'Delete agent…'])
+    expect(items.slice(-2)).toEqual(['Rename', 'Delete'])
     // The separator comes right before Rename.
-    const rename = within(menu).getByRole('menuitem', { name: 'Rename agent…' })
+    const rename = within(menu).getByRole('menuitem', { name: 'Rename' })
     expect(rename.previousElementSibling?.tagName).toBe('DIV')
     expect(rename.previousElementSibling?.getAttribute('role')).not.toBe('menuitem')
     fireEvent.click(rename)

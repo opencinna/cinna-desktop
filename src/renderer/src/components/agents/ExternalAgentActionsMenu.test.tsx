@@ -72,7 +72,7 @@ describe('agent actions', () => {
   it('offers deletion without disabling for a directly added A2A agent', () => {
     mount({ protocol: 'a2a' })
     expect(screen.getAllByRole('menuitem')).toHaveLength(1)
-    expect(screen.getByRole('menuitem', { name: 'Delete agent…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: /Disable/ })).toBeNull()
   })
   it('hides the last Cinna agent and returns to the starting screen', async () => {
@@ -91,7 +91,7 @@ describe('agent actions', () => {
   it('keeps a failed deletion visible and the agent selected', async () => {
     api.remove.mockResolvedValue({ success: false, error: 'Agent busy' })
     mount()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete agent…' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
     expect(api.remove).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Delete agent' }))
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Agent busy')
@@ -112,7 +112,7 @@ describe('agent actions', () => {
     mount({ source: 'remote', remoteTargetType: 'agent', remoteTargetId: 'server-id', remoteMetadata })
     // The page on the server leads, as the same-named item does in the task menu.
     expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Open on the server', 'Disable in Desktop App'])
-    expect(screen.queryByRole('menuitem', { name: 'Delete agent…' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Uninstall agent…' })).toBeNull()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Open on the server' }))
     // One slash, from a server URL stored with a trailing one.
@@ -170,7 +170,7 @@ describe('agent actions', () => {
     const pending = deferredResult()
     api.remove.mockReturnValue(pending.promise)
     const client = mount()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete agent…' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
     fireEvent.click(screen.getByRole('button', { name: 'Delete agent' }))
     await waitFor(() => expect(api.remove).toHaveBeenCalledOnce())
     if (changed === 'profile') useAuthStore.setState({ currentUser: { ...profile, id: 'other-profile' } })

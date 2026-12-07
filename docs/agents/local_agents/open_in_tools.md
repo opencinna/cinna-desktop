@@ -1,4 +1,4 @@
-# Open in… (Local Agent Tools)
+# Open in (Local Agent Tools)
 
 ## Purpose
 
@@ -14,7 +14,7 @@ This is the "develop your agent in your own assistant" half of Local Agents: the
 - **Tool Kind** — How a tool is offered: `cli-assistant` (launched in a terminal at the folder), `editor` (opens the folder as a project), or `runtime` (not launchable — its presence merely gates features, e.g. `uv`, `git`, `python3`)
 - **Tool Source** — Where the executable was found: `path` (on the login-shell `PATH`) or `app-bundle` (a macOS `.app`, used when the CLI shim was never installed)
 - **Open-In Action** — What the renderer asks for: `terminal-command`, `editor`, `reveal`, or `terminal`. For a tool the action follows its kind — `editor` for an editor, `terminal-command` for an assistant — and nothing else is ever sent for a tool
-- **Default Tool** — The one `cli-assistant` or `editor` the agent page's **Open in** button launches in a single click, remembered in the `localAgentsDefaultTool` setting. Rewritten by the last pick from the Open-in menu; set or cleared explicitly in Settings → Agents. It drives that button and nothing else — creating an agent never launches it. Resolved against the detected list on every read, so a tool that was uninstalled after being chosen degrades to "ask"
+- **Default Editor** — The installed `editor` a text or code file clicked in chat opens in, stored in the `localAgentsDefaultTool` setting. Written only by Settings → Default → Agents → Runtime → **Open files with** (installed editors plus **System default**, which clears it). It does not touch the **Open in** submenu, which has no default. Resolved against the installed editors on every read, so an uninstalled tool, a non-editor id or an older stored CLI assistant id reads as none and the file opens in the system's choice
 - **Agents Root** — A registered folder that local agent folders live under. Every open-in target must resolve inside one — see [Path guard](#path-guard)
 - **Init Prompt** — The paste-anywhere briefing for one agent folder: its absolute path, the agent's name, and the one file to read first. Built in the main process, copied to the clipboard by the menu; nothing is launched and nothing is written
 - **Entry Document** — The file the init prompt points an assistant at: the first of `AGENTS.md`, `CLAUDE.md`, `README.md` the folder actually has. With none of them the prompt names `cinna-agent.json` and `Local/<slug>/docs/WORKFLOW_PROMPT.md` instead. A [bare](bare_agents.md) folder has its own two-file order — see the init-prompt rules below
@@ -22,27 +22,27 @@ This is the "develop your agent in your own assistant" half of Local Agents: the
 ## User Stories / Flows
 
 ### Opening an agent folder in a CLI assistant
-1. In either chat or Settings mode, the agent page's shared header shows **Open in <default tool>** — a split button. Its primary launches the default tool; its chevron opens a menu of every installed assistant, then every installed editor, then Terminal, Reveal folder, **Open credentials/.env** (for a kit agent) and **Copy prompt for another tool**. With no usable default the whole button is the menu, labelled "Open in…"
-2. User clicks the primary, or picks an assistant from the menu; the renderer sends the folder path, the tool id and the `terminal-command` action to the main process. A menu pick that differs from the current default **becomes** the default
+1. In either chat or Settings mode, the agent page's ⋯ menu opens with **Open in**, a submenu of every installed assistant, then every installed editor, in a fixed order with nothing checked. The header's **Quick actions** menu holds the folder actions beside it: Terminal, Reveal folder, **Open credentials/.env** (for a kit agent) and **Copy prompt for another tool**, under its first block of add items (**Add credential**, an addon, and a schedule for a kit agent) that open the matching dialogs (see [Agents Tab & Agent Page](agents_tab.md))
+2. User picks an assistant from the submenu; the renderer sends the folder path, the tool id and the `terminal-command` action to the main process. A pick is not remembered
 3. Main validates the folder against the registered agents roots and confirms the tool is installed
 4. A system terminal opens at the folder with the assistant already running: iTerm2 if it is installed, otherwise Terminal.app on macOS; Windows Terminal, else `cmd.exe`, on Windows; the first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm` found on Linux
 
 ### Opening the folder in an editor
-1. User picks VS Code, Cursor or Antigravity IDE from the Open-in menu (or clicks the primary, when an editor is the default); the action sent is `editor`
+1. User picks VS Code, Cursor or Antigravity IDE from the Open in submenu; the action sent is `editor`
 2. If the CLI shim is on `PATH`, it is launched with the folder as its single argument
 3. If only the macOS application bundle was found, LaunchServices is asked to open the folder with that bundle instead
 
 ### Revealing the folder / opening a bare terminal
 - **Reveal** hands the resolved folder to the OS file manager
 - **Terminal** opens the same terminal window as above, running nothing
-- Both are offered from the Open-in menu and again from the page's ⋯ menu; neither ever becomes the default tool
+- Both are offered from the header's Quick actions menu; neither is a tool in the Open in list
 
 ### Opening the agent's secrets file
-- **Open credentials/.env** sits between Reveal folder and the copy, for a kit agent only — a bare folder declares no credential slots and the desktop never seeds the file there. It opens the file itself in an editor, creating it when the folder has none (with the [Credentials Lock](../credentials_lock/credentials_lock.md#edit-credentials) on it reads **Edit credentials** and opens Finish setup in edit mode, never the file), the same action as the Runs-with panel's secrets line but reachable from either page mode. It closes the menu like a launch does, and never becomes the default tool
+- **Open credentials/.env** sits between Reveal folder and the copy, for a kit agent only — a bare folder declares no credential slots and the desktop never seeds the file there. It opens the file itself in an editor, creating it when the folder has none (with the [Credentials Lock](../credentials_lock/credentials_lock.md#edit-credentials) on it reads **Edit credentials** and opens Finish setup in edit mode, never the file), the same action as the Runs-with panel's secrets line but reachable from either page mode. It closes the menu like a launch does
 - It is not an open-in request: it goes to the agent's own `local-agent:open-credentials` channel by **agent id**, because that action writes into the folder and the one file it may touch is fixed in main. Where nothing on the machine opens `.env` and the file was revealed in the file manager instead, the page's header line says so as a muted note; a refusal lands there as the usual red alert. The seed, the fallback order and the Folder tab's two links that do the same thing belong to [Agents Tab & Agent Page](agents_tab.md)
 
 ### Handing the folder to an assistant the desktop cannot launch
-1. User opens the Open-in menu and picks **Copy prompt for another tool**
+1. User opens the Quick actions menu and picks **Copy prompt for another tool**
 2. Main builds the briefing for that agent id: the folder path, the agent's display name, and the first entry document the folder actually has. The renderer writes it to the clipboard
 3. The menu **stays open** and the item itself becomes the confirmation — it reads "Copied" for about a second and a half, then reverts. Writing a clipboard changes nothing else on screen, so a menu that closed would leave the click looking like it did nothing
 4. User pastes it into whatever assistant they are using — a chat window, a browser tab, a session already running elsewhere — and that assistant now knows where the folder is and what to read first
@@ -50,7 +50,7 @@ This is the "develop your agent in your own assistant" half of Local Agents: the
 
 ### Opening a new agent in a tool
 1. The New-agent dialog's **Create** is its last step: it closes onto the new agent's page in chat mode, and launches nothing
-2. The page header's **Open in <default tool>** is right there; the user opens the folder in a tool from it, exactly as for any other agent
+2. The ⋯ menu's **Open in** submenu is on that page; the user opens the folder in a tool from it, exactly as for any other agent
 3. The rest of the create flow — the name, the optional description, the draft — is [Agents Tab & Agent Page](agents_tab.md)'s
 
 ### Refreshing detection after installing a tool
@@ -71,37 +71,37 @@ This is the "develop your agent in your own assistant" half of Local Agents: the
 - A detection failure never poisons the cache: every tool is reported unavailable and the next call retries
 - Only `available` tools of the right kind are ever offered in the UI
 
-### One default tool, rewritten by the last pick
+### A fixed list, and one default editor for files
 
-Most people build every agent with the same assistant. The button's primary action is that assistant, and the menu behind the chevron is for the exception.
+The Open in list is the same every time: assistants, then editors, in detection order within each. Nothing is checked, nothing moves, and a pick is not remembered, so the menu never rearranges itself under a user who learned where an item was. The list is a submenu rather than a button in the header because the header's one button, **Quick actions**, is for giving the agent something and for folder actions.
 
-- **A pick is a statement of the default.** Choosing a tool from the Open-in menu rewrites `localAgentsDefaultTool` — the setting exists so the button says the right thing next time, and the pick is the clearest statement of what "right" is. Nobody should have to go to Settings to say so; Settings → Default → Agents → Runtime → **Open agents with** is there to set or clear it explicitly ("Ask each time")
-- **Only a launchable kind can be the default.** Assistants and editors are launchable; a `runtime` tool (`uv`, `git`, `python3`) is detected for feature gating and never launched. Terminal, Reveal and Open credentials/.env are actions, not tools, and never become the default
-- **The setting is validated against the known ids, not against what is installed.** A tool can be uninstalled after being chosen, or the setting can predate this machine's `PATH`. The renderer resolves the id against the detected list on every read and falls back to "ask" — a button that fails after the click would be worse than a menu. The value check accepts any id in the tool table, runtimes included; the kind restriction is applied by that resolve, which only searches launchable tools, and again in main, where `requireTool` refuses a `runtime` for either open-in action — so a `git` written into the setting by hand degrades to "ask" and could not launch even if it reached the channel. An arbitrary string, though, is refused at the write — that string is exactly what `local-tools:open-in` would otherwise be asked to launch
-- **Creating an agent launches nothing.** The New-agent dialog has no tool step and no "open new agents automatically" option; Create lands on the agent's page in chat mode. An in-app runtime runs the agent's turns directly, so the next thing to do with a new agent is talk to it, and the header's Open-in button is already on that page for whoever wants their own tool. A dialog step that offered the same tools duplicated that button and stood between the user and the agent. A runtime that is not ready is explained where the agent runs — the composer's notice panel and the Runs with panel — not by a launcher
-- **The default is one setting.** `useSetDefaultTool` writes `localAgentsDefaultTool` and no other key, whether it is setting a tool or clearing to "Ask each time"
-- **A refusal moves nothing.** The Open-in button and the ⋯ menu report into one message slot the agent page owns — red for a refusal, muted for the one note the `.env` item can add; the New-agent dialog's create error is a fixed-height slot. See [UX Rules](../../development/ui_guidelines/ux_rules.md)
+- **A pick launches and nothing else.** Choosing a tool from the Open in submenu writes no setting. `localAgentsDefaultTool` has one job: the editor a text or code file clicked in chat opens in (`findDefaultEditor`, see [File References](../../chat/file_references/file_references.md)), set in Settings → Default → Agents → Runtime → **Open files with**, which is its only writer. Which tool a folder opens in and where a file opens are separate questions, so a folder launch never changes where files open
+- **Only a launchable kind is listed.** Assistants and editors are launchable; a `runtime` tool (`uv`, `git`, `python3`) is detected for feature gating and never launched. Terminal, Reveal and Open credentials/.env are actions, not tools, and are not in the list. Only an editor can be the default editor
+- **The setting is validated against the known ids, not against what is installed.** A tool can be uninstalled after being chosen, or the setting can predate this machine's `PATH`. The renderer (`useDefaultEditor`) and main (`findDefaultEditor`) resolve the id against the installed editors on every read and fall back to none, so the file opens in the system's choice rather than failing. The value check accepts any id in the tool table, runtimes and CLI assistants included; the kind restriction is applied by that resolve, and again in main, where `requireTool` refuses a `runtime` for either open-in action — so a `git` or an older stored assistant id reads as none and could not launch even if it reached the channel. An arbitrary string, though, is refused at the write — that string is exactly what `local-tools:open-in` would otherwise be asked to launch
+- **Creating an agent launches nothing.** The New-agent dialog has no tool step and no "open new agents automatically" option; Create lands on the agent's page in chat mode. An in-app runtime runs the agent's turns directly, so the next thing to do with a new agent is talk to it, and the ⋯ menu's Open in is already on that page for whoever wants their own tool. A dialog step that offered the same tools duplicated that submenu and stood between the user and the agent. A runtime that is not ready is explained where the agent runs — the composer's notice panel and the Runs with panel — not by a launcher
+- **The default editor is one setting.** `useSetDefaultEditor` writes `localAgentsDefaultTool` and no other key, whether it is setting an editor or clearing to System default; only Settings calls it
+- **A refusal moves nothing.** The Quick actions menu and the ⋯ menu report into one message slot the agent page owns — red for a refusal, muted for the one note the `.env` item can add; the New-agent dialog's create error is a fixed-height slot. See [UX Rules](../../development/ui_guidelines/ux_rules.md)
 
 ### The init prompt
 
-The briefing exists because "Open in…" can only reach what the machine has and a launcher can start. It is the same handover in words, and it is what the menu offers when a launch is not possible at all.
+The briefing exists because Open in can only reach what the machine has and a launcher can start. It is the same handover in words, and it is what the menu offers when a launch is not possible at all.
 
 - **It says where to work and what to read, and stops.** The folder path, the agent's name, one file to read first. The folder's own entry document is version-controlled with the agent and stays true as the kit changes; restating the folder layout in the prompt would give an assistant two descriptions that drift apart
 - **A bare folder is briefed from `README.md`, then its instructions file** — a different list, in a deliberate order. Those are the only two documents such a folder is known to have, and the README is the one written for whoever develops the agent: what it is, how to run it, what it needs. The instructions file — `AGENT.md`, `AGENTS.md` or `CLAUDE.md`, whichever the folder resolves to — is the agent's own instructions, which read to a builder as a job description rather than as a briefing. That holds even when it is an `AGENTS.md` or `CLAUDE.md`, the files a kit folder is briefed from first: in a bare folder they are what the agent is told, not a builder's guide. This is the same agent-role / builder-role split that keeps `README.md` out of the [assembled system prompt](bare_agents.md#the-prompt-is-the-instructions-file-and-nothing-else-the-folder-contains) — the two features read the same two files in opposite orders, on purpose
 - **It names an entry document the folder actually has** — for a kit folder, the first of `AGENTS.md`, `CLAUDE.md`, `README.md`. `AGENTS.md` is the kit's own instructions-for-an-assistant file, `CLAUDE.md` points at it, and `README.md` is what a hand-made folder is likeliest to have. Pointing an assistant at a file that is not there is worse than not pointing at all, so a folder with none of the three gets the manifest (`cinna-agent.json`) and the agent's own workflow prompt (`Local/<slug>/docs/WORKFLOW_PROMPT.md`) instead — together they say what the agent is and what it does when it runs. Both are named agent-folder-relative, as the assistant will see them once it is in the folder
-- **It always states the Builder role.** Its closing line opens "You are working *on* this agent, not running it" (before the sentence keeping changes inside the folder), because the folder's own `AGENTS.md` routes on a Builder-vs-Agent role and reads differently under each. The prompt is the "Open in…" menu expressed in words, so it is always the first of the two
+- **It always states the Builder role.** Its closing line opens "You are working *on* this agent, not running it" (before the sentence keeping changes inside the folder), because the folder's own `AGENTS.md` routes on a Builder-vs-Agent role and reads differently under each. The prompt is the Open in submenu expressed in words, so it is always the first of the two
 - **Built in main, not in the renderer.** Two reasons. The folder comes from the index row for the given agent id, never from a string the renderer sent — the same rule every other path in this feature follows. And main is the only side that can see *which* entry document the folder has
 - **The display name comes from the index row, not from a fresh read of the folder.** A fresh read would re-walk and re-validate the whole folder for one string the row already holds, and it would be the worse string: a folder whose manifest is momentarily unparseable — which happens every time an assistant saves it — scans as an unreadable agent whose name is the directory basename, while the row still carries the last good display name
 - **The folder is confirmed to exist before anything is built.** Resolving the id proves the *row* exists, not the directory. Without that check an unmounted volume or a folder moved between rescans reads exactly like a hand-made folder with no entry document, and the user would copy a confident briefing for a dead path
-- **Nothing is launched and nothing is written.** This is the one item in the menu that only reads directory entries, and the one that never becomes the default tool — like Terminal and Reveal, it is an action, not a tool
+- **Nothing is launched and nothing is written.** This is the one item in the menu that only reads directory entries, and, like Terminal and Reveal, it is an action, not a tool
 
 ### Copying is the only action here that does not close the menu
 
 Every other item in the menu produces something visible: a terminal, an editor window, a file manager. A clipboard write produces nothing, so the ordinary "act and dismiss" would make the click silent.
 
 - **The item is the confirmation.** It flips to "Copied" for about a second and a half — the same dwell as the app's other copy buttons — then reverts, and reads "Copying…" in flight. All three states occupy the row the item already has, so the menu never changes height (UX rule 1). Dimming it unchanged would have read as *unavailable* rather than *working*
-- **The confirmation is a clipboard icon, not the check mark.** Inside this menu an accent check already means "this is your default tool"; the two would otherwise stand at either end of the same list meaning different things (rule 8)
-- **A failure is shown inside the menu**, in a ruled-off prose tail below every control and above the "no assistant found" note — the reason for the click that just failed must not sit under advice about something else. It cannot use the page's error slot the way the launchers do, because that slot is under the header, which this menu covers. Putting it after the controls means it appears without pushing anything the user is about to click (rules 1 and 6), and the item is still there to retry from
+- **The confirmation is a clipboard icon, not the check mark.** A check mark reads as a selection, and a check beside the copy would mean something else on the same page (rule 8)
+- **A failure is shown inside the menu**, in a ruled-off prose tail below every control — the reason for the click that just failed must not sit under anything unrelated. It cannot use the page's error slot the way the launchers do, because that slot is under the header, which this menu covers. Putting it after the controls means it appears without pushing anything the user is about to click (rules 1 and 6), and the item is still there to retry from
 - **Both answers ask where the user is by the time they arrive.** A confirmation that lands after the menu has closed is **dropped** — it would otherwise re-arm on the next opening and describe a click from a session the user has left. A failure is **never** dropped: it goes to the page's error slot instead, which is not covered once the menu is gone, because the clipboard still holds whatever it held before and the user believes otherwise
 - **A refused clipboard is a failure, not a silent success.** The prompt is fetched and written inside one operation, so a browser that refuses the write (a notification stealing focus mid-copy is enough) reports as failed rather than saying "Copied" over an empty clipboard. The refusal is reported in the app's own words — Chromium's "Document is not focused." explains nothing to the user
 
@@ -141,9 +141,9 @@ The init prompt is the exception, and deliberately so: it throws a local-agent `
 ## Architecture Overview
 
 ```
-Agent page (Open-in split button + ⋯ menu) · Settings (Open agents with)
-  -> useLocalTools / useDefaultTool / useOpenIn   (window.api.localTools.*)
-       |   useSetDefaultTool -> app-settings: localAgentsDefaultTool (allowlisted)
+Agent page (⋯ menu → Open in, Quick actions menu) · Settings (Open files with)
+  -> useLocalTools / useLaunchableTools / useOpenIn   (window.api.localTools.*)
+       |   useDefaultEditor / useSetDefaultEditor -> app-settings: localAgentsDefaultTool (allowlisted)
        -> local-tools:list | local-tools:refresh | local-tools:open-in | local-tools:claude-auth
             -> toolDetectionService  -> which() over the login-shell PATH
                                      -> macOS .app bundle fallback (editors)
@@ -156,7 +156,7 @@ Agent page (Open-in split button + ⋯ menu) · Settings (Open agents with)
                       Linux    <emulator> with cwd
                       reveal   OS file manager
 
-Agent page (Open-in menu -> "Copy prompt for another tool")
+Agent page (Quick actions menu -> "Copy prompt for another tool")
   -> useCopyAgentInitPrompt                        (window.api.localAgents.*)
        -> local-agent:init-prompt (agentId)
             -> localAgentService.initPrompt
@@ -167,7 +167,7 @@ Agent page (Open-in menu -> "Copy prompt for another tool")
                  -> buildAgentInitPrompt (shared wording)
        <- prompt string -> navigator.clipboard.writeText -> "Copied"
 
-Agent page (Open-in menu -> "Open credentials/.env", kit agents only)
+Agent page (Quick actions menu -> "Open credentials/.env", kit agents only)
   -> useOpenAgentCredentials                       (window.api.localAgents.*)
        -> local-agent:open-credentials (agentId)   (the Agents tab slice's channel — see agents_tab.md)
             -> localAgentService.openCredentials
@@ -182,6 +182,6 @@ Agent page (Open-in menu -> "Open credentials/.env", kit agents only)
 - [Agents Home, Scanner & Folder Index](folder_index.md) — the index row the init prompt takes its folder and its display name from, and the `local-agent:*` channel family it is registered with
 - [Release & Distribution](../../development/distribution/release.md) — the macOS entitlement and usage description ship with the signed, notarised build
 - [Logger](../../development/logger/logger.md) — the `local-tools` and `open-in` scopes carry the diagnostics above
-- [UX Rules](../../development/ui_guidelines/ux_rules.md) — the rules the split button and its error reporting follow: remember the last choice with an explicit override, errors close nothing and move nothing
+- [UX Rules](../../development/ui_guidelines/ux_rules.md) — the rules the menus and their error reporting follow: remember the last choice with an explicit override, errors close nothing and move nothing
 - [Agents Tab & Agent Page](agents_tab.md) — the page that hosts the button and owns the alert slot it reports into
 - [Bare Agents & External Roots](bare_agents.md) — an adopted folder is a registered root like any other, so it is an allowed area for this guard; and its init prompt reads `README.md` before its instructions file

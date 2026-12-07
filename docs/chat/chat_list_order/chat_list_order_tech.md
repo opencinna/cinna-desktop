@@ -8,7 +8,7 @@
 - Renderer — pure logic: `src/renderer/src/components/chat/chatGroups.ts` (`listRank`, `dayRank`, `tieBreak`, `pinnedRank`, `pinnedChats`, `dropRank`, `rankBetween`, `PINNED_GROUP`; `groupChats` excludes pinned chats and sorts by rank).
 - Renderer — components: `src/renderer/src/components/chat/ChatList.tsx` (Pinned block, drop handlers, failed-drop notice), `src/renderer/src/components/chat/ChatItem.tsx` (drag source and target, inline rename, menu host), `src/renderer/src/components/chat/ChatRowMenu.tsx`, `src/renderer/src/components/chat/chatDragContext.ts`.
 - Renderer — hooks: `src/renderer/src/hooks/useChat.ts` (`useRenameChat`, `useSetChatPinned`, `useMoveChat`, the shared `patchListedChat`); `useOpenAgentPath` from `src/renderer/src/hooks/useLocalAgents.ts`.
-- Shared with other surfaces: `MENU_ITEM` / `MENU_SURFACE` from `src/renderer/src/components/agents/local/OpenInMenu.tsx`, `ChatGroupHeader` for the Pinned header.
+- Shared with other surfaces: `MENU_ITEM` / `MENU_SURFACE` from `src/renderer/src/components/ui/menuClasses.ts`, `ChatGroupHeader` for the Pinned header.
 
 ## Database Schema
 

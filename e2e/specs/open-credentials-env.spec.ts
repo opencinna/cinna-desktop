@@ -5,7 +5,7 @@ import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 
 /**
  * "Open credentials/.env": the file itself, not its folder, from the header's
- * Open-in menu and from the Credentials tab — and only for a kit agent.
+ * Quick actions menu and from the Credentials tab — and only for a kit agent.
  *
  * Main's `openCredentials` seeds the file (0600, declared names commented out),
  * then tries `shell.openPath`, then on macOS `open -t`, then falls back to
@@ -84,12 +84,10 @@ async function installFailingOpen(cinna: CinnaApp): Promise<string> {
   return log
 }
 
-/** The Open-in trigger: the split button's chevron with a default tool, the whole button without. */
-function openInTrigger(cinna: CinnaApp) {
+/** The header's Quick actions button. */
+function quickActionsTrigger(cinna: CinnaApp) {
   const page = cinna.page
-  return page
-    .getByRole('button', { name: 'More ways to open this folder' })
-    .or(page.getByRole('button', { name: 'Open in…' }))
+  return page.getByRole('button', { name: 'Quick actions', exact: true })
 }
 
 /** The fixed-height line under the page header: `alert` when red, `status` otherwise. */
@@ -151,10 +149,10 @@ test('Open credentials/.env seeds the file, falls back to the file manager, and 
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await expect(page.getByRole('tablist', { name: 'Agent details' })).toBeVisible()
 
-  const menu = page.getByRole('menu', { name: 'Open this folder in' })
+  const menu = page.getByRole('menu', { name: 'Quick actions', exact: true })
 
   await test.step('the item sits between Reveal folder and Copy prompt', async () => {
-    await openInTrigger(cinna).click()
+    await quickActionsTrigger(cinna).click()
     await expect(menu.getByRole('menuitem', { name: ENV_ITEM })).toBeVisible()
     await expect(menu.getByRole('menuitem', { name: ENV_ITEM })).toHaveAttribute('title', ENV_TITLE)
     // The tool items above vary by machine; the position is relative.
@@ -237,7 +235,7 @@ test('Open credentials/.env seeds the file, falls back to the file manager, and 
  * no credential slots; the desktop never seeds a `.env` there, and the menu
  * must not offer to.
  */
-test('a bare agent’s Open-in menu has no Open credentials/.env item', async ({ cinna }) => {
+test('a bare agent’s Quick actions menu has no Open credentials/.env item', async ({ cinna }) => {
   await cinna.skipOnboarding()
   const page = cinna.page
 
@@ -263,8 +261,8 @@ test('a bare agent’s Open-in menu has no Open credentials/.env item', async ({
   await page.getByRole('button', { name: 'Ledger Notes', exact: true }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Ledger Notes')
 
-  const menu = page.getByRole('menu', { name: 'Open this folder in' })
-  await openInTrigger(cinna).click()
+  const menu = page.getByRole('menu', { name: 'Quick actions', exact: true })
+  await quickActionsTrigger(cinna).click()
   await expect(menu.getByRole('menuitem', { name: 'Reveal folder' })).toBeVisible()
   await expect(menu.getByRole('menuitem', { name: COPY_ITEM })).toBeVisible()
   await expect(menu.getByRole('menuitem', { name: ENV_ITEM })).toHaveCount(0)

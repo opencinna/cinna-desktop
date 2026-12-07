@@ -1,11 +1,11 @@
 import { createContext, useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { MENU_ITEM, MENU_SURFACE } from '../agents/local/OpenInMenu'
+import { MENU_ITEM, MENU_SURFACE } from './menuClasses'
 import { unwrapIpcError } from '../../utils/ipcError'
 
 /** One item of a right-click menu: the shared menu row, with a keyboard focus mark. */
 export const CONTEXT_MENU_ITEM = `${MENU_ITEM} focus-visible:bg-[var(--color-bg-hover)] focus-visible:outline-none`
-/** The menu surface, narrower than `OpenInMenu`'s. */
+/** The menu surface, narrower than `MENU_SURFACE`. */
 export const CONTEXT_MENU_SURFACE = MENU_SURFACE.replace('w-56', 'w-44')
 
 /**

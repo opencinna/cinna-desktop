@@ -39,7 +39,7 @@ export const DEFAULTS: AppSettingsSchema = {
   localAgentsClaudePath: '',
   // Empty = the pinned Antigravity ACP server this app downloads and verifies.
   localAgentsAntigravityPath: '',
-  // Empty = ask which tool to open a folder with. Rewritten by the last pick.
+  // Empty = the system chooses what opens a file. Set in Settings → Agents only.
   localAgentsDefaultTool: '',
   localAgentsDefaultCredentialId: '',
   // Empty = Automatic: the first runtime detected on this machine.

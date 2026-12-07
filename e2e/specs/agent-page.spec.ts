@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { answerAgentsFolder, test, expect, type CinnaApp } from '../fixtures/app'
-import { addAgentRoot } from '../fixtures/seed'
+import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 
 /**
  * The agent page and the two-step creation flow: a name alone makes a folder,
@@ -95,7 +95,7 @@ test('a name alone creates an agent, and Delete agent moves its folder to the Tr
       'Folder2',
       'Interface'
     ])
-    await expect(page.getByRole('button', { name: 'Open in…' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Quick actions', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Start chat' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'More actions' })).toBeVisible()
 
@@ -116,11 +116,11 @@ test('a name alone creates an agent, and Delete agent moves its folder to the Tr
     expect(existsSync(folder)).toBe(true)
   })
 
-  await test.step('More actions → Delete agent… → Move to Trash', async () => {
+  await test.step('More actions → Delete → Move to Trash', async () => {
     await page.getByRole('button', { name: 'More actions' }).click()
     await page
       .getByRole('menu', { name: 'Agent actions' })
-      .getByRole('menuitem', { name: 'Delete agent…' })
+      .getByRole('menuitem', { name: 'Delete', exact: true })
       .click()
     const confirm = page.getByRole('dialog', { name: 'Delete agent' })
     await expect(confirm).toBeVisible()
@@ -171,7 +171,7 @@ const COPY_NAME = 'Receipt Sorter'
 const COPY_ITEM = 'Copy prompt for another tool'
 
 /**
- * "Copy prompt for another tool": the one item in the Open-in menu that does
+ * "Copy prompt for another tool": the one item in the Quick actions menu that does
  * not close it, because writing a clipboard changes nothing else on screen and
  * the label is the whole confirmation.
  *
@@ -221,8 +221,8 @@ test('Copy prompt for another tool confirms inside the menu and copies a briefin
   // `initPrompt` exists to avoid.
   expect(existsSync(join(folder, 'AGENTS.md')), `${folder}/AGENTS.md exists`).toBe(true)
 
-  const menu = page.getByRole('menu', { name: 'Open this folder in' })
-  await page.getByRole('button', { name: 'Open in…' }).click()
+  const menu = page.getByRole('menu', { name: 'Quick actions', exact: true })
+  await page.getByRole('button', { name: 'Quick actions', exact: true }).click()
   await expect(menu.getByRole('menuitem', { name: COPY_ITEM })).toBeVisible()
 
   await test.step('the click confirms in place, without closing the menu', async () => {
@@ -256,5 +256,54 @@ test('Copy prompt for another tool confirms inside the menu and copies a briefin
 
   await test.step('the confirmation reverts and the menu is still open', async () => {
     await expect(menu.getByRole('menuitem', { name: COPY_ITEM })).toBeVisible()
+  })
+})
+
+/**
+ * The header's Quick actions menu starts with the Adds: from the chat, each opens its
+ * settings tab with that tab's own dialog up. The tools are in ⋯ → Open in, a
+ * submenu beside the menu; no tool is launched here.
+ */
+test('the Quick actions menu opens each add dialog, and ⋯ → Open in lists the tools', async ({ cinna }, testInfo) => {
+  await cinna.skipOnboarding()
+  const root = await addAgentRoot(cinna)
+  const agent = await createFolderAgent(cinna, root, 'Add Menu Agent')
+  await cinna.relaunch()
+  await cinna.skipOnboarding()
+  const { page } = cinna
+  await page.getByRole('button', { name: 'Agents', exact: true }).click()
+  await page.getByRole('button', { name: agent.name, exact: true }).click()
+
+  const settings = page.getByRole('button', { name: 'Settings', exact: true })
+  const add = page.getByRole('button', { name: 'Quick actions', exact: true })
+  const menu = page.getByRole('menu', { name: 'Quick actions', exact: true })
+  for (const [item, tab, dialog] of [
+    ['Add credential', /^Credentials/, /^Attach credential/],
+    ['Add addon', /^Addons/, `Addons for ${agent.name}`],
+    ['Add schedule', /^Schedules/, 'New schedule']
+  ] as const) {
+    await test.step(item, async () => {
+      await expect(settings).toBeVisible()
+      await add.click()
+      if (item === 'Add credential') await page.screenshot({ path: testInfo.outputPath('add-menu.png') })
+      await menu.getByRole('menuitem', { name: item, exact: true }).click()
+      await expect(menu).toBeHidden()
+      const opened = page.getByRole('dialog', { name: dialog })
+      await expect(opened).toBeVisible()
+      await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveText(tab)
+      await page.screenshot({ path: testInfo.outputPath(`${item.replace(' ', '-')}.png`) })
+      await page.keyboard.press('Escape')
+      await expect(opened).toBeHidden()
+      await page.getByRole('button', { name: 'Start chat', exact: true }).click()
+    })
+  }
+
+  await test.step('⋯ → Open in opens beside the menu, which stays open', async () => {
+    await page.getByRole('button', { name: 'More actions', exact: true }).click()
+    const actions = page.getByRole('menu', { name: 'Agent actions', exact: true })
+    await actions.getByRole('menuitem', { name: 'Open in', exact: true }).click()
+    await expect(page.getByRole('menu', { name: 'Open in', exact: true })).toBeVisible()
+    await expect(actions).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('open-in.png') })
   })
 })

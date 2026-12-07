@@ -17,8 +17,7 @@ import {
   saveRequest,
   saveSucceeded,
   seedFileEditor,
-  launchableTools,
-  resolveDefaultTool
+  launchableTools
 } from './localAgents'
 
 function stamp(hash: string, size = 100, mtimeMs = 1_000): FileStamp {
@@ -512,7 +511,7 @@ describe('a save blocked by a running turn', () => {
   })
 })
 
-describe('the default tool', () => {
+describe('launchableTools', () => {
   const tool = (over: Partial<DetectedTool>): DetectedTool => ({
     id: 'claude',
     kind: 'cli-assistant',
@@ -532,15 +531,5 @@ describe('the default tool', () => {
 
   it('offers installed assistants before editors, and never a runtime', () => {
     expect(launchableTools(tools).map((t) => t.id)).toEqual(['claude', 'code'])
-  })
-
-  it('resolves the setting only against what is installed', () => {
-    const launchable = launchableTools(tools)
-    expect(resolveDefaultTool(launchable, 'claude')?.id).toBe('claude')
-    // Chosen once, uninstalled since: the button must ask, not fail.
-    expect(resolveDefaultTool(launchable, 'codex')).toBeNull()
-    expect(resolveDefaultTool(launchable, '')).toBeNull()
-    // A runtime is never launchable, whatever the setting says.
-    expect(resolveDefaultTool(launchable, 'uv')).toBeNull()
   })
 })

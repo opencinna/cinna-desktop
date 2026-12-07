@@ -16,7 +16,7 @@ import {
   useUpdateJobFolder
 } from '../../hooks/useJobs'
 import { usePopover } from '../ui/usePopover'
-import { MENU_ITEM } from '../agents/local/OpenInMenu'
+import { MENU_ITEM } from '../ui/menuClasses'
 import { JobItem } from './JobItem'
 import { JobFolderEditModal } from './JobFolderEditModal'
 import { useJobsDrag } from './dragContext'

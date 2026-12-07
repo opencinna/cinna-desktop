@@ -105,12 +105,12 @@ vi.mock('../../hooks/useLocalTools', () => ({
   useCodexAuth: ({ enabled }: { enabled: boolean }) => (authAsked('codex', enabled), { data: enabled ? codexAuth : undefined }),
   useAntigravityAuth: ({ enabled }: { enabled: boolean }) => (authAsked('antigravity', enabled), { data: enabled ? antigravityAuth : undefined }),
   useEngineLoginRunning: () => ({ data: loginRunning }),
-  useDefaultTool: () => ({ tool: null, launchable: [] }),
+  useDefaultEditor: () => ({ editor: null, editors: [] }),
   useInstallRuntimeTool: mutation,
   useLocalTools: () => ({ data: [] }),
   useOpenIn: mutation,
   useRefreshLocalTools: mutation,
-  useSetDefaultTool: () => vi.fn(),
+  useSetDefaultEditor: () => vi.fn(),
   useToolInstallPlans: () => ({ data: [] })
 }))
 vi.mock('../../hooks/useProviders', () => ({ useProviders: () => ({ data: providers }) }))
@@ -554,14 +554,14 @@ describe('LocalAgentsSettingsSection', () => {
     ).toBeTruthy()
   })
 
-  it('keeps the Open agents with explanation behind its tip', () => {
+  it('keeps the Open files with explanation behind its tip', () => {
     render(<LocalAgentsSettingsSection />)
 
-    expect(screen.queryByText(/Open-in button uses this tool/)).toBeNull()
+    expect(screen.queryByText(/open in this editor/)).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: 'About Open agents with' }))
-    expect(screen.getByText(/Open-in button uses this tool/)).toBeTruthy()
-    expect(screen.getByLabelText('Open agents with').tagName).toBe('SELECT')
+    fireEvent.click(screen.getByRole('button', { name: 'About Open files with' }))
+    expect(screen.getByText(/open in this editor/)).toBeTruthy()
+    expect(screen.getByLabelText('Open files with').tagName).toBe('SELECT')
   })
 
   describe('with Antigravity as the default runtime', () => {

@@ -66,7 +66,7 @@ export function AgentRowMenu({
       <div role="separator" className="my-1 border-t border-[var(--color-border)]" />
       <button type="button" role="menuitem" className={ITEM} disabled={busy}
         onClick={() => { onRename(); onClose() }}>
-        <Pencil size={12} aria-hidden="true" />Rename agent…
+        <Pencil size={12} aria-hidden="true" />Rename
       </button>
       <button type="button" role="menuitem"
         className={`${ITEM} text-[var(--color-danger)] hover:bg-[var(--color-danger)]/10`}

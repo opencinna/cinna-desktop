@@ -13,7 +13,7 @@ export const COPY_INSTALL_LINK_LABEL = 'Copy install link'
 export function copyInstallLinkLabel(name: string): string {
   return `${COPY_INSTALL_LINK_LABEL} for ${name}`
 }
-/** How long the button says Copied (OpenInMenu's `COPIED_REVERT_MS`). */
+/** How long the button says Copied (QuickActionsMenu's `COPIED_REVERT_MS`). */
 export const COPIED_REVERT_MS = 1500
 export const COPY_INSTALL_LINK_FAILED = 'Couldn’t copy the install link — the clipboard refused it.'
 

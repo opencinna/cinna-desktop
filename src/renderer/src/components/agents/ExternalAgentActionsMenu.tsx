@@ -9,7 +9,7 @@ import { useUIStore } from '../../stores/ui.store'
 import { useLocalDevStore } from '../../stores/localDev.store'
 import { canDevelopAgent } from '../../utils/agentNavigation'
 import { usePopover } from '../ui/usePopover'
-import { MENU_ITEM, MENU_SURFACE } from './local/OpenInMenu'
+import { MENU_ITEM, MENU_SURFACE } from '../ui/menuClasses'
 import { unwrapIpcError } from '../../utils/ipcError'
 
 type Agent = Awaited<ReturnType<typeof window.api.agents.list>>[number]
@@ -23,7 +23,7 @@ type Agent = Awaited<ReturnType<typeof window.api.agents.list>>[number]
  * server** and nothing destructive. The desktop keeps only the decisions that
  * are actually the desktop's: whether this machine shows the agent at all.
  *
- * That leaves `Delete agent…` for the connections this app really does own —
+ * That leaves `Delete` for the connections this app really does own —
  * a hand-added A2A endpoint, where deleting removes the connection and leaves
  * the agent wherever it runs. Uninstalling a catalog bundle stayed with the
  * install it undoes, in Settings → Catalog, rather than being a second
@@ -137,7 +137,7 @@ export function ExternalAgentActionsMenu({ agent, onError }: {
           {showVisibility && <div className="my-1 border-t border-[var(--color-border)]" />}
           <button type="button" role="menuitem" className={`${MENU_ITEM} text-[var(--color-danger)] hover:bg-[var(--color-danger)]/10`}
             onClick={() => { menu.setOpen(false); setError(null); setConfirming(true) }}>
-            <Trash2 size={12} />Delete agent…
+            <Trash2 size={12} />Delete
           </button>
         </>}
       </div>, document.body

@@ -11,12 +11,12 @@ import {
   useRescanLocalAgents
 } from '../../hooks/useLocalAgents'
 import {
-  useDefaultTool,
+  useDefaultEditor,
   useInstallRuntimeTool,
   useLocalTools,
   useOpenIn,
   useRefreshLocalTools,
-  useSetDefaultTool,
+  useSetDefaultEditor,
   useToolInstallPlans
 } from '../../hooks/useLocalTools'
 import { isLocalToolId, type RuntimeToolId } from '../../../../shared/localTools'
@@ -117,8 +117,8 @@ export function LocalAgentsSettingsSection(): React.JSX.Element {
   const { data: antigravityBinary } = useAntigravityBinary()
   const { data: appSettings } = useAppSettings()
   const setAppSetting = useSetAppSetting()
-  const { tool: defaultTool, launchable } = useDefaultTool()
-  const setDefaultTool = useSetDefaultTool()
+  const { editor: defaultEditor, editors } = useDefaultEditor()
+  const setDefaultEditor = useSetDefaultEditor()
   /**
    * A failed row action is reported **on that row**, in the line that already
    * holds the folder's summary — not in one shared message under the Add
@@ -911,27 +911,27 @@ export function LocalAgentsSettingsSection(): React.JSX.Element {
           <SettingsRow>
             <div className={settingsDropdownRowClass}>
               <SettingsLabel
-                htmlFor="local-agents-default-tool"
+                htmlFor="local-agents-default-editor"
                 info={
                   <p>
-                    The agent page&apos;s Open-in button uses this tool. Picking a different one from
-                    its menu makes that the default instead.
+                    Text and code files an agent mentions in chat open in this editor. PDFs, images
+                    and other documents open in their own app.
                   </p>
                 }
               >
-                Open agents with
+                Open files with
               </SettingsLabel>
               <select
-                id="local-agents-default-tool"
-                value={defaultTool?.id ?? ''}
+                id="local-agents-default-editor"
+                value={defaultEditor?.id ?? ''}
                 onChange={(event) => {
                   const next = event.target.value
-                  setDefaultTool(isLocalToolId(next) ? next : null)
+                  setDefaultEditor(isLocalToolId(next) ? next : null)
                 }}
                 className={settingsInputClass}
               >
-                <option value="">Ask each time</option>
-                {launchable.map((tool) => (
+                <option value="">System default</option>
+                {editors.map((tool) => (
                   <option key={tool.id} value={tool.id}>
                     {tool.label}
                   </option>

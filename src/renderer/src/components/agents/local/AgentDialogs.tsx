@@ -244,7 +244,7 @@ export function hasTeamVersion(listed: unknown, agent: LocalAgentDto): boolean {
 /** The delete item's label, the same in the ⋯ menu and the row's right-click menu. */
 export function deleteActionLabel(agent: LocalAgentDto, shared: boolean): string {
   if (shared) return SHARE_UI_TEXT.removeFromComputerMenu
-  return agent.kind === 'bare' ? 'Remove agent…' : 'Delete agent…'
+  return agent.kind === 'bare' ? 'Remove' : 'Delete'
 }
 
 /** The warning under "Rename folder too" when the folder can move. */
