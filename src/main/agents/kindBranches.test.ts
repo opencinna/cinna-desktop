@@ -287,6 +287,7 @@ const OWNERSHIP: { file: string; category: Category; count: number; why: string 
   { file: 'src/main/services/localAgents/scannerService.ts', category: 'kind', count: 1, why: 'owns root layout traversal' },
   { file: 'src/main/services/localAgents/sharingService.ts', category: 'kind', count: 2, why: 'owns which folder agents can be shared with a team: kit agents directly under a workshop root\'s Local/' },
   { file: 'src/main/services/localAgents/watcherService.ts', category: 'kind', count: 3, why: 'owns folder layout event classification and watch paths' },
+  { file: 'src/renderer/src/hooks/useAgentRepositories.ts', category: 'kind', count: 1, why: 'only a kit folder has the app-data/repos convention the list reads; nothing is run or sent' },
   { file: 'src/renderer/src/components/agents/local/AgentActionsMenu.tsx', category: 'kind', count: 1, why: 'offers Share with the team only for a kit folder' },
   { file: 'src/renderer/src/components/agents/local/AgentDialogs.tsx', category: 'kind', count: 7, why: 'owns folder Remove versus Trash consent, the delete label, the team-version rule and whether a rename may move the folder' },
   { file: 'src/renderer/src/components/agents/local/FolderTab.tsx', category: 'kind', count: 6, why: 'presents actual file and state ownership' },

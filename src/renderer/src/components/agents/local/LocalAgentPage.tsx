@@ -33,6 +33,7 @@ import { FolderTab } from './FolderTab'
 import { SchedulesTab } from './SchedulesTab'
 import { AgentInterfaceTab } from '../AgentInterfaceTab'
 import { AgentAddonsTab, useAddonsBadge } from './AgentAddonsTab'
+import { AgentRepositoriesTab, RepositoriesTabCount } from './AgentRepositoriesTab'
 import { AgentTasksTab, useTasksTabBadge } from './AgentTasksTab'
 import { AgentDashboardsTab } from '../../dashboards/AgentDashboardsTab'
 import { AgentShareBadge } from './sharing/AgentShareBadge'
@@ -40,6 +41,7 @@ import { SharingTab } from './sharing/SharingTab'
 import { useShareActions } from './sharing/useShareActions'
 import { BringTogetherBanner } from './sharing/BringTogetherBanner'
 import { useFinishSetup } from './FinishSetupDialog'
+import { useAgentRepositories } from '../../../hooks/useAgentRepositories'
 import { useListedShareStatus } from '../../../hooks/useSharing'
 import { SHARE_UI_TEXT } from '../../../utils/shareText'
 
@@ -54,6 +56,9 @@ const TABS: { id: AgentPageTab; label: string }[] = [
   { id: 'addons', label: 'Addons' },
   { id: 'credentials', label: 'Credentials' },
   { id: 'commands', label: 'Commands' },
+  // The GitHub clones in `app-data/repos/`. Kit agents only: the kit is what
+  // says where clones go.
+  { id: 'repositories', label: 'Repositories' },
   { id: 'schedules', label: 'Schedules' },
   // The agent's task queue: how its Ready tasks start (Manual / One at a
   // time) and Run next. Every folder agent has one, bare or kit.
@@ -128,6 +133,9 @@ export function LocalAgentPage(): React.JSX.Element {
   const { query: { data: grants }, locked: grantsLocked } = useAgentGrants(agent ?? null)
   const addons = useAddonsBadge(activeLocalAgentId, agent?.skills, agent?.pluginCredentials)
   const tasksBadge = useTasksTabBadge(activeLocalAgentId)
+  // Read in chat mode already, so the Repositories count is there when the tab
+  // row first paints and the tabs normally do not shift.
+  useAgentRepositories(agent)
   // From the statuses list the sidebar already holds, so whether the Sharing
   // tab and the chat header's badge exist is decided at first paint.
   const listedShare = useListedShareStatus(activeLocalAgentId)
@@ -300,9 +308,9 @@ export function LocalAgentPage(): React.JSX.Element {
   const inVault = agent.vault != null
   const tabs = TABS.filter(
     (entry) =>
-      !(agent.kind === 'bare' && ['commands', 'schedules', 'dashboards'].includes(entry.id)) &&
+      !(agent.kind === 'bare' && ['commands', 'repositories', 'schedules', 'dashboards'].includes(entry.id)) &&
       // Nor addons (no conductor, no MCP inside, vault_tech.md "Exclusions") or a task queue (taskService refuses it).
-      !(inVault && ['commands', 'schedules', 'dashboards', 'folder', 'addons', 'tasks'].includes(entry.id)) &&
+      !(inVault && ['commands', 'repositories', 'schedules', 'dashboards', 'folder', 'addons', 'tasks'].includes(entry.id)) &&
       (entry.id !== 'sharing' || listedShare != null)
   )
   // The selected tab persists across agents, so someone on Commands who clicks
@@ -551,6 +559,7 @@ export function LocalAgentPage(): React.JSX.Element {
                     {agent.commands.length}
                   </span>
                 )}
+                {entry.id === 'repositories' && <RepositoriesTabCount key={agent.id} agent={agent} />}
                 {/*
                   Warning-severity findings on an otherwise ready folder are the
                   one thing the top of the page no longer mentions; the count
@@ -626,6 +635,7 @@ export function LocalAgentPage(): React.JSX.Element {
               </>
             ))}
           {activeTab === 'commands' && <CommandsCard agent={agent} />}
+          {activeTab === 'repositories' && <AgentRepositoriesTab key={agent.id} agent={agent} />}
           {activeTab === 'security' && <SecurityTab key={agent.id} agent={agent} />}
           {activeTab === 'folder' && <FolderTab agent={agent} />}
           {activeTab === 'interface' && <AgentInterfaceTab key={agent.id} agent={agent} />}

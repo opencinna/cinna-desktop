@@ -67,6 +67,7 @@ import type {
   SetPinnedAgentFileInput,
   SetPinnedAgentFileResult
 } from '../shared/agentFiles'
+import type { AgentRepositoryDto } from '../shared/agentRepositories'
 import type {
   FilesOpenInBrowserInput,
   FilesOpenInBrowserResult,
@@ -2564,6 +2565,12 @@ const api = {
     /** Open the folder the agent's chat attachments are copied to, once there is one. */
     openUploads: (agentId: string): Promise<{ success: true }> =>
       ipcRenderer.invoke('local-agent:open-uploads', agentId),
+    /** The GitHub clones in a kit agent's `app-data/repos/`; a bare agent has none. */
+    listRepositories: (agentId: string): Promise<AgentRepositoryDto[]> =>
+      ipcRenderer.invoke('local-agent:list-repositories', agentId),
+    /** Reveal one of those clones in Finder / Explorer; refused when it is gone. */
+    openRepository: (agentId: string, relPath: string): Promise<{ success: true }> =>
+      ipcRenderer.invoke('local-agent:open-repository', agentId, relPath),
     /**
      * Open the agent's `credentials/.env` for editing, creating it from the
      * declared variable names when it does not exist yet. Says whether it had

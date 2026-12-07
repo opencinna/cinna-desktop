@@ -29,6 +29,68 @@ export function AddonKindLabel({ kind, className = 'text-[12px]' }: { kind: Addo
 }
 
 /**
+ * The card under {@link AddonRow}: the border, the title line's height and the
+ * place of its actions. On its own for a row that is not an addon but is drawn
+ * like one (the Repositories tab).
+ */
+export function AddonRowShell({
+  titleLine,
+  actions,
+  expandable,
+  dataAttributes,
+  subline,
+  children
+}: {
+  titleLine: React.ReactNode
+  actions?: React.ReactNode
+  expandable?: { expanded: boolean; onToggle: () => void }
+  dataAttributes?: Record<string, string>
+  subline?: React.ReactNode
+  children?: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <div
+      className="overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]"
+      {...dataAttributes}
+    >
+      <div
+        className={expandable ? 'cursor-pointer transition-colors hover:bg-[var(--color-bg-hover)]' : undefined}
+        onClick={expandable?.onToggle}
+      >
+        <div className="flex min-h-12 items-center gap-2 px-4 py-2.5">
+          {expandable ? (
+            // No onClick of its own: its click (and Enter / Space) bubbles to the header.
+            <button
+              type="button"
+              aria-expanded={expandable.expanded}
+              className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
+            >
+              {titleLine}
+            </button>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center gap-2">{titleLine}</div>
+          )}
+          {actions && (
+            <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+              {actions}
+            </div>
+          )}
+          {expandable && (
+            <ChevronDown
+              size={14}
+              aria-hidden
+              className={`shrink-0 text-[var(--color-text-muted)] transition-transform duration-200 ${expandable.expanded ? 'rotate-180' : ''}`}
+            />
+          )}
+        </div>
+        {subline}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+/**
  * The one shell every row of an agent's Addons tab is drawn in (ux_rules
  * rule 13): a skill, a connector and — from U3 — a plugin share the card,
  * the title line's height and the place of their actions. The title line is
@@ -113,44 +175,14 @@ export function AddonRow({
     </>
   )
   return (
-    <div
-      className="overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]"
-      data-addon-row={kind}
-      {...dataAttributes}
+    <AddonRowShell
+      titleLine={titleLine}
+      actions={actions}
+      expandable={expandable}
+      dataAttributes={{ 'data-addon-row': kind, ...dataAttributes }}
+      subline={subline}
     >
-      <div
-        className={expandable ? 'cursor-pointer transition-colors hover:bg-[var(--color-bg-hover)]' : undefined}
-        onClick={expandable?.onToggle}
-      >
-        <div className="flex min-h-12 items-center gap-2 px-4 py-2.5">
-          {expandable ? (
-            // No onClick of its own: its click (and Enter / Space) bubbles to the header.
-            <button
-              type="button"
-              aria-expanded={expandable.expanded}
-              className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
-            >
-              {titleLine}
-            </button>
-          ) : (
-            <div className="flex min-w-0 flex-1 items-center gap-2">{titleLine}</div>
-          )}
-          {actions && (
-            <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-              {actions}
-            </div>
-          )}
-          {expandable && (
-            <ChevronDown
-              size={14}
-              aria-hidden
-              className={`shrink-0 text-[var(--color-text-muted)] transition-transform duration-200 ${expandable.expanded ? 'rotate-180' : ''}`}
-            />
-          )}
-        </div>
-        {subline}
-      </div>
       {children}
-    </div>
+    </AddonRowShell>
   )
 }

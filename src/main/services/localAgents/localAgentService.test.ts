@@ -1379,6 +1379,100 @@ describe('openUploads', () => {
   })
 })
 
+describe('listRepositories', () => {
+  const clone = (dir: string): void => {
+    mkdirSync(join(dir, 'app-data', 'repos', 'acme__web', '.git'), { recursive: true })
+    writeFileSync(join(dir, 'app-data', 'repos', 'acme__web', '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(dir, 'app-data', 'repos', 'acme__web', '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/web.git\n')
+  }
+
+  it('lists a kit agent’s clones, and none before the first one', async () => {
+    expect(await localAgentService.listRepositories(USER, agentId)).toEqual([])
+    clone(agentDir)
+    expect(await localAgentService.listRepositories(USER, agentId)).toEqual([
+      { repo: 'acme/web', branch: 'main', relPath: 'app-data/repos/acme__web', url: 'https://github.com/acme/web' }
+    ])
+  })
+
+  it('answers none for a bare agent, whatever its folder holds', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'cinna-bare-repos-'))
+    try {
+      mkdirSync(join(outside, 'support'))
+      writeFileSync(join(outside, 'support', 'CLAUDE.md'), '# Support\n')
+      clone(join(outside, 'support'))
+      localAgentService.pickedAgentFolder(USER, outside)
+      const { root } = localAgentService.addAgentFolder(USER, { path: outside, relPaths: ['support'] })
+      const bareId = localAgentService.list(USER).agents.filter((a) => a.rootId === root.id)[0].id
+      expect(await localAgentService.listRepositories(USER, bareId)).toEqual([])
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.getuid?.() === 0)('says the folder could not be read, without its absolute path', async () => {
+    clone(agentDir)
+    const repos = join(agentDir, 'app-data', 'repos')
+    chmodSync(repos, 0)
+    try {
+      await expect(localAgentService.listRepositories(USER, agentId)).rejects.toMatchObject({
+        code: 'read_failed',
+        message: 'Could not read app-data/repos in the agent’s folder (EACCES).'
+      })
+    } finally {
+      chmodSync(repos, 0o755)
+    }
+  })
+
+  it('says so when the agent’s own folder is gone', async () => {
+    rmSync(agentDir, { recursive: true, force: true })
+    await expect(localAgentService.listRepositories(USER, agentId)).rejects.toMatchObject({ code: 'read_failed' })
+  })
+
+  it('refuses an unknown agent', async () => {
+    await expect(localAgentService.listRepositories(USER, 'folder:nope')).rejects.toMatchObject({ code: 'not_found' })
+  })
+})
+
+describe('openRepository', () => {
+  beforeEach(() => reveal.mockClear())
+
+  it('reveals a clone that is there, and never opens it', () => {
+    mkdirSync(join(agentDir, 'app-data', 'repos', 'x.app'), { recursive: true })
+    localAgentService.openRepository(USER, agentId, 'app-data/repos/x.app')
+    expect(reveal).toHaveBeenCalledTimes(1)
+    expect(reveal.mock.calls[0][0]).toMatch(/app-data\/repos\/x\.app$/)
+    expect(openPath).not.toHaveBeenCalled()
+  })
+
+  it('says a clone deleted since the list was read is no longer there', () => {
+    expect(() => localAgentService.openRepository(USER, agentId, 'app-data/repos/gone')).toThrow(
+      expect.objectContaining({ code: 'not_found', message: 'This folder is no longer there.' })
+    )
+    expect(reveal).not.toHaveBeenCalled()
+  })
+
+  it.each(['app-data/repos', 'app-data/repos/', 'app-data/repos/a/b', 'app-data/repos/..', 'app-data/repos/../x', 'app-data', '../x', '/etc', 'skills', ''])(
+    'refuses %j: only one folder directly under app-data/repos',
+    (relPath) => {
+      mkdirSync(join(agentDir, 'app-data', 'repos', 'a', 'b'), { recursive: true })
+      expect(() => localAgentService.openRepository(USER, agentId, relPath)).toThrow(expect.objectContaining({ code: 'invalid_path' }))
+      expect(reveal).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not follow a symlink out of the folder', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'cinna-repo-link-'))
+    try {
+      mkdirSync(join(agentDir, 'app-data', 'repos'), { recursive: true })
+      symlinkSync(outside, join(agentDir, 'app-data', 'repos', 'link'))
+      expect(() => localAgentService.openRepository(USER, agentId, 'app-data/repos/link')).toThrow(expect.objectContaining({ code: 'not_found' }))
+      expect(reveal).not.toHaveBeenCalled()
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+    }
+  })
+})
+
 /**
  * The "Add them in credentials/.env" click.
  *

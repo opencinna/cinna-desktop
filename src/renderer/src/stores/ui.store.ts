@@ -156,7 +156,7 @@ function applyTheme(theme: Theme): void {
 export type TaskPageTab = 'overview' | 'subtasks' | 'comments'
 
 /** A local agent page's Settings tabs (`LocalAgentPage`). */
-export type AgentPageTab = 'overview' | 'addons' | 'commands' | 'schedules' | 'tasks' | 'dashboards' | 'security' | 'folder' | 'credentials' | 'interface' | 'sharing'
+export type AgentPageTab = 'overview' | 'addons' | 'commands' | 'repositories' | 'schedules' | 'tasks' | 'dashboards' | 'security' | 'folder' | 'credentials' | 'interface' | 'sharing'
 
 /**
  * A tab another surface may ask for: every {@link AgentPageTab}, plus the

@@ -169,6 +169,15 @@ vi.mock('./AgentAddonsTab', () => ({
   useAddonsBadge: () => addonsBadge
 }))
 
+let repositories: string[] = []
+const listRepositories = vi.fn(async (_agentId: string) => repositories.map((repo) => ({ repo })))
+// The real hook and count, over a fake bridge; the tab's own behaviour is in `AgentRepositoriesTab.test.tsx`.
+window.api = { ...window.api, localAgents: { listRepositories } } as never
+vi.mock('./AgentRepositoriesTab', async (original) => ({
+  ...(await original<typeof import('./AgentRepositoriesTab')>()),
+  AgentRepositoriesTab: marker('repositories-tab')
+}))
+
 const tasksBadge = { paused: false }
 vi.mock('./AgentTasksTab', () => ({
   AgentTasksTab: marker('tasks-tab'),
@@ -265,6 +274,52 @@ describe('LocalAgentPage — an agent in a vault', () => {
     expect(screen.queryByRole('img', { name: 'In a vault' })).toBeNull()
     expect(screen.getByText('open-in')).toBeTruthy()
     expect(screen.getByText('actions')).toBeTruthy()
+  })
+})
+
+describe('LocalAgentPage — Repositories', () => {
+  const names = (): string[] => screen.getAllByRole('tab').map((tab) => (tab.textContent ?? '').replace(/\d+$/, ''))
+  beforeEach(() => { repositories = [] })
+
+  it('comes right after Commands, with a neutral count once there is one', async () => {
+    repositories = ['acme/web', 'acme/api']
+    renderPage()
+    expect(names()[names().indexOf('Commands') + 1]).toBe('Repositories')
+    const tab = await screen.findByRole('tab', { name: /^Repositories ?2$/ })
+    expect(within(tab).getByText('2').className).toContain('text-[var(--color-text-muted)]')
+    fireEvent.click(tab)
+    expect(screen.getByText('repositories-tab')).toBeTruthy()
+    expect(listRepositories).toHaveBeenCalledWith('folder:alpha')
+  })
+
+  it('wears no count for none, and is not there (nor asked for) on a bare agent or one in a vault', async () => {
+    renderPage()
+    await act(async () => {})
+    expect(screen.getByRole('tab', { name: 'Repositories' }).textContent).toBe('Repositories')
+    for (const hidden of [agent({ kind: 'bare' }), agent({ path: '', vault: { vaultId: 'v1', state: 'locked', engine: 'claude' } })]) {
+      cleanupPage()
+      listRepositories.mockClear()
+      renderPage(hidden)
+      await act(async () => {})
+      expect(names()).not.toContain('Repositories')
+      expect(listRepositories).not.toHaveBeenCalled()
+    }
+  })
+
+  it('reads the folder again when the page goes from the chat to the settings', async () => {
+    pageMode = 'chat'
+    const client = new QueryClient()
+    AGENT = agent()
+    const page = () => createElement(QueryClientProvider, { client }, createElement(LocalAgentPage))
+    const view = render(page())
+    await act(async () => {})
+    expect(listRepositories).toHaveBeenCalledTimes(1)
+    // The agent cloned one during the chat; nothing announces it.
+    repositories = ['acme/web']
+    pageMode = 'settings'
+    view.rerender(page())
+    expect(await screen.findByRole('tab', { name: /^Repositories ?1$/ })).toBeTruthy()
+    expect(listRepositories).toHaveBeenCalledTimes(2)
   })
 })
 

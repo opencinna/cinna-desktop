@@ -25,6 +25,7 @@ import {
   copyFileSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -122,6 +123,8 @@ import { withCatalogSkillUpdates } from '../catalogSkillUpdates'
 import { withSkillPublications } from '../skillPublications'
 import { watcherService } from './watcherService'
 import { resolveWithinRoot } from './pathRules'
+import { listAgentRepositories } from './agentRepositories'
+import { AGENT_REPOSITORIES_DIR, type AgentRepositoryDto } from '../../../shared/agentRepositories'
 import { agentUploadsDir } from '../agentUploads'
 import { runtimeService } from './runtimeService'
 import { resolveVaultRunsOn, runtimeForChoice } from './runsOn'
@@ -1457,6 +1460,54 @@ export const localAgentService = {
     const failure = await runtimeHost.shell.openPath(target)
     if (failure) throw new LocalAgentError('not_found', `Could not open the uploads folder: ${failure}`)
     logger.info('opened an agent uploads folder', { agentId, kit })
+  },
+
+  /**
+   * The GitHub clones in a kit agent's `app-data/repos/` ({@link listAgentRepositories}),
+   * read from disk each time. A bare agent has no such convention: always none.
+   *
+   * @throws LocalAgentError `not_found`, `vault_agent`, `read_failed`
+   */
+  async listRepositories(userId: string, agentId: string): Promise<AgentRepositoryDto[]> {
+    const { root, agentDir } = this.locate(userId, agentId)
+    if (kindOf(root) !== 'kit') return []
+    try {
+      return await listAgentRepositories(agentDir)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? 'unknown error'
+      logger.warn('could not read an agent repositories folder', { agentId, code })
+      throw new LocalAgentError('read_failed', `Could not read ${AGENT_REPOSITORIES_DIR} in the agent’s folder (${code}).`)
+    }
+  },
+
+  /**
+   * Reveal one clone listed by {@link listRepositories} in the OS file manager.
+   *
+   * `relPath` is renderer-supplied: it must be exactly one folder directly under
+   * `app-data/repos/`, and it must still be there (the list may be older than a
+   * deletion, and a reveal of a missing path does nothing visible). It is
+   * revealed, not opened with `shell.openPath`: a clone folder the agent named
+   * `x.app` would be launched by the OS.
+   *
+   * @throws LocalAgentError `not_found`, `vault_agent`, `invalid_path`
+   */
+  openRepository(userId: string, agentId: string, relPath: string): void {
+    const { root, agentDir } = this.locate(userId, agentId)
+    if (kindOf(root) !== 'kit') throw new LocalAgentError('not_found', 'This folder is no longer there.')
+    const prefix = `${AGENT_REPOSITORIES_DIR}/`
+    const name = typeof relPath === 'string' && relPath.startsWith(prefix) ? relPath.slice(prefix.length) : ''
+    if (!name || name === '.' || name === '..' || /[/\\\0]/.test(name)) {
+      throw new LocalAgentError('invalid_path', 'That path is not inside the agent folder.')
+    }
+    let there = false
+    try {
+      there = lstatSync(join(agentDir, relPath)).isDirectory()
+    } catch {
+      // Missing, or a parent is not a folder: the same answer.
+    }
+    if (!there) throw new LocalAgentError('not_found', 'This folder is no longer there.')
+    runtimeHost.shell.showItemInFolder(resolveWithinRoot(agentDir, relPath))
+    logger.info('revealed an agent repository', { agentId })
   },
 
   /**

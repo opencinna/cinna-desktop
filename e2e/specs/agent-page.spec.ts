@@ -87,6 +87,7 @@ test('a name alone creates an agent, and Delete agent moves its folder to the Tr
       'Addons',
       'Credentials',
       'Commands1',
+      'Repositories',
       'Schedules',
       'Tasks',
       'Dashboards',

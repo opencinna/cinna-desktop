@@ -22,11 +22,14 @@ Behaviour and rules: [GitHub Repos](github_repos.md).
 - `src/main/hub/core.ts` — wires profile access, the loopback routes, the managed-gh hooks and the commit identity (`setOnIdentity` → `writeGithubIdentity`, `clearStaleIdentities` at startup, `installGithubIdentityProfile`)
 - `src/main/db/githubAccounts.ts` — the encrypted record; `src/main/db/users.ts` deletes it with the profile; `src/main/services/authService.ts` calls `githubAuthService.profileRemoved`
 - `src/main/ipc/github.ipc.ts` — the `github:*` handlers
+- `src/main/ipc/local_agent.ipc.ts` — `local-agent:list-repositories`, `local-agent:open-repository`
+- `src/shared/agentRepositories.ts` — `AGENT_REPOSITORIES_DIR` (`app-data/repos`), `AgentRepositoryDto` (`repo`, `branch` or null, `relPath`, `url`)
+- `src/main/services/localAgents/agentRepositories.ts` — `listAgentRepositories` (at most `MAX_REPOSITORY_ENTRIES` = 200 entries, sorted by `owner/name`), `githubRepoOfRemote`; `localAgentService.listRepositories` / `openRepository` wrap it
 - `src/main/services/localAgents/toolDetectionService.ts` — a `gh` row (source `managed` when only Cinna's copy exists)
 
 ### Preload
 
-- `src/preload/index.ts` — `window.api.github`: `status`, `signIn`, `cancelSignIn`, `signOut`, `checkAgain`, `dismiss`, `openInstall`, `openUrl`, `onChanged`
+- `src/preload/index.ts` — `window.api.github`: `status`, `signIn`, `cancelSignIn`, `signOut`, `checkAgain`, `dismiss`, `openInstall`, `openUrl`, `onChanged`; `window.api.localAgents.listRepositories` / `openRepository`
 
 ### Renderer
 
@@ -121,6 +124,15 @@ Files under `<userData>/github-identity/` (`GITHUB_IDENTITY_DIR_NAME`), per prof
 `engineCredentialEnv` sets `GIT_CONFIG_GLOBAL` to the `.gitconfig` when the endpoint carries `identityProfile` (the profile `githubAuthService.holderOf(agentId)` answers at prepare: the hold's profile, else the active one; none on a conflict or a locked profile) and the file is on disk, unless the env already has a `GIT_CONFIG_GLOBAL` that is not ours (the user's, even empty, is left alone). Without the endpoint or profile, ours is removed (`withoutGithubGitConfig`, by its `…/github-identity/<key>.gitconfig` shape); `createGhShim.apply` removes it too. The path is constant per profile, so the engine launched before the sign-in sees the identity once `.identity` is written; the ACP pool key gains `:github-identity:<profile>` when the env's `GIT_CONFIG_GLOBAL` is ours (`githubIdentityKeySuffix`), so a warm process serves only turns held for the profile it was launched for. `gitService` (main's own agent-folder commits) never gets this env; the real `gh` keeps its own `GH_CONFIG_DIR`, and git run by `gh repo clone` reads the same identity.
 
 Not command scope (`GIT_CONFIG_COUNT`, `GIT_AUTHOR_*`): those would beat repository config, and a launch env cannot follow a sign-in that lands after the engine started. Trade-offs: `hasconfig:remote.*.url` needs git ≥ 2.36 (older git ignores the condition: no identity); a system identity ranks below global; an agent's `git config --global` lands in the `.gitconfig` (outside the block, kept) instead of the user's `~/.gitconfig`; precedence is per key (a user global with an email and no name gets our name with their email); a remote through a `url.<base>.insteadOf` shorthand does not match, since `hasconfig` sees the configured URL. Claude Code 2.1.318 under `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (API Token mode) removes `GIT_CONFIG_GLOBAL` from Bash (not a name filter: its git-config hardening, wherever the file is), pinned in the contract item `claude.launch.subprocess-env-scrub-gh`; there only G7 applies. Whether Codex, OpenCode and Antigravity pass it to their shell tools has not been checked for this variable.
+
+## Repositories tab
+
+Renderer: `hooks/useAgentRepositories.ts` (query key `['agent-repositories', agentId]`, enabled only for a kit agent outside a vault; `refetchOnMount: 'always'`, plus a window `focus` listener, not `refetchOnWindowFocus`, which waits for `visibilitychange`), `components/agents/local/AgentRepositoriesTab.tsx` (`AgentRepositoriesTab`, and `RepositoriesTabCount` mounted in the tab row). `LocalAgentPage` also calls the hook in chat mode so the count is there when the tab row first paints.
+
+- `local-agent:list-repositories` `(agentId) → AgentRepositoryDto[]`; `local-agent:open-repository` `(agentId, relPath) → {success: true}`. Both need user activation. The path is fixed in main; `open-repository` takes only `app-data/repos/<name>` with one segment, checks with `lstat` that it is a directory, and calls `shell.showItemInFolder`. A bare agent lists `[]`; an unreadable folder throws `LocalAgentError` `read_failed`; a path outside the one-segment rule is `invalid_path`, a clone gone is `not_found`.
+- Reading: `lstat` at every level (a symlink at any level is refused), `.git` must be a directory, HEAD at most 4 KiB, `config` at most 256 KiB, opened with `O_NOFOLLOW | O_NONBLOCK` and checked to be a regular file (a FIFO must not block main). The branch is `refs/heads/<name>`; a bare hash is detached (null); reftable's `heads/.invalid` stub is null too. The repository name comes from the first `url` of `[remote "origin"]`, not the folder name, so two clones of one repository are two rows, told apart by folder. https, `ssh://` and scp forms are accepted, userinfo is dropped, remotes over 2048 chars are not matched, and only `owner/name` plus `https://github.com/owner/name` reach the renderer.
+- Failed **Open folder** keeps the row and shows its message there; the list is not refetched, since that would remove the row with its message. The next focus reads again.
+- E2E: `e2e/specs/agent-repositories.spec.ts`.
 
 ## Configuration
 

@@ -298,6 +298,8 @@ export type LocalAgentErrorCode =
   | 'home_access_denied'
   /** Creating the home, copying a template, or writing a file failed. */
   | 'write_failed'
+  /** Something inside the agent folder is there and could not be read. */
+  | 'read_failed'
   /**
    * `handovers: 'auto'` was refused because git tracks — or does not ignore —
    * this folder's `.cinna/handovers`. A standing permission to run arbitrary

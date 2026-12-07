@@ -41,6 +41,7 @@ import type {
   UpdateLocalAgentFieldInput
 } from '../../shared/localAgents'
 import type { LocalAgentOutcome } from '../../shared/localAgents'
+import type { AgentRepositoryDto } from '../../shared/agentRepositories'
 import type { ClaudeApproval, LocalAgentRuntimeInput } from '../../shared/engine'
 import type { HandoverIgnoreCheck, HandoverSetting } from '../../shared/handovers'
 import { localAgentFailure } from '../../shared/localAgents'
@@ -361,6 +362,19 @@ export function registerLocalAgentHandlers(): void {
   ipcHandle('local-agent:open-uploads', async (_event, agentId: string) => {
     userActivation.requireActivated()
     await localAgentService.openUploads(getSettingsScopeUserId(), agentId)
+    return { success: true as const }
+  })
+
+  /** The GitHub clones in the agent's `app-data/repos/`; the path is fixed in main. */
+  ipcHandle('local-agent:list-repositories', (_event, agentId: string): Promise<AgentRepositoryDto[]> => {
+    userActivation.requireActivated()
+    return localAgentService.listRepositories(getSettingsScopeUserId(), agentId)
+  })
+
+  /** Reveal one clone of the list; main checks it is still there. */
+  ipcHandle('local-agent:open-repository', (_event, agentId: string, relPath: string) => {
+    userActivation.requireActivated()
+    localAgentService.openRepository(getSettingsScopeUserId(), agentId, relPath)
     return { success: true as const }
   })
 

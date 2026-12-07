@@ -155,6 +155,8 @@ describe('folder-bound channels', () => {
     expect(() => localAgentService.locate(USER, VAULT_AGENT)).toThrow(expect.objectContaining(refused))
     expect(() => localAgentService.openPath(USER, { agentId: VAULT_AGENT })).toThrow(expect.objectContaining(refused))
     await expect(localAgentService.openUploads(USER, VAULT_AGENT)).rejects.toMatchObject(refused)
+    await expect(localAgentService.listRepositories(USER, VAULT_AGENT)).rejects.toMatchObject(refused)
+    expect(() => localAgentService.openRepository(USER, VAULT_AGENT, 'app-data/repos/x')).toThrow(expect.objectContaining(refused))
     await expect(localAgentService.openCredentials(USER, VAULT_AGENT)).rejects.toMatchObject(refused)
   })
 
