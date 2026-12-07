@@ -134,6 +134,7 @@ Other shell features (status indicator, profile menu, etc.) consume existing IPC
 - Footer is `UserMenu compact` / spacer / `LocalDevStatusButton` / `UpdateStatusButton` / `InterfaceMenu`.
 - Returning to the already selected Agents tab from Inbox restores `external-agent` when `activeExternalAgentId` exists; otherwise it uses the tab's folder-agent view.
 - `LocalAgentsList` reads `showAgentSidebarSections` from `useAppSettings`, defaulting on unless explicitly false. The same group ordering renders with or without headers; flattening adds no empty-group placeholder.
+- `AgentsListHeader` (`agents/local/`) holds the Agents search popover and the `+`; the filter is `LocalAgentsList` component state, and `agentListFilter.ts` decides local/remote and the name match
 
 ### InterfaceMenu (`InterfaceMenu.tsx`)
 

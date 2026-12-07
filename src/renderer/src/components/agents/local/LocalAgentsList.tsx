@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LockOpen, MessageSquare, Plus } from 'lucide-react'
+import { LockOpen, MessageSquare } from 'lucide-react'
 import { SafeIcon } from '../../ui/SafeIcon'
 import { useUIStore } from '../../../stores/ui.store'
 import { useAgentsHomeStore } from '../../../stores/agentsHome.store'
@@ -20,6 +20,8 @@ import { closeAddAgentDialog } from '../../chat/skillLinkNewAgent'
 import { ManagedAgentModal } from '../ManagedAgentModal'
 import { CustomAgentModal } from '../CustomAgentModal'
 import { useSidebarExternalAgents } from './useSidebarExternalAgents'
+import { AgentsListHeader } from './AgentsListHeader'
+import { NO_AGENT_FILTER, externalAgentPlace, isAgentFilterOn, matchesAgentFilter } from './agentListFilter'
 import { A2AAgentForm } from '../../settings/A2AAgentForm'
 import { serverLabel } from '../../../utils/agentNavigation'
 import { AgentTypeIcon } from '../AgentTypeIcon'
@@ -249,6 +251,11 @@ export function LocalAgentsList(): React.JSX.Element {
   // In the store: the empty agent pane opens the same dialog, at its own step.
   const addAgentDialog = useUIStore((s) => s.addAgentDialog)
   const setAddAgentDialog = useUIStore((s) => s.setAddAgentDialog)
+  // Here, not in the store: leaving the Agents tab drops it.
+  const [filter, setFilter] = useState(NO_AGENT_FILTER)
+  const filtering = isAgentFilterOn(filter)
+  // An agent being added must not land in a list that hides it.
+  if (filtering && addAgentDialog !== null) setFilter(NO_AGENT_FILTER)
   // Opening this tab is what creates a missing, unguarded agents home; a list
   // read never does. Once per window — see the hook.
   useCreateAgentsHomeOnOpen()
@@ -284,6 +291,7 @@ export function LocalAgentsList(): React.JSX.Element {
   if (catalogProfileId !== profileId) {
     setCatalogProfileId(profileId)
     setCatalogOpen(false)
+    setFilter(NO_AGENT_FILTER)
   }
   const openExternalAgent = useCallback(
     (agentId: string): void => {
@@ -314,12 +322,25 @@ export function LocalAgentsList(): React.JSX.Element {
   // whether its sharing badge and Sharing tab exist from this list at first
   // paint, and the sidebar is what has it loaded before any page opens.
   useShareStatuses()
-  const { remoteAgents, a2aAgents, managedAgents, commandAgents } = useSidebarExternalAgents()
+  const external = useSidebarExternalAgents()
+  const shown = (agents: typeof external.remoteAgents): typeof external.remoteAgents =>
+    agents.filter((agent) => matchesAgentFilter(filter, agent.name, externalAgentPlace(agent)))
+  const remoteAgents = shown(external.remoteAgents)
+  const a2aAgents = shown(external.a2aAgents)
+  const managedAgents = shown(external.managedAgents)
+  const commandAgents = shown(external.commandAgents)
+  const externalCount = remoteAgents.length + a2aAgents.length + managedAgents.length + commandAgents.length
   const [remoteAcp, setRemoteAcp] = useState(false)
   const groups = useMemo(
     () => groupAgentsByRoot(data?.roots ?? [], data?.agents ?? []),
     [data]
   )
+  // A filter hides a folder with no match, heading included.
+  const shownGroups = filtering
+    ? groups
+        .map((group) => ({ ...group, agents: group.agents.filter((agent) => matchesAgentFilter(filter, agent.name, 'local')) }))
+        .filter((group) => group.agents.length > 0)
+    : groups
   const total = data?.agents.length ?? 0
   const homeAccess = useAgentsHomeQuestion()
   const setActiveLocalAgentId = useUIStore((s) => s.setActiveLocalAgentId)
@@ -458,28 +479,7 @@ export function LocalAgentsList(): React.JSX.Element {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center justify-between px-3 pt-1 pb-1">
-        <span className="text-[10px] uppercase tracking-wide text-[var(--color-text-muted)]">
-          Agents
-        </span>
-        <button
-          onClick={() => setAddAgentDialog('choose')}
-          className="p-1 rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
-          // Not "New agent" any more: this opens a choice between scaffolding
-          // one and pointing at a folder that already is one. It also has to
-          // differ from the "New agent" card the dialog then shows, or the two
-          // are one ambiguous name to a screen reader and to every test.
-          //
-          // It always opens the dialog. With no usable agents folder, the
-          // dialog's New agent choice raises the folder question instead
-          // (`onCreateFolder` below), since it could not finish; the other
-          // choices need no folder (ux_rules rule 9).
-          title="Add an agent"
-          aria-label="Add an agent"
-        >
-          <Plus size={14} />
-        </button>
-      </div>
+      <AgentsListHeader filter={filter} onFilter={setFilter} onAdd={() => setAddAgentDialog('choose')} />
 
       <div className="app-scroll-fade flex-1 overflow-y-auto">
         {isLoading ? (
@@ -488,7 +488,18 @@ export function LocalAgentsList(): React.JSX.Element {
           <div className="px-2.5 py-2 text-[10px] text-[var(--color-danger)]">
             {error instanceof Error ? error.message : 'Could not read the agents folder.'}
           </div>
-        ) : homeAccess && homeAccess !== 'ready' ? (
+        ) : filtering && shownGroups.length + externalCount === 0 ? (
+          <div className="px-2.5 py-6 text-center text-xs text-[var(--color-text-muted)] space-y-2">
+            <div>No agents match</div>
+            <button
+              type="button"
+              onClick={() => setFilter(NO_AGENT_FILTER)}
+              className="text-xs font-medium text-[var(--color-accent)] hover:underline"
+            >
+              Clear filter
+            </button>
+          </div>
+        ) : !filtering && homeAccess && homeAccess !== 'ready' ? (
           /* An empty list here is not "no agents yet" — the folder they would
              live in has not been made. Saying the wrong one of those sends the
              user to a `+` that opens a dialog which cannot finish (ux_rules
@@ -507,17 +518,17 @@ export function LocalAgentsList(): React.JSX.Element {
               {homeAccess === 'denied' ? 'Pick another folder' : 'Set one up'}
             </button>
           </div>
-        ) : total === 0 && groups.length <= 1 ? (
-          !homeSettling && (showSections || managedAgents.length + commandAgents.length + a2aAgents.length + remoteAgents.length === 0) && <div className="px-2.5 py-6 text-center text-xs text-[var(--color-text-muted)]">
-            {managedAgents.length + commandAgents.length + a2aAgents.length + remoteAgents.length ? 'No folder agents yet' : 'No agents yet'}
+        ) : !filtering && total === 0 && groups.length <= 1 ? (
+          !homeSettling && (showSections || externalCount === 0) && <div className="px-2.5 py-6 text-center text-xs text-[var(--color-text-muted)]">
+            {externalCount ? 'No folder agents yet' : 'No agents yet'}
           </div>
-        ) : (
+        ) : (!filtering || shownGroups.some(({ root }) => root.isDefault)) && (
           <div className={showSections ? 'px-1.5 py-1 space-y-2' : 'px-1.5'}>
-            {groups.filter(({ root }) => root.isDefault).map(renderGroup)}
+            {shownGroups.filter(({ root }) => root.isDefault).map(renderGroup)}
           </div>
         )}
         {remoteAgents.length > 0 && renderExternalGroup(serverLabel(profile?.cinnaServerUrl), remoteAgents)}
-        {groups.some(({ root }) => !root.isDefault) && <div className={showSections ? 'px-1.5 py-1 space-y-2' : 'px-1.5'}>{groups.filter(({ root }) => !root.isDefault).map(renderGroup)}</div>}
+        {shownGroups.some(({ root }) => !root.isDefault) && <div className={showSections ? 'px-1.5 py-1 space-y-2' : 'px-1.5'}>{shownGroups.filter(({ root }) => !root.isDefault).map(renderGroup)}</div>}
         {a2aAgents.length > 0 && renderExternalGroup('A2A agents', a2aAgents)}
         {commandAgents.length > 0 && renderExternalGroup('ACP agents', commandAgents)}
         {managedAgents.length > 0 && renderExternalGroup('Managed', managedAgents)}

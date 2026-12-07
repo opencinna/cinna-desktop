@@ -886,3 +886,74 @@ describe('LocalAgentsList — Credentials Lock', () => {
     expect(screen.getByRole('menu')).toBeTruthy()
   })
 })
+
+/** The header's search: the popover filters the list under it. */
+describe('LocalAgentsList — search', () => {
+  const ext = (id: string, name: string, over: Record<string, unknown>): Record<string, unknown> => ({
+    id, name, enabled: true, source: 'local', capabilities: { cwd: false }, ...over
+  })
+  const ROWS = ['Alpha', 'Network card', 'Command agent', 'Socket agent', 'Managed one']
+  const rows = (): string[] => ROWS.filter((name) => screen.queryByRole('button', { name }) !== null)
+  const trigger = (): HTMLElement => screen.getByRole('button', { name: 'Search agents' })
+  const field = (): HTMLInputElement => screen.getByRole('textbox', { name: 'Search agents' })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    AGENTS = [AGENT]
+    externalAgents = [
+      ext('a2a', 'Network card', { protocol: 'a2a', driver: 'a2a' }),
+      ext('cmd', 'Command agent', { driver: 'acp', acpTransport: 'stdio' }),
+      ext('ws', 'Socket agent', { driver: 'acp', acpTransport: 'websocket' }),
+      ext('managed', 'Managed one', { driver: 'managed' })
+    ]
+    showAgentSidebarSections = true
+    shareStatuses = []
+    useAuthStore.setState({ currentUser: null })
+  })
+
+  it('opens on All with the field focused, and splits by where an agent runs', () => {
+    renderList()
+    fireEvent.click(trigger())
+    expect(document.activeElement).toBe(field())
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true')
+    expect(rows()).toEqual(ROWS)
+    fireEvent.click(screen.getByRole('button', { name: 'Local' }))
+    expect(rows()).toEqual(['Alpha', 'Command agent'])
+    fireEvent.click(screen.getByRole('button', { name: 'Remote' }))
+    expect(rows()).toEqual(['Network card', 'Socket agent', 'Managed one'])
+  })
+
+  it('keeps the filter when a click on a row closes the popover', () => {
+    renderList()
+    fireEvent.click(trigger())
+    fireEvent.change(field(), { target: { value: ' SOCKET ' } })
+    expect(rows()).toEqual(['Socket agent'])
+    expect(screen.queryByText('Empty')).toBeNull()
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'Socket agent' }))
+    expect(screen.queryByRole('dialog', { name: 'Search agents' })).toBeNull()
+    expect(rows()).toEqual(['Socket agent'])
+  })
+
+  it('clears on Escape, and from the no-match state', () => {
+    renderList()
+    fireEvent.click(trigger())
+    fireEvent.change(field(), { target: { value: 'zzz' } })
+    expect(screen.getByText('No agents match')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }))
+    expect(rows()).toEqual(ROWS)
+    fireEvent.change(field(), { target: { value: 'alpha' } })
+    fireEvent.keyDown(field(), { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Search agents' })).toBeNull()
+    expect(document.activeElement).toBe(trigger())
+    expect(rows()).toEqual(ROWS)
+  })
+
+  it('drops the filter when an agent is being added', () => {
+    renderList()
+    fireEvent.click(trigger())
+    fireEvent.change(field(), { target: { value: 'alpha' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add an agent' }))
+    expect(screen.queryByRole('dialog', { name: 'Search agents' })).toBeNull()
+    expect(rows()).toEqual(ROWS)
+  })
+})
