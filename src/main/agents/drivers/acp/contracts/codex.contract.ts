@@ -343,9 +343,9 @@ export const CODEX_CONTRACT: readonly ContractEntry[] = [
   },
   {
     id: 'codex.config.model-list-default', area: 'models & config', surface: 'app-server RPC', name: 'model/list',
-    expectation: '`model/list` with `includeHidden: true` returns `data[]` with string `id`s and exactly one `isDefault: true`.',
-    owners: [`${POLICY}#discover`],
-    feature: 'A chat mode that names no model cannot resolve one and refuses.',
+    expectation: '`model/list` with `includeHidden: true` returns `data[]` with string `id`s and exactly one `isDefault: true`, which is the first model that is not `hidden`.',
+    owners: [`${POLICY}#discover`, 'src/main/services/runtimeModelCatalog.ts#withHostDetails'],
+    feature: 'A chat mode that names no model cannot resolve one and refuses; a Codex vault’s panel names the wrong default.',
     flow: { steps: ['A'], note: 'policy preparation, and only when the Codex config names no model' }
   },
   {

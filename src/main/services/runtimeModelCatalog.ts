@@ -255,6 +255,8 @@ export async function getVaultRuntimeModelCatalog(userId: string, engine: AgentE
 /**
  * A turn's session tells only its own model's efforts and never the default, so
  * what a vault has not learned comes from the host's list, for models both have.
+ * Not Codex's default: it depends on the login, and Codex lists its own default
+ * first (contract `codex.config.model-list-default`).
  */
 function withHostDetails(own: RuntimeModelCatalog, host: RuntimeModelCatalog): RuntimeModelCatalog {
   const effortsByModel = { ...own.effortsByModel }
@@ -262,7 +264,7 @@ function withHostDetails(own: RuntimeModelCatalog, host: RuntimeModelCatalog): R
     const efforts = effortsByModel[id] ?? host.effortsByModel?.[id]
     if (efforts) effortsByModel[id] = efforts
   }
-  const defaultModelId = vaultDefaultModelId(own.models, own.defaultModelId ?? host.defaultModelId)
+  const defaultModelId = vaultDefaultModelId(own.models, own.defaultModelId ?? (own.engine === 'codex' ? undefined : host.defaultModelId))
   return {
     ...own,
     ...(Object.keys(effortsByModel).length > 0 ? { effortsByModel } : {}),

@@ -133,7 +133,7 @@ describe('runtime model catalog', () => {
     expect(await ids(getRuntimeModelCatalog('vp', 'antigravity'))).toEqual([undefined, 'gemini-4-hydrogen-high'])
   })
 
-  it('fills a vault list’s unseen efforts and default from this computer’s, only for models the vault lists', async () => {
+  it('fills a vault list’s unseen efforts from this computer’s, only for models the vault lists, and the default except on Codex', async () => {
     const session = (current: string, models: string[]) => ({ configOptions: [
       { id: 'model', type: 'select', currentValue: current, options: models.map((value) => ({ value, name: value })) },
       { id: 'effort', type: 'select', currentValue: 'low', options: [{ value: 'low', name: 'Low' }] }
@@ -143,7 +143,11 @@ describe('runtime model catalog', () => {
     recordRuntimeModelCatalog('vf', 'codex', session('a', ['a', 'b']), { vaultId: 'v1' })
     const vault = await getVaultRuntimeModelCatalog('vf', 'codex', 'v1')
     expect(Object.keys(vault.effortsByModel ?? {})).toEqual(['a', 'b'])
-    expect(vault.defaultModelId).toBe('b')
+    // Mutation: take the host's default on Codex too and the panel names this computer's default while the vault runs its own.
+    expect(vault.defaultModelId).toBe('a')
+    recordRuntimeModelCatalog('vf', 'claude', session('b', ['a', 'b', 'c']), { defaultModel: true })
+    recordRuntimeModelCatalog('vf', 'claude', session('a', ['a', 'b']), { vaultId: 'v1' })
+    expect((await getVaultRuntimeModelCatalog('vf', 'claude', 'v1')).defaultModelId).toBe('b')
   })
 
   describe('a Codex model only the session names', () => {
@@ -162,11 +166,11 @@ describe('runtime model catalog', () => {
       expect(unlisted(vault)).toEqual(['x'])
       expect(isModelOffered(vault, 'x')).toBe(true)
       expect(catalogDefaultModel(vault)).toBe('a')
-      // This computer's Codex config naming the same model says nothing about the vault, a listed default does.
+      // This computer's default says nothing about the vault's, configured or listed.
       recordRuntimeModelCatalog('u1', 'codex', codexSession('x'), { defaultModel: true })
       expect(catalogDefaultModel(await getVaultRuntimeModelCatalog('u1', 'codex', 'v1'))).toBe('a')
       recordRuntimeModelCatalog('u1', 'codex', codexSession('b'), { defaultModel: true })
-      expect(catalogDefaultModel(await getVaultRuntimeModelCatalog('u1', 'codex', 'v1'))).toBe('b')
+      expect(catalogDefaultModel(await getVaultRuntimeModelCatalog('u1', 'codex', 'v1'))).toBe('a')
     })
 
     it('marks nothing on a listed model without a description, or on another engine', async () => {

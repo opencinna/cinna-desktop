@@ -1312,6 +1312,7 @@ describe.skipIf(!binaryRef)('Codex interface contract', () => {
     expect(data.length).toBeGreaterThan(0)
     expect(data.every((model) => typeof model.id === 'string' && model.id !== '')).toBe(true)
     expect(data.filter((model) => model.isDefault === true)).toHaveLength(1)
+    expect(data.find((model) => model.hidden !== true)?.isDefault).toBe(true)
   })
 
   it(entry('codex.config.model-option'), () => {
