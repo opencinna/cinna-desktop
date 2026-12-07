@@ -928,6 +928,19 @@ describe('LocalAgentsList — search', () => {
     expect(rows()).toEqual(['Network card', 'Socket agent', 'Managed one'])
   })
 
+  it("leaves out Local Development's build agent, and its group when nothing else is in it", () => {
+    const build = ext('build', 'Build · admin', { driver: 'acp', acpTransport: 'stdio', development: true })
+    externalAgents = [...externalAgents, build]
+    renderList()
+    expect(rows()).toEqual(ROWS)
+    expect(screen.queryByText('Build · admin')).toBeNull()
+    cleanup()
+    externalAgents = [build]
+    renderList()
+    expect(screen.queryByText('Build · admin')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'ACP agents group' })).toBeNull()
+  })
+
   it('keeps the filter until the click that closes the popover has landed, then shows every agent', async () => {
     renderList()
     fireEvent.click(trigger())
