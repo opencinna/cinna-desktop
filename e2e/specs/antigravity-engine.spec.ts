@@ -167,7 +167,7 @@ test('Antigravity as the Default runtime: selecting installs nothing, Install wi
   expect(fake.received('session/new')).toEqual([])
 })
 
-test('an Antigravity folder agent shows its runtime, Flash tiers and an in-place Log in', async ({ cinna }) => {
+test('an Antigravity folder agent shows its runtime, Hydrogen tiers and an in-place Log in', async ({ cinna }) => {
   await cinna.skipOnboarding()
   const fake = writeFakeAntigravity(cinna)
   await cinna.page.evaluate((path) => window.api.settings.set('localAgentsAntigravityPath', path), fake.path)
@@ -187,10 +187,10 @@ test('an Antigravity folder agent shows its runtime, Flash tiers and an in-place
   await answerAgentsFolder(cinna)
   await page.getByRole('button', { name: agent.name, exact: true }).click()
 
-  // The landing view: the summary names the engine, the Flash level Medium resolves to, and the missing login.
+  // The landing view: the summary names the engine, the Hydrogen level Medium resolves to, and the missing login.
   const summary = page.getByRole('group', { name: 'Runtime summary', exact: true })
   await expect(summary.getByText('Antigravity', { exact: true })).toBeVisible()
-  await expect(summary.getByText('Gemini 3.8 Flash (medium)', { exact: true })).toBeVisible()
+  await expect(summary.getByText('Gemini 4 Hydrogen (medium)', { exact: true })).toBeVisible()
   await expect(summary.getByText('Sign-in required', { exact: true })).toBeVisible()
 
   // The composer refuses with the launcher's sentence, offering Log in beside the terms.
@@ -221,7 +221,7 @@ test('an Antigravity folder agent shows its runtime, Flash tiers and an in-place
   expect(await boxes(watched)).toEqual(before)
   await expect(composer).toHaveValue('Hello Antigravity')
 
-  // The agent's Settings: Runs on names Antigravity; the tier select's default is the server's Flash level.
+  // The agent's Settings: Runs on names Antigravity; the tier select's default is the server's Hydrogen level.
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Runs with', exact: true })
   const runsOn = panel.getByRole('combobox', { name: 'Runs on', exact: true })
@@ -229,18 +229,18 @@ test('an Antigravity folder agent shows its runtime, Flash tiers and an in-place
   await expect(runsOn.locator('optgroup[label="Google Antigravity"] option')).toHaveText(['Antigravity'])
   const tier = panel.getByRole('combobox', { name: 'Work complexity', exact: true })
   await expect(tier).toHaveValue('medium')
-  await expect(tier.locator('option')).toHaveText(['Default (Flash high)', 'Simple', 'Medium', 'Complex'])
+  await expect(tier.locator('option')).toHaveText(['Default (Hydrogen high)', 'Simple', 'Medium', 'Complex'])
   await expect(panel.getByText('Antigravity unverified', { exact: true })).toBeVisible()
   await expect(panel.getByText(NOT_LOGGED_IN, { exact: true })).toBeVisible()
   await expect(panel.getByRole('button', { name: 'Log in', exact: true })).toBeVisible()
   await expect(panel.getByRole('button', { name: 'About Antigravity’s terms', exact: true })).toBeVisible()
 
-  // Simple is Flash at its low level — written to the folder, and named back on the landing view.
+  // Simple is Hydrogen at its low level — written to the folder, and named back on the landing view.
   await tier.selectOption('simple')
   await expect.poll(() => JSON.parse(readFileSync(join(agent.path, MANIFEST_FILE), 'utf8')).runtime)
     .toEqual({ engine: 'antigravity', complexity: 'simple' })
   await page.getByRole('button', { name: 'Start chat', exact: true }).click()
-  await expect(summary.getByText('Gemini 3.8 Flash (low)', { exact: true })).toBeVisible()
+  await expect(summary.getByText('Gemini 4 Hydrogen (low)', { exact: true })).toBeVisible()
 
   // Logged out, the server was only ever asked to sign in — never for a session.
   expect(fake.received().map((request) => request.method)).toEqual(['initialize', 'authenticate'])
