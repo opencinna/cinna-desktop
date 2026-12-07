@@ -344,6 +344,17 @@ export const ANTIGRAVITY_API_KEY_TIER_MODEL: Readonly<Record<WorkComplexity, str
   complex: 'gemini-3.8-flash-high'
 })
 
+/**
+ * `gemini-4-hydrogen-high` → `Gemini 4 Hydrogen (high)`: a Gemini id with a
+ * thinking level, as a person would say it. Anything else stays its id.
+ */
+export function antigravityModelName(id: string): string {
+  const match = /^gemini-(\d+(?:\.\d+)?)-([a-z]+)-(low|medium|high)$/.exec(id)
+  if (!match) return id
+  const [, version, family, level] = match
+  return `Gemini ${version} ${family[0].toUpperCase()}${family.slice(1)} (${level})`
+}
+
 export function antigravityModelForComplexity(complexity: WorkComplexity | null): string | null {
   return complexity ? ANTIGRAVITY_TIER_MODEL[complexity] : null
 }

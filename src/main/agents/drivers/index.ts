@@ -1546,8 +1546,8 @@ export const acpDriver = createAcpDriver({
     const identity = githubIdentityKeySuffix(env, prepared.githubEndpoint?.identityProfile)
     return { ...plan, credentialPrompt: prepared.prompt, spec: { ...plan.spec, env, key: `${plan.spec.key}${credentialKeySuffix(prepared)}${identity}` } }
   },
-  recordModelCatalog: (userId, launcher, metadata) => {
-    if (isAgentEngine(launcher)) recordRuntimeModelCatalog(userId, launcher, metadata)
+  recordModelCatalog: (userId, launcher, metadata, vaultId) => {
+    if (isAgentEngine(launcher)) recordRuntimeModelCatalog(userId, launcher, metadata, { vaultId })
   },
   // The launcher has re-read (or marked) its login. The login is the engine's,
   // so every enabled agent on that engine is re-checked now, and the readiness

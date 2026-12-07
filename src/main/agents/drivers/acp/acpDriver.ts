@@ -210,7 +210,8 @@ export interface AcpDriverDeps {
   conductorAbandoned?(chatId: string, agentId: string, reason: string): void
   replayTranscript?(chatId: string, messageId: string | undefined, connection: AcpConnection, userId: string, agentId: string, turn: AcpPromptTurn): Promise<string | ContentBlock[]>
   buildPrompt?(userId: string, input: RunInput, connection: AcpConnection, turn: AcpPromptTurn): Promise<ContentBlock[]>
-  recordModelCatalog?(userId: string, launcher: AcpLauncherId, metadata: unknown): void
+  /** `vaultId`: the session is inside that vault, whose sign-in may list other models than this computer's. */
+  recordModelCatalog?(userId: string, launcher: AcpLauncherId, metadata: unknown, vaultId?: string): void
   /**
    * A turn of `agent` on `launcherId` was refused because the engine's login
    * is gone (the launcher's `authError` answered, and has already marked or
@@ -1804,7 +1805,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
     }
     const handlers = {
       onUpdate: (notification: SessionNotification): void => {
-        deps.recordModelCatalog?.(input.runScope?.profileUserId ?? ctx.userId, ctx.launcherId, notification.update)
+        deps.recordModelCatalog?.(input.runScope?.profileUserId ?? ctx.userId, ctx.launcherId, notification.update, plan.spec.vault?.vaultId)
         // The load replay, dropped whole: see the header. Not even the mode
         // it reports is read, and that is deliberate rather than an oversight —
         // the mode a *loaded* session comes back in is the one it was left in,
@@ -1911,7 +1912,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
           sessionId: remembered,
           ...sessionParams
         }))
-        deps.recordModelCatalog?.(input.runScope?.profileUserId ?? ctx.userId, ctx.launcherId, loaded)
+        deps.recordModelCatalog?.(input.runScope?.profileUserId ?? ctx.userId, ctx.launcherId, loaded, plan.spec.vault?.vaultId)
         runtime.validate(chatId)
         sessionId = remembered
         // Not prompted on this connection yet, or loaded under other params: the
@@ -1970,7 +1971,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
       try {
         runtime.validate(chatId)
         const created = await duringStart(connection.newSession(sessionParams))
-        deps.recordModelCatalog?.(input.runScope?.profileUserId ?? ctx.userId, ctx.launcherId, created)
+        deps.recordModelCatalog?.(input.runScope?.profileUserId ?? ctx.userId, ctx.launcherId, created, plan.spec.vault?.vaultId)
         runtime.validate(chatId)
         sessionId = created.sessionId
         noteSessionLive(connection, sessionId, fingerprint)

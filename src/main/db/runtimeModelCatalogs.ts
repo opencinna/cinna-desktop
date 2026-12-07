@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, like } from 'drizzle-orm'
 import { getDb } from './client'
 import { runtimeModelCatalogs } from './schema'
 import type { RuntimeModelCatalog } from '../../shared/runtimeModelCatalog'
@@ -19,5 +19,9 @@ export const runtimeModelCatalogRepo = {
     const updatedAt = new Date(catalog.updatedAt ?? Date.now())
     getDb().insert(runtimeModelCatalogs).values({ userId, engine: slot, json: catalog, updatedAt })
       .onConflictDoUpdate({ target: [runtimeModelCatalogs.userId, runtimeModelCatalogs.engine], set: { json: catalog, updatedAt } }).run()
+  },
+  /** Every profile's document whose slot ends in `suffix`. */
+  deleteBySuffix(suffix: string): void {
+    getDb().delete(runtimeModelCatalogs).where(like(runtimeModelCatalogs.engine, `%${suffix}`)).run()
   }
 }

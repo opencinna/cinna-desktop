@@ -276,6 +276,23 @@ describe('VaultEnginePanel', () => {
     expect(complexity().options[0].textContent).toBe('Default (Flash high)')
   })
 
+  it('reads its vault’s own list, says a model that list lacks, and takes the composer’s Choose model focus', async () => {
+    catalog = { engine: 'antigravity', models: [{ id: 'gemini-3.8-flash-low', name: 'Gemini 3.8 Flash (Low)' }], source: 'session', updatedAt: 1 }
+    status = { ...status, engine: 'antigravity' }
+    useUIStore.setState({ pendingRuntimeModelFocusId: 'folder:alpha' })
+    renderPanel(agent('unlocked', { engine: 'antigravity', model: 'gemini-4-hydrogen-low' }))
+    expect(await screen.findByText('Model no longer offered — choose another.')).toBeTruthy()
+    expect(engine.modelCatalog).toHaveBeenCalledWith('antigravity', 'folder:alpha')
+    const model = screen.getByRole('combobox', { name: 'Model' }) as HTMLSelectElement
+    expect([...model.options].map((o) => o.textContent)).toEqual([
+      'Not set — Gemini 3.8 Flash (high)', 'gemini-4-hydrogen-low (no longer offered)', 'Gemini 3.8 Flash (Low)'
+    ])
+    await waitFor(() => expect(document.activeElement).toBe(model))
+    expect(useUIStore.getState().pendingRuntimeModelFocusId).toBeNull()
+    // Old, but the vault's own: this computer's Antigravity is never asked to replace it.
+    expect(engine.refreshModelCatalog).not.toHaveBeenCalled()
+  })
+
   it('offers Unlock on the locked line, and opens once the vault unlocks', async () => {
     status = { ...status, state: 'locked' }
     renderPanel(agent('locked'))
@@ -325,7 +342,7 @@ describe('VaultEnginePanel', () => {
   })
   it('asks the host CLI for its models when Advanced is shown and none are known, then names them (a fresh install)', async () => {
     // Mutation: drop `useRuntimeModelCatalogRefresh` and the list stays empty, the model shown by its id.
-    catalog = { engine: 'claude', models: [], source: 'unavailable', updatedAt: null }
+    catalog = { engine: 'claude', models: [], source: 'unavailable', updatedAt: null, standIn: 'host' }
     refreshed = {
       catalog: {
         engine: 'claude',
@@ -345,7 +362,7 @@ describe('VaultEnginePanel', () => {
   })
 
   it('says a failed model list on its line with Refresh after it, which asks again', async () => {
-    catalog = { engine: 'claude', models: [], source: 'unavailable', updatedAt: null }
+    catalog = { engine: 'claude', models: [], source: 'unavailable', updatedAt: null, standIn: 'host' }
     refreshed = { catalog, error: 'Claude Code is not signed in on this Mac.' }
     renderPanel(agent('unlocked', { model: 'opus' }))
     const text = await screen.findByText('Couldn’t list Claude Code’s models.')
@@ -360,7 +377,7 @@ describe('VaultEnginePanel', () => {
   it('Codex: unticking Advanced waits for the session’s list, then converts once it arrives', async () => {
     status = { ...status, engine: 'codex' }
     // Codex's own cache names models but not the default a session starts on.
-    catalog = { engine: 'codex', models: [{ id: 'gpt-5.6', name: 'GPT-5.6' }], source: 'cli-cache', updatedAt: Date.now() }
+    catalog = { engine: 'codex', models: [{ id: 'gpt-5.6', name: 'GPT-5.6' }], source: 'cli-cache', updatedAt: Date.now(), standIn: 'host' }
     refreshed = {
       catalog: {
         engine: 'codex',
@@ -383,7 +400,7 @@ describe('VaultEnginePanel', () => {
   it('Codex: unticking Advanced is not blocked when this Mac cannot list Codex’s models (Codex only inside the vault)', async () => {
     // Mutation: block the untick on `conversionPending` alone and the checkbox stays disabled for good.
     status = { ...status, engine: 'codex' }
-    catalog = { engine: 'codex', models: [{ id: 'gpt-5.6', name: 'GPT-5.6' }], source: 'cli-cache', updatedAt: Date.now() }
+    catalog = { engine: 'codex', models: [{ id: 'gpt-5.6', name: 'GPT-5.6' }], source: 'cli-cache', updatedAt: Date.now(), standIn: 'host' }
     refreshed = { catalog, error: 'Codex is not signed in on this Mac.' }
     renderPanel(agent('unlocked', { engine: 'codex', model: 'gpt-5.6', effort: 'high' }))
     expect(await screen.findByText('Couldn’t list Codex’s models.')).toBeTruthy()

@@ -3087,8 +3087,9 @@ const api = {
    * text, never a handle.
    */
   engine: {
-    modelCatalog: (engine: import('../shared/engine').AgentEngine): Promise<RuntimeModelCatalog> =>
-      ipcRenderer.invoke('engine:model-catalog', engine),
+    /** `vaultAgentId`: the list of that agent's vault, which signs in by itself, instead of this computer's. */
+    modelCatalog: (engine: import('../shared/engine').AgentEngine, vaultAgentId?: string): Promise<RuntimeModelCatalog> =>
+      ipcRenderer.invoke('engine:model-catalog', engine, vaultAgentId),
     /**
      * Ask a CLI runtime for its models now: main opens a session with no
      * prompt and closes it. Resolves with the catalogue and a failure sentence

@@ -9,7 +9,7 @@ vi.mock('../db/client', () => ({ getDb: () => holder.db!.db, getRawSqlite: () =>
 vi.mock('../shell/env', () => ({ getShellEnv: async () => ({ CODEX_HOME: holder.codexHome }) }))
 
 const {
-  getRuntimeModelCatalog,
+  forgetVaultRuntimeModelCatalogs, getRuntimeModelCatalog, getVaultRuntimeModelCatalog,
   installRuntimeModelCatalogProbe,
   installRuntimeModelCatalogVariant,
   parseCodexModelsCache,
@@ -111,6 +111,38 @@ describe('runtime model catalog', () => {
     expect(antigravity.models.map((m) => m.id)).toEqual(['gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low'])
     // Config options with no effort option: the current model offers none.
     expect(antigravity.effortsByModel).toEqual({ 'gemini-3.8-flash-high': [] })
+  })
+
+  it('keeps a vault’s list apart from this computer’s, with a stand-in until the vault has run', async () => {
+    // Mutation: drop `vaultId` from the slot and whichever ran last answers for both.
+    const list = (id: string) => ({ configOptions: [{ id: 'model', type: 'select', currentValue: id, options: [{ value: id, name: id }] }] })
+    const ids = async (catalog: Promise<{ models: { id: string }[]; standIn?: string }>) => { const c = await catalog; return [c.standIn, ...c.models.map((m) => m.id)] }
+    recordRuntimeModelCatalog('vp', 'antigravity', list('gemini-4-hydrogen-high'))
+    recordRuntimeModelCatalog('vp', 'claude', list('opus'))
+    expect(await ids(getVaultRuntimeModelCatalog('vp', 'antigravity', 'v1'))).toEqual(['built-in', 'gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low'])
+    expect(await ids(getVaultRuntimeModelCatalog('vp', 'claude', 'v1'))).toEqual(['host', 'opus'])
+    recordRuntimeModelCatalog('vp', 'antigravity', list('gemini-3.8-flash-high'), { vaultId: 'v1' })
+    expect(await ids(getVaultRuntimeModelCatalog('vp', 'antigravity', 'v1'))).toEqual([undefined, 'gemini-3.8-flash-high'])
+    expect(await ids(getVaultRuntimeModelCatalog('vp', 'antigravity', 'v2'))).toHaveLength(4)
+    expect(await ids(getRuntimeModelCatalog('vp', 'antigravity'))).toEqual([undefined, 'gemini-4-hydrogen-high'])
+    // Another sign-in inside: back to the stand-in, after a restart too, and this computer's list stays.
+    forgetVaultRuntimeModelCatalogs('v1')
+    resetRuntimeModelCatalogsForTests()
+    expect((await getVaultRuntimeModelCatalog('vp', 'antigravity', 'v1')).standIn).toBe('built-in')
+    expect(await ids(getRuntimeModelCatalog('vp', 'antigravity'))).toEqual([undefined, 'gemini-4-hydrogen-high'])
+  })
+
+  it('fills a vault list’s unseen efforts and default from this computer’s, only for models the vault lists', async () => {
+    const session = (current: string, models: string[]) => ({ configOptions: [
+      { id: 'model', type: 'select', currentValue: current, options: models.map((value) => ({ value, name: value })) },
+      { id: 'effort', type: 'select', currentValue: 'low', options: [{ value: 'low', name: 'Low' }] }
+    ] })
+    recordRuntimeModelCatalog('vf', 'codex', session('b', ['a', 'b', 'c']), { defaultModel: true })
+    recordRuntimeModelCatalog('vf', 'codex', session('c', ['a', 'b', 'c']))
+    recordRuntimeModelCatalog('vf', 'codex', session('a', ['a', 'b']), { vaultId: 'v1' })
+    const vault = await getVaultRuntimeModelCatalog('vf', 'codex', 'v1')
+    expect(Object.keys(vault.effortsByModel ?? {})).toEqual(['a', 'b'])
+    expect(vault.defaultModelId).toBe('b')
   })
 
   it('Antigravity on a real login: the flat per-variant list, never the grouped picker that replaces it', async () => {

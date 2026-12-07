@@ -817,6 +817,12 @@ export function aiCredentialNotice(folder: LocalAgentDto | null, issue: AiCreden
   }
 }
 
+/** The model an agent names: in its manifest, or for a vault agent in the vault's launch settings. */
+function declaredModelOf(folder: LocalAgentDto | null): string {
+  const model = folder?.vault ? folder.vault.model : folder?.runtime?.model
+  return typeof model === 'string' ? model.trim() : ''
+}
+
 /**
  * A CLI agent whose declared model its runtime no longer offers, as a row; it
  * does not block Send — the turn runs on the runtime's default and the chat
@@ -828,7 +834,7 @@ export function staleModelNotice(
   engine: EngineLoginId | null,
   catalog: RuntimeModelCatalog | undefined
 ): ComposerNotice | null {
-  const model = typeof folder?.runtime?.model === 'string' ? folder.runtime.model.trim() : ''
+  const model = declaredModelOf(folder)
   if (!folder || !engine || model === '' || isModelOffered(catalog, model) !== false) return null
   const text = `This agent’s model “${model}” is no longer offered by ${ENGINE_LOGIN_NAMES[engine]}.`
   return {
@@ -848,15 +854,22 @@ export function staleModelNotice(
 /**
  * {@link staleModelNotice} for the composer's folder agent: reads its CLI
  * runtime's recorded list, and asks main for one when the agent names a model
- * and none is known — the same request the Runs with panel makes, shared.
+ * and none is known — the same request the Runs with panel makes, shared. A
+ * vault agent is judged by its vault's own list, which only its turns fill, so
+ * nothing is asked; the list is read again when a turn ends.
  */
-export function useStaleModelNotice(folder: LocalAgentDto | null): ComposerNotice | null {
+export function useStaleModelNotice(folder: LocalAgentDto | null, turnRunning = false): ComposerNotice | null {
   // Resolved in main — stored Runs-on choice, file, machine default.
   const engine = folder ? folder.resolvedRuntime.engine : null
-  const declaresModel = typeof folder?.runtime?.model === 'string' && folder.runtime.model.trim() !== ''
-  const cli = engine && isEngineLoginId(engine) && declaresModel ? engine : null
-  const { data: catalog } = useRuntimeModelCatalog(cli)
-  useRuntimeModelCatalogRefresh(cli, cli !== null && catalog !== undefined && isModelOffered(catalog, String(folder?.runtime?.model)) === null)
+  const model = declaredModelOf(folder)
+  const cli = engine && isEngineLoginId(engine) && model !== '' ? engine : null
+  const { data: catalog, refetch } = useRuntimeModelCatalog(cli, folder?.vault ? folder.id : undefined)
+  useRuntimeModelCatalogRefresh(cli, cli !== null && !folder?.vault && catalog !== undefined && isModelOffered(catalog, model) === null)
+  const ran = useRef(false)
+  useEffect(() => {
+    if (ran.current && !turnRunning && cli) void refetch()
+    ran.current = turnRunning
+  }, [turnRunning, cli, refetch])
   return staleModelNotice(folder, cli, catalog)
 }
 
@@ -1021,7 +1034,7 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   const aiIssue = useAgentAiCredentialIssue(folder)
   // A Switch to <name> carries what is typed in this composer to the profile switched to.
   const accounts = useAccountNotices(folder, draftKey)
-  const staleModel = useStaleModelNotice(folder)
+  const staleModel = useStaleModelNotice(folder, turnRunning)
   const credentialsLock = useCredentialsLockNotice(folder)
   // Only for the fallback reason of an `invalid` folder; main's own reason already knows the lock.
   const lockStatus = useCredentialsLockStatus(folder && !folder.vault ? folder.id : null)

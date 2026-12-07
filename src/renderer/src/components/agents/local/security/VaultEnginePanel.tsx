@@ -26,6 +26,7 @@ import {
 } from '../../../../../../shared/vault/protocol'
 import {
   ANTIGRAVITY_API_KEY_TIER_MODEL,
+  antigravityModelName,
   CLAUDE_TIER_ALIAS,
   codexEffortForComplexity,
   ENGINE_LOGIN_NAMES,
@@ -35,6 +36,7 @@ import {
   catalogDefaultModel,
   catalogNeedsRefresh,
   cliModelTier,
+  isModelOffered,
   effortsFor,
   type RuntimeModelCatalog
 } from '../../../../../../shared/runtimeModelCatalog'
@@ -59,9 +61,10 @@ import {
 } from '../../../../hooks/useVault'
 import { useAppSettings, useSetAppSetting } from '../../../../hooks/useAppSettings'
 import { useRuntimeModelCatalog, useRuntimeModelCatalogRefresh } from '../../../../hooks/useRuntimeModelCatalog'
+import { useUIStore } from '../../../../stores/ui.store'
 import { openAgentTab } from '../../../../utils/agentNavigation'
 import { StableLabel } from '../../../chat/ComposerNoticePanel'
-import { antigravityDefaultOptionLabel, antigravityModelName } from '../../../settings/antigravityStatus'
+import { antigravityDefaultOptionLabel } from '../../../settings/antigravityStatus'
 import { FIELD, FIELD_IN_ROW, LABEL, LINE_BUTTON } from '../fieldClasses'
 import { ClaudeStatus } from '../EngineCell'
 import { CANCEL, DIALOG_LABEL, DIALOG_NOTE, DialogFooter, FIELD_BASE, PRIMARY } from '../sharing/ShareDialogs'
@@ -155,7 +158,8 @@ const capitalised = (id: string): string => id.charAt(0).toUpperCase() + id.slic
  * What a vault agent runs with, laid out as the Runs-with panel lays it out
  * for any other agent (`RuntimePanel`): **Runs on** (the four vault engines),
  * **Model / Work complexity** with Advanced and the effort beside the model,
- * from the host's catalogue for that engine and its tier mapping, and the
+ * from the vault's own model list (the host's, or Cinna's for Antigravity,
+ * until the vault has run a turn: `standIn`) and the host's tier mapping, and the
  * **Engine** cell (the runtime inside the vault and whether it is signed in).
  * Then one reserved line, the same height in every state (rule 1): locked,
  * it offers Unlock before its sentence, as Log in is offered (kept although
@@ -189,7 +193,7 @@ export function VaultEnginePanel({ agent }: { agent: LocalAgentDto }): React.JSX
   const setSetting = useSetAppSetting()
   const current = vault?.engine ?? 'claude'
   const cli = CLI_OF[current]
-  const { data: catalog } = useRuntimeModelCatalog(cli)
+  const { data: catalog } = useRuntimeModelCatalog(cli, agent.id)
   const [dialog, setDialog] = useState<VaultEngine | null>(null)
   /** OpenCode's provider and model to open the dialog with (Change model…), else its defaults. */
   const [prefill, setPrefill] = useState<{ provider: VaultLaunchProvider; model: string } | null>(null)
@@ -210,7 +214,7 @@ export function VaultEnginePanel({ agent }: { agent: LocalAgentDto }): React.JSX
   /** Which picker is not known until the remembered preference arrives (no swap, rule 1). */
   const pickerUnknown = cli !== null && declaredView === null && view?.agentId !== agent.id && settings === undefined
 
-  /** The host's list is usable: read from a session or a cache, and not empty. */
+  /** The list is usable: read from a session or a cache, and not empty. */
   const catalogKnown = !!catalog && catalog.source !== 'unavailable' && catalog.models.length > 0
   const codexDefault = catalog?.source === 'session' ? catalogDefaultModel(catalog) : null
   /** Unticking converts by the default model, which only a session's list names: wait until it is known. */
@@ -219,9 +223,10 @@ export function VaultEnginePanel({ agent }: { agent: LocalAgentDto }): React.JSX
    * Ask the host's CLI for its list as the host panel does (`RuntimePanel`):
    * while the Advanced picker is on screen and the list is missing or a day
    * old, while a Codex conversion waits for it, and when a model is named and
-   * no list is known (so it is shown by name). Nothing is billed.
+   * no list is known (so it is shown by name). Nothing is billed. Only while
+   * the host's list stands in: the vault's own is learned from its turns.
    */
-  const wantRefresh = cli !== null && catalog !== undefined && (conversionPending ||
+  const wantRefresh = cli !== null && catalog?.standIn === 'host' && (conversionPending ||
     (advanced && !pickerUnknown && catalogNeedsRefresh(catalog)) || (declaredModel !== null && !catalogKnown))
   const refresh = useRuntimeModelCatalogRefresh(cli, wantRefresh)
   /**
@@ -231,6 +236,26 @@ export function VaultEnginePanel({ agent }: { agent: LocalAgentDto }): React.JSX
    * Default instead, as it does when no tier fits.
    */
   const conversionBlocked = conversionPending && !refresh.data?.error && catalog?.source !== 'unavailable'
+
+  /** The vault's own list is known and lacks the model: its turns run on the default, and the chat says so. */
+  const staleModel = declaredModel !== null && isModelOffered(catalog, declaredModel) === false
+
+  // "Choose model" in the composer's row, as `RuntimePanel` takes it: focus the Model select once it is
+  // enabled; a locked vault keeps the request until it is unlocked, leaving the agent drops it.
+  const focusRequest = useUIStore((s) => s.pendingRuntimeModelFocusId)
+  useEffect(() => {
+    if (focusRequest !== agent.id || !open || catalog === undefined || pickerUnknown) return
+    const select = document.getElementById('vault-model') as HTMLSelectElement | null
+    if (select?.disabled) return
+    select?.focus()
+    useUIStore.getState().setPendingRuntimeModelFocusId(null)
+  })
+  useEffect(() => {
+    const id = agent.id
+    return () => {
+      if (useUIStore.getState().pendingRuntimeModelFocusId === id) useUIStore.getState().setPendingRuntimeModelFocusId(null)
+    }
+  }, [agent.id])
 
   // A refused write said on the line belongs to the state it was refused in: locking or unlocking clears it.
   const resetSave = setRunsWith.reset
@@ -458,6 +483,7 @@ export function VaultEnginePanel({ agent }: { agent: LocalAgentDto }): React.JSX
       }
     }
     if (note && note.agentId === agent.id) return { text: note.text, tone: NOTE }
+    if (staleModel) return { text: 'Model no longer offered — choose another.', tone: WARN_NOTE }
     return catalogLine() ?? { text: `Runs inside the vault ${runsOnText}.`, tone: NOTE }
   })()
 
@@ -563,7 +589,7 @@ export function VaultEnginePanel({ agent }: { agent: LocalAgentDto }): React.JSX
                     <option value="">{advancedUnset}</option>
                     {/* Still selectable when the list lacks it, so the select never misreports the vault. */}
                     {declaredModel && !(catalog?.models ?? []).some((model) => model.id === declaredModel) && (
-                      <option value={declaredModel}>{declaredModel}</option>
+                      <option value={declaredModel}>{staleModel ? `${declaredModel} (no longer offered)` : declaredModel}</option>
                     )}
                     {(catalog?.models ?? []).map((model) => (
                       <option key={model.id} value={model.id} title={model.description ? `${model.id} — ${model.description}` : model.id}>

@@ -1,5 +1,5 @@
-import { getProfileScopeUserId } from '../auth/scope'
-import { getRuntimeModelCatalog, refreshRuntimeModelCatalog } from '../services/runtimeModelCatalog'
+import { getProfileScopeUserId, getSettingsScopeUserId } from '../auth/scope'
+import { getRuntimeModelCatalog, getVaultRuntimeModelCatalog, refreshRuntimeModelCatalog } from '../services/runtimeModelCatalog'
 import type { RuntimeModelCatalog, RuntimeModelCatalogRefresh } from '../../shared/runtimeModelCatalog'
 import type { AgentEngine } from '../../shared/engine'
 import { userActivation } from '../auth/activation'
@@ -8,6 +8,7 @@ import { getMainWindow } from '../index'
 import { antigravityAuthProbe, claudeAuthProbe, codexAuthProbe } from '../agents/drivers'
 import { appSettingsService } from '../services/appSettingsService'
 import { ipcHandle } from './_wrap'
+import { localAgentService } from '../services/localAgents/localAgentService'
 import { defaultEngineService } from '../services/localAgents/defaultEngineService'
 import {
   ANTIGRAVITY_BINARY_CHANNEL,
@@ -43,10 +44,15 @@ import {
  *   for it. It happens at the top of a turn, or when the user asks here.
  */
 export function registerEngineHandlers(): void {
-  ipcHandle('engine:model-catalog', (_event, engine: AgentEngine): Promise<RuntimeModelCatalog> => {
+  ipcHandle('engine:model-catalog', (_event, engine: AgentEngine, vaultAgentId?: string): Promise<RuntimeModelCatalog> => {
     userActivation.requireActivated()
     if (!isAgentEngine(engine)) throw new Error('Unknown runtime')
-    return getRuntimeModelCatalog(getProfileScopeUserId(), engine)
+    const userId = getProfileScopeUserId()
+    if (vaultAgentId === undefined) return getRuntimeModelCatalog(userId, engine)
+    // Agents are the settings scope's; the catalogue is the profile's, as a turn records it.
+    const vault = localAgentService.getForPage(getSettingsScopeUserId(), vaultAgentId).vault
+    if (!vault) throw new Error('This agent is not in a vault')
+    return getVaultRuntimeModelCatalog(userId, engine, vault.vaultId)
   })
 
   /**

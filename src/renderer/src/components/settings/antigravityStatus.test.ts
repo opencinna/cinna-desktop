@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { antigravityDefaultOptionLabel, antigravityModelName, antigravityRunModelLabel } from './antigravityStatus'
+import { antigravityModelName } from '../../../../shared/engine'
+import { antigravityDefaultOptionLabel, antigravityRunModelLabel } from './antigravityStatus'
 
 describe('the Antigravity model a panel names', () => {
   it('names the Hydrogen level each tier runs, and the server default without one', () => {

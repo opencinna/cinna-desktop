@@ -67,7 +67,11 @@ async function arrangeClaude(
 ): Promise<{ agent: LocalAgentDto; fake: FakeClaudeCli }> {
   await cinna.skipOnboarding()
   const fake = writeFakeClaudeCli(cinna, {
-    models: [{ value: 'default', displayName: 'Default', description: 'fake', supportsAutoMode: true }],
+    // `sonnet` too, as the real CLI lists it: a moved agent names it, and a model the CLI lacks adds a notice to the chat.
+    models: [
+      { value: 'default', displayName: 'Default', description: 'fake', supportsAutoMode: true },
+      { value: 'sonnet', displayName: 'Sonnet', description: 'fake', supportsAutoMode: true }
+    ],
     ...input
   })
   await cinna.page.evaluate((path) => window.api.settings.set('localAgentsClaudePath', path), fake.path)

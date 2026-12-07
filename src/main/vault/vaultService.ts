@@ -18,7 +18,9 @@ import { publishEvent } from '../host/events'
 import { runtimeHost } from '../host/runtimeHost'
 import { createLogger } from '../logger/logger'
 import { agentsHomeService } from '../services/localAgents/agentsHomeService'
+import { forgetVaultRuntimeModelCatalogs } from '../services/runtimeModelCatalog'
 import {
+  VAULT_ENGINE_SECRET_KEYS,
   VAULT_DEFAULT_LOCK_AFTER_MS,
   VAULT_ENGINES,
   VAULT_SECRET_NAME,
@@ -663,6 +665,7 @@ export const vaultService = {
     onLeftUnlocked(ref.vaultId)
     summaries.delete(ref.vaultId)
     origins.delete(ref.vaultId)
+    forgetVaultRuntimeModelCatalogs(ref.vaultId)
     agentRepo.delete(userId, agentId)
     refreshVaultAgents()
     publishEvent(VAULT_STATE_CHANNEL, { agentId, vaultId: ref.vaultId, state: 'stopped', until: null, lockAfterMs: VAULT_DEFAULT_LOCK_AFTER_MS, error: null } satisfies VaultStateEvent, 'all')
@@ -787,6 +790,7 @@ export const vaultService = {
       await refuseBadLogin(name, value)
       await client.request('secrets.put', { name, value })
     }
+    if (VAULT_ENGINE_SECRET_KEYS[ref.engine].includes(name)) forgetVaultRuntimeModelCatalogs(ref.vaultId)
     refreshReadiness(ref.vaultId)
   },
 
@@ -798,6 +802,7 @@ export const vaultService = {
     const logins = VAULT_ENGINE_LOGIN[ref.engine]?.names ?? []
     const names = logins.includes(name) ? logins : [name]
     for (const each of names) await client.request('secrets.delete', { name: each })
+    if (VAULT_ENGINE_SECRET_KEYS[ref.engine].includes(name)) forgetVaultRuntimeModelCatalogs(ref.vaultId)
     refreshReadiness(ref.vaultId)
   },
 

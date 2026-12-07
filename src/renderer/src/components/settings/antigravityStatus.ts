@@ -1,6 +1,7 @@
 import {
   ANTIGRAVITY_TIER_MODEL,
   antigravityModelForComplexity,
+  antigravityModelName,
   type EngineBinaryState
 } from '../../../../shared/engine'
 import type { WorkComplexity } from '../../../../shared/modelFamilies'
@@ -21,17 +22,6 @@ export const antigravityToolCell = (binary: EngineBinaryState | undefined, confi
  * model on the agent. `complex` resolves to it too (see `ANTIGRAVITY_TIER_MODEL`).
  */
 export const ANTIGRAVITY_SERVER_DEFAULT_MODEL = ANTIGRAVITY_TIER_MODEL.complex
-
-/**
- * `gemini-4-hydrogen-high` → `Gemini 4 Hydrogen (high)`: a Gemini id with a
- * thinking level, as a person would say it. Anything else stays its id.
- */
-export function antigravityModelName(id: string): string {
-  const match = /^gemini-(\d+(?:\.\d+)?)-([a-z]+)-(low|medium|high)$/.exec(id)
-  if (!match) return id
-  const [, version, family, level] = match
-  return `Gemini ${version} ${family[0].toUpperCase()}${family.slice(1)} (${level})`
-}
 
 /**
  * The model an Antigravity agent actually runs, named for the panel: a model

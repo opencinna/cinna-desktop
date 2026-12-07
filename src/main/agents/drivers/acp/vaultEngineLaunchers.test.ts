@@ -129,7 +129,7 @@ describe('Antigravity in a vault', () => {
     const plan = await createVaultAntigravityLauncher(depsFor('antigravity', vault, { approval: 'ask' })).plan(ctx)
     if (!('spec' in plan)) throw new Error(JSON.stringify(plan))
     expect(plan.spec.vault).toEqual({ agentId: 'folder:a', vaultId: 'v1', engine: 'antigravity', extraEnv: {}, authMethod: 'gemini-api-key' })
-    expect(plan.setup).toEqual({ modeId: 'yolo', configOptions: [{ configId: 'model', value: 'gemini-3-flash', optional: true }] })
+    expect(plan.setup).toEqual({ modeId: 'yolo', modelDeclared: true, configOptions: [{ configId: 'model', value: 'gemini-3-flash', optional: true }] })
     expect(plan.firstPromptPreamble).toContain('You are Payroll.')
     expect(plan.session.meta).toEqual({ agy: { disabledTools: ['invoke_subagent', 'schedule', 'start_subagent'] } })
   })
@@ -153,7 +153,7 @@ describe('model, effort and work complexity from the vault (the host launchersâ€
 
   it('Claude: the model, then the effort beside it as an optional config option', async () => {
     const result = await plan(createVaultClaudeLauncher(depsFor('claude', claudeVault({ model: 'opus', effort: 'high' }), { model: 'row-model' })))
-    expect(result.setup).toEqual({ modeId: 'default', model: 'opus', configOptions: [{ configId: 'effort', value: 'high', optional: true }] })
+    expect(result.setup).toEqual({ modeId: 'default', model: 'opus', modelDeclared: true, configOptions: [{ configId: 'effort', value: 'high', optional: true }] })
   })
 
   it('Claude: a complexity runs on its alias with no effort; neither keeps the CLIâ€™s default; an effort alone is ignored', async () => {
@@ -162,7 +162,7 @@ describe('model, effort and work complexity from the vault (the host launchersâ€
     expect((await plan(createVaultClaudeLauncher(depsFor('claude', claudeVault({}))))).setup).toEqual({ modeId: 'default' })
     expect((await plan(createVaultClaudeLauncher(depsFor('claude', claudeVault({ effort: 'high' }))))).setup).toEqual({ modeId: 'default' })
     // An unknown effort never reaches the session; the session's own is reset instead.
-    expect((await plan(createVaultClaudeLauncher(depsFor('claude', claudeVault({ model: 'opus', effort: 'turbo' }))))).setup).toEqual({ modeId: 'default', model: 'opus', configOptions: reset })
+    expect((await plan(createVaultClaudeLauncher(depsFor('claude', claudeVault({ model: 'opus', effort: 'turbo' }))))).setup).toEqual({ modeId: 'default', model: 'opus', modelDeclared: true, configOptions: reset })
   })
 
   it('Claude: a changed model is a new process; a changed effort is set on the session, not a new process', async () => {
@@ -202,7 +202,7 @@ describe('model, effort and work complexity from the vault (the host launchersâ€
       return result.setup
     }
     expect(await setupOf({ complexity: 'simple' })).toEqual({ modeId: 'default', configOptions: [{ configId: 'model', value: 'gemini-3.8-flash-low', optional: true }] })
-    expect(await setupOf({ model: 'gemini-3.8-pro', complexity: 'simple' })).toEqual({ modeId: 'default', configOptions: [{ configId: 'model', value: 'gemini-3.8-pro', optional: true }] })
+    expect(await setupOf({ model: 'gemini-3.8-pro', complexity: 'simple' })).toEqual({ modeId: 'default', configOptions: [{ configId: 'model', value: 'gemini-3.8-pro', optional: true }], modelDeclared: true })
     expect(await setupOf({})).toEqual({ modeId: 'default' })
   })
 })

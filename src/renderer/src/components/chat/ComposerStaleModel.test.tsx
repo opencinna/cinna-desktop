@@ -12,11 +12,16 @@ import type { LocalAgentDto } from '../../../../shared/localAgents'
 ;(window as unknown as { api: unknown }).api = {}
 
 let catalog: unknown
+let readFor: string | undefined
+const refetch = vi.fn()
 let defaultRuntime: { engine: string } | undefined = { engine: 'opencode' }
 const refreshWanted: [string | null, boolean][] = []
 vi.mock('../../hooks/useEngine', async (importOriginal) => ({ ...(await importOriginal<object>()), useDefaultRuntime: () => ({ data: defaultRuntime }) }))
 vi.mock('../../hooks/useRuntimeModelCatalog', () => ({
-  useRuntimeModelCatalog: (engine: string | null) => ({ data: engine ? catalog : undefined }),
+  useRuntimeModelCatalog: (engine: string | null, vaultAgentId?: string) => {
+    readFor = vaultAgentId
+    return { data: engine ? catalog : undefined, refetch }
+  },
   useRuntimeModelCatalogRefresh: (engine: string | null, wanted: boolean) => { refreshWanted.push([engine, wanted]); return {} }
 }))
 
@@ -95,5 +100,24 @@ describe('useStaleModelNotice', () => {
     rerender({ agent: folder({ model: 'gpt-4' }) })
     expect(result.current).toBeNull()
     expect(refreshWanted.at(-1)).toEqual([null, false])
+  })
+
+  it('judges a vault agent by its vault’s own list, never a stand-in, and reads it again when a turn ends', () => {
+    const vaultAgent = {
+      id: 'folder:v', name: 'Vault', runtime: { engine: 'antigravity' }, vault: { vaultId: 'v1', engine: 'antigravity', model: 'gemini-4-hydrogen-low' },
+      resolvedRuntime: { engine: 'antigravity' }
+    } as unknown as LocalAgentDto
+    const flash = { engine: 'antigravity', source: 'session', updatedAt: null, models: [{ id: 'gemini-3.8-flash-low', name: 'Gemini 3.8 Flash (low)' }] }
+    catalog = { ...flash, standIn: 'built-in' }
+    const { result, rerender } = renderHook(({ running }) => useStaleModelNotice(vaultAgent, running), { initialProps: { running: true } })
+    expect(result.current).toBeNull()
+    expect(readFor).toBe('folder:v')
+    // This computer's Antigravity is never asked about a vault's models.
+    expect(refreshWanted.every(([, wanted]) => !wanted)).toBe(true)
+    expect(refetch).not.toHaveBeenCalled()
+    catalog = flash
+    rerender({ running: false })
+    expect(refetch).toHaveBeenCalledTimes(1)
+    expect(result.current?.text).toBe('This agent’s model “gemini-4-hydrogen-low” is no longer offered by Antigravity.')
   })
 })

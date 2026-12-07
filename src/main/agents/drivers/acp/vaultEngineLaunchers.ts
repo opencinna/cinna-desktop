@@ -151,7 +151,9 @@ export function createVaultAntigravityLauncher(deps: VaultLauncherDeps): AcpLaun
         ...(instructions ? { firstPromptPreamble: antigravityPreamble(instructions) } : {}),
         setup: {
           modeId: launch.approval === 'auto' ? 'yolo' : 'default',
-          ...(model ? { configOptions: [{ configId: 'model', value: model, optional: true }] } : {})
+          ...(model ? { configOptions: [{ configId: 'model', value: model, optional: true }] } : {}),
+          // As on the host: a chosen model the session does not offer is said in the chat.
+          ...(launch.model ? { modelDeclared: true } : {})
         }
       }
     }

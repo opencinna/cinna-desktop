@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { AgentEngine } from '../../../shared/engine'
-import type { RuntimeModelCatalogRefresh } from '../../../shared/runtimeModelCatalog'
+import type { RuntimeModelCatalog, RuntimeModelCatalogRefresh } from '../../../shared/runtimeModelCatalog'
 import { useAuthStore } from '../stores/auth.store'
 import { useAntigravityAuth, useClaudeAuth, useCodexAuth } from './useLocalTools'
 import { useAntigravityBinary, useClaudeBinary, useCodexBinary } from './useEngine'
@@ -9,20 +9,21 @@ import { useAntigravityBinary, useClaudeBinary, useCodexBinary } from './useEngi
 const isCliEngine = (engine: AgentEngine | null | undefined): boolean =>
   engine === 'claude' || engine === 'codex' || engine === 'antigravity'
 
-/** The cache key of one profile's catalogue for one runtime. */
-const catalogKey = (profile: string | null, engine: AgentEngine | null | undefined): unknown[] =>
-  ['runtime-model-catalog', profile, engine]
+/** The cache key of one profile's catalogue for one runtime; a vault agent's id adds its vault's own. */
+const catalogKey = (profile: string | null, engine: AgentEngine | null | undefined, vaultAgentId?: string): unknown[] =>
+  ['runtime-model-catalog', profile, engine, ...(vaultAgentId ? [vaultAgentId] : [])]
 
 /**
  * Reading a catalog never launches a runtime; entries come from prior ACP
  * sessions (or Codex's own cache), kept across restarts. Keyed by the profile
  * too, so a catalogue never answers for a profile it was not read for.
+ * `vaultAgentId` reads that agent's vault's list instead of this computer's.
  */
-export function useRuntimeModelCatalog(engine: AgentEngine | null | undefined) {
+export function useRuntimeModelCatalog(engine: AgentEngine | null | undefined, vaultAgentId?: string) {
   const profile = useAuthStore((state) => state.currentUser?.id ?? null)
   return useQuery({
-    queryKey: catalogKey(profile, engine),
-    queryFn: () => window.api.engine.modelCatalog(engine!),
+    queryKey: catalogKey(profile, engine, vaultAgentId),
+    queryFn: () => (vaultAgentId ? window.api.engine.modelCatalog(engine!, vaultAgentId) : window.api.engine.modelCatalog(engine!)),
     enabled: isCliEngine(engine),
     staleTime: 0
   })
@@ -70,7 +71,12 @@ export function useRuntimeModelCatalogRefresh(engine: AgentEngine | null | undef
     queryFn: async (): Promise<RuntimeModelCatalogRefresh> => {
       const result = await window.api.engine.refreshModelCatalog(engine!)
       // A profile switch while main was asking: the answer is the old profile's.
-      if (useAuthStore.getState().currentUser?.id === profile) queryClient.setQueryData(catalogKey(profile, engine), result.catalog)
+      if (useAuthStore.getState().currentUser?.id === profile) {
+        queryClient.setQueryData(catalogKey(profile, engine), result.catalog)
+        // A vault that has not run yet shows this computer's list: it gets the fresh one too.
+        queryClient.setQueriesData<RuntimeModelCatalog>({ queryKey: catalogKey(profile, engine) },
+          (old) => (old?.standIn === 'host' ? { ...result.catalog, standIn: 'host' } : old))
+      }
       return result
     },
     // Only once readiness is known, so its arrival is not a second refresh.

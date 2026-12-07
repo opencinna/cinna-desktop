@@ -28,7 +28,7 @@ const setActiveView = vi.fn()
 const setPendingAgentId = vi.fn()
 const setSidebarTab = vi.fn()
 vi.mock('../../../stores/ui.store', () => ({
-  useUIStore: (selector: (s: Record<string, unknown>) => unknown) =>
+  useUIStore: Object.assign((selector: (s: Record<string, unknown>) => unknown) =>
     selector({
       activeLocalAgentId: 'folder:alpha',
       agentPageMode: pageMode,
@@ -42,7 +42,7 @@ vi.mock('../../../stores/ui.store', () => ({
       setActiveView,
       setPendingAgentId,
       setSidebarTab
-    })
+    }), { getState: () => ({ pendingRuntimeModelFocusId: null }) })
 }))
 
 let AGENT: LocalAgentDto

@@ -286,6 +286,8 @@ export function createVaultClaudeLauncher(deps: VaultLauncherDeps): AcpLauncher 
         setup: {
           modeId: mode,
           ...(model ? { model } : {}),
+          // As on the host: a chosen model the session does not offer is said in the chat.
+          ...(launch.model ? { modelDeclared: true } : {}),
           // As on the host: optional (an effort the session does not offer is logged, never a
           // refused turn), and none chosen beside a model resets the session's to its `default`,
           // since the spec key does not name the effort and a warm session keeps a pinned one.

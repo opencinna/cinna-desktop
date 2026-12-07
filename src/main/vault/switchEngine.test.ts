@@ -543,7 +543,7 @@ describe('Runs with: model, effort and work complexity (vault:set-runs-with)', (
     expect(rowVault()['complexity']).toBeUndefined()
     const plan = await vaultDriverDeps().launcher('claude')!.plan({ userId: USER, agentId: AGENT } as never)
     if (!('spec' in plan)) throw new Error(JSON.stringify(plan))
-    expect(plan.setup).toEqual({ modeId: 'default', model: 'opus', configOptions: [{ configId: 'effort', value: 'high', optional: true }] })
+    expect(plan.setup).toEqual({ modeId: 'default', model: 'opus', modelDeclared: true, configOptions: [{ configId: 'effort', value: 'high', optional: true }] })
   }, 60_000)
 
   it('a complexity replaces the model and its effort, in the vault and on the row', async () => {

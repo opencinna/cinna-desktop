@@ -44,6 +44,13 @@ export interface RuntimeModelCatalog {
   defaultModelId?: string
   source: RuntimeModelCatalogSource
   updatedAt: number | null
+  /**
+   * On a vault's catalogue only, before its first session: the list is not the
+   * vault's own but this computer's (`host`) or Cinna's (`built-in`, what a
+   * Gemini API key is offered). Good enough to pick from, never to judge a
+   * model by ({@link isModelOffered}): the vault signs in by itself.
+   */
+  standIn?: 'host' | 'built-in'
 }
 
 /** What an on-demand refresh returns: the catalogue as it now stands, and why it failed, if it did. Data, never thrown. */
@@ -168,7 +175,7 @@ export function matchOfferedModel(offered: readonly OfferedModelValue[], request
  * warning on a guess).
  */
 export function isModelOffered(catalog: RuntimeModelCatalog | undefined | null, model: string): boolean | null {
-  if (!catalog || catalog.source === 'unavailable' || catalog.models.length === 0) return null
+  if (!catalog || catalog.standIn || catalog.source === 'unavailable' || catalog.models.length === 0) return null
   const offered = catalog.models.map((m) => ({ value: m.id, name: m.name, description: m.description ?? '' }))
   return matchOfferedModel(offered, model) !== null
 }

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isEngineLoginId, type AgentEngine } from '../../shared/engine'
+import { ANTIGRAVITY_API_KEY_TIER_MODEL, antigravityModelName, isEngineLoginId, type AgentEngine } from '../../shared/engine'
 import type {
   RuntimeEffortChoice,
   RuntimeModelCatalog,
@@ -43,8 +43,13 @@ export function installRuntimeModelCatalogVariant(next: RuntimeModelCatalogVaria
   variant = next
 }
 
-/** The storage slot: the engine, or `<engine>:<variant>` for a non-default login. */
-function slotOf(engine: AgentEngine): string {
+/**
+ * The storage slot: the engine, or `<engine>:<variant>` for a non-default login.
+ * A vault signs in by itself, so each keeps its own (`<engine>@vault:<id>`):
+ * in one slot, whichever ran last would answer for the other.
+ */
+function slotOf(engine: AgentEngine, vaultId?: string): string {
+  if (vaultId) return `${engine}@vault:${vaultId}`
   let current: string | null = null
   try {
     current = variant?.(engine) ?? null
@@ -54,7 +59,7 @@ function slotOf(engine: AgentEngine): string {
   return current ? `${engine}:${current}` : engine
 }
 
-const key = (userId: string, engine: AgentEngine): string => JSON.stringify([userId, slotOf(engine)])
+const key = (userId: string, engine: AgentEngine, vaultId?: string): string => JSON.stringify([userId, slotOf(engine, vaultId)])
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 
@@ -140,11 +145,12 @@ export function recordRuntimeModelCatalog(
   userId: string,
   engine: AgentEngine,
   metadata: unknown,
-  options: { defaultModel?: boolean } = {}
+  options: { defaultModel?: boolean; vaultId?: string } = {}
 ): void {
+  const { vaultId } = options
   const parsed = parseRuntimeModelCatalog(metadata, engine)
   if (!parsed) return
-  const previous = storedCatalog(userId, engine)
+  const previous = storedCatalog(userId, engine, vaultId)
   // Only the current model's entry moves: a turn on a model with no effort
   // option must not erase what other models offer.
   const effortsByModel: Record<string, RuntimeEffortChoice[]> = {}
@@ -162,9 +168,9 @@ export function recordRuntimeModelCatalog(
     source: 'session',
     updatedAt: Date.now()
   }
-  catalogs.set(key(userId, engine), next)
+  catalogs.set(key(userId, engine, vaultId), next)
   try {
-    runtimeModelCatalogRepo.save(userId, slotOf(engine), next)
+    runtimeModelCatalogRepo.save(userId, slotOf(engine, vaultId), next)
   } catch (error) {
     // A cache: the in-memory copy still serves this run.
     logger.warn('could not persist a runtime model catalog', { engine, error: error instanceof Error ? error.message : String(error) })
@@ -172,13 +178,13 @@ export function recordRuntimeModelCatalog(
 }
 
 /** This process's copy, else the persisted one (remembered here once read). */
-function storedCatalog(userId: string, engine: AgentEngine): RuntimeModelCatalog | null {
-  const cached = catalogs.get(key(userId, engine))
+function storedCatalog(userId: string, engine: AgentEngine, vaultId?: string): RuntimeModelCatalog | null {
+  const cached = catalogs.get(key(userId, engine, vaultId))
   if (cached) return cached
   try {
-    const stored = runtimeModelCatalogRepo.get(userId, slotOf(engine))
+    const stored = runtimeModelCatalogRepo.get(userId, slotOf(engine, vaultId))
     if (stored && Array.isArray(stored.models) && stored.engine === engine) {
-      catalogs.set(key(userId, engine), stored)
+      catalogs.set(key(userId, engine, vaultId), stored)
       return stored
     }
   } catch (error) {
@@ -209,6 +215,54 @@ export async function getRuntimeModelCatalog(userId: string, engine: AgentEngine
     if (cached) return cached
   }
   return unavailable(engine)
+}
+
+/**
+ * A vault's catalogue: what its own last session listed. Before its first one,
+ * a stand-in to pick from (`standIn`): for Antigravity the tiers a Gemini API
+ * key is offered, as the host's Google login lists other models; for the rest
+ * the host's list. Never starts anything.
+ */
+export async function getVaultRuntimeModelCatalog(userId: string, engine: AgentEngine, vaultId: string): Promise<RuntimeModelCatalog> {
+  const stored = storedCatalog(userId, engine, vaultId)
+  if (stored) return withHostDetails(copy(stored), await getRuntimeModelCatalog(userId, engine))
+  if (engine === 'antigravity') {
+    const { simple, medium, complex } = ANTIGRAVITY_API_KEY_TIER_MODEL
+    return {
+      engine, models: [complex, medium, simple].map((id) => ({ id, name: antigravityModelName(id) })),
+      defaultModelId: complex, source: 'session', updatedAt: null, standIn: 'built-in'
+    }
+  }
+  return { ...(await getRuntimeModelCatalog(userId, engine)), standIn: 'host' }
+}
+
+/**
+ * A turn's session tells only its own model's efforts and never the default, so
+ * what a vault has not learned comes from the host's list, for models both have.
+ */
+function withHostDetails(own: RuntimeModelCatalog, host: RuntimeModelCatalog): RuntimeModelCatalog {
+  const effortsByModel = { ...own.effortsByModel }
+  for (const { id } of own.models) {
+    const efforts = effortsByModel[id] ?? host.effortsByModel?.[id]
+    if (efforts) effortsByModel[id] = efforts
+  }
+  const defaultModelId = own.defaultModelId ?? host.defaultModelId
+  return {
+    ...own,
+    ...(Object.keys(effortsByModel).length > 0 ? { effortsByModel } : {}),
+    ...(defaultModelId && own.models.some((model) => model.id === defaultModelId) ? { defaultModelId } : {})
+  }
+}
+
+/** Forget a vault's lists: it was deleted, or it signs in another way now and may be offered other models. */
+export function forgetVaultRuntimeModelCatalogs(vaultId: string): void {
+  const suffix = `@vault:${vaultId}`
+  for (const id of [...catalogs.keys()]) if ((JSON.parse(id) as [string, string])[1].endsWith(suffix)) catalogs.delete(id)
+  try {
+    runtimeModelCatalogRepo.deleteBySuffix(suffix)
+  } catch (error) {
+    logger.warn('could not forget a vault’s model catalogs', { error: error instanceof Error ? error.message : String(error) })
+  }
 }
 
 /** The user's Codex profile directory: `CODEX_HOME` from the login shell or this process, else `~/.codex`. */
