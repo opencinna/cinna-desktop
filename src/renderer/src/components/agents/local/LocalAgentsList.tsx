@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LockOpen, MessageSquare } from 'lucide-react'
 import { SafeIcon } from '../../ui/SafeIcon'
 import { useUIStore } from '../../../stores/ui.store'
@@ -346,6 +346,16 @@ export function LocalAgentsList(): React.JSX.Element {
   const setActiveLocalAgentId = useUIStore((s) => s.setActiveLocalAgentId)
   const [rowMenu, setRowMenu] = useState<RowMenuRequest | null>(null)
   const closeRowMenu = useCallback(() => setRowMenu(null), [])
+  // The whole list is back after a search: keep the picked agent in sight. Not
+  // under an open row menu, which a scroll would close.
+  const listRef = useRef<HTMLDivElement>(null)
+  const wasFiltering = useRef(false)
+  useLayoutEffect(() => {
+    if (wasFiltering.current && !filtering && !rowMenu) {
+      listRef.current?.querySelector('.app-nav-active')?.scrollIntoView?.({ block: 'nearest' })
+    }
+    wasFiltering.current = filtering
+  }, [filtering, rowMenu])
   const [rowDialog, setRowDialog] = useState<RowDialog | null>(null)
   // Re-read from the list, so the dialog holds the stamp of the folder as it
   // stands, and closes if the agent leaves the list.
@@ -481,7 +491,7 @@ export function LocalAgentsList(): React.JSX.Element {
     <div className="flex flex-col h-full">
       <AgentsListHeader filter={filter} onFilter={setFilter} onAdd={() => setAddAgentDialog('choose')} />
 
-      <div className="app-scroll-fade flex-1 overflow-y-auto">
+      <div ref={listRef} className="app-scroll-fade scroll-py-6 flex-1 overflow-y-auto">
         {isLoading ? (
           <div className="px-2.5 py-2 text-xs text-[var(--color-text-muted)]">Loading...</div>
         ) : error ? (
@@ -489,16 +499,7 @@ export function LocalAgentsList(): React.JSX.Element {
             {error instanceof Error ? error.message : 'Could not read the agents folder.'}
           </div>
         ) : filtering && shownGroups.length + externalCount === 0 ? (
-          <div className="px-2.5 py-6 text-center text-xs text-[var(--color-text-muted)] space-y-2">
-            <div>No agents match</div>
-            <button
-              type="button"
-              onClick={() => setFilter(NO_AGENT_FILTER)}
-              className="text-xs font-medium text-[var(--color-accent)] hover:underline"
-            >
-              Clear filter
-            </button>
-          </div>
+          <div className="px-2.5 py-6 text-center text-xs text-[var(--color-text-muted)]">No agents match</div>
         ) : !filtering && homeAccess && homeAccess !== 'ready' ? (
           /* An empty list here is not "no agents yet" — the folder they would
              live in has not been made. Saying the wrong one of those sends the

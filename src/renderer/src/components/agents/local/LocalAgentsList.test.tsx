@@ -899,6 +899,8 @@ describe('LocalAgentsList — search', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    // The Credentials Lock tests' `window.api` would add a badge to Alpha's name.
+    delete (window as unknown as { api?: unknown }).api
     AGENTS = [AGENT]
     externalAgents = [
       ext('a2a', 'Network card', { protocol: 'a2a', driver: 'a2a' }),
@@ -923,7 +925,7 @@ describe('LocalAgentsList — search', () => {
     expect(rows()).toEqual(['Network card', 'Socket agent', 'Managed one'])
   })
 
-  it('keeps the filter when a click on a row closes the popover', () => {
+  it('keeps the filter until the click that closes the popover has landed, then shows every agent', async () => {
     renderList()
     fireEvent.click(trigger())
     fireEvent.change(field(), { target: { value: ' SOCKET ' } })
@@ -932,16 +934,28 @@ describe('LocalAgentsList — search', () => {
     fireEvent.mouseDown(screen.getByRole('button', { name: 'Socket agent' }))
     expect(screen.queryByRole('dialog', { name: 'Search agents' })).toBeNull()
     expect(rows()).toEqual(['Socket agent'])
+    fireEvent.mouseUp(screen.getByRole('button', { name: 'Socket agent' }))
+    expect(rows()).toEqual(['Socket agent'])
+    fireEvent.click(screen.getByRole('button', { name: 'Socket agent' }))
+    await waitFor(() => expect(rows()).toEqual(ROWS))
+    fireEvent.click(trigger())
+    expect(field().value).toBe('')
   })
 
-  it('clears on Escape, and from the no-match state', () => {
+  it('clears when its button closes the popover', () => {
+    renderList()
+    fireEvent.click(trigger())
+    fireEvent.change(field(), { target: { value: 'alpha' } })
+    fireEvent.click(trigger())
+    expect(screen.queryByRole('dialog', { name: 'Search agents' })).toBeNull()
+    expect(rows()).toEqual(ROWS)
+  })
+
+  it('clears on Escape', () => {
     renderList()
     fireEvent.click(trigger())
     fireEvent.change(field(), { target: { value: 'zzz' } })
     expect(screen.getByText('No agents match')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }))
-    expect(rows()).toEqual(ROWS)
-    fireEvent.change(field(), { target: { value: 'alpha' } })
     fireEvent.keyDown(field(), { key: 'Escape' })
     expect(screen.queryByRole('dialog', { name: 'Search agents' })).toBeNull()
     expect(document.activeElement).toBe(trigger())

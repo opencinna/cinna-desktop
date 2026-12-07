@@ -41,15 +41,18 @@ test('the Agents header search filters the list by place and name', async ({ cin
   await page.keyboard.type('a2a')
   await expect(row).toBeVisible()
 
-  // A click on a result opens it; the filter stays on, and so does its button.
+  // A click on a result opens it and ends the search.
   await row.click()
   await expect(popover).toBeHidden()
-  await page.mouse.move(600, 400)
-  await expect(search).toHaveCSS('opacity', '1')
-  await page.screenshot({ path: testInfo.outputPath('filter-on.png') })
+  await expect(page.locator('.app-nav-active', { has: row })).toBeVisible()
   await search.click()
-  await page.keyboard.press('Escape')
-  await page.mouse.move(600, 400)
+  await expect(field).toHaveValue('')
+  await expect(popover.getByRole('button', { name: 'All', exact: true })).toHaveAttribute('aria-pressed', 'true')
+
+  // So does a click anywhere else.
+  await page.keyboard.type('zzz')
+  await expect(row).toBeHidden()
+  await page.getByText('No agents match').click()
   await expect(popover).toBeHidden()
   await expect(row).toBeVisible()
 })

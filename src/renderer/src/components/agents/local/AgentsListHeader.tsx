@@ -14,10 +14,10 @@ const PLACES: Array<{ value: AgentListFilter['place']; label: string }> = [
  * The Agents list's header: its search, revealed on hover like the Chats
  * header's, and the `+`. The search popover filters the list under it live.
  *
- * Closing the popover keeps the filter: a click on a filtered row closes it on
- * mousedown, and a list that grew back then would put another row under the
- * click. While a filter is on the button stays visible, in the accent color.
- * Escape clears the filter and closes.
+ * A quick jump, not a lasting filter: closing the popover clears it. A press
+ * outside closes the popover on mousedown, so there the filter goes only once
+ * the press is over. A list that grew back sooner would put another row under
+ * the click.
  */
 export function AgentsListHeader({ filter, onFilter, onAdd }: {
   filter: AgentListFilter
@@ -27,13 +27,34 @@ export function AgentsListHeader({ filter, onFilter, onAdd }: {
   // Anchored to both buttons, so the popover opens beside the `+`, not over it.
   const { open, setOpen, triggerRef, popoverRef, style } = usePopover<HTMLDivElement>('right')
   const filtering = isAgentFilterOn(filter)
+  const close = (): void => {
+    onFilter(NO_AGENT_FILTER)
+    setOpen(false)
+  }
+
+  // Closed with the filter still on: by a press outside, which is still down.
+  useEffect(() => {
+    if (open || !filtering) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // After the click event, which follows mouseup. A press that turned into a
+    // drag ends in dragend instead.
+    const released = (): void => {
+      clearTimeout(timer)
+      timer = setTimeout(() => onFilter(NO_AGENT_FILTER), 0)
+    }
+    window.addEventListener('mouseup', released, true)
+    window.addEventListener('dragend', released, true)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('mouseup', released, true)
+      window.removeEventListener('dragend', released, true)
+    }
+  }, [open, filtering, onFilter])
 
   const positioned = style !== null
   useEffect(() => {
     if (!open || !positioned) return
-    const field = popoverRef.current?.querySelector('input')
-    field?.focus()
-    field?.select()
+    popoverRef.current?.querySelector('input')?.focus()
   }, [open, positioned, popoverRef])
 
   return (
@@ -44,13 +65,13 @@ export function AgentsListHeader({ filter, onFilter, onAdd }: {
       <div ref={triggerRef} className="flex items-center">
         <button
           type="button"
-          onClick={() => setOpen(!open)}
+          onClick={() => (open ? close() : setOpen(true))}
           aria-haspopup="dialog"
           aria-expanded={open}
-          className={`p-1 rounded hover:bg-[var(--color-bg-hover)] transition-[color,background-color,opacity] focus-visible:opacity-100 group-hover/agents-header:opacity-100 ${
-            filtering ? 'text-[var(--color-accent)]' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
-          } ${open || filtering ? 'opacity-100' : 'opacity-0'}`}
-          title={filtering ? 'Search agents (filter on)' : 'Search agents'}
+          className={`p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-hover)] transition-[color,background-color,opacity] focus-visible:opacity-100 group-hover/agents-header:opacity-100 ${
+            open ? 'opacity-100' : 'opacity-0'
+          }`}
+          title="Search agents"
           aria-label="Search agents"
         >
           <Search size={14} />
@@ -58,7 +79,7 @@ export function AgentsListHeader({ filter, onFilter, onAdd }: {
         <button
           type="button"
           onClick={() => {
-            setOpen(false)
+            close()
             onAdd()
           }}
           className="p-1 rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
@@ -90,8 +111,7 @@ export function AgentsListHeader({ filter, onFilter, onAdd }: {
           onKeyDown={(event) => {
             if (event.key !== 'Escape') return
             event.stopPropagation()
-            onFilter(NO_AGENT_FILTER)
-            setOpen(false)
+            close()
             triggerRef.current?.querySelector('button')?.focus()
           }}
           className="z-50 w-60 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-overlay-panel)] backdrop-blur-xl p-2 shadow-xl"
