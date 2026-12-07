@@ -72,7 +72,7 @@ export function TrayPanel(): React.JSX.Element {
   const degraded = sorted.length > 0
 
   return (
-    <div className="h-screen w-screen flex flex-col rounded-xl overflow-hidden border border-[var(--color-border)] bg-[var(--color-overlay-panel)] text-[var(--color-text)]">
+    <div className="h-screen w-screen flex flex-col rounded-xl overflow-hidden tray-panel-surface border border-[var(--color-border)] text-[var(--color-text)]">
       <div className="flex-1 overflow-y-auto p-2">
           {error && !degraded ? (
             error.code === 'reauth_required' ? (

@@ -45,6 +45,7 @@ A macOS menu-bar (status-bar) icon with a small popover window that surfaces age
 - **Muted agents are not listed.** The popup shows only unmuted agents, says "All agents are muted." when that is why it is empty, and its Refresh all covers the same set. Muting happens in the overlay only; the main process broadcasts the new list so an open popup follows at once.
 - **Own store/query instances.** The popup is a separate renderer; it re-hydrates the active user on window focus and relies on focus-refetch to refresh statuses each time it is shown.
 - **Card click opens detail in the main window**, not in the popup — the popup is a launcher, not a detail surface.
+- **Theme mismatch.** The vibrancy follows the OS appearance, the panel follows the app's theme. When they differ (light app on a dark macOS, or the reverse) the panel turns nearly solid, so it does not read as grey.
 - **Platform fallback.** macOS gets vibrancy + native rounded corners/shadow; other platforms fall back to a translucent CSS-rounded panel without blur, positioned near the cursor.
 - **Theme.** The popup surface resolves the shared System/Dark/Light preference from `cinna-theme` on startup, cross-window preference changes and OS appearance changes. System follows the OS live; fixed choices remain fixed; a missing/invalid preference means System. The menu-bar **glyph** color follows the OS appearance (light/dark menu bar), not the app theme.
 

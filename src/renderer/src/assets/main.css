@@ -659,6 +659,24 @@
     border-color: rgba(255, 255, 255, 0.06);
   }
 
+  /* The menu-bar popup. The native vibrancy under it follows the OS
+     appearance, the panel follows the app's theme: where the two differ, a
+     thin tint over the opposite material reads as flat grey, so the panel
+     turns nearly solid. Where they agree it stays frosted. */
+  .tray-panel-surface {
+    background-color: var(--color-overlay-panel);
+  }
+  @media (prefers-color-scheme: dark) {
+    [data-theme="light"] .tray-panel-surface {
+      background-color: color-mix(in srgb, var(--color-bg) 95%, transparent);
+    }
+  }
+  @media (prefers-color-scheme: light) {
+    [data-theme="dark"] .tray-panel-surface {
+      background-color: color-mix(in srgb, var(--color-bg) 95%, transparent);
+    }
+  }
+
   /* A card lying on the page rather than floating over it (the Tasks view's
      agent cards): lighter than a popover, so the wallpaper and the page's
      tint show through, frosted enough that the rows on it stay legible. */
