@@ -21,6 +21,9 @@ import { ManagedAgentModal } from '../ManagedAgentModal'
 import { CustomAgentModal } from '../CustomAgentModal'
 import { useSidebarExternalAgents } from './useSidebarExternalAgents'
 import { AgentsListHeader } from './AgentsListHeader'
+import { AgentGroupHeader } from './AgentGroupHeader'
+import { AgentGroupRows } from './AgentGroupRows'
+import { useAgentGroupsStore } from '../../../stores/agentGroups.store'
 import { NO_AGENT_FILTER, externalAgentPlace, isAgentFilterOn, matchesAgentFilter } from './agentListFilter'
 import { A2AAgentForm } from '../../settings/A2AAgentForm'
 import { serverLabel } from '../../../utils/agentNavigation'
@@ -342,6 +345,32 @@ export function LocalAgentsList(): React.JSX.Element {
         .filter((group) => group.agents.length > 0)
     : groups
   const total = data?.agents.length ?? 0
+  const collapsedGroups = useAgentGroupsStore((s) => s.collapsed)
+  const setGroupCollapsed = useAgentGroupsStore((s) => s.setCollapsed)
+  const revealAgent = useAgentGroupsStore((s) => s.reveal)
+  // A search looks inside collapsed groups too, and a group with no title could not be reopened.
+  const isCollapsed = (key: string, titled: boolean): boolean => titled && !filtering && collapsedGroups.includes(key)
+  // From the first toggle until the next search, which opens and refolds groups at once.
+  const [animateGroups, setAnimateGroups] = useState(false)
+  if (filtering && animateGroups) setAnimateGroups(false)
+  // A click during a search only ends it: the titles show every group open then.
+  const toggleGroup = (key: string): void => {
+    if (filtering) return
+    setAnimateGroups(true)
+    setGroupCollapsed(key, !collapsedGroups.includes(key))
+  }
+  // An agent selected from anywhere (a new one, a link) is not left inside a collapsed group.
+  const activeLocalAgentId = useUIStore((s) => s.activeLocalAgentId)
+  const selectedId = activeView === 'local-agent' ? activeLocalAgentId : activeView === 'external-agent' ? activeExternalAgentId : null
+  const selectedRoot = groups.find(({ agents }) => agents.some(({ id }) => id === selectedId))?.root.id
+  const selectedGroup = selectedRoot !== undefined
+    ? `root:${selectedRoot}`
+    : (['remote', 'a2a', 'acp', 'managed'] as const).find((key) =>
+        ({ remote: external.remoteAgents, a2a: external.a2aAgents, acp: external.commandAgents, managed: external.managedAgents })[key]
+          .some(({ id }) => id === selectedId))
+  useLayoutEffect(() => {
+    if (selectedId && selectedGroup) revealAgent(selectedId, selectedGroup)
+  }, [selectedId, selectedGroup, revealAgent])
   const homeAccess = useAgentsHomeQuestion()
   const setActiveLocalAgentId = useUIStore((s) => s.setActiveLocalAgentId)
   const [rowMenu, setRowMenu] = useState<RowMenuRequest | null>(null)
@@ -352,7 +381,8 @@ export function LocalAgentsList(): React.JSX.Element {
   const wasFiltering = useRef(false)
   useLayoutEffect(() => {
     if (wasFiltering.current && !filtering && !rowMenu) {
-      listRef.current?.querySelector('.app-nav-active')?.scrollIntoView?.({ block: 'nearest' })
+      const row = listRef.current?.querySelector('.app-nav-active')
+      if (row && !row.closest('[inert]')) row.scrollIntoView?.({ block: 'nearest' })
     }
     wasFiltering.current = filtering
   }, [filtering, rowMenu])
@@ -445,24 +475,29 @@ export function LocalAgentsList(): React.JSX.Element {
   // Folder setup is requested only by the folder creation choice. External
   // agents have no local agents-home prerequisite.
 
-  const renderGroup = ({ root, agents }: ReturnType<typeof groupAgentsByRoot>[number]): React.JSX.Element => (
-
+  const renderGroup = ({ root, agents }: ReturnType<typeof groupAgentsByRoot>[number]): React.JSX.Element => {
+    const key = `root:${root.id}`
+    const titled = showSections && (root.isDefault || groups.length > 1 || !root.exists)
+    const collapsed = isCollapsed(key, titled)
+    return (
               <div key={root.id}>
-                {showSections && (root.isDefault || groups.length > 1 || !root.exists) && (
-                  <div
-                    className="px-1 pb-0.5 text-[10px] uppercase tracking-wide text-[var(--color-text-muted)] truncate"
+                {titled && (
+                  <AgentGroupHeader
+                    label={`${root.isDefault ? 'Local' : root.label}${root.exists ? '' : ' — missing'}`}
                     title={root.path}
-                  >
-                    {root.isDefault ? 'Local' : root.label}
-                    {!root.exists && ' — missing'}
-                  </div>
+                    collapsed={collapsed}
+                    onToggle={() => toggleGroup(key)}
+                    className="pl-1 pb-0.5"
+                  />
                 )}
+                <AgentGroupRows collapsed={collapsed} animate={animateGroups}>
                 {agents.length === 0 ? (showSections &&
                   <div className="px-2.5 py-1 text-[10px] text-[var(--color-text-muted)] italic">
                     Empty
                   </div>
                 ) : (
-                  <div className={showSections ? 'space-y-px' : undefined}>
+                  // A row picked from a search opens its group, even if it was already selected.
+                  <div className={showSections ? 'space-y-px' : undefined} onClick={() => setGroupCollapsed(key, false)}>
                     {agents.map((agent) => (
                       <AgentRow
                         key={agent.id}
@@ -474,16 +509,25 @@ export function LocalAgentsList(): React.JSX.Element {
                     ))}
                   </div>
                 )}
+                </AgentGroupRows>
               </div>
-  )
+    )
+  }
 
-  const renderExternalGroup = (label: string, agents: typeof remoteAgents): React.JSX.Element => (
+  const renderExternalGroup = (key: string, label: string, agents: typeof remoteAgents): React.JSX.Element => (
     <div className={showSections ? 'px-1.5 py-1 space-y-px' : 'px-1.5'}>
-      {showSections && <div className="px-2.5 pb-1 text-[10px] uppercase tracking-wide text-[var(--color-text-muted)] truncate">{label}</div>}
+      {showSections && <AgentGroupHeader label={label} collapsed={isCollapsed(key, true)} onToggle={() => toggleGroup(key)} className="pl-2.5 pb-1" />}
+      <AgentGroupRows collapsed={isCollapsed(key, showSections)} animate={animateGroups}>
+        <div className={showSections ? 'space-y-px' : undefined}>
       {agents.map((agent) => <ExternalAgentRow key={agent.id} agent={agent} color={colorOf(agent.id)}
         active={activeView === 'external-agent' && activeExternalAgentId === agent.id}
-        onClick={() => openExternalAgent(agent.id)}
+        onClick={() => {
+          openExternalAgent(agent.id)
+          setGroupCollapsed(key, false)
+        }}
       />)}
+        </div>
+      </AgentGroupRows>
     </div>
   )
 
@@ -528,11 +572,11 @@ export function LocalAgentsList(): React.JSX.Element {
             {shownGroups.filter(({ root }) => root.isDefault).map(renderGroup)}
           </div>
         )}
-        {remoteAgents.length > 0 && renderExternalGroup(serverLabel(profile?.cinnaServerUrl), remoteAgents)}
+        {remoteAgents.length > 0 && renderExternalGroup('remote', serverLabel(profile?.cinnaServerUrl), remoteAgents)}
         {shownGroups.some(({ root }) => !root.isDefault) && <div className={showSections ? 'px-1.5 py-1 space-y-2' : 'px-1.5'}>{shownGroups.filter(({ root }) => !root.isDefault).map(renderGroup)}</div>}
-        {a2aAgents.length > 0 && renderExternalGroup('A2A agents', a2aAgents)}
-        {commandAgents.length > 0 && renderExternalGroup('ACP agents', commandAgents)}
-        {managedAgents.length > 0 && renderExternalGroup('Managed', managedAgents)}
+        {a2aAgents.length > 0 && renderExternalGroup('a2a', 'A2A agents', a2aAgents)}
+        {commandAgents.length > 0 && renderExternalGroup('acp', 'ACP agents', commandAgents)}
+        {managedAgents.length > 0 && renderExternalGroup('managed', 'Managed', managedAgents)}
       </div>
 
       {rowMenu && rowMenu.agent.vault && (

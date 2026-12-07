@@ -173,6 +173,7 @@ vi.mock('./security/VaultTerminalDialog', () => ({
 
 const { useAuthStore } = await import('../../../stores/auth.store')
 const { useToastStore } = await import('../../../stores/toast.store')
+const { useAgentGroupsStore } = await import('../../../stores/agentGroups.store')
 const { useCatalogInstallStore } = await import('../../../stores/catalogInstall.store')
 const { LocalAgentsList } = await import('./LocalAgentsList')
 
@@ -205,7 +206,9 @@ describe('LocalAgentsList — the row’s chat button', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cloud helper' }))
     expect(setActiveExternalAgentId).toHaveBeenCalledWith('remote:1')
     expect(setAgentPageMode).toHaveBeenCalledWith('chat')
-    const orderedButtons = screen.getAllByRole('button').map((button) => button.textContent)
+    // The group titles are buttons too, and go with the sections.
+    const titles = screen.getAllByRole('button', { name: / group$/ })
+    const orderedButtons = screen.getAllByRole('button').filter((button) => !titles.includes(button)).map((button) => button.textContent)
     view.unmount()
     showAgentSidebarSections = false
     renderList()
@@ -969,5 +972,43 @@ describe('LocalAgentsList — search', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add an agent' }))
     expect(screen.queryByRole('dialog', { name: 'Search agents' })).toBeNull()
     expect(rows()).toEqual(ROWS)
+  })
+
+  it('collapses a group from its title, and a search still finds and reopens it', async () => {
+    renderList()
+    const title = (): HTMLElement => screen.getByRole('button', { name: 'ACP agents group' })
+    fireEvent.click(title())
+    expect(title().getAttribute('aria-expanded')).toBe('false')
+    expect(rows()).not.toContain('Command agent')
+    // Kept for the next visit.
+    cleanup()
+    renderList()
+    expect(rows()).not.toContain('Command agent')
+
+    fireEvent.click(trigger())
+    fireEvent.change(field(), { target: { value: 'command' } })
+    expect(rows()).toEqual(['Command agent'])
+    const row = screen.getByRole('button', { name: 'Command agent' })
+    fireEvent.mouseDown(row)
+    fireEvent.mouseUp(row)
+    fireEvent.click(row)
+    await waitFor(() => expect(rows()).toEqual(ROWS))
+    expect(title().getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('opens the group of a newly selected agent once, so it can still be collapsed', () => {
+    useAgentGroupsStore.setState({ collapsed: ['root:root-1'], revealedAgentId: null })
+    activeLocalAgentId = 'folder:alpha'
+    try {
+      renderList()
+      expect(rows()).toContain('Alpha')
+      fireEvent.click(screen.getByRole('button', { name: 'Local group' }))
+      cleanup()
+      renderList()
+      expect(rows()).not.toContain('Alpha')
+    } finally {
+      activeLocalAgentId = null
+      useAgentGroupsStore.setState({ collapsed: [], revealedAgentId: null })
+    }
   })
 })
