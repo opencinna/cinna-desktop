@@ -229,25 +229,25 @@ export interface VaultGuestPin {
 
 const VAULT_GUEST: VaultGuestPin = {
   published: true,
-  version: '0.14.2-1',
-  rootHash: '7173033d5fad9e608f90ef3f0695c18ec58785bb293659aadbbd139c664f79c1',
+  version: '0.15.0-1',
+  rootHash: 'c32ebdc6173366ebc06ce69d18f1e8fb067c4081d7104d23b7f9a960a0040f7c',
   hashOffset: 246444032,
   kernel: {
-    file: 'vault-guest-0.14.2-1-Image',
-    url: 'https://github.com/opencinna/cinna-desktop/releases/download/v0.14.2/vault-guest-0.14.2-1-Image',
+    file: 'vault-guest-0.15.0-1-Image',
+    url: 'https://github.com/opencinna/cinna-desktop/releases/download/v0.15.0/vault-guest-0.15.0-1-Image',
     sha256: '4478b30e4a317a9ef0ac5de599160bc01d935683f1db369aa3ee89139d21723c',
     size: 36306944
   },
   initrd: {
-    file: 'vault-guest-0.14.2-1-initrd.img',
-    url: 'https://github.com/opencinna/cinna-desktop/releases/download/v0.14.2/vault-guest-0.14.2-1-initrd.img',
-    sha256: '04887eae2feb10b8ca1a2da9be618592a97f8b34550a85022e88af15d7d8af5a',
-    size: 5011402
+    file: 'vault-guest-0.15.0-1-initrd.img',
+    url: 'https://github.com/opencinna/cinna-desktop/releases/download/v0.15.0/vault-guest-0.15.0-1-initrd.img',
+    sha256: 'a82c479204be1d0887df6bceccb5b863daffc9cd58afbaa8f10b3be095fe4889',
+    size: 5011398
   },
   rootfs: {
-    file: 'vault-guest-0.14.2-1-rootfs.img',
-    url: 'https://github.com/opencinna/cinna-desktop/releases/download/v0.14.2/vault-guest-0.14.2-1-rootfs.img',
-    sha256: '2584cb362c7e8d60165e8d573fe6a623c73972f160758d0ac2011439b282d08f',
+    file: 'vault-guest-0.15.0-1-rootfs.img',
+    url: 'https://github.com/opencinna/cinna-desktop/releases/download/v0.15.0/vault-guest-0.15.0-1-rootfs.img',
+    sha256: 'bf333779f77920df8085f7feee98515492cdefd56d9cfc88758cebef1a24830d',
     size: 248397824
   }
 }
