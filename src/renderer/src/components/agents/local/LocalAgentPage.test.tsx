@@ -177,7 +177,12 @@ vi.mock('./AgentAddonsTab', () => ({
 let repositories: string[] = []
 const listRepositories = vi.fn(async (_agentId: string) => repositories.map((repo) => ({ repo })))
 // The real hook and count, over a fake bridge; the tab's own behaviour is in `AgentRepositoriesTab.test.tsx`.
-window.api = { ...window.api, localAgents: { listRepositories } } as never
+window.api = {
+  ...window.api, localAgents: { listRepositories },
+  agentSessions: { active: async () => ({ ok: true, sessions: [] }), onChanged: () => () => undefined },
+  taskDispatch: { onChanged: () => () => undefined },
+  chat: { onTitleUpdated: () => () => undefined }
+} as never
 vi.mock('./AgentRepositoriesTab', async (original) => ({
   ...(await original<typeof import('./AgentRepositoriesTab')>()),
   AgentRepositoriesTab: marker('repositories-tab')

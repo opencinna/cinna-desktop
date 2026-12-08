@@ -30,6 +30,7 @@ import type {
   UpdateLocalAgentFieldInput
 } from '../../../shared/localAgents'
 import type { ClaudeApproval, LocalAgentRuntimeInput } from '../../../shared/engine'
+import type { AgentRuntimeRef } from '../../../shared/kit/manifest'
 import type { HandoverIgnoreCheck, HandoverSetting } from '../../../shared/handovers'
 import type { GitDetail, GitStatus, GitUpdateResult } from '../../../shared/agentGit'
 import type { StoredPermissionGrant } from '../../../shared/localAgentRequests'
@@ -40,6 +41,7 @@ import {
 } from '../../../shared/localAgents'
 // A cycle (useAppSettings imports this module's keys), safe: used only inside a callback.
 import { APP_SETTINGS_KEY } from './useAppSettings'
+import { AGENT_SESSIONS_KEY } from './useAgentSessions'
 import { DEFAULT_RUNTIME_KEY } from './engineQueryKeys'
 import { useAgentsHomeStore } from '../stores/agentsHome.store'
 import {
@@ -380,6 +382,8 @@ export function useLocalAgentWatch(): void {
       void queryClient.invalidateQueries({ queryKey: LOCAL_AGENTS_KEY })
       void queryClient.invalidateQueries({ queryKey: AGENTS_KEY })
       void queryClient.invalidateQueries({ queryKey: AGENT_CREDENTIAL_BINDINGS_KEY })
+      // Main compares what a chat ran on with the agent's settings, which may be what changed.
+      void queryClient.invalidateQueries({ queryKey: AGENT_SESSIONS_KEY })
       // Finish setup reads `credentials/.env` through its own key; a hand edit
       // from Open credentials/.env arrives only as this push.
       void queryClient.invalidateQueries({ queryKey: ['service-credentials', 'setup'] })
@@ -571,20 +575,22 @@ export function useStampAgentIdentity() {
  * is the manifest's stamp from `agent.stamps['cinna-agent.json']` — so an
  * assistant editing `cinna-agent.json` while the picker is open cannot be
  * clobbered, and a refusal arrives with the code that tells a reload prompt
- * apart from a retry.
+ * apart from a retry. `expectedRuntime` is the file's runtime block as the
+ * panel shows it: while it still holds, an edit elsewhere in the file (the
+ * running agent's) does not refuse the save.
  */
 export function useSetLocalAgentRuntime() {
   const queryClient = useQueryClient()
   return useMutation<
     LocalAgentDto,
     Error,
-    { agentId: string; expectedStamp: FileStamp; runtime: LocalAgentRuntimeInput }
+    { agentId: string; expectedStamp: FileStamp; expectedRuntime?: AgentRuntimeRef | null; runtime: LocalAgentRuntimeInput }
   >({
-    mutationFn: async ({ agentId, expectedStamp, runtime }) =>
+    mutationFn: async ({ agentId, expectedStamp, expectedRuntime, runtime }) =>
       unwrapLocalAgentOutcome(
         await window.api.localAgents.updateField({
           agentId,
-          update: { field: 'runtime', value: runtime },
+          update: { field: 'runtime', value: runtime, ...(expectedRuntime !== undefined ? { expectedRuntime } : {}) },
           expectedStamp
         })
       ),

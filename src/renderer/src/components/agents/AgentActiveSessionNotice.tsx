@@ -28,7 +28,7 @@ const SCALE: Record<NoticeScale, { text: string; line: string; icon: number }> =
 type NoticeAdvice = 'conflict' | 'run-next'
 
 function where(sessions: readonly AgentActiveSession[]): string {
-  if (sessions.length > 1) return `${sessions.length} sessions`
+  if (sessions.length > 1) return `${sessions.length} chats`
   const title = sessions[0]?.title
   return title ? `“${title}”` : 'a chat'
 }
@@ -70,13 +70,19 @@ export function openSessionTitle(session: AgentActiveSession): string {
 }
 
 /** Open: the chat, in the chat view. */
-export function useOpenSession(): (session: AgentActiveSession) => void {
+export function useOpenChat(): (chatId: string) => void {
   const setActiveChatId = useChatStore((state) => state.setActiveChatId)
   const setActiveView = useUIStore((state) => state.setActiveView)
-  return (session) => {
-    setActiveChatId(session.chatId)
+  return (chatId) => {
+    setActiveChatId(chatId)
     setActiveView('chat')
   }
+}
+
+/** {@link useOpenChat} for a running session. */
+export function useOpenSession(): (session: AgentActiveSession) => void {
+  const openChat = useOpenChat()
+  return (session) => openChat(session.chatId)
 }
 
 /**

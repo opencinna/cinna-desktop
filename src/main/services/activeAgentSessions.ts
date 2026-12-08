@@ -2,6 +2,7 @@ import { visibleChat } from '../auth/chatScope'
 import { publishEvent } from '../host/events'
 import { activeRunsByChat, onRunClosed, onRunOpened } from './runExecutionState'
 import { onTaskRunnerWorkingChanged, taskRunnersByChat } from './taskRunnerState'
+import { agentTurnRegistry } from './agentTurnRegistry'
 import { AGENT_SESSIONS_CHANGED_CHANNEL, type AgentActiveSession } from '../../shared/agentSessions'
 
 /**
@@ -65,7 +66,16 @@ export function activeAgentSessions(profileUserId: string): AgentActiveSession[]
       ...(startedAt !== undefined ? { startedAt } : {})
     })
   }
-  return sessions.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
+  sessions.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
+  return sessions.map((session) => {
+    const wait = agentTurnRegistry.waitOf(session.chatId)
+    if (!wait) return session
+    // Only a chat whose turn is past its wait can be what the process is busy
+    // with: never the chat itself, nor another one waiting beside it.
+    const on = sessions.find((other) => other.chatId !== session.chatId && other.agentId === session.agentId &&
+      agentTurnRegistry.holdsProcess(other.chatId, other.agentId))
+    return { ...session, waiting: { reason: wait, on: on ? { chatId: on.chatId, title: on.title } : null } }
+  })
 }
 
 onRunOpened((chatId) => {

@@ -29,7 +29,8 @@
  */
 import { createHash } from 'node:crypto'
 import type { AgentReadiness } from '../../../../shared/agentDrivers'
-import { claudeModelForComplexity, type ClaudeApproval } from '../../../../shared/engine'
+import { ANTIGRAVITY_API_KEY_TIER_MODEL, claudeModelForComplexity, type ClaudeApproval } from '../../../../shared/engine'
+import type { WorkComplexity } from '../../../../shared/modelFamilies'
 import { VAULT_ENGINE_LOGIN, type HelperFlavor, type RuntimeKind, type VaultEngine, type VaultState } from '../../../../shared/vault/protocol'
 import { vaultTamperedText } from '../../../../shared/vault/types'
 import type { VaultdClient } from '../../../vault/vaultdClient'
@@ -220,6 +221,23 @@ export async function vaultReadiness(deps: VaultLauncherDeps, info: VaultAgentLa
   }
 }
 
+/**
+ * The model a vault agent's turn asks its engine for, from the vault's launch
+ * settings (the plans below) or the row's display copies of them (what the next
+ * turn would ask for, `services/agentRunModels.ts`). Null: the engine's default.
+ */
+export function vaultRequestedModel(engine: VaultEngine, launch: { model: string | null; complexity: WorkComplexity | null }): string | null {
+  return launch.model || (launch.complexity ? VAULT_TIER_MODEL[engine](launch.complexity) : null)
+}
+
+/** What a work complexity names inside a vault; Codex's is an effort, and OpenCode always names its model. */
+const VAULT_TIER_MODEL: Readonly<Record<VaultEngine, (tier: WorkComplexity) => string | null>> = {
+  claude: (tier) => claudeModelForComplexity(tier),
+  codex: () => null,
+  opencode: () => null,
+  antigravity: (tier) => ANTIGRAVITY_API_KEY_TIER_MODEL[tier]
+}
+
 /** Claude in a vault. */
 export function createVaultClaudeLauncher(deps: VaultLauncherDeps): AcpLauncher {
   return {
@@ -238,7 +256,7 @@ export function createVaultClaudeLauncher(deps: VaultLauncherDeps): AcpLauncher 
       // As the host launcher resolves them: the vault's model, else its complexity's alias
       // (no floor: a vault naming neither keeps the CLI's default, as it always has); an
       // effort only beside a model, set per session after it.
-      const model = launch.model ?? (launch.complexity ? claudeModelForComplexity(launch.complexity) : null)
+      const model = vaultRequestedModel('claude', launch)
       const effort = launch.model ? launch.effort : null
       const mode = launch.approval === 'auto' ? 'auto' : 'default'
       return {
@@ -283,6 +301,7 @@ export function createVaultClaudeLauncher(deps: VaultLauncherDeps): AcpLauncher 
             }
           }
         },
+        requestedModel: model,
         setup: {
           modeId: mode,
           ...(model ? { model } : {}),

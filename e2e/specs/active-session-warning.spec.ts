@@ -121,9 +121,9 @@ test('a new chat with an agent already running shows the warning row with Open, 
       await expect(cinna.page.getByText(/is already running in/)).toHaveCount(0)
     })
 
-    await test.step('with both running, a new chat reads “2 sessions”, and Open goes to the newest', async () => {
+    await test.step('with both running, a new chat reads “2 chats”, and Open goes to the newest', async () => {
       await openAgentComposer(cinna, AGENT)
-      await expect(panel(cinna).getByText(conflict('2 sessions', 'them'), { exact: true })).toBeVisible({ timeout: 15_000 })
+      await expect(panel(cinna).getByText(conflict('2 chats', 'them'), { exact: true })).toBeVisible({ timeout: 15_000 })
       await panel(cinna).getByRole('button', { name: 'Open', exact: true }).click()
       await expect(cinna.page.getByRole('paragraph').filter({ hasText: SECOND_PROMPT })).toBeVisible()
       await expect(cinna.page.getByRole('combobox', { name: RUNNING_COMPOSER, exact: true })).toBeVisible()

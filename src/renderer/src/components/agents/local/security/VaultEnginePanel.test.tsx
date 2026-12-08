@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createElement } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentActiveSession } from '../../../../../../shared/agentSessions'
 import type { LocalAgentDto } from '../../../../../../shared/localAgents'
 import type { RuntimeModelCatalog } from '../../../../../../shared/runtimeModelCatalog'
 import type { VaultEngineChoiceDto, VaultMoveProgressEvent, VaultStatusDto } from '../../../../../../shared/vault/types'
@@ -19,6 +20,8 @@ import { VaultEnginePanel } from './VaultEnginePanel'
  */
 
 let status: VaultStatusDto
+/** Main's running sessions. */
+let sessions: AgentActiveSession[] = []
 let engines: VaultEngineChoiceDto[]
 let progress: ((event: VaultMoveProgressEvent) => void) | null
 let catalog: RuntimeModelCatalog
@@ -81,7 +84,13 @@ beforeEach(() => {
   refreshed = null
   // A refresh lands in the catalogue of the profile it was asked for.
   useAuthStore.setState({ currentUser: { id: 'u1' } } as never)
-  ;(window as unknown as { api: unknown }).api = { vault, settings, engine, localTools }
+  ;(window as unknown as { api: unknown }).api = {
+    vault, settings, engine, localTools,
+    agentSessions: { active: async () => ({ ok: true, sessions }), onChanged: () => () => undefined },
+    taskDispatch: { onChanged: () => () => undefined },
+    chat: { onTitleUpdated: () => () => undefined }
+  }
+  sessions = []
   vi.clearAllMocks()
 })
 afterEach(() => cleanup())
@@ -114,6 +123,24 @@ function footprint(): string {
 }
 
 describe('VaultEnginePanel', () => {
+  it('says a chat still runs on the old model, with Open, on the same line; an error outranks it', async () => {
+    sessions = [{ agentId: 'folder:alpha', chatId: 'c-1', title: 'Books', runsOn: { engine: 'claude', model: 'opus', name: 'Opus', differs: true, plannedAt: 1 } }]
+    renderPanel(agent())
+    const before = footprint()
+    const line = await screen.findByText('“Books” finishes on Opus, then uses this.')
+    expect(line.title).toBe('“Books” finishes on Opus, then uses this.')
+    expect(footprint()).toBe(before)
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(useUIStore.getState().activeView).toBe('chat')
+    vault.setRunsWith.mockResolvedValueOnce({ ok: false, code: 'busy', message: 'This agent is busy.' })
+    fireEvent.change(complexity(), { target: { value: 'simple' } })
+    expect((await screen.findByRole('alert')).textContent).toContain('This agent is busy.')
+    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull()
+    // Saved here: only a read made after the save is believed.
+    fireEvent.change(complexity(), { target: { value: 'medium' } })
+    expect(await screen.findByText('Saved for the next run. “Books” finishes on Opus.')).toBeTruthy()
+  })
+
   it('is disabled while the vault is locked, showing the last values, and offers Unlock before its line', async () => {
     status = { ...status, state: 'locked' }
     renderPanel(agent('locked', { complexity: 'complex' }))

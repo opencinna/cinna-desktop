@@ -15,14 +15,14 @@
  * answers `initialize`, and `session/new` asks for a login) and signs in with
  * the vault's Gemini API key; its Google sign-in cannot be completed there yet.
  */
-import { ANTIGRAVITY_API_KEY_TIER_MODEL, codexEffortForRuntime } from '../../../../shared/engine'
+import { codexEffortForRuntime } from '../../../../shared/engine'
 import { airClientMeta } from './acpActivity'
 import { ANTIGRAVITY_ISOLATED_DISABLED_TOOLS, antigravityPreamble } from './antigravityLauncher'
 import type { AcpLauncher, AcpPlanResult } from './acpLaunchers'
 import { ACP_TOOL_STALL_MS } from './acpToolStall'
 import { opencodeClientMeta } from './opencodeChildren'
 import { ACP_PROTOCOL_VERSION, VAULT_AGENT_CWD } from './types'
-import { readVaultLaunchFacts, specKey, VAULT_ANTIGRAVITY_SIGNED_OUT, type VaultLauncherDeps } from './vaultLauncher'
+import { readVaultLaunchFacts, specKey, VAULT_ANTIGRAVITY_SIGNED_OUT, vaultRequestedModel, type VaultLauncherDeps } from './vaultLauncher'
 
 const CLIENT_INFO = { name: 'cinna-desktop', version: '1' }
 
@@ -59,6 +59,7 @@ export function createVaultCodexLauncher(deps: VaultLauncherDeps): AcpLauncher {
           clientInfo: CLIENT_INFO
         },
         session: { mcpServers: [] },
+        requestedModel: vaultRequestedModel('codex', launch),
         sessionToolsFixed: true,
         // The model is vaultd's (`CODEX_CONFIG` from `cinna.launch`); the effort is set per
         // session as the host's tier mapping resolves it (`codexEffortForRuntime`: the effort
@@ -98,6 +99,7 @@ export function createVaultOpencodeLauncher(deps: VaultLauncherDeps): AcpLaunche
           clientInfo: CLIENT_INFO
         },
         session: { mcpServers: [] },
+        requestedModel: launch.model,
         sessionToolsFixed: true,
         setup: {
           configOptions: [
@@ -133,7 +135,7 @@ export function createVaultAntigravityLauncher(deps: VaultLauncherDeps): AcpLaun
       if (auth.method !== 'api_key') return { error: VAULT_ANTIGRAVITY_SIGNED_OUT }
       const cwd = deps.agentCwd?.(info.vaultId) ?? VAULT_AGENT_CWD
       // The vault's model, else its complexity's thinking level (what an API key offers); none: the server's default.
-      const model = launch.model ?? (launch.complexity ? ANTIGRAVITY_API_KEY_TIER_MODEL[launch.complexity] : null)
+      const model = vaultRequestedModel('antigravity', launch)
       return {
         spec: {
           vault: { agentId: ctx.agentId, vaultId: info.vaultId, engine: 'antigravity', extraEnv: {}, authMethod: VAULT_ANTIGRAVITY_AUTH_METHOD },
@@ -148,6 +150,7 @@ export function createVaultAntigravityLauncher(deps: VaultLauncherDeps): AcpLaun
         sessionCwd: cwd,
         init: { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: CLIENT_INFO },
         session: { mcpServers: [], meta: { agy: { disabledTools: [...ANTIGRAVITY_ISOLATED_DISABLED_TOOLS] } } },
+        requestedModel: model,
         ...(instructions ? { firstPromptPreamble: antigravityPreamble(instructions) } : {}),
         setup: {
           modeId: launch.approval === 'auto' ? 'yolo' : 'default',

@@ -932,7 +932,18 @@ export type LocalAgentFieldUpdate =
    * Clearing both removes the `runtime` block and the agent falls back to the
    * Default runtime derived from the default chat mode.
    */
-  | { field: 'runtime'; value: LocalAgentRuntimeInput }
+  | {
+      field: 'runtime'
+      value: LocalAgentRuntimeInput
+      /**
+       * The file's `runtime` block the panel was drawn from (null: none). A
+       * runtime save lands while the agent runs, when it may have rewritten the
+       * rest of the file and the watcher has not re-read it yet: with the block
+       * still equal to this, a stale stamp does not refuse the save, and what
+       * the agent wrote is kept. Absent: the stamp alone decides.
+       */
+      expectedRuntime?: AgentRuntimeRef | null
+    }
   /**
    * Give a legacy folder a durable identity: a fresh UUID `id`, plus the active
    * `contract_version` when the manifest has none.

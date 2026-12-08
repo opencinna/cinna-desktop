@@ -465,6 +465,7 @@ export function createAntigravityLauncher(deps: AntigravityLauncherDeps): AcpLau
             meta: { agy: { disabledTools: [...(native ? ANTIGRAVITY_NATIVE_DISABLED_TOOLS : ANTIGRAVITY_ISOLATED_DISABLED_TOOLS)] } }
           },
           ...(instructions.trim() ? { firstPromptPreamble: antigravityPreamble(instructions) } : {}),
+          requestedModel: settings.model || null,
           // After **new and load**: the mode persists across a load, the model
           // does not (it comes back as the server's default).
           setup: {

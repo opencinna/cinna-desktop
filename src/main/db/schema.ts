@@ -628,6 +628,10 @@ export const a2aSessions = sqliteTable('a2a_sessions', {
   contextId: text('context_id'), // server-assigned context for conversation continuity
   taskId: text('task_id'), // server-assigned task id for the current/last task
   taskState: text('task_state'), // last known task state (working, completed, etc.)
+  /** The engine the last prompted turn of this (chat, agent) was started on; null: none recorded. */
+  runEngine: text('run_engine'),
+  /** The model that turn asked its engine for; null beside an engine: the engine's own default. */
+  runModel: text('run_model'),
   createdAt: integer('created_at', { mode: 'timestamp' })
     .notNull()
     .$defaultFn(() => new Date()),

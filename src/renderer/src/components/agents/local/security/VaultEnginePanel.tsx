@@ -63,6 +63,8 @@ import { useAppSettings, useSetAppSetting } from '../../../../hooks/useAppSettin
 import { useRuntimeModelCatalog, useRuntimeModelCatalogRefresh } from '../../../../hooks/useRuntimeModelCatalog'
 import { useUIStore } from '../../../../stores/ui.store'
 import { openAgentTab } from '../../../../utils/agentNavigation'
+import { openSessionTitle, useOpenSession } from '../../AgentActiveSessionNotice'
+import { otherSettings, runningSessionLine, useUntouchedSessions } from '../runningSessionLine'
 import { StableLabel } from '../../../chat/ComposerNoticePanel'
 import { antigravityDefaultOptionLabel } from '../../../settings/antigravityStatus'
 import { FIELD, FIELD_IN_ROW, LABEL, LINE_BUTTON } from '../fieldClasses'
@@ -92,7 +94,7 @@ interface Line {
   spinner?: boolean
   alert?: boolean
   /** `pendingLabel`: what the button says while pending, swapped in place at a fixed width (rule 1). */
-  action?: { label: string; pending?: boolean; pendingLabel?: string; after?: true; onClick: () => void }
+  action?: { label: string; title?: string; pending?: boolean; pendingLabel?: string; after?: true; onClick: () => void }
 }
 const emptySteps = (): Steps => Object.fromEntries(VAULT_SWITCH_STEPS.map((step) => [step, 'pending'])) as Steps
 
@@ -202,6 +204,9 @@ export function VaultEnginePanel({ agent }: { agent: LocalAgentDto }): React.JSX
   const [view, setView] = useState<{ agentId: string; advanced: boolean } | null>(null)
   /** What the last conversion did, said on the line until the next change. */
   const [note, setNote] = useState<{ agentId: string; text: string } | null>(null)
+  /** The chats whose turn a save did not reach, as in `RuntimePanel`. */
+  const { untouched, saving: savingRuntime } = useUntouchedSessions(agent.id, otherSettings(current, null, vault))
+  const openSession = useOpenSession()
 
   // While a write is in flight (until the agent is read again) the controls show what it writes.
   const writing = setRunsWith.isPending ? setRunsWith.variables : undefined
@@ -334,8 +339,10 @@ export function VaultEnginePanel({ agent }: { agent: LocalAgentDto }): React.JSX
   const save = (options: VaultRunsWithOptions, after: { view?: boolean; note?: string } = {}): void => {
     setNote(null)
     const agentId = agent.id
+    const runtimeSaved = savingRuntime()
     setRunsWith.mutate(options, {
       onSuccess: () => {
+        runtimeSaved()
         setView({ agentId, advanced: after.view ?? advanced })
         if (after.view !== undefined) setSetting.mutate({ key: 'localAgentsModelAdvanced', value: after.view })
         if (after.note) setNote({ agentId, text: after.note })
@@ -482,7 +489,15 @@ export function VaultEnginePanel({ agent }: { agent: LocalAgentDto }): React.JSX
         action: { label: 'Add key', onClick: () => openAgentTab(agent.id, 'security') }
       }
     }
-    if (note && note.agentId === agent.id) return { text: note.text, tone: NOTE }
+    const noteText = note && note.agentId === agent.id ? note.text : null
+    const running = saving || staleModel ? null : runningSessionLine(untouched, noteText)
+    if (running) {
+      return {
+        text: running.text, title: running.title, tone: WARN_NOTE,
+        action: { label: 'Open', title: openSessionTitle(running.session), after: true, onClick: () => openSession(running.session) }
+      }
+    }
+    if (noteText) return { text: noteText, tone: NOTE }
     if (staleModel) return { text: 'Model no longer offered — choose another.', tone: WARN_NOTE }
     return catalogLine() ?? { text: `Runs inside the vault ${runsOnText}.`, tone: NOTE }
   })()
@@ -698,6 +713,7 @@ function LineAction({ action }: { action: NonNullable<Line['action']> }): React.
     <button
       type="button"
       className={LINE_BUTTON}
+      title={action.title}
       aria-disabled={pending || undefined}
       aria-busy={pending || undefined}
       onClick={() => { if (!pending) action.onClick() }}

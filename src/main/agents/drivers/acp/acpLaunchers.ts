@@ -233,6 +233,14 @@ export interface AcpLaunchPlan {
   }
   setup: AcpSessionSetup
   /**
+   * The model this plan asks its engine for, as the agent's settings resolve it
+   * (a tier already turned into its model id); null leaves it to the engine's
+   * default. What a turn is recorded as started on, and compared with the same
+   * resolution later (`services/agentRunModels.ts`) — never with what a session
+   * reports. Absent: not recorded (a custom command, a remote agent).
+   */
+  requestedModel?: string | null
+  /**
    * Text the driver puts first in the **first `session/prompt` of a new
    * session** — never a loaded or resumed one, whose history (this text
    * included) the engine replays and keeps. For an engine with no
@@ -585,6 +593,7 @@ export function createOpencodeLauncher(deps: OpencodeLauncherDeps): AcpLauncher 
         spec,
         init,
         session: { mcpServers: [] },
+        requestedModel: mine.modelId || null,
         awaitMcpTools: { settleMs: OPENCODE_MCP_SETTLE_MS },
         // The Code Mode tool catalog is fixed for the session once its first
         // prompt has run; see {@link AcpLaunchPlan.sessionToolsFixed}.
@@ -1010,6 +1019,9 @@ export function createClaudeLauncher(deps: ClaudeLauncherDeps): AcpLauncher {
       )
       const model = safely(() => deps.model(ctx.userId, ctx.agentId), null)
       const effort = model ? safely(() => deps.effort?.(ctx.userId, ctx.agentId) ?? null, null) : null
+      // A native folder naming no model runs on its user's own Claude settings:
+      // the desktop's floor is neither re-asserted there nor what the turn ran on.
+      const usersOwnModel = native && safely(() => deps.modelIsFloor?.(ctx.userId, ctx.agentId) ?? false, false)
       const approval = safely(() => deps.approval(ctx.userId, ctx.agentId), 'ask' as ClaudeApproval)
       // Not even asked on the native branch: the folder's `.claude/agents` load
       // from the settings that branch keeps enabled, and passing them as well
@@ -1128,6 +1140,7 @@ export function createClaudeLauncher(deps: ClaudeLauncherDeps): AcpLauncher {
             }
           }
         },
+        requestedModel: usersOwnModel ? null : model || null,
         setup: {
           // **After every `new` *and* every `load`, on both branches.** The
           // adapter reads `defaultMode` from the user's own settings and the
@@ -1156,7 +1169,7 @@ export function createClaudeLauncher(deps: ClaudeLauncherDeps): AcpLauncher {
           // A native folder runs on its user's own settings, so there only a
           // model the agent names (declared, or by tier) is re-asserted, never
           // the desktop's floor; a sealed session never reads them by design.
-          ...(model && !(native && safely(() => deps.modelIsFloor?.(ctx.userId, ctx.agentId) ?? false, false)) ? { model } : {}),
+          ...(model && !usersOwnModel ? { model } : {}),
           ...(model && safely(() => deps.modelDeclared?.(ctx.userId, ctx.agentId) ?? false, false) ? { modelDeclared: true } : {}),
           // The effort the agent declares beside its model, after the model so
           // it is asked of the model the turn runs on. Optional: an effort the

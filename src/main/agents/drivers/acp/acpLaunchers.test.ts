@@ -647,8 +647,11 @@ describe('the Claude launcher', () => {
     const floor = { ...deps, model: () => 'sonnet', modelIsFloor: () => true }
     const native = plan(await createClaudeLauncher(floor).plan(BARE_CTX))
     expect('model' in native.setup).toBe(false)
+    // Nor recorded as what the turn ran on: the user's settings decided that.
+    expect(native.requestedModel).toBeNull()
     const sealed = plan(await createClaudeLauncher(floor).plan(CTX))
     expect(sealed.setup.model).toBe('sonnet')
+    expect(sealed.requestedModel).toBe('sonnet')
     const named = plan(await createClaudeLauncher({ ...deps, model: () => 'haiku', modelIsFloor: () => false }).plan(BARE_CTX))
     expect(named.setup.model).toBe('haiku')
   })

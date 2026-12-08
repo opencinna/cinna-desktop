@@ -222,7 +222,7 @@ describe('AgentTasksTab', () => {
         { agentId: AGENT.id, chatId: 'c-other', title: null }
       ] })
       await renderTab(queue())
-      expect((await screen.findByRole('status')).textContent).toBe('Ledger is also running in 2 sessions. Run next starts beside them. Open')
+      expect((await screen.findByRole('status')).textContent).toBe('Ledger is also running in 2 chats. Run next starts beside them. Open')
     } finally {
       activeSessions.mockResolvedValue({ ok: true, sessions: [] })
     }

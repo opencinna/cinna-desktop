@@ -2,7 +2,7 @@
  * The per-agent turn lock — a readers-writer lock.
  *
  * Invariant 3 says the desktop never writes into an agent folder while a turn
- * is streaming. Three parties need to agree on that: the runner holds the lock
+ * is streaming (two small writes excepted, below). Three parties need to agree on that: the runner holds the lock
  * for the length of a turn, the page editors refuse to save while it is held,
  * and the folder watcher defers its rescan until it is released.
  *
@@ -17,9 +17,12 @@
  * every shared acquisition is refused while an exclusive one is held — except
  * that {@link TurnLock.withSharedLock} waits a few seconds out a `credentials`
  * write, which is short and may be a background auto-attach the user never saw.
- * One desktop write is deliberately shared: Finish setup filling the slots'
- * values into `credentials/.env` (one atomic rename), so a running turn does
- * not stop the user supplying a credential the agent asked for.
+ * Two desktop writes are deliberately shared, each one atomic rename, so a
+ * running turn does not refuse them: Finish setup filling the slots' values
+ * into `credentials/.env`, and the Runs with panel's runtime (the manifest's
+ * `runtime` block with its Runs-on choice, or a bare agent's own state). The
+ * running turn keeps the engine and model its plan was built with; the save
+ * applies from the next message.
  * A dashboard run's hold is *preemptible* (`onPreempt`): an exclusive
  * acquisition stops such runs and takes their place instead of refusing.
  *
@@ -301,8 +304,9 @@ export const turnLock = {
 
   /**
    * Take the lock exclusively, or refuse — while any holder, shared or
-   * exclusive, exists. Never queues: a save that arrives mid-turn should tell
-   * the user "the agent is running", not silently land seconds later.
+   * exclusive, exists. Never queues: a page edit that arrives mid-turn should
+   * tell the user "the agent is running", not silently land seconds later. (A
+   * runtime save is not one: it takes {@link acquireShared} and lands at once.)
    *
    * @throws LocalAgentError `turn_in_progress`
    */

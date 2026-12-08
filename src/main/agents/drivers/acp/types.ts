@@ -342,6 +342,14 @@ export type AcpProcessState =
   | { state: 'running'; pid: number | undefined; since: number }
   | { state: 'exited'; exit: AcpExit; at: number }
 
+/**
+ * Why an acquire waits for other turns to let go of the agent's process:
+ * `changed` — what it was started with moved (the spec key); `restart` — it was
+ * marked to be stopped, with nothing about the launch changed.
+ */
+export type AcpWaitReason = 'changed' | 'restart'
+export type AcpWaitListener = (reason: AcpWaitReason | null) => void
+
 /** One process per agent id, started lazily, reaped when idle, replaced when its spec moved. */
 export interface AcpProcessPool {
   /** Bind a synthetic chat to a compatible process group before taking its hold. */
@@ -363,10 +371,19 @@ export interface AcpProcessPool {
    * waits for that, so take the {@link hold} first — a waiter's own hold is how
    * the pool tells it from a turn still using the process.
    * A process that exited is restarted here, on the next turn — never on its own.
+   * `onWait` hears that wait: why, when it begins, and null when it is over for
+   * this caller (the start went on, failed, or `signal` aborted). Never called
+   * for an acquire that did not wait. `chatId` is the chat whose turn asks: while
+   * it waits, that chat's pending work ({@link hold}) does not keep it waiting.
    */
-  acquire(agentId: string, spec: AcpLaunchSpec, init: InitializeRequest, signal?: AbortSignal): Promise<AcpConnection>
-  /** A turn is in progress on this agent: no reaping until the returned release runs. */
-  hold(agentId: string): () => void
+  acquire(agentId: string, spec: AcpLaunchSpec, init: InitializeRequest, signal?: AbortSignal, onWait?: AcpWaitListener, chatId?: string): Promise<AcpConnection>
+  /**
+   * A turn is in progress on this agent: no reaping until the returned release
+   * runs. `pendingChatId`: not a turn yet, but work that goes on only once that
+   * chat is free (a follow-up waiting to open). It holds like any other, except
+   * against a turn of the same chat waiting in {@link acquire}.
+   */
+  hold(agentId: string, pendingChatId?: string): () => void
   /** Stop an agent's process — now if nothing holds it, else when the last hold releases. */
   retire(agentId: string): void
   /**

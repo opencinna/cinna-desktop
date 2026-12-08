@@ -683,6 +683,54 @@ describe('createAcpProcessPool', () => {
     releaseY()
   })
 
+  it('reports the wait to every caller of the start, and its end: on the drain, and on a caller’s own Stop', async () => {
+    // Mutation: drop `setWaiting` from the drain loop and nothing is ever said.
+    const { pool } = poolWith([stubConnection(1), stubConnection(2)])
+    const releaseOld = pool.hold('a')
+    const heard: Record<string, unknown[]> = { old: [], x: [], joined: [], later: [] }
+    const on = (who: string) => (reason: unknown): void => { heard[who].push(reason) }
+    await pool.acquire('a', spec('k1'), INIT, undefined, on('old'))
+    const releaseX = pool.hold('a')
+    const stopX = new AbortController()
+    const x = pool.acquire('a', spec('k2'), INIT, stopX.signal, on('x'))
+    pool.hold('a')
+    const joined = pool.acquire('a', spec('k2'), INIT, new AbortController().signal, on('joined'))
+    // Queued behind that start, on a key of its own: it waits for the same turn.
+    pool.hold('a')
+    void pool.acquire('a', spec('k3'), INIT, new AbortController().signal, on('later')).catch(() => undefined)
+    await flush()
+    expect(heard).toEqual({ old: [], x: ['changed'], joined: ['changed'], later: ['changed'] })
+    stopX.abort()
+    await expect(x).rejects.toThrow('canceled')
+    expect(heard.x).toEqual(['changed', null])
+    expect(heard.joined).toEqual(['changed'])
+    releaseX()
+    releaseOld()
+    await joined
+    expect(heard.joined).toEqual(['changed', null])
+    expect(heard.x).toEqual(['changed', null])
+    expect(heard.old).toEqual([])
+  })
+
+  it('tells a restart from changed settings, and says nothing for a swap with nobody on the process', async () => {
+    const { pool } = poolWith([stubConnection(1), stubConnection(2), stubConnection(3)])
+    const heard: unknown[] = []
+    const release = pool.hold('a')
+    await pool.acquire('a', spec('k1'), INIT)
+    release()
+    const releaseSecond = pool.hold('a')
+    await pool.acquire('a', spec('k2'), INIT, undefined, (reason) => heard.push(reason))
+    expect(heard).toEqual([])
+    pool.retire('a')
+    pool.hold('a')
+    const next = pool.acquire('a', spec('k2'), INIT, undefined, (reason) => heard.push(reason))
+    await flush()
+    expect(heard).toEqual(['restart'])
+    releaseSecond()
+    await next
+    expect(heard).toEqual(['restart', null])
+  })
+
   it('stops waiting, and starts nothing, once the only waiting turn stops', async () => {
     const old = stubConnection(1)
     const { pool, start } = poolWith([old])

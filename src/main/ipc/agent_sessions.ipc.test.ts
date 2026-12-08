@@ -12,9 +12,10 @@ vi.mock('./_wrap', () => ({
 }))
 const activated = vi.hoisted(() => ({ value: true }))
 vi.mock('../auth/activation', () => ({ userActivation: { isActivated: () => activated.value } }))
-vi.mock('../auth/scope', () => ({ getProfileScopeUserId: () => 'profile-1' }))
+vi.mock('../auth/scope', () => ({ getProfileScopeUserId: () => 'profile-1', getSettingsScopeUserId: () => '__default__' }))
 const activeAgentSessions = vi.hoisted(() => vi.fn(() => [{ agentId: 'agent-a', chatId: 'c-1', title: 'Reconcile August' }]))
-vi.mock('../services/activeAgentSessions', () => ({ activeAgentSessions }))
+const chatLastRun = vi.hoisted(() => vi.fn(async () => ({ running: false, lastRun: null })))
+vi.mock('../services/agentRunModels', () => ({ describeActiveSessions: activeAgentSessions, chatLastRun }))
 
 const { registerAgentSessionHandlers } = await import('./agent_sessions.ipc')
 
@@ -32,12 +33,26 @@ beforeEach(() => {
 describe('agentSessions:active', () => {
   it('answers with the active profile’s running sessions', async () => {
     await expect(invoke()).resolves.toEqual({ ok: true, sessions: [{ agentId: 'agent-a', chatId: 'c-1', title: 'Reconcile August' }] })
-    expect(activeAgentSessions).toHaveBeenCalledWith('profile-1')
+    expect(activeAgentSessions).toHaveBeenCalledWith({ profileUserId: 'profile-1', settingsUserId: '__default__' })
   })
 
   it('answers before activation as data, reading nothing', async () => {
     activated.value = false
     await expect(invoke()).resolves.toMatchObject({ ok: false, code: 'not_activated' })
     expect(activeAgentSessions).not.toHaveBeenCalled()
+  })
+})
+
+describe('agentSessions:last-run', () => {
+  const lastRun = (...args: unknown[]): Promise<unknown> => (handlers.get('agentSessions:last-run') as (...args: unknown[]) => Promise<unknown>)({}, ...args)
+
+  it('answers as data: the service’s, nothing for a malformed call, and "not yet" before activation', async () => {
+    await expect(lastRun('c-1', 'agent-a')).resolves.toEqual({ ok: true, running: false, lastRun: null })
+    expect(chatLastRun).toHaveBeenCalledWith({ profileUserId: 'profile-1', settingsUserId: '__default__' }, 'c-1', 'agent-a')
+    chatLastRun.mockClear()
+    await expect(lastRun({}, null)).resolves.toEqual({ ok: true, running: false, lastRun: null })
+    activated.value = false
+    await expect(lastRun('c-1', 'agent-a')).resolves.toMatchObject({ ok: false, code: 'not_activated' })
+    expect(chatLastRun).not.toHaveBeenCalled()
   })
 })

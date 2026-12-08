@@ -1207,3 +1207,16 @@ describe('sent command', () => {
     raw.close()
   })
 })
+
+describe('what a turn was started on', () => {
+  it('adds the columns to an existing a2a_sessions, leaves its rows unrecorded, and repeats harmlessly', () => {
+    const raw = freshDatabase()
+    raw.exec('PRAGMA foreign_keys = OFF')
+    raw.exec(`ALTER TABLE a2a_sessions DROP COLUMN run_engine; ALTER TABLE a2a_sessions DROP COLUMN run_model;
+      INSERT INTO a2a_sessions (id, chat_id, agent_id, context_id, created_at, updated_at) VALUES ('s', 'c', 'a', 'ses', 1, 1)`)
+    runAllMigrations(adaptDatabase(raw)); runAllMigrations(adaptDatabase(raw))
+    expect(raw.prepare("SELECT context_id, run_engine, run_model FROM a2a_sessions WHERE id = 's'").get())
+      .toEqual({ context_id: 'ses', run_engine: null, run_model: null })
+    raw.close()
+  })
+})

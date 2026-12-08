@@ -24,7 +24,7 @@ vi.mock('./client', () => ({
   }
 }))
 
-const { agentRepo } = await import('./agents')
+const { agentRepo, agentSessionRepo } = await import('./agents')
 type FolderIndexEntry = Parameters<typeof agentRepo.replaceFolderIndex>[2][number]
 
 const USER = '__default__'
@@ -387,5 +387,24 @@ describe('the driver a row names', () => {
     migrateAgentDrivers(holder.current!.sqlite)
     migrateAcpDriver(holder.current!.sqlite)
     expect(raw.prepare('SELECT driver,driver_config FROM agents ORDER BY id').all()).toEqual(before)
+  })
+})
+
+describe('agentSessionRepo.recordRun', () => {
+  it('keeps the record through later session saves, and creates the row when the prompt goes first', () => {
+    const raw = holder.current!.raw
+    raw.exec('PRAGMA foreign_keys = OFF')
+    const row = (): unknown => {
+      const r = agentSessionRepo.getByChatAndAgent('c', 'a')
+      return [r?.contextId, r?.runEngine, r?.runModel]
+    }
+    // Antigravity's session is saved only after its first prompt.
+    agentSessionRepo.recordRun({ chatId: 'c', agentId: 'a', engine: 'claude', model: 'opus' })
+    expect(row()).toEqual([null, 'claude', 'opus'])
+    agentSessionRepo.upsert({ chatId: 'c', agentId: 'a', contextId: 'ses', taskId: null, taskState: null })
+    expect(row()).toEqual(['ses', 'claude', 'opus'])
+    agentSessionRepo.recordRun({ chatId: 'c', agentId: 'a', engine: 'codex', model: null })
+    expect(row()).toEqual(['ses', 'codex', null])
+    expect(agentSessionRepo.listByChat('c')).toHaveLength(1)
   })
 })

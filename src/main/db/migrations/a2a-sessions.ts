@@ -24,6 +24,14 @@ export function migrateA2aSessions(sqlite: Database.Database): void {
       UNIQUE(chat_id, agent_id)
     );
   `)
+  // What the last prompted turn was started on (`agentSessionRepo.recordRun`).
+  // Rows from before have none, and nothing is claimed about them.
+  if (!hasColumn(sqlite, 'a2a_sessions', 'run_engine')) {
+    sqlite.exec('ALTER TABLE a2a_sessions ADD COLUMN run_engine TEXT')
+  }
+  if (!hasColumn(sqlite, 'a2a_sessions', 'run_model')) {
+    sqlite.exec('ALTER TABLE a2a_sessions ADD COLUMN run_model TEXT')
+  }
   // The acknowledged id of the turn's `user.message`: relaunch recovery
   // follows the session from it. Null for a turn that never got that far.
   if (!hasColumn(sqlite, 'managed_agent_sessions', 'kickoff_event_id')) {

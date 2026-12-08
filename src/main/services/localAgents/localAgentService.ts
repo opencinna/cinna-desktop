@@ -39,6 +39,7 @@ import {
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, relative, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { agentSessionRepo, agentRepo, type FolderIndexEntry } from '../../db/agents'
 import { jobAgentRepo, jobsRepo } from '../../db/jobs'
 import { rebuildJobManifest } from '../../sync/manifest'
@@ -652,6 +653,28 @@ function unsharedFileList(paths: string[]): string {
   return `${parts.slice(0, -1).join(', ')}, and ${parts[parts.length - 1]}`
 }
 
+/**
+ * The hold a runtime save takes: shared, so a running turn does not refuse it
+ * (`turnLock.ts`). Only the desktop's own exclusive work on the folder does.
+ *
+ * @throws LocalAgentError `turn_in_progress`
+ */
+function acquireRuntimeSave(agentId: string): { release: () => void } {
+  try {
+    return turnLock.acquireShared(agentId, 'runtime')
+  } catch (err) {
+    if (err instanceof LocalAgentError && err.code === 'turn_in_progress') {
+      throw new LocalAgentError('turn_in_progress', 'Cinna is updating this agent. Nothing was changed — save again in a moment.', err.detail)
+    }
+    throw err
+  }
+}
+
+/** A runtime save, told to every window: the watcher says nothing of it while a turn runs, nor ever for a bare agent. */
+function runtimeSaved(rootId: string, agentId: string): void {
+  publishEvent(LOCAL_AGENT_CHANGED_CHANNEL, { rootId, agentId, reason: 'rescan' } satisfies LocalAgentChangedPayload, 'all')
+}
+
 export const localAgentService = {
   /**
    * Wire the feature up: hand Phase 4's "open in…" guard the real roots, give
@@ -1086,6 +1109,10 @@ export const localAgentService = {
    * Write one field back to the folder. The write is taken under the turn lock
    * and guarded by the stamp the editor last read, so neither a streaming turn
    * nor a coding assistant editing the same file can be clobbered.
+   *
+   * The runtime alone is saved under a *shared* hold, beside a running turn: it
+   * applies from the next message (`turnLock.ts`), and
+   * `LocalAgentFieldUpdate.expectedRuntime` says when a stale stamp is fine.
    */
   updateField(userId: string, input: UpdateLocalAgentFieldInput): LocalAgentDto {
     const update = input?.update
@@ -1113,7 +1140,7 @@ export const localAgentService = {
     // The choice's own write failing after the manifest's landed: the folder
     // still changed, so it is re-indexed before the failure is returned.
     let choiceFailure: DomainError | null = null
-    const handle = turnLock.acquire(input.agentId, 'editor')
+    const handle = update.field === 'runtime' ? acquireRuntimeSave(input.agentId) : turnLock.acquire(input.agentId, 'editor')
     try {
       if (update.field === 'prompt') {
         const relPath = PROMPT_PATHS[update.prompt]
@@ -1148,7 +1175,8 @@ export const localAgentService = {
         writeTextIfUnchanged(join(agentDir, instructionsFile), update.value, expected)
       } else {
         const path = manifestPath(agentDir)
-        const { manifest } = readWithStamp(path)
+        const { manifest, stamp: currentStamp } = readWithStamp(path)
+        let guard = expected
         switch (update.field) {
           case 'schedules':
             if (!Array.isArray(update.value)) throw new LocalAgentError('invalid_input', 'Schedules must be an array.')
@@ -1180,9 +1208,13 @@ export const localAgentService = {
             )
             break
           case 'runtime':
-            // The Runtime card is not a special case: it goes through the same
-            // stamped write as every other manifest edit, under the same turn
-            // lock. `runtimeService` owns the shape and the "never a key" check.
+            // The same stamped write as every other manifest edit; `runtimeService`
+            // owns the shape and the "never a key" check. The stamp covers the
+            // whole file, and an agent that edited another part of it during its
+            // run made it stale for a panel that cannot reload until the run
+            // ends: with the runtime block as the panel saw it, the write is
+            // guarded by the file as read just now instead.
+            if (update.expectedRuntime !== undefined && isDeepStrictEqual(manifest.runtime ?? null, update.expectedRuntime)) guard = currentStamp
             // A Runs-on pick also names the choice to record. Checked before
             // anything is written, so a refused choice writes nothing at all.
             if (update.value?.runsOn !== undefined) {
@@ -1232,9 +1264,9 @@ export const localAgentService = {
         }
         // Throws `KitError('manifest_modified')` when the file no longer
         // matches the stamp the editor read.
-        writeIfUnchanged(path, manifest, expected)
+        writeIfUnchanged(path, manifest, guard)
         // **One operation, both writes, under the same lock.** The file first:
-        // a refused write (stale stamp, a turn running) records no choice, so
+        // a refused write (stale stamp, the desktop changing the folder) records no choice, so
         // the app can never claim a pick the file did not take. Then the
         // choice, which from now on outranks what the file says.
         if (runsOn !== null) {
@@ -1271,6 +1303,7 @@ export const localAgentService = {
     scannerService.markRootDirty(root.id)
     const dto = this.reindexAgent(userId, root, agentDir) ??
       scannerService.scanAgentFolder(agentDir, root)
+    if (update.field === 'runtime') runtimeSaved(root.id, input.agentId)
     if (choiceFailure !== null) throw choiceFailure
     logger.info('local agent field saved', {
       agentId: input.agentId,
@@ -2498,9 +2531,11 @@ export const localAgentService = {
    * leaves this machine, but a pasted API key does not become safe by landing
    * in `userData` rather than in a file the user commits.
    *
-   * The turn lock is taken for the same reason the rename takes it: the runner
-   * reads this state to find the agent's session, and a mid-turn write to the
-   * file it is reading is the one race this lock exists for.
+   * A shared hold, as the manifest path takes: a running turn does not refuse
+   * the save, which applies from the next message. The runner writes this same
+   * state file to record a session, but each write is a synchronous
+   * read-and-patch of its own keys, so neither can drop the other's. An
+   * exclusive holder (deleting the agent) still refuses it.
    *
    * @throws LocalAgentError `not_found`, `invalid_input`, `turn_in_progress`
    */
@@ -2514,7 +2549,7 @@ export const localAgentService = {
     }
     // The current value is what a "keep" engine resolves to.
     const next = runtimeService.toRuntimeRef(runtime, desktopStateService.read(agentDir, 'bare').runtime)
-    const handle = turnLock.acquire(agentId, 'editor')
+    const handle = acquireRuntimeSave(agentId)
     try {
       desktopStateService.patch(agentDir, 'bare', { runtime: next })
     } finally {
@@ -2529,6 +2564,7 @@ export const localAgentService = {
     // DTO's capabilities are read from it.
     const launcher = folderIndexLauncher(dto)
     if (launcher !== null) agentRepo.setFolderLauncher(userId, agentId, launcher)
+    runtimeSaved(root.id, agentId)
     return this.overlayEnabled(userId, [dto])[0]
   },
 
@@ -2545,9 +2581,8 @@ export const localAgentService = {
    * Null clears the choice rather than writing the default, so the agent
    * follows a future default instead of pinning today's.
    *
-   * The turn lock is taken for the reason the runtime setter takes it: the
-   * runner writes this same file to record a session, and a mid-turn write to
-   * a file it is reading is the one race the lock exists for.
+   * The turn lock is taken exclusively, unlike the runtime setter's: who
+   * answers the asks does not change under a running turn.
    *
    * @throws LocalAgentError `not_found`, `invalid_input`, `turn_in_progress`
    */

@@ -214,6 +214,7 @@ const OWNERSHIP: { file: string; category: Category; count: number; why: string 
   // Credentials Lock round 2 (P4 helper gate, fdf42e80) added 1: a kit folder with no helper is too old for secret files.
   { file: 'src/main/services/serviceCredentials/helper.ts', category: 'kind', count: 3, why: 'Only kit folders own a portable helper that Desktop can offer to update, and only a kit folder without one is too old for secret files.' },
   { file: 'src/renderer/src/components/agents/local/ServiceCredentialsTab.tsx', category: 'kind', count: 4, why: 'Presents actual credential location, kit-only helper/manifest slots and the kit-only note that attachments override .env fields.' },
+  { file: 'src/main/services/agentRunModels.ts', category: 'kind', count: 1, why: 'A bare folder naming no model runs on its user’s own Claude settings, so its next run’s model is theirs, not the desktop’s floor.' },
   { file: 'src/main/services/delegationService.ts', category: 'kind', count: 8,
     why: 'the delegation bus owns target directory, file-versus-task carrier choice (including a repeated bare brief answered from its file at the task cap), bare-folder Git admission and source/target trust policy; engine execution remains behind taskExecutionService' },
   { file: 'src/main/services/conductorBridge.ts', category: 'source', count: 1,

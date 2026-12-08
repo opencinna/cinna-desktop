@@ -974,6 +974,61 @@ describe('the launcher follows an engine chosen in the app', () => {
   })
 })
 
+describe('a runtime saved while the agent runs', () => {
+  const RUNTIME = { engine: 'claude', credential: null, modelId: null, complexity: 'complex' } as const
+  const save = (over: Record<string, unknown> = {}, expectedStamp = currentAgent().stamps[MANIFEST]!): ReturnType<typeof localAgentService.updateField> =>
+    localAgentService.updateField(USER, { agentId, update: { field: 'runtime', value: RUNTIME, ...over } as never, expectedStamp })
+  /** The agent rewriting its own manifest during its run. */
+  const agentWrites = (edit: (manifest: Record<string, unknown>) => void): void => {
+    const manifest = readManifest(manifestPath(agentDir)) as Record<string, unknown>
+    edit(manifest)
+    writeFileSync(manifestPath(agentDir), `${JSON.stringify(manifest, null, 2)}\n`)
+  }
+
+  it('lands beside a turn, whose hold it leaves alone; every other field is still refused', () => {
+    // Mutation: take the exclusive lock for the runtime again and the save is refused.
+    const turn = turnLock.acquireShared(agentId, 'turn')
+    try {
+      expect(save({ value: { ...RUNTIME, runsOn: { kind: 'engine', engine: 'claude' } } }).resolvedRuntime).toMatchObject({ engine: 'claude', source: 'choice' })
+      expect(agentRepo.getOwned(USER, agentId)?.driverConfig?.launcher).toBe('claude')
+      expect(turnLock.isLocked(agentId)).toBe(true)
+      expect(() => localAgentService.updateField(USER, { agentId, update: { field: 'name', value: 'Other' }, expectedStamp: currentAgent().stamps[MANIFEST]! }))
+        .toThrow(expect.objectContaining({ code: 'turn_in_progress' }))
+      expect(() => localAgentService.setClaudeApproval(USER, agentId, 'ask')).toThrow(expect.objectContaining({ code: 'turn_in_progress' }))
+    } finally {
+      turn.release()
+    }
+  })
+
+  it('is refused, writing nothing, while the desktop itself works on the folder', () => {
+    const before = readFileSync(manifestPath(agentDir), 'utf8')
+    const work = turnLock.acquire(agentId, 'credentials')
+    try {
+      expect(() => save()).toThrow(expect.objectContaining({ code: 'turn_in_progress', message: expect.stringMatching(/Nothing was changed/) }))
+    } finally {
+      work.release()
+    }
+    expect(readFileSync(manifestPath(agentDir), 'utf8')).toBe(before)
+  })
+
+  it('keeps what the agent wrote elsewhere in the file when the runtime block is as the panel saw it', () => {
+    const { runtime } = save({ value: { ...RUNTIME, complexity: 'simple' } })
+    const stamp = currentAgent().stamps[MANIFEST]!
+    agentWrites((manifest) => { manifest.description = 'Written by the agent during its run.' })
+    // Key order is not a difference.
+    save({ expectedRuntime: Object.fromEntries(Object.entries(runtime!).reverse()) }, stamp)
+    expect(readManifest(manifestPath(agentDir))).toMatchObject({ description: 'Written by the agent during its run.', runtime: { engine: 'claude', complexity: 'complex' } })
+  })
+
+  it('is refused when the runtime block itself moved, and on a stale stamp with nothing to compare', () => {
+    const stamp = currentAgent().stamps[MANIFEST]!
+    agentWrites((manifest) => { manifest.runtime = { engine: 'codex' } })
+    expect(() => save({ expectedRuntime: null }, stamp)).toThrow(expect.objectContaining({ code: 'manifest_modified' }))
+    expect(() => save({}, stamp)).toThrow(expect.objectContaining({ code: 'manifest_modified' }))
+    expect(readManifest(manifestPath(agentDir)).runtime).toEqual({ engine: 'codex' })
+  })
+})
+
 describe('the stored Runs-on choice', () => {
   const save = (value: Record<string, unknown>): ReturnType<typeof localAgentService.updateField> =>
     localAgentService.updateField(USER, {
@@ -2725,6 +2780,24 @@ describe('removing a bare agent', () => {
     writeFileSync(join(bareDir, 'AGENT.md'), '# Renamed again upstream\n')
     scannerService.markAllRootsDirty()
     expect(localAgentService.get(USER, bareId).name).toBe('Renamed again upstream')
+  })
+
+  it('saves a bare agent’s runtime beside a running turn, keeping the session that turn recorded', () => {
+    const turn = turnLock.acquireShared(bareId, 'turn')
+    try {
+      desktopStateService.patch(bareDir, 'bare', { sessions: { c: { sessionId: 'ses', updatedAt: 1 } } })
+      localAgentService.setBareRuntime(USER, bareId, { engine: 'claude', credential: null, modelId: 'haiku', complexity: null })
+      expect(desktopStateService.read(bareDir, 'bare')).toMatchObject({ runtime: { engine: 'claude', model: 'haiku' }, sessions: { c: { sessionId: 'ses' } } })
+    } finally {
+      turn.release()
+    }
+    const work = turnLock.acquire(bareId, 'delete')
+    try {
+      expect(() => localAgentService.setBareRuntime(USER, bareId, { engine: null, credential: null, modelId: null, complexity: null }))
+        .toThrow(expect.objectContaining({ code: 'turn_in_progress' }))
+    } finally {
+      work.release()
+    }
   })
 
   it('keeps a bare agent’s runtime out of its folder and through a rescan', () => {

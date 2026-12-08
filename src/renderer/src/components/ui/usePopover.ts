@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 export type PopoverPlacement = 'above-left' | 'above-right' | 'below-left' | 'below-right' | 'right'
 
@@ -49,6 +49,8 @@ export interface PopoverApi<T extends HTMLElement, P extends HTMLElement> {
   /** `null` until the trigger has been measured. Spread onto a `position: fixed`
    *  element to anchor it to the trigger. */
   style: React.CSSProperties | null
+  /** Anchor an open popover again: its trigger was moved by an animation, which no resize reports. */
+  remeasure: () => void
 }
 
 const GAP = 8 // px between trigger edge and popover (used for above-*)
@@ -87,6 +89,8 @@ export function usePopover<
   const triggerRef = useRef<T>(null)
   const popoverRef = useRef<P>(null)
   const [pos, setPos] = useState<FixedPos | null>(null)
+  const measureRef = useRef<(() => void) | null>(null)
+  const remeasure = useCallback((): void => measureRef.current?.(), [])
   /** Horizontal correction, applied as a transform so the anchors stay as-is. */
   const [shift, setShift] = useState(0)
   /** Vertical correction — `right` only, the one placement that hangs down beside its trigger. */
@@ -139,9 +143,11 @@ export function usePopover<
       if (!insideTrigger && !insidePopover) setOpen(false)
     }
     measure()
+    measureRef.current = measure
     document.addEventListener('mousedown', handleClick)
     window.addEventListener('resize', measure)
     return () => {
+      measureRef.current = null
       document.removeEventListener('mousedown', handleClick)
       window.removeEventListener('resize', measure)
     }
@@ -234,6 +240,7 @@ export function usePopover<
     setOpen,
     triggerRef,
     popoverRef,
+    remeasure,
     style: pos
       ? {
           position: 'fixed',

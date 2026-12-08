@@ -251,6 +251,7 @@ export function createCodexLauncher(deps: CodexLauncherDeps): AcpLauncher {
             clientCapabilities: { elicitation: { form: {} }, _meta: airClientMeta(['asyncTasks']) },
             clientInfo: { name: 'cinna-desktop', version: '1' } },
           session: { mcpServers: [] },
+          requestedModel: settings.model || null,
           sessionToolsFixed: true,
           // Enforce on both new and loaded sessions, before any prompt. A
           // guided first build asks in Plan collaboration mode, the one where

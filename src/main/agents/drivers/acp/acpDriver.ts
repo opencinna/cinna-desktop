@@ -67,6 +67,7 @@ import { cinnaToolName } from './conductorToolPolicy'
 import { createSessionTitles, type SessionTitleScope, type SessionTitleSink, type SessionTitles } from './acpSessionTitle'
 import type { AgentRow } from '../../../db/agents'
 import type { HoldOrigin } from '../../../services/localAgents/turnLock'
+import type { TurnModelHandle, TurnModelStart } from '../../../services/agentTurnRegistry'
 import type { RunAgentTurnResult, TurnIO, TurnSteer } from '../../../services/a2aStreamingService'
 import type { InputQuestion, RunEvent } from '../../../../shared/runEvents'
 import { describeQuestionAnswers, REQUEST_PARK_TIMEOUT_MS } from '../../../../shared/localAgentRequests'
@@ -79,7 +80,7 @@ import { StreamPartsAccumulator, TOOL_ID_METADATA_KEY, type MessageLike } from '
 import { createLogger } from '../../../logger/logger'
 import { capabilitiesFor } from '../capabilities'
 import { launcherOfFolder } from '../driverOf'
-import { ENGINE_LOGIN_NAMES, isEngineLoginId, type AgentEngine, type EngineLoginId } from '../../../../shared/engine'
+import { ENGINE_LOGIN_NAMES, isAgentEngine, isEngineLoginId, type AgentEngine, type EngineLoginId } from '../../../../shared/engine'
 import type { AgentDriver, FollowUpOpener, FollowUpScope, ParkedAsk, RespondOutcome, RunInput, ReadinessOptions, SteerFn } from '../driver'
 import { AcpMessageStream, resolveOfferedModel, selectedModelOf } from './acpMessages'
 import {
@@ -103,7 +104,7 @@ import type { VaultEngine } from '../../../../shared/vault/protocol'
 import { antigravityAutoApproves } from './antigravityAutoApproval'
 import { mintAcpRequestId, pickPermissionOption, toAcpPermissionRequest } from './acpPermissions'
 import { permissionAsQuestion, permissionQuestionAnswer, toElicitationContent, toInputQuestions, type AcpPermissionQuestion } from './acpQuestions'
-import type { AcpConnection, AcpLauncherId, AcpProcessPool, AcpSessionHandlers } from './types'
+import type { AcpConnection, AcpLauncherId, AcpProcessPool, AcpSessionHandlers, AcpWaitReason } from './types'
 import { withoutStderrTail } from './vaultAcpConnection'
 import { backgroundTaskIds, createSessionActivityRegistry, spawnedSubagent, subagentTaskId, SubagentFrames, type SessionActivityRegistry } from './acpActivity'
 import type { SessionActivityReporter } from '../../../../shared/sessionActivity'
@@ -304,6 +305,12 @@ export interface AcpDriverDeps {
    * not read.
    */
   sessionTitle?: SessionTitleSink
+  /**
+   * Told what each root turn runs on and while it waits for the agent's process
+   * (`services/agentTurnRegistry.ts`). `begin` answers null for an agent whose
+   * model is not followed. Absent: nothing is recorded.
+   */
+  turnModels?: { begin(turn: TurnModelStart): TurnModelHandle | null }
   /** Override how long a follow-up turn may stay silent before it is over. Tests only. */
   followUpQuietMs?: number
   /** Override the turn ceiling. Tests only. */
@@ -704,7 +711,9 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
         knownToolCalls,
         // From the trigger until the follow-up turn takes over (or is dropped):
         // the reaper must not stop the process the agent's turn runs in.
-        hold: () => deps.pool.hold(scope.agentId),
+        // Pending on its chat: a turn of that same chat waiting to replace the
+        // process is never kept waiting by it (the two would wait on each other).
+        hold: () => deps.pool.hold(scope.agentId, scope.chatId),
         onAbandon: (reason) => deps.conductorAbandoned?.(scope.chatId, scope.agentId, reason),
         open: () => openFollowUp({
           chatId: scope.chatId,
@@ -878,6 +887,8 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
       if (isRefusal(plan)) return fail(plan.error)
 
       const leave = enter(input.chatId)
+      // From the plan, never re-read: a save can land before the prompt goes out.
+      const turnModel = input.nested ? null : beginTurnModel(deps, { agent, chatId: input.chatId, plan, launcherId, followUp: false })
       try {
         return await deps.withLock(agent.id, 'turn', async () => {
           // The plan names the folder as it was before the lock: a rename that
@@ -909,7 +920,7 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
             }
           }
           try {
-            return await runTurn(deps, { userId, agent, runtime, launcherId, plan: prepared, input: prepared.credentialPrompt ? withCredentialPrompt(input, prepared.credentialPrompt) : input, parkedRuntimes, observers, activity: sessionActivity, titles, steers: [], steerWire, savedSession: null, ...(!input.nested ? { measurable } : {}) })
+            return await runTurn(deps, { userId, agent, runtime, launcherId, plan: prepared, input: prepared.credentialPrompt ? withCredentialPrompt(input, prepared.credentialPrompt) : input, parkedRuntimes, observers, activity: sessionActivity, titles, steers: [], steerWire, savedSession: null, turnModel, ...(!input.nested ? { measurable } : {}) })
           } finally {
             await release?.()
           }
@@ -932,6 +943,7 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
         })
         return input.signal.aborted ? { text: '', parts: [], notices: [], taskState: 'canceled', stopReason: 'canceled' } : fail(message, String(err))
       } finally {
+        turnModel?.end()
         leave()
       }
     },
@@ -1070,6 +1082,8 @@ interface TurnContext {
    * keeps what the user typed either way.
    */
   steerWire?: (text: string) => string | null
+  /** What this root turn runs on, reported as its prompt goes out; see `AcpDriverDeps.turnModels`. */
+  turnModel?: TurnModelHandle | null
   /** The turn's usage, for an engine whose reports are read; settled by `finish`. */
   telemetry?: TurnTelemetry
   /**
@@ -1581,15 +1595,39 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
     requestCancel()
   }
 
-  const ceiling = setTimeout(
-    () => {
-      hitCeiling = !input.signal.aborted
-      ceilingReached = hitCeiling
-      askAgentToStop()
-    },
-    deps.turnCeilingMs ?? ACP_TURN_CEILING_MS
-  )
-  ceiling.unref?.()
+  let ceiling: ReturnType<typeof setTimeout> | undefined
+  const startCeiling = (): void => {
+    clearTimeout(ceiling)
+    ceiling = setTimeout(
+      () => {
+        hitCeiling = !input.signal.aborted
+        ceilingReached = hitCeiling
+        askAgentToStop()
+      },
+      deps.turnCeilingMs ?? ACP_TURN_CEILING_MS
+    )
+    ceiling.unref?.()
+  }
+  startCeiling()
+  /** The wait for the agent's process outlasted its own limit. */
+  let waitedTooLong = false
+  /**
+   * Time spent waiting for other chats' turns is theirs, not this turn's: the
+   * ceiling starts over after it. The wait has a limit of its own, a minute past
+   * the ceiling of the turns it waits for (they stop and let go first), so
+   * turns waiting on each other across agents end too.
+   */
+  const onProcessWait = (reason: AcpWaitReason | null): void => {
+    if (reason !== null) {
+      clearTimeout(ceiling)
+      ceiling = setTimeout(() => {
+        waitedTooLong = true
+        askAgentToStop()
+      }, deps.turnCeilingMs ?? ACP_TURN_CEILING_MS + 60_000)
+      ceiling.unref?.()
+    } else if (!startupController.signal.aborted) startCeiling()
+    ctx.turnModel?.waiting(reason)
+  }
   // Stopped the ceiling's way, and failed with its own sentence. Only on an
   // engine whose launcher asks for it (see `acpToolStall.ts`).
   const stallMs = toolStallMsFor(deps, ctx.launcherId)
@@ -1768,7 +1806,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
 
     try {
       runtime.validate(chatId)
-      connection = await duringStart(deps.pool.acquire(agent.id, plan.spec, plan.init, startupController.signal))
+      connection = await duringStart(deps.pool.acquire(agent.id, plan.spec, plan.init, startupController.signal, onProcessWait, chatId))
       watchConnectionAuth(connection)
       // The session is this turn's until it answers again (see `MeasurableSession`).
       const known = ctx.measurable?.get(chatId)
@@ -1781,6 +1819,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
       // never into this computer's log, the sentence or the job run (D23).
       const said = plan.spec.vault ? withoutStderrTail(message) : message
       logger.warn('an ACP agent’s process would not start', { agentId: agent.id, error: said })
+      if (waitedTooLong && !input.signal.aborted) return fail('This agent’s other work did not finish, so your message was not sent. Stop that work, then send it again.')
       return input.signal.aborted ? finish(ctx, accumulator, sessionId, undefined) : fail(plan.spec.remote ? `Could not connect to the remote ACP agent: ${said}` : startFailureMessage(ctx.launcherId, said), message)
     }
 
@@ -2139,7 +2178,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
         { sessionId, prompt },
         cancelRequested,
         agent.id,
-        () => { ctx.telemetry?.started(); armSteering(); silentWatch.start() }
+        () => { ctx.turnModel?.sent(); ctx.telemetry?.started(); armSteering(); silentWatch.start() }
       ).finally(() => { silentWatch.stop(); return settleSteering() })
       const answered = (reply: NonNullable<typeof answer>, on: AcpConnection, session: string): void => {
         if (cancelSent) {
@@ -2799,6 +2838,8 @@ async function runFollowUp(deps: AcpDriverDeps, world: FollowUpWorld, io: TurnIO
   }
 
   const release = deps.pool.hold(agent.id)
+  // It runs on the live session, so on what that session's turn was started on.
+  const turnModel = beginTurnModel(deps, { agent, chatId, plan: world.plan, launcherId: world.launcherId, followUp: true })
   const ceiling = setTimeout(() => askAgentToStop(!io.signal.aborted), deps.turnCeilingMs ?? ACP_TURN_CEILING_MS)
   ceiling.unref?.()
   const onAbort = (): void => askAgentToStop(false)
@@ -2854,6 +2895,7 @@ async function runFollowUp(deps: AcpDriverDeps, world: FollowUpWorld, io: TurnIO
     turn.open = false
     for (const [, cancel] of turn.parked) cancel()
     turn.parked.clear()
+    turnModel?.end()
     release()
     gate.release(leftover)
   }
@@ -3907,6 +3949,17 @@ function finish(
     ...(telemetry ? { telemetry } : {}),
     ...(error ? { error: { message: error, raw: raw ?? error } } : {})
   }
+}
+
+/** {@link AcpDriverDeps.turnModels} for one root turn, or null where there is nothing to follow. */
+function beginTurnModel(
+  deps: AcpDriverDeps,
+  turn: { agent: AgentRow; chatId: string; plan: AcpLaunchPlan; launcherId: AcpLauncherId; followUp: boolean }
+): TurnModelHandle | null {
+  const { plan, launcherId, ...rest } = turn
+  const engine = plan.spec.vault?.engine ?? launcherId
+  if (!deps.turnModels || plan.requestedModel === undefined || !isAgentEngine(engine)) return null
+  return deps.turnModels.begin({ ...rest, engine, model: plan.requestedModel })
 }
 
 /** Where a turn's telemetry goes: the reporter. Empty without a telemetry service. */

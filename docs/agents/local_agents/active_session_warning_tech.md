@@ -15,7 +15,8 @@ Behaviour and rules: [The Active-Session Warning](active_session_warning.md).
 ## IPC
 
 - `agentSessions:active` → `{ok: true, sessions}` (newest first), or `{ok: false, code: 'not_activated'}` before a profile is active. Returned as data, because a thrown `DomainError.code` does not survive the bridge; the hook reads a failure as an empty list.
-- `agentSessions:changed` (push) — sent through `publishEvent` on every `onRunOpened` / `onRunClosed` and whenever a task runner starts or stops *working* in a chat. Carries the chat id; the renderer only re-reads.
+- `agentSessions:last-run` `(chatId, agentId)` → `{ok: true, running, lastRun}` (`lastRun`: `{last, current, differs}` or null), or `not_activated`; answered by `agentRunModels.ts`. `agentSessions:active` sessions also carry `runsOn` (what the running turn was started on, `differs`, `plannedAt`) and `waiting` (`changed` or `restart`, and the chat it waits on), filled from `agentTurnRegistry.ts`, which the ACP driver feeds (`turnModels`). Used by the Runs with line and the composer rows, not by the warning itself; see [The Local Engine](engine.md#changing-an-agents-model-while-its-own-chat-is-answering)
+- `agentSessions:changed` (push) — sent through `publishEvent` on every `onRunOpened` / `onRunClosed`, when a turn's prompt goes out, when its process wait begins or ends, and whenever a task runner starts or stops *working* in a chat. Carries the chat id; the renderer only re-reads.
 
 ## Services & Key Methods
 

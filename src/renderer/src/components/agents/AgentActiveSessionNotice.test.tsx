@@ -99,7 +99,7 @@ describe('AgentActiveSessionNotice', () => {
     ])
     await renderNotice()
     expect(screen.getByRole('status').textContent).toBe(
-      'Ledger is already running in 2 sessions. Make sure this request won’t conflict with them. Open'
+      'Ledger is already running in 2 chats. Make sure this request won’t conflict with them. Open'
     )
     fireEvent.click(screen.getByRole('button', { name: 'Open' }))
     expect(useChatStore.getState().activeChatId).toBe('c-new')

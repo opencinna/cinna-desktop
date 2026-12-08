@@ -58,6 +58,8 @@ import {
   type AcpLaunchSpec,
   type AcpProcessPool,
   type AcpProcessState,
+  type AcpWaitListener,
+  type AcpWaitReason,
   type StartAcpConnection
 } from './types'
 
@@ -122,6 +124,10 @@ interface Blocked {
   callers: Set<() => void>
   /** The start has resolved; a caller joining now is not blocked. */
   finished: boolean
+  /** Why the start is waiting for the live process to drain, null while it is not. */
+  waiting: AcpWaitReason | null
+  /** Told each change of `waiting`: the callers that asked, and a start queued behind this one. */
+  waitListeners: Set<AcpWaitListener>
 }
 
 interface Entry {
@@ -148,6 +154,14 @@ interface Entry {
   retireOnRelease: boolean
   /** Callers blocked inside `acquire` (every start's {@link Blocked} callers). */
   blocked: number
+  /** How many of them are each chat's, for {@link Entry.pendingOf}. */
+  blockedOf: Map<string, number>
+  /**
+   * The holds taken for work that can only go on once its own chat is free (a
+   * follow-up turn waiting to open), by chat; counted in `holds` too. See
+   * `inUse`.
+   */
+  pendingOf: Map<string, number>
   /** Starts waiting for the live process to drain; woken by anything that may have drained it. */
   drainWaiters: Set<() => void>
 }
@@ -179,10 +193,32 @@ export function createAcpProcessPool(deps: AcpProcessPoolDeps): AcpProcessPool {
     }
   }
 
+  /** Add to a per-chat count, dropping it at zero. */
+  const count = (counts: Map<string, number>, chatId: string | undefined, by: 1 | -1): void => {
+    if (chatId === undefined) return
+    const next = (counts.get(chatId) ?? 0) + by
+    if (next > 0) counts.set(chatId, next)
+    else counts.delete(chatId)
+  }
+
+  /**
+   * Somebody still uses the live process, so a start has to wait. Not counted:
+   * the callers blocked in here, and the pending work of *their* chats. That
+   * work cannot open before its chat's turn ends, and that turn is the one
+   * waiting here: counting it would be a wait on itself. Looked at afresh each
+   * time, so a caller that leaves (a Stop) gives its chat's work the process
+   * back with nothing to undo.
+   */
+  const inUse = (entry: Entry): boolean => {
+    let others = entry.holds - entry.blocked
+    for (const [chatId, holds] of entry.pendingOf) if (entry.blockedOf.has(chatId)) others -= holds
+    return others > 0
+  }
+
   const entryFor = (agentId: string): Entry => {
     const existing = entries.get(agentId)
     if (existing) return existing
-    const fresh: Entry = { state: { state: 'stopped' }, holds: 0, retireOnRelease: false, blocked: 0, drainWaiters: new Set() }
+    const fresh: Entry = { state: { state: 'stopped' }, holds: 0, retireOnRelease: false, blocked: 0, blockedOf: new Map(), pendingOf: new Map(), drainWaiters: new Set() }
     entries.set(agentId, fresh)
     return fresh
   }
@@ -237,21 +273,44 @@ export function createAcpProcessPool(deps: AcpProcessPoolDeps): AcpProcessPool {
    * Count one caller as blocked on this start until it aborts or the start
    * resolves. A caller with no signal counts until the start resolves.
    */
-  const countBlocked = (entry: Entry, blocked: Blocked, signal: AbortSignal | undefined): void => {
+  const countBlocked = (entry: Entry, blocked: Blocked, signal: AbortSignal | undefined, chatId: string | undefined): void => {
     if (blocked.finished || signal?.aborted) return
     const leave = (): void => {
       if (!blocked.callers.delete(leave)) return
       signal?.removeEventListener('abort', leave)
       entry.blocked -= 1
+      count(entry.blockedOf, chatId, -1)
     }
     blocked.callers.add(leave)
     entry.blocked += 1
+    count(entry.blockedOf, chatId, 1)
     signal?.addEventListener('abort', leave, { once: true })
     // One more of the holds is a waiter's: that may be the drain.
     wakeDrain(entry)
   }
 
+  const setWaiting = (blocked: Blocked, reason: AcpWaitReason | null): void => {
+    if (blocked.waiting === reason) return
+    blocked.waiting = reason
+    for (const listener of [...blocked.waitListeners]) {
+      try { listener(reason) }
+      catch (err) { logger.warn('an ACP wait listener threw', { error: String(err) }) }
+    }
+  }
+
+  /** Tell one caller about this start's wait, until the start resolves or the caller's own abort. */
+  const reportWait = (blocked: Blocked, onWait: AcpWaitListener | undefined, signal: AbortSignal | undefined): void => {
+    if (!onWait || blocked.finished || signal?.aborted) return
+    blocked.waitListeners.add(onWait)
+    signal?.addEventListener('abort', () => {
+      if (blocked.waitListeners.delete(onWait) && blocked.waiting) onWait(null)
+    }, { once: true })
+    if (blocked.waiting) onWait(blocked.waiting)
+  }
+
   const finishBlocked = (blocked: Blocked): void => {
+    setWaiting(blocked, null)
+    blocked.waitListeners.clear()
     blocked.finished = true
     for (const leave of [...blocked.callers]) leave()
   }
@@ -343,10 +402,11 @@ export function createAcpProcessPool(deps: AcpProcessPoolDeps): AcpProcessPool {
    * shared runtime, whose owners race their own signals and are cleaned up by
    * retirement — pins the start for good.
    */
-  const join = (entry: Entry, group: StartGroup, signal: AbortSignal | undefined, shared: boolean): Promise<AcpConnection> => {
+  const join = (entry: Entry, group: StartGroup, signal: AbortSignal | undefined, shared: boolean, onWait: AcpWaitListener | undefined, chatId: string | undefined): Promise<AcpConnection> => {
+    reportWait(group.blocked, onWait, signal)
     // A shared caller cannot leave the start, but it stops counting as a
     // drain waiter on its own abort all the same: its hold is about to go.
-    countBlocked(entry, group.blocked, signal)
+    countBlocked(entry, group.blocked, signal, chatId)
     if (shared || !signal) {
       group.waiters = Number.POSITIVE_INFINITY
       return group.settled
@@ -375,7 +435,9 @@ export function createAcpProcessPool(deps: AcpProcessPoolDeps): AcpProcessPool {
     agentId: string,
     spec: AcpLaunchSpec,
     init: InitializeRequest,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onWait?: AcpWaitListener,
+    chatId?: string
   ): Promise<AcpConnection> => {
     const shared = aliases.has(agentId)
     agentId = keyFor(agentId)
@@ -392,7 +454,7 @@ export function createAcpProcessPool(deps: AcpProcessPoolDeps): AcpProcessPool {
     // A start every caller already left is canceled, and is not joined.
     const current = entry.startGroup
     if (entry.starting && current && entry.startKey === spec.key && !current.cancel?.signal.aborted) {
-      return join(entry, current, signal, shared)
+      return join(entry, current, signal, shared, onWait, chatId)
     }
 
     // One chat canceling a shared startup cannot cancel another chat's
@@ -403,27 +465,42 @@ export function createAcpProcessPool(deps: AcpProcessPoolDeps): AcpProcessPool {
     // A caller that already stopped never spawns anything.
     if (signal?.aborted) cancel?.abort()
     const startSignal = cancel?.signal
-    const blocked: Blocked = { callers: new Set(), finished: false }
+    const blocked: Blocked = { callers: new Set(), finished: false, waiting: null, waitListeners: new Set() }
     const run = (async (): Promise<AcpConnection> => {
       try {
         // A start already in flight for a *different* key still owns the entry;
         // let it finish rather than spawning a second process behind its back.
-        if (entry.starting) await entry.starting.catch(() => undefined)
+        // While that one waits for a drain, so does this one.
+        if (entry.starting) {
+          const ahead = entry.startGroup?.blocked
+          const follow: AcpWaitListener = (reason) => setWaiting(blocked, reason)
+          if (ahead && !ahead.finished) {
+            ahead.waitListeners.add(follow)
+            setWaiting(blocked, ahead.waiting)
+          }
+          await entry.starting.catch(() => undefined)
+          ahead?.waitListeners.delete(follow)
+        }
 
         if ((shared ? signal : startSignal)?.aborted) throw new Error('The ACP start was canceled.')
         // The live process cannot serve this start — its key moved, or a retire
         // marked it — but other turns may still be using it. One process per
         // agent: wait for it to drain (every hold left is a caller blocked in
-        // here), then replace it. A dead one is replaced at once. The wait ends
+        // here, or its chat's pending work: `inUse`), then replace it. A dead one is replaced at once. The wait ends
         // early when every caller of this start has left (`startSignal`); a
         // shared start has no such signal, and its callers race their own.
         while (entry.conn && (entry.key !== spec.key || entry.retireOnRelease || !entry.conn.alive)) {
-          if (entry.conn.alive && entry.holds > entry.blocked) {
+          if (entry.conn.alive && inUse(entry)) {
+            // Not on the first look, taken before this start's caller has joined:
+            // its own hold still reads as somebody else's, and joining looks again.
+            if (blocked.callers.size > 0) setWaiting(blocked, entry.key !== spec.key ? 'changed' : 'restart')
             await nextDrainChange(entry, startSignal)
             continue
           }
+          setWaiting(blocked, null)
           await stopNow(agentId, entry, !entry.conn.alive ? 'not alive' : entry.key !== spec.key ? 'spec changed' : 'retired')
         }
+        setWaiting(blocked, null)
         if (startSignal?.aborted || closing) throw new Error('The ACP start was canceled.')
         if (entry.conn) return entry.conn
 
@@ -473,15 +550,16 @@ export function createAcpProcessPool(deps: AcpProcessPoolDeps): AcpProcessPool {
     entry.starting = run
     entry.startKey = spec.key
     entry.startGroup = group
-    return join(entry, group, signal, shared)
+    return join(entry, group, signal, shared, onWait, chatId)
   }
 
-  const hold = (agentId: string): (() => void) => {
+  const hold = (agentId: string, pendingChatId?: string): (() => void) => {
     const ownerId = agentId
     agentId = keyFor(agentId)
     const entry = entryFor(agentId)
     ownerHolds.set(ownerId, (ownerHolds.get(ownerId) ?? 0) + 1)
     entry.holds += 1
+    count(entry.pendingOf, pendingChatId, 1)
     cancelReap(entry)
     let released = false
     return () => {
@@ -491,6 +569,7 @@ export function createAcpProcessPool(deps: AcpProcessPoolDeps): AcpProcessPool {
       if (remaining > 0) ownerHolds.set(ownerId, remaining)
       else ownerHolds.delete(ownerId)
       entry.holds -= 1
+      count(entry.pendingOf, pendingChatId, -1)
       // The holds left may all be callers waiting for this process to drain.
       wakeDrain(entry)
       if (entry.holds > 0) return

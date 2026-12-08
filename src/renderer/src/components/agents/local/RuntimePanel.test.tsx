@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
+import type { AgentActiveSession } from '../../../../../shared/agentSessions'
 import type { LocalAgentDto, LocalAgentResolvedRuntime } from '../../../../../shared/localAgents'
 import { effectiveEngine, type AgentEngine, type RunsOnChoice } from '../../../../../shared/engine'
 import type { WorkComplexity } from '../../../../../shared/modelFamilies'
@@ -104,8 +105,8 @@ vi.mock('../../../hooks/useLocalAgents', () => ({
   useResolveRuntimeConflict: () => ({ mutate: resolveConflict, isPending: false })
 }))
 /** Main's running sessions, for whether a conflict's answer must wait for a turn. */
-let activeSessions: { agentId: string; chatId: string; title: string | null }[] = []
-vi.mock('../../../hooks/useAgentSessions', () => ({ useAgentActiveSessions: () => ({ data: activeSessions }) }))
+let activeSessions: AgentActiveSession[] = []
+vi.mock('../../../hooks/useAgentSessions', () => ({ useAgentActiveSessions: () => ({ data: activeSessions, dataUpdatedAt: Infinity, refetch: async () => undefined }) }))
 vi.mock('../../../hooks/useChatModes', () => ({ useDefaultChatMode: () => ({ data: defaultMode }) }))
 vi.mock('../../../hooks/useModels', () => ({
   useModels: () => ({ data: models, isError: modelsFailed })
@@ -281,6 +282,7 @@ const AGY_CATALOG = {
 }
 
 const { RuntimePanel } = await import('./RuntimePanel')
+const { useChatStore } = await import('../../../stores/chat.store')
 const { useUIStore } = await import('../../../stores/ui.store')
 
 /**
@@ -2675,5 +2677,87 @@ describe('a model written on an agent that names no engine', () => {
     render(<RuntimePanel agent={agent({ engine: 'claude' })} />)
     fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'haiku' } })
     expect(written()).toMatchObject({ engine: 'keep', modelId: 'haiku' })
+  })
+})
+
+describe('a chat still running on the old settings', () => {
+  const running = (chatId: string, over: Partial<NonNullable<AgentActiveSession['runsOn']>> | null = {}, title = 'Reconcile August'): AgentActiveSession =>
+    ({ agentId: 'folder:a', chatId, title, ...(over ? { runsOn: { engine: 'claude', model: 'opus', name: 'Opus 5.5', differs: true, plannedAt: 1, ...over } } : {}) })
+  const line = (): HTMLElement | null => screen.queryByText(/ finish(es)? on /)
+  const effort = (value: string): void => void fireEvent.change(screen.getByLabelText('Effort'), { target: { value } })
+  const onClaude = (): void => {
+    defaultRuntime = { engine: 'claude' }
+    cliCatalogs.claude = CLAUDE_CATALOG
+    claudeAuth = { state: 'logged_in' } as never
+    advanced = true
+  }
+
+  it('is named on the reserved line with Open when coming back to the panel, and leaves with the run', () => {
+    onClaude()
+    activeSessions = [running('c-2', {}, 'Reconcile August invoices'), { ...running('c-other'), agentId: 'folder:b' }]
+    const { rerender } = render(<RuntimePanel agent={agent({ engine: 'claude', model: 'haiku' })} />)
+    expect(line()!.textContent).toBe('“Reconcile Augus…” finishes on Opus 5.5, then uses this.')
+    expect(line()!.title).toBe('“Reconcile August invoices” finishes on Opus 5.5, then uses this.')
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(useChatStore.getState().activeChatId).toBe('c-2')
+    activeSessions = [running('c-2'), running('c-1')]
+    rerender(<RuntimePanel agent={agent({ engine: 'claude', model: 'haiku' })} />)
+    expect(line()!.textContent).toBe('2 chats finish on the old settings, then use this.')
+    activeSessions = []
+    rerender(<RuntimePanel agent={agent({ engine: 'claude', model: 'haiku' })} />)
+    expect(line()).toBeNull()
+  })
+
+  it('speaks of the old settings after an effort save, says nothing once it is taken back, and never names a turn planned later, starting or waiting', () => {
+    // Mutation: compare with the last save's settings instead of the first's, and B → A still reads as a change.
+    onClaude()
+    activeSessions = [
+      running('c-later', { differs: false, plannedAt: Date.now() + 60_000 }), running('c-starting', null),
+      { ...running('c-waiting', null), waiting: { reason: 'changed', on: null } }, running('c-old', { differs: false }, 'Old one')
+    ]
+    const a = { engine: 'claude', model: 'opus', effort: 'low' }
+    const b = { ...a, effort: 'high' }
+    const { rerender } = render(<RuntimePanel agent={agent(a)} />)
+    expect(line()).toBeNull()
+    effort('high')
+    rerender(<RuntimePanel agent={agent(b)} />)
+    expect(line()!.title).toBe('Saved for the next run. “Old one” finishes on the old settings.')
+    effort('low')
+    rerender(<RuntimePanel agent={agent(a)} />)
+    expect(line()).toBeNull()
+  })
+
+  it('says nothing after the model went A → B → A, which main no longer calls a difference', () => {
+    onClaude()
+    activeSessions = [running('c-1', { differs: false })]
+    const { rerender } = render(<RuntimePanel agent={agent({ engine: 'claude', model: 'opus' })} />)
+    const pick = (model: string, differs: boolean): void => {
+      fireEvent.change(screen.getByLabelText('Model'), { target: { value: model } })
+      activeSessions = [running('c-1', { differs })]
+      rerender(<RuntimePanel agent={agent({ engine: 'claude', model })} />)
+    }
+    pick('haiku', true)
+    expect(line()!.textContent).toBe('Saved for the next run. “Reconcile August” finishes on Opus 5.5.')
+    pick('opus', false)
+    expect(line()).toBeNull()
+  })
+
+  it('counts several, outranks what the save pinned (kept in the tooltip), and gives way to a refused save', () => {
+    onClaude()
+    activeSessions = [running('c-3'), running('c-2')]
+    render(<RuntimePanel agent={agent(null)} />)
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'haiku' } })
+    expect(line()!.textContent).toBe('Saved for the next run. 2 chats finish on the old settings.')
+    expect(line()!.title).toBe('Runs on Claude Agent now. Saved for the next run. 2 chats finish on the old settings.')
+    writeFails = true
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'haiku' } })
+    expect(line()).toBeNull()
+    expect(screen.getByText('Could not write cinna-agent.json.')).toBeTruthy()
+  })
+
+  it('sends the runtime block it was drawn from, so an agent’s own edit elsewhere does not refuse the save', () => {
+    render(<RuntimePanel agent={agent({ credential: 'Anthropic' })} />)
+    fireEvent.change(screen.getByLabelText('Work complexity'), { target: { value: 'simple' } })
+    expect(save.mock.calls[0][0]).toMatchObject({ expectedRuntime: { credential: 'Anthropic' } })
   })
 })

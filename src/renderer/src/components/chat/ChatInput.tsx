@@ -71,6 +71,7 @@ import { NotePreviewModal } from '../notes/NotePreviewModal'
 import { useActiveSessionNotices, useComposerNotices, useComposerReadiness, usePlainChatLoginEngine } from './ComposerReadiness'
 import { useVaultAvailability, useVaultStatus, useVaultTouch } from '../../hooks/useVault'
 import { vaultOtherChatNotice } from './VaultOtherChatNotice'
+import { useProcessWaitNotice } from './composerRunModelNotices'
 import { ComposerNoticePanel, useNoticePanelPresence, type ComposerNotice } from './ComposerNoticePanel'
 import { useComposerSendError, useComposerTargetStream } from './useComposerTarget'
 import { useGithubNotices } from './composerGithubNotices'
@@ -1277,7 +1278,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     tellAgentPendingRef.current = message
     setInput(message)
   }, [setInput])
-  const { notices: readinessNotices, dialog: finishSetupDialog } = useComposerNotices(directTarget, readiness, readinessReasonId, draftKey, isStreaming, tellAgent)
+  // From the click until the turn shows as running: the send itself, then its
+  // optimistic bubble, which stands until the message's own row (or a refusal).
+  const userRows = chatData?.messages?.filter((message) => message.role === 'user').length ?? 0
+  const sentUnseen = useChatStore((s) => s.activeChatId === chatId && s.pendingUserMessage !== null && userRows <= s.pendingUserMessage.baselineUserCount)
+  const { notices: readinessNotices, dialog: finishSetupDialog } = useComposerNotices(directTarget, readiness, readinessReasonId, draftKey, isStreaming, tellAgent,
+    chatId ? { id: chatId, sending: sending || sentUnseen } : null)
+  // This chat's turn cannot start until another chat's lets go of the agent's process.
+  const processWaitNotice = useProcessWaitNotice(chatId, isStreaming)
   // Only on the new-chat screen, before the session exists: each picked agent
   // already running a session elsewhere gets a warning row, after the
   // readiness rows. It never blocks Send.
@@ -1299,6 +1307,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     // Unlocking or logging in would not let this chat send: the row that does is the only one.
     ...(vaultOtherChat ? [vaultOtherChat] : [...readinessNotices, ...githubNotices]),
     ...sessionNotices,
+    ...(processWaitNotice ? [processWaitNotice] : []),
     // The caller's rows last, nearest the box (the task page's strip).
     ...(extraNotices ?? [])
   ]

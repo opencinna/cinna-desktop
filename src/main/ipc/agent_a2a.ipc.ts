@@ -136,7 +136,11 @@ export function registerA2AHandlers(): void {
   ipcHandle('agent:get-session', async (_event, chatId: string) => {
     userActivation.requireActivated()
     if (!visibleChat(getProfileScopeUserId(), chatId)) return null
-    return agentSessionRepo.getByChat(chatId) ?? null
+    const row = agentSessionRepo.getByChat(chatId)
+    if (!row) return null
+    // What the chat ran on is `agentSessions:last-run`'s to answer.
+    const { runEngine: _engine, runModel: _model, ...session } = row
+    return session
   })
 
   ipcHandle('agent:cancel-message', async (_event, requestId: string) => {

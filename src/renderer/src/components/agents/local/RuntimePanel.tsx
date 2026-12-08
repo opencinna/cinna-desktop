@@ -29,6 +29,9 @@ import { codexVersionLabel } from '../../settings/codexStatus'
 import { antigravityDefaultOptionLabel, antigravityRunModelLabel, antigravityVersionLabel } from '../../settings/antigravityStatus'
 import { AntigravityTermsTip } from '../../settings/AntigravityTermsTip'
 import { useRuntimeSetup } from '../../../hooks/useRuntimeSetup'
+import type { AgentActiveSession } from '../../../../../shared/agentSessions'
+import { openSessionTitle, useOpenSession } from '../AgentActiveSessionNotice'
+import { otherSettings, runningSessionLine, useUntouchedSessions } from './runningSessionLine'
 import { useAppSettings, useSetAppSetting } from '../../../hooks/useAppSettings'
 import { useClaudeApiCredential } from '../../../hooks/useClaudeApiCredential'
 import { useAgentCredentialResolution } from '../../../hooks/useAgentAiCredential'
@@ -213,10 +216,11 @@ export const MODEL_LOCKED_TITLE = `${MANIFEST_FILE} disagrees with Runs on — u
 /**
  * `title` carries the full sentence when `text` is the short form that fits the
  * 800px line; `refresh` puts the labelled Refresh button after the text;
+ * `session` puts Open after it, to a chat still running on the old settings;
  * `account` is the unavailable account the AI credential comes from, whose
  * action (the composer's) follows the text.
  */
-type StatusLine = { text: string; tone: string; login?: EngineLoginId; title?: string; refresh?: true; account?: UnavailableCredentialAccount }
+type StatusLine = { text: string; tone: string; login?: EngineLoginId; title?: string; refresh?: true; account?: UnavailableCredentialAccount; session?: AgentActiveSession }
 
 /** The panel's line button, as {@link UnavailableAccountButton} draws the account's action on the status line. */
 function AccountLineButton({ children, ...props }: AccountButtonProps): React.JSX.Element {
@@ -612,6 +616,10 @@ export function RuntimePanel({
   const saveBare = useSetBareAgentRuntime()
   const saving = bare ? saveBare.isPending : saveManifest.isPending
   const [error, setError] = useState<string | null>(null)
+  /** The chats whose turn a save did not reach (`runningSessionLine.ts`). */
+  const { untouched, saving: savingRuntime } = useUntouchedSessions(agent.id,
+    otherSettings(agent.resolvedRuntime.engine, agent.resolvedRuntime.credentialId, agent.runtime))
+  const openSession = useOpenSession()
   /**
    * What the last click on the secrets line did, where the user clicked it.
    *
@@ -1575,7 +1583,17 @@ export function RuntimePanel({
     return null
   })()
   // A runtime conflict is not this line's: it has its own block below it (`RuntimeConflictBlock`).
-  const status: StatusLine | null = baseStatus
+  const status: StatusLine | null = ((): StatusLine | null => {
+    // A chat still running on the old settings, while the line holds nothing
+    // that stops the next message or moves it to another model (an error, a
+    // credential to fix, a model no longer offered) and nothing
+    // the user just asked for. It outranks what the save dropped or pinned,
+    // which goes into its `title`.
+    const replaceable = baseStatus === null || (baseStatus.refresh && !staleModel) || (baseStatus.tone === NOTE && baseStatus !== secrets)
+    if (saving || !replaceable) return baseStatus
+    const running = runningSessionLine(untouched, dropped && baseStatus?.text === dropped.text ? dropped.text : null)
+    return running ? { ...running, tone: WARN } : baseStatus
+  })()
 
   /**
    * The Runs-on select's value.
@@ -1688,6 +1706,7 @@ export function RuntimePanel({
       ...(effort ? { effort } : {}),
       ...(options.runsOn && !bare ? { runsOn: options.runsOn } : {})
     }
+    const runtimeSaved = savingRuntime()
     const handlers = {
       /**
        * The view moves only once the file has. A refused write (a read-only
@@ -1710,6 +1729,7 @@ export function RuntimePanel({
        * `declaredView` decides the view on return.
        */
       onSuccess: () => {
+        runtimeSaved()
         setView({ agentId: agent.id, advanced: options.view ?? advanced, model: declaredModel })
         if (options.keep !== undefined) {
           setPinned(options.keep === null ? null : { agentId: agent.id, modelId: options.keep })
@@ -1731,7 +1751,7 @@ export function RuntimePanel({
     }
     if (bare) saveBare.mutate({ agentId: agent.id, runtime }, handlers)
     else if (stamp)
-      saveManifest.mutate({ agentId: agent.id, expectedStamp: stamp, runtime }, handlers)
+      saveManifest.mutate({ agentId: agent.id, expectedStamp: stamp, expectedRuntime: fileRuntime, runtime }, handlers)
   }
 
   /**
@@ -2615,6 +2635,14 @@ export function RuntimePanel({
                 : <div className={`min-w-0 truncate ${status.tone}`} title={status.title ?? status.text}>{status.text}</div>
             })()}
             <UnavailableAccountButton account={status.account} actions={accountActions} Button={AccountLineButton} iconSize={10} />
+          </div>
+        ) : status?.session ? (
+          /* The sentence may truncate (whole in `title`); Open never does (rule 20). */
+          <div className="flex h-4 min-w-0 items-center gap-2">
+            <div className={`min-w-0 truncate ${status.tone}`} title={status.title}>{status.text}</div>
+            <button type="button" className={LINE_BUTTON} title={openSessionTitle(status.session)} onClick={() => status.session && openSession(status.session)}>
+              Open
+            </button>
           </div>
         ) : status?.refresh ? (
           /*

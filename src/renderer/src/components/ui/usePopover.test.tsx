@@ -32,11 +32,13 @@ function stubRects(): void {
 
 let latest: React.CSSProperties | null = null
 let setOpen: (open: boolean) => void = () => {}
+let remeasure: () => void = () => {}
 
 function Harness({ placement, options, rows }: { placement: PopoverPlacement; options?: PopoverOptions; rows: number }): React.JSX.Element {
   const popover = usePopover<HTMLButtonElement, HTMLDivElement>(placement, options)
   latest = popover.style
   setOpen = popover.setOpen
+  remeasure = popover.remeasure
   return createElement('div', null,
     createElement('button', { ref: popover.triggerRef, 'data-rect': 'trigger' }),
     popover.open ? createElement('div', { ref: popover.popoverRef, 'data-rect': 'popover', 'data-rows': rows }) : null)
@@ -84,6 +86,14 @@ describe('usePopover keepTopWhileOpen', () => {
     rects.set('popover', { top: 400, height: 292, left: 580, width: 320 })
     act(() => setOpen(true))
     expect(latest).toEqual({ position: 'fixed', right: 100, top: 400 })
+  })
+
+  it('re-anchors while open when asked: an animation moved the trigger', () => {
+    open({ keepTopWhileOpen: true })
+    rects.set('trigger', { top: 654, height: 20, left: 870, width: 30 })
+    rects.set('popover', { top: 446, height: 200, left: 580, width: 320 })
+    act(() => remeasure())
+    expect(latest).toEqual({ position: 'fixed', right: 100, top: 446 })
   })
 
   it('keeps the bottom anchor for every other popover', () => {

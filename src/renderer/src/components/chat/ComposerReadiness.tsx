@@ -19,6 +19,7 @@ import { isOAuthAuthorizableType, slotSignInKey, slotSignInKeys, type Credential
 import { useCredentialSetup, useOAuthApps, useSlotOAuthApps } from '../../hooks/useServiceCredentials'
 import { useCredentialsLockStatus } from '../../hooks/useCredentialsLock'
 import { useAccountNotices } from './composerAccountNotices'
+import { useModelChangeNotice } from './composerRunModelNotices'
 import { useCredentialsLockNotice, useCredentialsProtectionNotice } from './composerCredentialsLockNotice'
 import { useAgentAiCredentialIssue, type AiCredentialIssue } from '../../hooks/useAgentAiCredential'
 import { useUIStore } from '../../stores/ui.store'
@@ -966,6 +967,8 @@ export interface NoticeRowParts {
   /** What Credentials Lock protected on its own, or left outside the lock; absent in callers that predate it. */
   credentialsProtection?: ComposerNotice | null
   staleModel: ComposerNotice | null
+  /** The chat's last run used another model than the agent does now; absent in callers that predate it. */
+  modelChange?: ComposerNotice | null
   findings: ComposerNotice | null
 }
 
@@ -1003,7 +1006,8 @@ export function assembleNoticeRows(parts: NoticeRowParts): ComposerNotice[] {
     // the account row's to tell, and a "No AI credential" row shown first would go again.
     accounts.loaded && !accounts.aiCredentialCovered ? parts.aiCredential : null,
     parts.runtimeConflict ?? null,
-    parts.staleModel,
+    // A model the runtime no longer offers is the one to act on; what it changed from can wait.
+    parts.staleModel ?? parts.modelChange ?? null,
     findings
   ].filter((row): row is ComposerNotice => row !== null)
   return rows.map((row) => (row === replacedBy ? { ...row, textId: reasonId } : row))
@@ -1015,7 +1019,8 @@ export function assembleNoticeRows(parts: NoticeRowParts): ComposerNotice[] {
  * on its own or left outside the lock (with Tell the agent, through `tellAgent`), the folder's missing credentials, one row per account its
  * credentials come from that cannot supply them now, what a just added or
  * updated skill still lacks, its AI credential, a
- * declared model its CLI runtime no longer offers, its findings. A row the folder states itself replaces the readiness row that
+ * declared model its CLI runtime no longer offers (or, in an open chat
+ * (`openChat`), that its last run used another model), its findings. A row the folder states itself replaces the readiness row that
  * says the same thing (`credentials_needed` by the credentials row, or by the
  * first account row when unavailable accounts hold every unsatisfied slot, a
  * non-blocking `invalid` by the findings row), and takes over its id so Send's
@@ -1025,7 +1030,7 @@ export function assembleNoticeRows(parts: NoticeRowParts): ComposerNotice[] {
  * and opens only when clicked: the agent page answers team library requests.
  */
 export function useComposerNotices(target: AgentData | null, readiness: ComposerReadiness, reasonId: string, draftKey: string | null = null, turnRunning = false,
-  tellAgent: ((text: string) => void) | null = null): ComposerNotices {
+  tellAgent: ((text: string) => void) | null = null, openChat: { id: string; sending: boolean } | null = null): ComposerNotices {
   const folder = useComposerFolder(target)
   const folderId = folder?.id ?? null
   const runtimeConflict = useRuntimeConflictRow(folder, turnRunning)
@@ -1035,6 +1040,7 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   // A Switch to <name> carries what is typed in this composer to the profile switched to.
   const accounts = useAccountNotices(folder, draftKey)
   const staleModel = useStaleModelNotice(folder, turnRunning)
+  const modelChange = useModelChangeNotice(openChat?.id ?? null, folderId, turnRunning || openChat?.sending === true)
   const credentialsLock = useCredentialsLockNotice(folder)
   // Only for the fallback reason of an `invalid` folder; main's own reason already knows the lock.
   const lockStatus = useCredentialsLockStatus(folder && !folder.vault ? folder.id : null)
@@ -1096,6 +1102,7 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
     credentialsLock,
     credentialsProtection,
     staleModel,
+    modelChange,
     findings
   })
   return {

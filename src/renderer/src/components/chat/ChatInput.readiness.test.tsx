@@ -924,10 +924,10 @@ describe('the new-chat warning about a picked agent already running a session', 
     useUIStore.setState({ activeView: 'chat' })
     mountNew(agent(READY), 'direct', vi.fn())
     const open = await screen.findByRole('button', { name: 'Open' })
-    expect(panel()?.textContent).toContain('Invoices is already running in 2 sessions. Make sure this request won’t conflict with them.')
+    expect(panel()?.textContent).toContain('Invoices is already running in 2 chats. Make sure this request won’t conflict with them.')
     // The sentence describes its Open (ux_rules §10).
     expect(document.getElementById(open.getAttribute('aria-describedby') ?? '')?.textContent)
-      .toBe('Invoices is already running in 2 sessions. Make sure this request won’t conflict with them.')
+      .toBe('Invoices is already running in 2 chats. Make sure this request won’t conflict with them.')
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'hello' } })
     expect(send().disabled).toBe(false)
     fireEvent.click(open)

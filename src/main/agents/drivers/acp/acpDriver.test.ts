@@ -164,6 +164,10 @@ interface WorldOptions {
   preamble?: string
   /** The plan's `sessionCwd`. */
   sessionCwd?: string
+  /** The plan's `requestedModel`, read as the plan is made. */
+  requestedModel?: () => string | null
+  /** The plan's `spec.key`, read as the plan is made: a saved setting that needs another process. */
+  specKey?: () => string
   /** The plan's `autoApprove` (Antigravity folder agents on Ask). */
   autoApprove?: AcpLaunchPlan['autoApprove']
   /** The plan's `expectedAuth` (Claude in API mode: `api_key`). */
@@ -189,13 +193,14 @@ function makeWorld(options: WorldOptions = {}): World {
       options.refusal
         ? { error: options.refusal }
         : {
-            spec,
+            spec: options.specKey ? { ...spec, key: options.specKey() } : spec,
             init: {
               protocolVersion: ACP_PROTOCOL_VERSION,
               clientCapabilities: { elicitation: { form: {} } }
             },
             session: { mcpServers: [] },
             setup: options.setupFor?.(ctx) ?? options.setup ?? {},
+            ...(options.requestedModel ? { requestedModel: options.requestedModel() } : {}),
             ...(options.preamble ? { firstPromptPreamble: options.preamble } : {}),
             ...(options.sessionCwd ? { sessionCwd: options.sessionCwd } : {}),
             ...(options.autoApprove ? { autoApprove: options.autoApprove } : {}),
@@ -1973,6 +1978,247 @@ function followUpWorld(options: WorldOptions = {}): ReturnType<typeof observedWo
 
 const textOf = (result: { parts: { kind: string; text: string }[] }): string =>
   result.parts.filter((part) => part.kind === 'text').map((part) => part.text).join('')
+
+describe('what a turn was started on', () => {
+  /** A `turnModels` that keeps what it was told, in order. */
+  function followed(): { log: string[]; turnModels: NonNullable<AcpDriverDeps['turnModels']> } {
+    const log: string[] = []
+    return { log, turnModels: { begin: ({ engine, model, followUp }) => {
+      const turn = `${followUp ? 'follow-up ' : ''}${engine}/${model}`
+      log.push(`begin ${turn}`)
+      return { waiting: (reason) => log.push(`wait ${reason}`), sent: () => log.push(`sent ${turn}`), end: () => log.push(`end ${turn}`) }
+    } } }
+  }
+
+  it('is the plan’s model even when a save lands before the prompt, and a follow-up keeps the live session’s', async () => {
+    let model = 'opus'
+    const { log, turnModels } = followed()
+    const w = followUpWorld({ script: thenOnItsOwn(FOLLOW_UP_STEPS), launcher: 'claude', requestedModel: () => model,
+      deps: { turnModels, followUpQuietMs: 50, withLock: async (_id, _owner, fn) => { model = 'haiku'; return fn() } } })
+    await w.run({ runScope: RUN_SCOPE })
+    const request = await waitFor(() => w.requests[0], 'the follow-up request')
+    await request.run(followUpIo().io)
+    expect(log).toEqual(['begin claude/opus', 'sent claude/opus', 'end claude/opus', 'begin follow-up claude/opus', 'end follow-up claude/opus'])
+  })
+
+  it('is not recorded for a turn that fails before its prompt, nor followed where the plan names none', async () => {
+    const failing = followed()
+    const w = world({ script: SAYS_HELLO, requestedModel: () => null, spec: { command: '/nonexistent/agent' }, deps: { turnModels: failing.turnModels } })
+    expect((await w.run()).error).toBeTruthy()
+    expect(failing.log).toEqual(['begin opencode/null', 'end opencode/null'])
+    const custom = followed()
+    await world({ script: SAYS_HELLO, deps: { turnModels: custom.turnModels } }).run()
+    expect(custom.log).toEqual([])
+  })
+
+  it('reports the wait for another chat’s turn, and a Stop while waiting ends the turn at once', async () => {
+    const { log, turnModels } = followed()
+    const w = world({ script: SAYS_HELLO, requestedModel: () => 'm', deps: { turnModels } })
+    // Another chat's turn holds a process started on other settings.
+    const release = w.pool.hold(AGENT_ID)
+    await w.pool.acquire(AGENT_ID, { ...w.fake.spec, key: 'older' }, { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: {} })
+    const stop = new AbortController()
+    const turn = w.run({ chatId: 'chat-2', signal: stop.signal })
+    await waitFor(() => log.includes('wait changed') || undefined, 'the wait')
+    stop.abort()
+    expect(await turn).toMatchObject({ stopReason: 'canceled' })
+    expect(log).toEqual(['begin opencode/m', 'wait changed', 'wait null', 'end opencode/m'])
+    expect(w.pool.status(AGENT_ID).state).toBe('running')
+    release()
+  })
+
+  it('starts the next turn fresh, with the transcript, after the engine changed under a running turn', async () => {
+    // The old engine's turn saves its own session at its end; the new engine
+    // has never seen it, refuses the load and is sent the chat instead.
+    const replayTranscript = vi.fn(async () => '[user] Earlier')
+    const w = world({ script: { ...SAYS_HELLO, loadSession: { error: { code: -32002, message: 'Resource not found' } } }, deps: { replayTranscript } })
+    w.sessions.set(CHAT_ID, 'the-old-engines-session')
+    const result = await w.run({ runScope: RUN_SCOPE })
+    expect(result.error).toBeUndefined()
+    expect(replayTranscript).toHaveBeenCalledTimes(1)
+    expect(w.sessions.get(CHAT_ID)).toBe('ses_fake')
+  })
+})
+
+describe('a turn waiting for the process its own chat’s background work is on', () => {
+  /** The background work of a chat's session speaks between turns. */
+  const speaks = (sessionId: string): FakeAcpStep => ({ ...say('Merged.', 'bg'), sessionId } as FakeAcpStep)
+  const asks: FakeAcpStep = { kind: 'permission' }
+
+  /**
+   * Chats as the app runs them (`runExecutionService`, `followUpTurnService`): one
+   * run per chat, a follow-up behind whatever holds it. Each chat's first turn
+   * gets `ses_fake_1`, `ses_fake_2`… in order; `prompts` are the old process's.
+   */
+  function chatsWorld(prompts: FakeAcpHandlerScript[]) {
+    let key = 'old'
+    const active = new Map<string, Promise<unknown>>()
+    const opened: string[] = []
+    const waits: string[] = []
+    const held = <T>(chatId: string, run: () => Promise<T>): Promise<T> => {
+      const turn = run().finally(() => { if (active.get(chatId) === turn) active.delete(chatId) })
+      active.set(chatId, turn)
+      return turn
+    }
+    const openFollowUp = (request: FollowUpRequest): void => void (async () => {
+      while (active.has(request.chatId)) await active.get(request.chatId)
+      if (!request.wanted()) return
+      opened.push(request.chatId)
+      await held(request.chatId, () => request.run(followUpIo().io))
+    })()
+    const w = observedWorld({
+      script: { newSession: { uniqueIds: true }, prompt: { sequence: prompts } }, specKey: () => key, requestedModel: () => key,
+      deps: { openFollowUp, followUpQuietMs: 50, turnModels: { begin: ({ chatId }) => ({
+        waiting: (reason) => void waits.push(`${chatId} ${reason}`), sent: () => {}, end: () => {} }) } }
+    })
+    return {
+      w, opened, waits, active,
+      save: () => { key = 'new' },
+      send: (chatId: string, signal?: AbortSignal) => held(chatId, () => w.run({ chatId, runScope: RUN_SCOPE, ...(signal ? { signal } : {}) })),
+      /** Answer the `n`th ask, once it is there: how a test moves the running chat on. */
+      answer: async (n: number, chatId: string) => {
+        const asked = await waitFor(() => w.events.filter((event) => event.type === 'needs_input')[n], `ask ${n}`)
+        if (asked.type === 'needs_input') w.driver.respond({ requestId: asked.requestId, chatId, agentId: AGENT_ID, kind: 'permission' }, { kind: 'permission', reply: 'once' })
+      },
+      asked: (n: number) => waitFor(() => w.events.filter((event) => event.type === 'needs_input').length > n, `ask ${n}`),
+      starts: () => w.fake.log().filter((entry) => entry.dir === 'start').length
+    }
+  }
+  const HELLO = SAYS_HELLO.prompt!
+
+  it('starts once the other chat is done, whether the work spoke before the wait or during it', async () => {
+    // Mutation: take the gate's hold without its chat and `a` never ends.
+    for (const spoke of ['before', 'during'] as const) {
+      const c = chatsWorld([HELLO, { emit: [asks, speaks('ses_fake_1'), asks] }, HELLO])
+      await c.send('a')
+      const d = c.send('d')
+      await c.asked(0)
+      c.save()
+      const speak = async (): Promise<void> => { await c.answer(0, 'd'); await c.asked(1) }
+      // Before: `a`'s run holds the chat (it is planning), so the follow-up cannot open.
+      const blocker = deferred<void>()
+      if (spoke === 'before') { c.active.set('a', blocker.promise); await speak() }
+      const a = c.send('a')
+      blocker.resolve()
+      await waitFor(() => c.waits.includes('a changed'), 'the wait')
+      if (spoke === 'during') await speak()
+      expect(c.starts()).toBe(1)
+      await c.answer(1, 'd')
+      expect((await d).error).toBeUndefined()
+      expect(textOf(await a)).toBe('Hello.')
+      expect(c.starts()).toBe(2)
+      // The replaced process took the work with it, as a message that replaces it always has.
+      expect(c.opened).toEqual([])
+      await waitFor(() => !c.w.pool.held(AGENT_ID), 'every hold to be released')
+    }
+  })
+
+  it('does not wait at all with no other chat running, when the work speaks while the turn is planned', async () => {
+    const c = chatsWorld([{ ...HELLO, after: [speaks('ses_fake_1')] }])
+    const planning = deferred<void>()
+    c.active.set('a', planning.promise)
+    await c.w.run({ chatId: 'a', runScope: RUN_SCOPE })
+    await waitFor(() => c.w.pool.held(AGENT_ID), 'the follow-up’s hold')
+    c.save()
+    const a = c.send('a')
+    planning.resolve()
+    expect(textOf(await a)).toBe('Hello.')
+    expect(c.waits).toEqual([])
+    expect(c.starts()).toBe(2)
+    expect(c.opened).toEqual([])
+  })
+
+  it('opens the follow-up after a Stop during the wait; a third chat that joined the wait goes after it', async () => {
+    // Mutation: drop the gate's hold for good when its chat waits, and `b` replaces the process under the work.
+    const c = chatsWorld([HELLO, { emit: [asks, speaks('ses_fake_1'), asks] }])
+    await c.send('a')
+    const d = c.send('d')
+    await c.asked(0)
+    c.save()
+    const stop = new AbortController()
+    const a = c.send('a', stop.signal)
+    const b = c.send('b')
+    await waitFor(() => c.waits.includes('a changed') && c.waits.includes('b changed'), 'both waits')
+    await c.answer(0, 'd')
+    await c.asked(1)
+    // The chat is not free the moment its turn stops: its work, pending still, has to hold the process.
+    const closing = deferred<void>()
+    c.active.set('a', closing.promise)
+    stop.abort()
+    expect(await a).toMatchObject({ stopReason: 'canceled' })
+    await c.answer(1, 'd')
+    await d
+    await settle(100)
+    expect(c.starts()).toBe(1)
+    c.active.delete('a')
+    closing.resolve()
+    expect(textOf(await b)).toBe('Hello.')
+    expect(c.opened).toEqual(['a'])
+    expect(c.starts()).toBe(2)
+  })
+
+  it('lets two waiting chats, each with work of its own pending, both start', async () => {
+    const c = chatsWorld([HELLO, HELLO, { emit: [asks, speaks('ses_fake_1'), speaks('ses_fake_2'), asks] }])
+    await c.send('a')
+    await c.send('b')
+    const d = c.send('d')
+    await c.asked(0)
+    c.save()
+    const a = c.send('a')
+    await waitFor(() => c.waits.includes('a changed'), 'the wait')
+    // `b`'s turn joins after its work spoke: until then that work holds the process.
+    const blocker = deferred<void>()
+    c.active.set('b', blocker.promise)
+    await c.answer(0, 'd')
+    await c.asked(1)
+    await c.answer(1, 'd')
+    await d
+    await settle(50)
+    expect(c.starts()).toBe(1)
+    const b = c.send('b')
+    blocker.resolve()
+    expect([textOf(await a), textOf(await b)]).toEqual(['Hello.', 'Hello.'])
+    expect(c.starts()).toBe(2)
+  })
+})
+
+describe('the turn ceiling and the wait for the process', () => {
+  it('ends a wait that outlasts its own limit, saying the message was not sent', async () => {
+    const w = world({ script: SAYS_HELLO, deps: { turnCeilingMs: 300 } })
+    const release = w.pool.hold(AGENT_ID)
+    await w.pool.acquire(AGENT_ID, { ...w.fake.spec, key: 'older' }, { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: {} })
+    expect((await w.run({ chatId: 'chat-2' })).error?.message).toContain('your message was not sent')
+    expect(w.pool.status(AGENT_ID).state).toBe('running')
+    release()
+  })
+
+  it('does not count the wait, and starts over once it ends', async () => {
+    // Mutation: leave the timer running in `onProcessWait` and the turn fails while it waits.
+    vi.useFakeTimers()
+    try {
+      let wait!: (reason: 'changed' | null) => void
+      const pool = { ...createAcpProcessPool({ start: startAcpConnection }), acquire: (...args: Parameters<AcpProcessPool['acquire']>) => {
+        wait = args[4]!
+        return new Promise<AcpConnection>(() => {})
+      } }
+      const w = world({ deps: { pool, turnCeilingMs: 1_000 } })
+      let ended = false
+      const turn = w.run().finally(() => { ended = true })
+      await vi.advanceTimersByTimeAsync(600)
+      wait('changed')
+      await vi.advanceTimersByTimeAsync(900)
+      expect(ended).toBe(false)
+      wait(null)
+      await vi.advanceTimersByTimeAsync(990)
+      expect(ended).toBe(false)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(ended).toBe(true)
+      expect((await turn).error?.message).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('MCP and ACP follow-up ownership', () => {
   it.each(['mcp-first', 'acp-first'] as const)('binds exactly one follow-up when %s wakes the session', async (order) => {

@@ -121,6 +121,7 @@ import { unsupportedDriver } from './unsupportedDriver'
 import { createManagedDriver } from './managed/managedDriver'
 import { createManagedTurnRecoverer } from './managed/managedTurnRecoverer'
 import { agentService } from '../../services/agentService'
+import { agentTurnRegistry } from '../../services/agentTurnRegistry'
 import { managedAgentService } from '../../services/managedAgentService'
 import { ensureTasksSkillPlugin, tasksSkillInfo, TASKS_SKILL_NAME } from '../../services/tasksSkillService'
 import { ARTIFACTS_SKILL_NAME, artifactsSkillInfo, ensureArtifactsSkillPlugin } from '../../services/artifacts/artifactsSkill'
@@ -1595,6 +1596,10 @@ export const acpDriver = createAcpDriver({
     void import('../../services/chatTitleService')
       .then(({ chatTitleService }) => chatTitleService.applyEngineTitle({ userId: profileUserId, chatId, agentId, title }))
       .catch((err: unknown) => logger.warn('could not apply an engine title', { chatId, error: err instanceof Error ? err.message : String(err) }))
+  },
+  // What each folder or vault agent's turn runs on, and while it waits for the agent's process.
+  turnModels: {
+    begin: (turn) => isChatConductor(turn.agent) || isDevelopmentAgent(turn.agent) ? null : agentTurnRegistry.begin(turn)
   },
   // Subagents and background processes a session reports, for the composer's badges.
   activity: sessionActivityHub,

@@ -1191,6 +1191,27 @@ export const agentSessionRepo = {
       .get()
   },
 
+  /**
+   * What a prompted turn of this (chat, agent) was started on: its engine and
+   * the model it asked for (null: the engine's default). Written as the prompt
+   * goes out, which can be before the session itself is saved, so the row may
+   * be created here with no `contextId`; {@link upsert} leaves both columns alone.
+   */
+  recordRun(patch: { chatId: string; agentId: string; engine: string; model: string | null }): void {
+    const db = getDb()
+    const run = { runEngine: patch.engine, runModel: patch.model }
+    const updated = db
+      .update(a2aSessions)
+      .set(run)
+      .where(and(eq(a2aSessions.chatId, patch.chatId), eq(a2aSessions.agentId, patch.agentId)))
+      .run()
+    if (updated.changes > 0) return
+    const now = new Date()
+    db.insert(a2aSessions)
+      .values({ id: nanoid(), chatId: patch.chatId, agentId: patch.agentId, ...run, createdAt: now, updatedAt: now })
+      .run()
+  },
+
   upsert(patch: {
     chatId: string
     agentId: string

@@ -175,6 +175,7 @@ The sidebar's empty text is just "No agents yet" (not "click + to add one", whic
 1. A turn holds the agent's lock; the desktop must not write into the folder mid-stream
 2. Main refuses with `turn_in_progress`. This is **not** a conflict: nothing was written, nothing changed underneath, the stamp is still good
 3. The card says quietly "This agent is running. Your changes are saved as soon as it finishes.", keeps the text, and the autosave timer re-arms at a longer interval (3 s rather than 700 ms — a turn runs for minutes)
+4. **Not the Runs with panel.** Its model, complexity, effort and Runs on save while a turn runs (a shared hold) and apply from the next run; a stale manifest stamp is accepted when the runtime block is unchanged since the panel read it (`expectedRuntime`), because an agent's own edits elsewhere in the file would otherwise refuse every save until the run ended. While a chat is still running on what the agent used before, the panel's status line says so (*“Title” finishes on Opus 5.5, then uses this.*, or *Saved for the next run. …* after a save here) with **Open**; it yields to an error, a missing credential or an unavailable model, which stop the next message
 
 ### Giving a legacy folder a durable identity
 
