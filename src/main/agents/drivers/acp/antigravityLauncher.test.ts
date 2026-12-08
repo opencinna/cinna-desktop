@@ -56,6 +56,22 @@ function deps(over: Partial<AntigravityLauncherDeps> = {}): AntigravityLauncherD
 }
 
 describe('Antigravity launcher plan', () => {
+  it('reads the key a plan would carry with no keychain read and nothing written, and keeps it over a model change', async () => {
+    const folder = tempDir()
+    const auth = vi.fn(async () => ({ state: 'logged_in' as const }))
+    const binary = vi.fn(deps().binary)
+    const tasksSkill = vi.fn(() => null)
+    const launcher = createAntigravityLauncher(deps({ auth, binary, tasksSkill, binaryResolved: async () => ({ path: '/runtimes/antigravity-1.3.0/agy_acp_server.par' }),
+      settings: () => ({ model: 'gemini-4', approval: 'auto' }) }))
+    for (const ctx of Object.values(contexts(folder))) {
+      const key = await launcher.specKey!(ctx)
+      expect(readdirSync(folder)).toEqual([])
+      expect([auth, binary, tasksSkill].some((fn) => fn.mock.calls.length > 0)).toBe(false)
+      const plan = await createAntigravityLauncher(deps()).plan(ctx)
+      expect('spec' in plan && plan.spec.key).toBe(key)
+    }
+  })
+
   it('refuses a signed-out home before anything is spawned or written', async () => {
     // Mutation: drop the login check and `session/new` opens a browser sign-in
     // by itself on a home that names oauth-personal with no token.

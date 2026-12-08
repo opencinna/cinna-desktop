@@ -138,6 +138,10 @@ const linksFolder = vi.hoisted(() => ({
   contexts: [] as { agentId?: string; ownSkills?: string }[]
 }))
 vi.mock('../services/agentSkillsPlugin', () => ({
+  describeKitAgentSkillsPlugin: ({ id }: { id: string }) => {
+    const skills = linksFolder.skills[id] ?? []
+    return skills.length === 0 ? null : { dir: `/userData/cinna-plugins/agents/${id.slice(7)}`, skills }
+  },
   ensureKitAgentSkillsPlugin: (input: { id: string; path: string }) => {
     linksFolder.asked.push(input)
     const skills = linksFolder.skills[input.id] ?? []
@@ -751,4 +755,21 @@ describe('a decrypted key, from the keystore to disk', () => {
     expect(bytes).not.toContain('{env:')
   })
 
+})
+
+describe('a read-only collection', () => {
+  it('is the turn’s own input for that agent alone, asking for no model list and building no plugin', async () => {
+    state.dtos = [dto()]
+    state.rows = [row()]
+    state.agents = [agent({ skills: [] }), agent({ id: 'folder:other' })]
+    linksFolder.skills[(state.agents[0] as { id: string }).id] = ['ledger']
+    const turn = await collectEngineConfigInput('user-1')
+    expect(turn.agents[0].skills).toEqual(['ledger'])
+    // A refresh now would ask every provider.
+    resetModelCacheForTests()
+    const asked = [state.modelFetches, state.adapterFetches.length, linksFolder.asked.length]
+    const id = turn.agents[0].agentId
+    expect(await collectEngineConfigInput('user-1', { refreshModels: false, readOnly: { agentId: id } })).toEqual({ ...turn, agents: [turn.agents[0]] })
+    expect([state.modelFetches, state.adapterFetches.length, linksFolder.asked.length]).toEqual(asked)
+  })
 })

@@ -175,7 +175,7 @@ export function engineCredentialEnv(
  * changes the env (path versus broker URL), so it must change the key and respawn a warm
  * engine once; locking and unlocking change neither.
  */
-export function credentialKeySuffix(prepared: { generation: string; broker?: CredentialBroker }): string {
+export function credentialKeySuffix(prepared: { generation: string; broker?: unknown }): string {
   return `:credentials:${prepared.generation}${prepared.broker ? ':broker' : ''}`
 }
 

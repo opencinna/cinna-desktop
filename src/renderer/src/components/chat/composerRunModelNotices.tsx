@@ -1,10 +1,11 @@
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUpRight, CircleHelp, Cpu, Hourglass } from 'lucide-react'
+import { ArrowUpRight, CircleHelp, CircleStop, Cpu, Hourglass } from 'lucide-react'
 import { NOTICE_DISMISS_BUTTON, NoticeButton, type ComposerNotice } from './ComposerNoticePanel'
 import { useHoverPopover } from '../ui/useHoverPopover'
 import { useAgentActiveSessions } from '../../hooks/useAgentSessions'
 import { useChatLastRun } from '../../hooks/useChatLastRun'
+import { useStopsBackgroundWork } from '../../hooks/useStopsBackgroundWork'
 import { useSessionTelemetry } from '../../hooks/useSessionTelemetry'
 import { useOpenChat } from '../agents/AgentActiveSessionNotice'
 import { formatTokens } from '../../utils/telemetryFormat'
@@ -89,6 +90,21 @@ export function useModelChangeNotice(chatId: string | null, agentId: string | nu
   const run = useChatLastRun(chatId, agentId, busy)
   const { query } = useSessionTelemetry(chatId)
   return modelChangeNotice(run, query.data?.context.used ?? null)
+}
+
+const STOPS_WORK = 'Sending stops this agent’s background work.'
+
+/** The next message restarts the agent under work it still runs; it never blocks Send. `quiet`: see `useStopsBackgroundWork`. */
+export function useBackgroundWorkNotice(chatId: string | null, agentId: string | null, quiet: boolean): ComposerNotice | null {
+  if (!useStopsBackgroundWork(chatId, agentId, quiet)) return null
+  return {
+    key: 'background-work',
+    tone: 'warning',
+    icon: CircleStop,
+    text: STOPS_WORK,
+    title: STOPS_WORK,
+    action: <NoticeHelp label="Why the background work stops">This agent’s settings changed, so it restarts for your next message. Anything it still runs in the background, in any of its chats, stops then.</NoticeHelp>
+  }
 }
 
 /** The other chat's title on the waiting row, so the sentence fits its two lines at 800px. */

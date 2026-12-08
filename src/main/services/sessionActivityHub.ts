@@ -202,6 +202,13 @@ export function createSessionActivityHub(now: () => Date = () => new Date()) {
       return false
     },
 
+    /** The agent's running items of these kinds, in every chat. */
+    runningOf(agentId: string, kinds: readonly SessionActivityKind[]): { chatId: string; kind: SessionActivityKind }[] {
+      return [...chats].flatMap(([chatId, items]) => [...items.values()]
+        .filter((item) => item.agentId === agentId && item.state === 'running' && kinds.includes(item.kind))
+        .map(({ kind }) => ({ chatId, kind })))
+    },
+
     /** When an item of this agent (of these kinds, when given) last changed, in any chat; null if never. */
     lastChangeAt(agentId: string, kinds?: readonly SessionActivityKind[]): Date | null {
       let latest: number | undefined

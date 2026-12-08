@@ -14,7 +14,7 @@ import { vaultRefOf, vaultService } from '../../../vault/vaultService'
 import { vaultRuntimePins } from '../../../vault/moveService'
 import type { AcpDriverDeps } from './acpDriver'
 import type { AcpRuntimeView } from './acpRuntime'
-import { createVaultClaudeLauncher, vaultReadiness, type VaultAgentLaunchInfo, type VaultLauncherDeps } from './vaultLauncher'
+import { createVaultClaudeLauncher, vaultReadiness, withVaultSpecKey, type VaultAgentLaunchInfo, type VaultLauncherDeps } from './vaultLauncher'
 import { createVaultAntigravityLauncher, createVaultCodexLauncher, createVaultOpencodeLauncher } from './vaultEngineLaunchers'
 
 /** A vault agent row's launch facts (`driverConfig.vault`), or null for any other row. */
@@ -95,10 +95,10 @@ export const vaultLauncherDeps: VaultLauncherDeps = {
 /** The driver's `vault` branch: Claude, Codex, OpenCode and Antigravity (on a Gemini API key). */
 export function vaultDriverDeps(): NonNullable<AcpDriverDeps['vault']> {
   const launchers = {
-    claude: createVaultClaudeLauncher(vaultLauncherDeps),
-    codex: createVaultCodexLauncher(vaultLauncherDeps),
-    opencode: createVaultOpencodeLauncher(vaultLauncherDeps),
-    antigravity: createVaultAntigravityLauncher(vaultLauncherDeps)
+    claude: withVaultSpecKey(createVaultClaudeLauncher(vaultLauncherDeps)),
+    codex: withVaultSpecKey(createVaultCodexLauncher(vaultLauncherDeps)),
+    opencode: withVaultSpecKey(createVaultOpencodeLauncher(vaultLauncherDeps)),
+    antigravity: withVaultSpecKey(createVaultAntigravityLauncher(vaultLauncherDeps))
   } as const
   return {
     launcher: (engine) => launchers[engine] ?? null,

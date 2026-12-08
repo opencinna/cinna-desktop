@@ -7,7 +7,7 @@ vi.mock('../../../logger/logger', () => ({
 }))
 
 const { createVaultAntigravityLauncher, createVaultCodexLauncher, createVaultOpencodeLauncher } = await import('./vaultEngineLaunchers')
-const { createVaultClaudeLauncher, vaultReadiness, VAULT_ANTIGRAVITY_SIGNED_OUT, VAULT_OPENCODE_NO_PROVIDER } = await import('./vaultLauncher')
+const { createVaultClaudeLauncher, vaultReadiness, withVaultSpecKey, VAULT_ANTIGRAVITY_SIGNED_OUT, VAULT_OPENCODE_NO_PROVIDER } = await import('./vaultLauncher')
 type Deps = import('./vaultLauncher').VaultLauncherDeps
 
 /**
@@ -63,6 +63,23 @@ const codexRuntimes: Vault['runtimes'] = [
 ]
 
 describe('Codex in a vault', () => {
+  it('reads its key from the open vault, with reads alone, and none from a locked one', async () => {
+    const vault: Vault = {
+      state: 'unlocked', runtimes: codexRuntimes, auth: { codex: { loggedIn: true, method: 'api_key' } },
+      kv: { 'cinna.launch': { kind: 'kit', model: 'gpt-5.6-luna', approval: 'auto' } }
+    }
+    const deps = depsFor('codex', vault)
+    const launcher = withVaultSpecKey(createVaultCodexLauncher(deps))
+    const key = await launcher.specKey!(ctx)
+    expect([...new Set(deps.calls)].sort()).toEqual(['auth.status', 'kv.get', 'runtime.status'])
+    const plan = await launcher.plan(ctx)
+    expect('spec' in plan && plan.spec.key).toBe(key)
+    vault.kv = { 'cinna.launch': { kind: 'kit', model: 'other', approval: 'auto' } }
+    expect(await launcher.specKey!(ctx)).not.toBe(key)
+    vault.state = 'locked' as VaultState
+    expect(await launcher.specKey!(ctx)).toBeNull()
+  })
+
   it('plans the vault engine, opening in the mode the vault holds (not the row\'s)', async () => {
     const vault: Vault = {
       state: 'unlocked', runtimes: codexRuntimes,

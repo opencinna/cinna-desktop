@@ -216,10 +216,23 @@ export function ensureKitAgentSkillsPlugin(agent: { id: string; path: string }):
   // goes without it, the next one gets it. Plugins likewise.
   pinnedSkillAutoFetch.fetchMissing(agent.id, rows)
   pinnedSkillAutoFetch.fetchMissingPlugins(agent.id, manifest)
+  return kitAgentSkillsPluginOf(agent, manifest, (skills) => ensureAgentSkillsPlugin({ agentId: agent.id, slug, agentDir: agent.path, skills }))
+}
+
+/** What {@link ensureKitAgentSkillsPlugin} would answer, writing and fetching nothing. */
+export function describeKitAgentSkillsPlugin(agent: { id: string; path: string }): KitAgentSkillsPlugin | null {
+  return kitAgentSkillsPluginOf(agent, readKitManifest(agent.path).manifest, () => agentSkillsPluginDir(agent.id))
+}
+
+function kitAgentSkillsPluginOf(
+  agent: { id: string; path: string },
+  manifest: CinnaAgentManifest | null,
+  dirOf: (skills: LocalAgentSkill[]) => string | null
+): KitAgentSkillsPlugin | null {
   // A plugin the agent turned off on this computer is delivered as if not pinned.
   const skills = deliverableSkills(deliveredSkillRows(agent.path, manifest, pluginsOffFor(agent.id)))
   if (skills.length === 0) return null
-  const dir = ensureAgentSkillsPlugin({ agentId: agent.id, slug, agentDir: agent.path, skills })
+  const dir = dirOf(skills)
   if (!dir) return null
   const readPaths = [
     skills.some((skill) => skill.source === 'catalog') ? catalogSkillCache.root() : null,

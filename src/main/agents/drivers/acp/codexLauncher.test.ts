@@ -31,6 +31,26 @@ function deps(over: Partial<CodexLauncherDeps> = {}): CodexLauncherDeps {
 }
 
 describe('Codex ACP launcher', () => {
+  it('reads the key a plan would carry, moved by model, effort, approval and prompt, asking for no fetch or download', async () => {
+    const binary = vi.fn(async () => ({ path: '/usr/local/bin/codex' }))
+    const systemPrompt = vi.fn(() => 'You are the folder agent.')
+    const keyOf = (over: Partial<CodexLauncherDeps> = {}) =>
+      createCodexLauncher(deps({ binary, binaryResolved: async () => ({ path: '/usr/local/bin/codex' }), systemPrompt, ...over })).specKey!(context)
+    const key = await keyOf()
+    expect(binary).not.toHaveBeenCalled()
+    expect(systemPrompt).toHaveBeenCalledWith('u', 'folder:a', 'native', true)
+    const plan = await createCodexLauncher(deps()).plan(context)
+    expect('spec' in plan && plan.spec.key).toBe(key)
+    const moved = [
+      { settings: () => ({ model: 'gpt-6-luna', effort: 'medium', approval: 'ask' as const }) }, { settings: () => ({ model: null, effort: 'high', approval: 'ask' as const }) },
+      { settings: () => ({ model: null, effort: 'medium', approval: 'auto' as const }) }, { systemPrompt: () => 'Another.' }
+    ]
+    for (const over of moved) expect(await keyOf(over)).not.toBe(key)
+    expect(await keyOf({ auth: async () => ({ state: 'logged_out' }) })).toBeNull()
+    expect(await keyOf({ systemPrompt: () => { throw new Error('unreadable') } })).toBeNull()
+    expect(await keyOf({ binaryResolved: async () => null })).toBeNull()
+  })
+
   it('says the login is gone after a start failure only when a fresh status read says logged out, and marks nothing', async () => {
     // Live (lane B4, codex-cli 0.167.0): a dead ChatGPT login fails session/new
     // with -32603 Internal error, and `codex login status` reads logged out after.

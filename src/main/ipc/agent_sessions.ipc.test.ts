@@ -16,6 +16,8 @@ vi.mock('../auth/scope', () => ({ getProfileScopeUserId: () => 'profile-1', getS
 const activeAgentSessions = vi.hoisted(() => vi.fn(() => [{ agentId: 'agent-a', chatId: 'c-1', title: 'Reconcile August' }]))
 const chatLastRun = vi.hoisted(() => vi.fn(async () => ({ running: false, lastRun: null })))
 vi.mock('../services/agentRunModels', () => ({ describeActiveSessions: activeAgentSessions, chatLastRun }))
+const nextMessageStopsWork = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('../services/agentBackgroundWork', () => ({ nextMessageStopsWork }))
 
 const { registerAgentSessionHandlers } = await import('./agent_sessions.ipc')
 
@@ -54,5 +56,21 @@ describe('agentSessions:last-run', () => {
     activated.value = false
     await expect(lastRun('c-1', 'agent-a')).resolves.toMatchObject({ ok: false, code: 'not_activated' })
     expect(chatLastRun).not.toHaveBeenCalled()
+  })
+})
+
+describe('agentSessions:background-work', () => {
+  const ask = (...args: unknown[]): Promise<unknown> => (handlers.get('agentSessions:background-work') as (...args: unknown[]) => Promise<unknown>)({}, ...args)
+
+  it('answers one boolean as data, for an open chat or a new one, and "not yet" before activation', async () => {
+    const scope = { profileUserId: 'profile-1', settingsUserId: '__default__' }
+    await expect(ask('agent-a', 'c-1')).resolves.toEqual({ ok: true, stops: true })
+    await ask('agent-a', null)
+    expect(nextMessageStopsWork.mock.calls).toEqual([[scope, 'agent-a', 'c-1'], [scope, 'agent-a', null]])
+    nextMessageStopsWork.mockClear()
+    await expect(ask({}, 'c-1')).resolves.toEqual({ ok: true, stops: false })
+    activated.value = false
+    await expect(ask('agent-a', 'c-1')).resolves.toMatchObject({ ok: false, code: 'not_activated' })
+    expect(nextMessageStopsWork).not.toHaveBeenCalled()
   })
 })

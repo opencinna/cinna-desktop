@@ -22,6 +22,7 @@ import {
   FALLBACK_PLUGIN_NAME,
   agentSkillsPluginDir,
   agentSkillsPluginName,
+  describeKitAgentSkillsPlugin,
   ensureAgentSkillsPlugin,
   ensureKitAgentSkillsPlugin
 } from './agentSkillsPlugin'
@@ -179,6 +180,15 @@ describe('ensureKitAgentSkillsPlugin, the one builder both engines use', () => {
     writeSkill('fresh-one')
     expect(ensureKitAgentSkillsPlugin({ id: 'folder:abc', path: agentDir })?.skills).toContain('fresh-one')
     expect(readdirSync(join(built!.dir, 'skills'))).toContain('fresh-one')
+  })
+
+  it('can be described without being built or fetching a missing pin', () => {
+    const fetch = vi.spyOn(pinnedSkillAutoFetch, 'fetchMissing')
+    const described = describeKitAgentSkillsPlugin({ id: 'folder:abc', path: agentDir })
+    expect(existsSync(host.userData)).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(described).toEqual(ensureKitAgentSkillsPlugin({ id: 'folder:abc', path: agentDir }))
+    fetch.mockRestore()
   })
 
   it('falls back to the folder name when the manifest names no slug, as the scanner does', () => {

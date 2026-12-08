@@ -47,6 +47,20 @@ describe('createEngineBinaryService', () => {
     expect(resolve).not.toHaveBeenCalled()
   })
 
+  it('says what is resolved from memory, and never starts or waits for a resolution to say it', async () => {
+    const engine = service()
+    expect(await engine.resolved()).toBeNull()
+    expect(resolve).not.toHaveBeenCalled()
+    await engine.ensure()
+    expect((await engine.resolved())?.path).toBe('/opt/one/opencode')
+    configured = '/opt/two/opencode'
+    expect(await engine.resolved()).toBeNull()
+    resolve.mockImplementation(() => new Promise(() => {}))
+    void engine.ensure()
+    expect(await engine.resolved()).toBeNull()
+    expect(resolve).toHaveBeenCalledTimes(2)
+  })
+
   it('reports the resolved binary, and reports resolving while it looks', async () => {
     let release!: (value: ResolvedEngineBinary) => void
     resolve.mockImplementation(() => new Promise((r) => (release = r)))

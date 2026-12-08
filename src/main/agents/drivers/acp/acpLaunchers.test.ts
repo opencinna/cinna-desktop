@@ -100,6 +100,27 @@ describe('the OpenCode launcher', () => {
       bootstrapDatabase: noBootstrap
     })
 
+  it('reads the key a plan would carry, writing nothing, and moves it with the model', async () => {
+    const asked = vi.fn()
+    const bootstrap = vi.fn(noBootstrap)
+    const resolved = { path: '/usr/local/bin/opencode', version: 'opencode v2.0.27' }
+    const make = (input: EngineConfigInput, known: typeof resolved | null = resolved) => createOpencodeLauncher({
+      binary: async () => { asked('binary'); return resolved }, binaryResolved: async () => known,
+      configInput: async (_userId, readOnly) => { asked(readOnly); return input },
+      configRoot: () => root, childEnv: async () => ({ PATH: '/usr/bin' }), bootstrapDatabase: bootstrap
+    })
+    const key = await make(configInput()).specKey!(CTX)
+    expect(readdirSync(root)).toEqual([])
+    expect(bootstrap).not.toHaveBeenCalled()
+    expect(asked.mock.calls).toEqual([[{ agentId: AGENT_ID }]])
+    expect(key).toBe(plan(await make(configInput()).plan(CTX)).spec.key)
+    const input = configInput()
+    input.agents[0].modelId = 'claude-opus-5-5'
+    expect(await make(input).specKey!(CTX)).not.toBe(key)
+    expect(await make(configInput({ agents: [] })).specKey!(CTX)).toBeNull()
+    expect(await make(configInput(), null).specKey!(CTX)).toBeNull()
+  })
+
   it('does not claim a cost-bearing end marker, so its follow-ups end on a quiet spell', () => {
     expect(launcher().endsTurnsWithCostedUsage).toBeFalsy()
   })
@@ -496,6 +517,19 @@ describe('the Claude launcher', () => {
 
   const claudeOptions = (p: AcpLaunchPlan): Record<string, unknown> =>
     (p.session.meta?.claudeCode as { options: Record<string, unknown> }).options
+
+  it('reads the key a plan would carry without building the session, and keeps it over a model change', async () => {
+    const built = vi.fn()
+    const binary = vi.fn(deps.binary)
+    const launcher = createClaudeLauncher({ ...deps, binary, binaryResolved: deps.binary, model: () => 'opus', tasksSkillPlugin: () => { built(); return null },
+      systemPrompt: () => { built(); return '' } })
+    const key = await launcher.specKey!(CTX)
+    expect(binary).not.toHaveBeenCalled()
+    expect(built).not.toHaveBeenCalled()
+    expect(key).toBe(plan(await createClaudeLauncher(deps).plan(CTX)).spec.key)
+    const out = createClaudeLauncher({ ...deps, binaryResolved: deps.binary, claudeAuth: async () => ({ state: 'logged_out' }) })
+    expect(await out.specKey!(CTX)).toBeNull()
+  })
 
   it('asks for the raw SDK frames telemetry reads, beside the session options, on both branches', async () => {
     const filter = [

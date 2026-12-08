@@ -241,6 +241,12 @@ export interface AcpLaunchPlan {
    */
   requestedModel?: string | null
   /**
+   * What `prepareCredentials` made `spec.key` of, when it added to the
+   * launcher's, so each part can be compared with a later one
+   * (`AcpDriver.nextTurnRestarts`).
+   */
+  keyParts?: { launcher: string; credentials: string }
+  /**
    * Text the driver puts first in the **first `session/prompt` of a new
    * session** — never a loaded or resumed one, whose history (this text
    * included) the engine replays and keeps. For an engine with no
@@ -313,6 +319,13 @@ export interface AcpLauncher {
    */
   plan(ctx: AcpLaunchContext): Promise<AcpPlanResult>
   /**
+   * The `spec.key` a {@link plan} made now would carry, or null when it would
+   * refuse or that cannot be told. Asked by a passive display while the
+   * agent's process is working: it writes, installs, downloads and bootstraps
+   * nothing. Absent: cannot be told.
+   */
+  specKey?(ctx: AcpLaunchContext): Promise<string | null>
+  /**
    * The engine's own readiness rungs, asked only once the folder itself is
    * `ok`, and cheap enough for a list. Absent when the folder is the whole
    * answer — which is the case for OpenCode, whose binary this app will
@@ -369,8 +382,14 @@ export interface OpencodeLauncherDeps {
    * not something a turn should discover twice.
    */
   binary(): Promise<{ path: string; version: string | null }>
-  /** Every credential and folder agent this desktop has, as `configGenerator` wants them. */
-  configInput(userId: string): Promise<EngineConfigInput>
+  /** What {@link binary} would answer without resolving anything, or null ({@link AcpLauncher.specKey}). */
+  binaryResolved?(): Promise<{ path: string; version: string | null } | null>
+  /**
+   * Every credential and folder agent this desktop has, as `configGenerator`
+   * wants them. `readOnly`: for that agent alone, from what is already known,
+   * writing and fetching nothing.
+   */
+  configInput(userId: string, readOnly?: { agentId: string }): Promise<EngineConfigInput>
   /** Where per-agent configs, and Cinna's own OpenCode database, are written — `<userData>/acp`. */
   configRoot(): string
   /** The child environment before this launcher adds to it (the Child Inherit Set). */
@@ -396,10 +415,132 @@ export interface OpencodeLauncherDeps {
  * of.
  */
 export function createOpencodeLauncher(deps: OpencodeLauncherDeps): AcpLauncher {
+  /** The process a launch starts and its key, with nothing written yet. */
+  const processOf = async (ctx: AcpLaunchContext, binary: { path: string; version: string | null }, readOnly?: { agentId: string }) => {
+    const input = await (readOnly ? deps.configInput(ctx.userId, readOnly) : deps.configInput(ctx.userId)).catch((err: unknown) => {
+      logger.warn('could not read this desktop’s engine config inputs', {
+        agentId: ctx.agentId,
+        error: err instanceof Error ? err.message : String(err)
+      })
+      return null
+    })
+    if (!input) {
+      return { error: 'This agent’s credentials and runtime could not be read.' }
+    }
+
+    const mine = input.agents.find((agent) => agent.agentId === ctx.agentId)
+    if (!mine) {
+      // The collector drops an agent whose runtime names another engine, and
+      // the driver only reaches this launcher when the folder names this one
+      // — so the two disagree, which happens for the length of one save while
+      // a manifest is being rewritten.
+      return {
+        error: 'This agent’s runtime changed while the turn was starting. Try again in a moment.'
+      }
+    }
+
+    // Keep only this runtime and explicitly trusted companion modes, with
+    // its provider. Unrelated agent edits must not restart the process. A
+    // synthetic chat may include a no-tools utility mode so a fresh title
+    // session can reuse the same warm process without its chat instructions.
+    const companionIds = deps.companionAgentIds?.(ctx) ?? []
+    const built = buildEngineConfig({
+      // The bundled `cinna-tasks` folder; the agent's own `skills/` travels
+      // on its entry (`EngineAgentInput.skillPaths`).
+      ...(input.skillPaths?.length ? { skillPaths: input.skillPaths } : {}),
+      providers: input.providers.filter((provider) => provider.id === mine.providerId),
+      agents: [mine, ...input.agents.filter((agent) =>
+        agent.agentId !== mine.agentId && companionIds.includes(agent.agentId) && agent.providerId === mine.providerId)]
+    })
+    const skipped = built.skippedAgents.find((agent) => agent.agentId === ctx.agentId)
+    if (skipped) return { error: describeEngineSkip(skipped.code) }
+
+    const agentKey = built.agentKeys.get(ctx.agentId)
+    const model = built.agentModels.get(ctx.agentId)
+    if (!agentKey || !model) {
+      // Unreachable while `skippedAgents` is the only way out of the builder,
+      // and asserted rather than assumed: the alternative is a session that
+      // silently runs OpenCode's own `build` agent — a general coding
+      // assistant with this folder as its cwd — instead of the user's.
+      logger.error('the engine config named no entry for an agent it did not skip', {
+        agentId: ctx.agentId
+      })
+      return { error: 'This agent could not be prepared for the engine.' }
+    }
+    const modelRef = `${model.providerID}/${model.id}`
+
+    // **The model, stated in the config as well as on the session.** The
+    // agent entry's `model` is ignored over ACP (spike Q1), so without a
+    // top-level `model` a session starts on whatever the engine picks first
+    // — and picks it silently.
+    //
+    // **The user's own Claude and agent skills stay out.** OpenCode's
+    // built-in `opencode.config.compatibility` plugin reads
+    // `~/.claude/skills` and `~/.agents/skills` (and a project's `.claude` /
+    // `.agents` skills) into every session; the `-` entry turns that plugin
+    // off. Probed on 2.0.27: both personal folders gone, the kit's skill
+    // (`skills.paths`) still listed, no warning. The project folders go too,
+    // which is accepted. 2.0.30 brought back `OPENCODE_DISABLE_CLAUDE_CODE`
+    // and `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`; they stay unset, since the
+    // plugin entry alone still keeps both folders out on 2.2.5
+    // (`opencode.launch.personal-skills`). `OPENCODE_TEST_HOME` would also
+    // move `~/…` for read/edit and the shell, and the cloud credential
+    // lookups.
+    const config = { ...built.config, model: modelRef, plugins: [OPENCODE_NO_COMPATIBILITY_PLUGIN] }
+    const dir = join(deps.configRoot(), 'opencode', configDirName(ctx.agentId))
+    const configPath = join(dir, 'opencode.json')
+    const database = opencodeDatabasePath(deps.configRoot())
+    const digest = digestEngineConfig({ ...built, config })
+    const env: Record<string, string> = {
+      ...(await deps.childEnv()),
+      // **Both variables, for the reason the shared engine's manager used to
+      // length.** `OPENCODE_CONFIG` is read only by the v1 loader; the v2
+      // loader — the one behind every session's model resolution — builds its
+      // document set from the config *directory* plus a walk up from the
+      // session's own location, and consults `OPENCODE_CONFIG` nowhere. A
+      // folder agent's session is located in the user's folder, which this
+      // config is deliberately nowhere near.
+      OPENCODE_CONFIG: configPath,
+      OPENCODE_CONFIG_DIR: dir,
+      // We pin and verify the binary; an engine that replaces itself
+      // underneath that pin is what the checksum exists to prevent.
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+      // **Cinna's sessions in Cinna's own database**, not the user's shared
+      // `~/.local/share/opencode/opencode.db`, which 2.x would otherwise
+      // migrate and write in place. A chat whose session id lives in that
+      // shared database misses on `session/load` and starts a fresh engine
+      // session (its transcript stays). Only the database moves: logs and
+      // shell output captures still go to XDG data, which is accepted —
+      // `XDG_DATA_HOME` would leak into every shell command the agent runs.
+      OPENCODE_DB: database,
+      ...built.env
+    }
+    const key = specKey([
+      binary.path,
+      binary.version ?? '',
+      'acp',
+      digest.config,
+      digest.env,
+      configPath,
+      database,
+      // The inherited PATH decides which `git` the engine runs — the
+      // developer-tool shims come and go with Apple's command line tools.
+      env.PATH ?? ''
+    ])
+    return { mine, agentKey, modelRef, config, dir, configPath, database, env, key }
+  }
+
   return {
     id: 'opencode',
     // Pinned OpenCode opened a `write` with `{}` and never said another word.
     toolStallMs: ACP_TOOL_STALL_MS,
+
+    async specKey(ctx) {
+      const binary = ctx.folder ? await deps.binaryResolved?.() : null
+      if (!binary) return null
+      const launch = await processOf(ctx, binary, { agentId: ctx.agentId })
+      return launch.error === undefined ? launch.key : null
+    },
 
     async plan(ctx) {
       if (!ctx.folder) return { error: 'This launcher requires a local agent folder.' }
@@ -418,79 +559,9 @@ export function createOpencodeLauncher(deps: OpencodeLauncherDeps): AcpLauncher 
         return { error: message }
       }
 
-      const input = await deps.configInput(ctx.userId).catch((err: unknown) => {
-        logger.warn('could not read this desktop’s engine config inputs', {
-          agentId: ctx.agentId,
-          error: err instanceof Error ? err.message : String(err)
-        })
-        return null
-      })
-      if (!input) {
-        return { error: 'This agent’s credentials and runtime could not be read.' }
-      }
-
-      const mine = input.agents.find((agent) => agent.agentId === ctx.agentId)
-      if (!mine) {
-        // The collector drops an agent whose runtime names another engine, and
-        // the driver only reaches this launcher when the folder names this one
-        // — so the two disagree, which happens for the length of one save while
-        // a manifest is being rewritten.
-        return {
-          error: 'This agent’s runtime changed while the turn was starting. Try again in a moment.'
-        }
-      }
-
-      // Keep only this runtime and explicitly trusted companion modes, with
-      // its provider. Unrelated agent edits must not restart the process. A
-      // synthetic chat may include a no-tools utility mode so a fresh title
-      // session can reuse the same warm process without its chat instructions.
-      const companionIds = deps.companionAgentIds?.(ctx) ?? []
-      const built = buildEngineConfig({
-        // The bundled `cinna-tasks` folder; the agent's own `skills/` travels
-        // on its entry (`EngineAgentInput.skillPaths`).
-        ...(input.skillPaths?.length ? { skillPaths: input.skillPaths } : {}),
-        providers: input.providers.filter((provider) => provider.id === mine.providerId),
-        agents: [mine, ...input.agents.filter((agent) =>
-          agent.agentId !== mine.agentId && companionIds.includes(agent.agentId) && agent.providerId === mine.providerId)]
-      })
-      const skipped = built.skippedAgents.find((agent) => agent.agentId === ctx.agentId)
-      if (skipped) return { error: describeEngineSkip(skipped.code) }
-
-      const agentKey = built.agentKeys.get(ctx.agentId)
-      const model = built.agentModels.get(ctx.agentId)
-      if (!agentKey || !model) {
-        // Unreachable while `skippedAgents` is the only way out of the builder,
-        // and asserted rather than assumed: the alternative is a session that
-        // silently runs OpenCode's own `build` agent — a general coding
-        // assistant with this folder as its cwd — instead of the user's.
-        logger.error('the engine config named no entry for an agent it did not skip', {
-          agentId: ctx.agentId
-        })
-        return { error: 'This agent could not be prepared for the engine.' }
-      }
-      const modelRef = `${model.providerID}/${model.id}`
-
-      // **The model, stated in the config as well as on the session.** The
-      // agent entry's `model` is ignored over ACP (spike Q1), so without a
-      // top-level `model` a session starts on whatever the engine picks first
-      // — and picks it silently.
-      //
-      // **The user's own Claude and agent skills stay out.** OpenCode's
-      // built-in `opencode.config.compatibility` plugin reads
-      // `~/.claude/skills` and `~/.agents/skills` (and a project's `.claude` /
-      // `.agents` skills) into every session; the `-` entry turns that plugin
-      // off. Probed on 2.0.27: both personal folders gone, the kit's skill
-      // (`skills.paths`) still listed, no warning. The project folders go too,
-      // which is accepted. 2.0.30 brought back `OPENCODE_DISABLE_CLAUDE_CODE`
-      // and `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`; they stay unset, since the
-      // plugin entry alone still keeps both folders out on 2.2.5
-      // (`opencode.launch.personal-skills`). `OPENCODE_TEST_HOME` would also
-      // move `~/…` for read/edit and the shell, and the cloud credential
-      // lookups.
-      const config = { ...built.config, model: modelRef, plugins: [OPENCODE_NO_COMPATIBILITY_PLUGIN] }
-      const dir = join(deps.configRoot(), 'opencode', configDirName(ctx.agentId))
-      const configPath = join(dir, 'opencode.json')
-      const database = opencodeDatabasePath(deps.configRoot())
+      const launch = await processOf(ctx, binary)
+      if (launch.error !== undefined) return { error: launch.error }
+      const { mine, agentKey, modelRef, config, dir, configPath, database, env, key } = launch
       try {
         mkdirSync(dir, { recursive: true })
         // Before spawn, always: 2.x given an `OPENCODE_DB` whose directory is
@@ -512,31 +583,6 @@ export function createOpencodeLauncher(deps: OpencodeLauncherDeps): AcpLauncher 
         return { error: 'This agent’s engine configuration could not be written.' }
       }
 
-      const digest = digestEngineConfig({ ...built, config })
-      const env: Record<string, string> = {
-        ...(await deps.childEnv()),
-        // **Both variables, for the reason the shared engine's manager used to
-        // length.** `OPENCODE_CONFIG` is read only by the v1 loader; the v2
-        // loader — the one behind every session's model resolution — builds its
-        // document set from the config *directory* plus a walk up from the
-        // session's own location, and consults `OPENCODE_CONFIG` nowhere. A
-        // folder agent's session is located in the user's folder, which this
-        // config is deliberately nowhere near.
-        OPENCODE_CONFIG: configPath,
-        OPENCODE_CONFIG_DIR: dir,
-        // We pin and verify the binary; an engine that replaces itself
-        // underneath that pin is what the checksum exists to prevent.
-        OPENCODE_DISABLE_AUTOUPDATE: '1',
-        // **Cinna's sessions in Cinna's own database**, not the user's shared
-        // `~/.local/share/opencode/opencode.db`, which 2.x would otherwise
-        // migrate and write in place. A chat whose session id lives in that
-        // shared database misses on `session/load` and starts a fresh engine
-        // session (its transcript stays). Only the database moves: logs and
-        // shell output captures still go to XDG data, which is accepted —
-        // `XDG_DATA_HOME` would leak into every shell command the agent runs.
-        OPENCODE_DB: database,
-        ...built.env
-      }
       // **Questions: `elicitation.form` is declared.** OpenCode always
       // registers its `question` tool and bridges it to `elicitation/create`
       // for a client that declares form elicitation (probed on 2.0.27; the
@@ -557,18 +603,7 @@ export function createOpencodeLauncher(deps: OpencodeLauncherDeps): AcpLauncher 
         args: ['acp'],
         env,
         cwd: ctx.folder.path,
-        key: specKey([
-          binary.path,
-          binary.version ?? '',
-          'acp',
-          digest.config,
-          digest.env,
-          configPath,
-          database,
-          // The inherited PATH decides which `git` the engine runs — the
-          // developer-tool shims come and go with Apple's command line tools.
-          env.PATH ?? ''
-        ]),
+        key,
         // See {@link OPENCODE_EARLY_EXIT_RETRY}; the bootstrap below inherits it.
         earlyExitRetry: OPENCODE_EARLY_EXIT_RETRY
       }
@@ -770,6 +805,8 @@ export interface ClaudeLauncherDeps {
    * as its user-facing sentence rather than thrown.
    */
   binary(): Promise<{ path: string } | { error: string }>
+  /** What {@link binary} would answer without resolving anything, or null ({@link AcpLauncher.specKey}). */
+  binaryResolved?(): Promise<{ path: string } | null>
   /** Free, and never starts a download. `fresh` retries a failed install. */
   binaryKnown(options?: ReadinessOptions): Promise<CodexBinaryKnown>
   /** Whether that install is logged in. Only a definite `logged_out` refuses. */
@@ -945,10 +982,62 @@ export function createClaudeLauncher(deps: ClaudeLauncherDeps): AcpLauncher {
     return { state: 'ok', reason: null }
   }
 
+  /** The process a launch starts and its key: the login, the adapter and the environment, nothing of the session. */
+  const processOf = async (claudePath: string) => {
+    // **API mode never falls back to the subscription**: no credential is a
+    // refused turn, and no login check applies (the key is the login).
+    const launch = await launchAuthOf(deps)
+    if ('error' in launch) return { error: launch.error }
+    const apiKey = launch.mode === 'api_key' ? launch.credential : null
+    if (!apiKey) {
+      const auth = await deps.claudeAuth().catch(() => null)
+      if (auth?.state === 'logged_out') return { error: describeEngineSkip('claude_not_logged_in') }
+    }
+
+    let adapter: string
+    try {
+      adapter = deps.adapterEntry()
+    } catch (err) {
+      // A packaging fault, not a user's problem — but it has to say something
+      // rather than fail as a protocol timeout thirty seconds later.
+      logger.error('the Claude ACP adapter is missing from this installation', {
+        error: err instanceof Error ? err.message : String(err)
+      })
+      return { error: 'The Claude adapter is missing from this installation.' }
+    }
+
+    const runtime = deps.nodeRuntime()
+    const env: Record<string, string> = {
+      ...(await deps.claudeEnv(apiKey)),
+      ...runtime.env,
+      // **The pinned binary, never the adapter's bundled one.** Left unset,
+      // the adapter runs a `claude` it ships itself (2.1.257 in the probe) —
+      // an accidental, invisible second Claude Code at a version nobody
+      // checked. `electron-builder.yml` also refuses to ship that copy; this
+      // is the half that makes the refusal safe. The login is unaffected by
+      // which file this is: it follows HOME, not the binary.
+      CLAUDE_CODE_EXECUTABLE: claudePath
+    }
+
+    // The environment is the one input whose corruption is invisible in the
+    // result, so the value actually handed over is checked — names only.
+    const leaked = auditClaudeEnv(env, { apiKey: !!apiKey })
+    if (leaked.length > 0) logger.warn('the Claude child environment carries auth variables it should not', { names: leaked })
+    const key = specKey([runtime.command, ...runtime.args, adapter, claudePath, envDigest(env)])
+    return { apiKey, runtime, adapter, env, key, authFingerprint: launch.fingerprint }
+  }
+
   return {
     id: 'claude',
     endsTurnsWithCostedUsage: true,
     readiness,
+
+    async specKey(ctx) {
+      const binary = ctx.folder ? await deps.binaryResolved?.() : null
+      if (!binary) return null
+      const launch = await processOf(binary.path)
+      return launch.error === undefined ? launch.key : null
+    },
 
     authError(error) {
       if (!isAcpAuthRefusal(error)) return null
@@ -967,46 +1056,9 @@ export function createClaudeLauncher(deps: ClaudeLauncherDeps): AcpLauncher {
       // not remembered: the next turn simply tries again.
       const binary = await deps.binary().catch((): { error: string } => ({ error: CLAUDE_NOT_INSTALLED }))
       if ('error' in binary) return { error: binary.error }
-      const claudePath = binary.path
-      // **API mode never falls back to the subscription**: no credential is a
-      // refused turn, and no login check applies (the key is the login).
-      const launch = await launchAuthOf(deps)
-      if ('error' in launch) return { error: launch.error }
-      const apiKey = launch.mode === 'api_key' ? launch.credential : null
-      if (!apiKey) {
-        const auth = await deps.claudeAuth().catch(() => null)
-        if (auth?.state === 'logged_out') return { error: describeEngineSkip('claude_not_logged_in') }
-      }
-
-      let adapter: string
-      try {
-        adapter = deps.adapterEntry()
-      } catch (err) {
-        // A packaging fault, not a user's problem — but it has to say something
-        // rather than fail as a protocol timeout thirty seconds later.
-        logger.error('the Claude ACP adapter is missing from this installation', {
-          error: err instanceof Error ? err.message : String(err)
-        })
-        return { error: 'The Claude adapter is missing from this installation.' }
-      }
-
-      const runtime = deps.nodeRuntime()
-      const env: Record<string, string> = {
-        ...(await deps.claudeEnv(apiKey)),
-        ...runtime.env,
-        // **The pinned binary, never the adapter's bundled one.** Left unset,
-        // the adapter runs a `claude` it ships itself (2.1.257 in the probe) —
-        // an accidental, invisible second Claude Code at a version nobody
-        // checked. `electron-builder.yml` also refuses to ship that copy; this
-        // is the half that makes the refusal safe. The login is unaffected by
-        // which file this is: it follows HOME, not the binary.
-        CLAUDE_CODE_EXECUTABLE: claudePath
-      }
-
-      // The environment is the one input whose corruption is invisible in the
-      // result, so the value actually handed over is checked — names only.
-      const leaked = auditClaudeEnv(env, { apiKey: !!apiKey })
-      if (leaked.length > 0) logger.warn('the Claude child environment carries auth variables it should not', { names: leaked })
+      const launch = await processOf(binary.path)
+      if (launch.error !== undefined) return { error: launch.error }
+      const { apiKey, runtime, adapter, env, key, authFingerprint } = launch
 
       // **The fork**, on the mode the caller derived rather than on what kind
       // of folder this is. An isolated session is a harness the desktop built,
@@ -1055,8 +1107,8 @@ export function createClaudeLauncher(deps: ClaudeLauncherDeps): AcpLauncher {
           args: [...runtime.args, adapter],
           env,
           cwd: ctx.folder.path,
-          key: specKey([runtime.command, ...runtime.args, adapter, claudePath, envDigest(env)]),
-          authFingerprint: launch.fingerprint
+          key,
+          authFingerprint
         },
         expectedAuth: apiKey ? 'api_key' : 'account',
         init: {

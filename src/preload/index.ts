@@ -250,7 +250,7 @@ import {
   type TaskDispatchRunResult,
   type TaskDispatchUpdateResult
 } from '../shared/taskDispatch'
-import { AGENT_SESSIONS_CHANGED_CHANNEL, type AgentActiveSessionsResult, type ChatLastRunResult } from '../shared/agentSessions'
+import { AGENT_SESSIONS_CHANGED_CHANNEL, type AgentActiveSessionsResult, type AgentBackgroundWorkResult, type ChatLastRunResult } from '../shared/agentSessions'
 import type { TaskDelegationsDto } from '../shared/delegations'
 import type { HandoverDto, HandoverIgnoreCheck, HandoverSetting } from '../shared/handovers'
 import type {
@@ -1979,6 +1979,8 @@ const api = {
     active: (): Promise<AgentActiveSessionsResult> => ipcRenderer.invoke('agentSessions:active'),
     /** What the chat's last run used beside what its agent uses now. */
     lastRun: (chatId: string, agentId: string): Promise<ChatLastRunResult> => ipcRenderer.invoke('agentSessions:last-run', chatId, agentId),
+    /** Whether a message to the agent, in this chat (null: a new one), restarts it and stops its background work. */
+    backgroundWork: (agentId: string, chatId: string | null): Promise<AgentBackgroundWorkResult> => ipcRenderer.invoke('agentSessions:background-work', agentId, chatId),
     /** Told whenever a turn takes or lets go of a chat; re-read on it. Returns an unsubscribe function. */
     onChanged: (handler: () => void): (() => void) => {
       const listener = (): void => handler()

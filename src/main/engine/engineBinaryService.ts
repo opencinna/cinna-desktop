@@ -215,6 +215,12 @@ export interface EngineBinaryService {
    * which for a managed copy means it is downloaded again.
    */
   ensure(): Promise<ResolvedEngineBinary>
+  /**
+   * What {@link ensure} would answer from memory, or null where it would have
+   * to resolve (nobody has yet, the path in Settings moved, the file is gone or
+   * changed). Never starts or waits for a resolution, so it never downloads.
+   */
+  resolved(): Promise<ResolvedEngineBinary | null>
   /** Resolve again from scratch — Settings' *Check again*. */
   refresh(): Promise<EngineBinaryState>
   /** Called with the new state whenever it changes. Returns unsubscribe. */
@@ -316,21 +322,28 @@ export function createEngineBinaryService(
     return run
   }
 
+  /** The remembered file is still there, and still the one that was resolved. */
+  const unchanged = async (binary: ResolvedEngineBinary): Promise<boolean> =>
+    (!deps.exists || (await deps.exists(binary.path))) &&
+    (!binary.fingerprint || !deps.fingerprint || (await deps.fingerprint(binary.path)) === binary.fingerprint)
+
   return {
     state: () => state,
+    resolved: async () => {
+      if (!pending || state.state !== 'ready' || pendingFor !== deps.configuredPath()) return null
+      const binary = await pending.catch(() => null)
+      return binary && (await unchanged(binary)) ? binary : null
+    },
     ensure: function ensure(): Promise<ResolvedEngineBinary> {
       const configured = deps.configuredPath()
       if (!pending || pendingFor !== configured) return start(configured)
       const remembered = pending
       if (!deps.exists) return remembered
-      const exists = deps.exists
       // A failure passes straight through, as before: it was never cached.
       return remembered.then(async (binary) => {
         // A PATH copy that updated itself is "gone" in the way that matters:
         // the next resolution gates its version again, and downloads if it moved.
-        const same = async (): Promise<boolean> =>
-          !binary.fingerprint || !deps.fingerprint || (await deps.fingerprint(binary.path)) === binary.fingerprint
-        if ((await exists(binary.path)) && (await same())) {
+        if (await unchanged(binary)) {
           if (binary.source === 'managed' && deps.markUsed && now() - markedUsedAt >= MARK_USED_INTERVAL_MS) {
             markedUsedAt = now()
             await deps.markUsed(dirname(binary.path))

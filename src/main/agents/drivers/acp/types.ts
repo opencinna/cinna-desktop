@@ -364,6 +364,11 @@ export interface AcpProcessPool {
   /** Read-only warm lookup: never starts/replaces a process for a background utility. */
   peek?(agentId: string, specKey: string): AcpConnection | undefined
   /**
+   * The spec key of the agent's live process, or null. Null too for one a
+   * retire marked: it stops on its last release, whatever is sent next.
+   */
+  liveKey?(agentId: string): string | null
+  /**
    * The live connection for an agent: the running one when its spec key still
    * matches, else a fresh start. Concurrent calls for one agent share one start.
    * A live process that cannot serve the call (its key moved, or a retire marked

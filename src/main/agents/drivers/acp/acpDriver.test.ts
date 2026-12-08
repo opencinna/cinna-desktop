@@ -159,7 +159,7 @@ interface WorldOptions {
   /** The launcher's own login report, for session telemetry (Codex). */
   telemetryAuth?: AcpLauncher['telemetryAuth']
   /** More launcher hooks (`authError`, `refusePrompt`). */
-  launcherExtra?: Partial<Pick<AcpLauncher, 'authError' | 'loginGoneAfter' | 'refusePrompt' | 'turnEndError'>>
+  launcherExtra?: Partial<Pick<AcpLauncher, 'authError' | 'loginGoneAfter' | 'refusePrompt' | 'turnEndError' | 'specKey'>>
   /** The plan's `firstPromptPreamble`. */
   preamble?: string
   /** The plan's `sessionCwd`. */
@@ -2037,6 +2037,72 @@ describe('what a turn was started on', () => {
     expect(result.error).toBeUndefined()
     expect(replayTranscript).toHaveBeenCalledTimes(1)
     expect(w.sessions.get(CHAT_ID)).toBe('ses_fake')
+  })
+})
+
+describe('whether the next message restarts the agent', () => {
+  /** A world whose process runs on key `one`; `now` is what the settings say after it. */
+  async function started(deps: Partial<AcpDriverDeps> = {}) {
+    const now = { engine: 'opencode' as AcpLauncherId, key: 'one' as string | null, enabled: true }
+    const specKey = vi.fn(async () => now.key)
+    const folder = { ...FOLDER, get enabled() { return now.enabled }, get runtime() { return { engine: now.engine } } } as AcpFolderView
+    const codex = { id: 'codex', plan: vi.fn(), specKey: vi.fn() } as unknown as AcpLauncher
+    const w = world({ script: SAYS_HELLO, folder, specKey: () => 'one', launcherExtra: { specKey }, deps })
+    const own = w.deps.launcher
+    w.deps.launcher = (id) => id === 'codex' ? codex : own(id)
+    const restarts = () => (w.driver as AcpDriver).nextTurnRestarts(USER_ID, ROW)
+    expect(await restarts()).toBe(false)
+    expect((await w.run()).error).toBeUndefined()
+    return { w, now, specKey, codex, restarts }
+  }
+
+  it('is what its key says, and no longer once the setting is back or the process is gone', async () => {
+    const { w, now, specKey, restarts } = await started()
+    expect(await restarts()).toBe(false)
+    now.key = 'two'
+    expect(await restarts()).toBe(true)
+    now.key = 'one'
+    expect(await restarts()).toBe(false)
+    // A plan that would refuse stops nothing.
+    now.key = null
+    expect(await restarts()).toBe(false)
+    specKey.mockRejectedValueOnce(new Error('unreadable'))
+    expect(await restarts()).toBe(false)
+    now.key = 'two'
+    now.enabled = false
+    expect(await restarts()).toBe(false)
+    now.enabled = true
+    w.pool.retire(AGENT_ID)
+    expect(await restarts()).toBe(false)
+  })
+
+  it('is no for an agent that is not a folder or a vault (a custom or remote one)', async () => {
+    const { w, now, restarts } = await started()
+    now.key = 'two'
+    expect(await restarts()).toBe(true)
+    w.deps.readRuntime = () => ({ type: 'custom' }) as never
+    expect(await restarts()).toBe(false)
+  })
+
+  it('is yes for another engine, which is never planned or asked', async () => {
+    const { now, codex, restarts } = await started()
+    now.engine = 'codex'
+    expect(await restarts()).toBe(true)
+    expect(codex.plan).not.toHaveBeenCalled()
+    expect(codex.specKey).not.toHaveBeenCalled()
+  })
+
+  it('compares the credentials’ part of the key on its own, and only when it can be told', async () => {
+    let credentials: string | null = ':credentials:a'
+    const { restarts } = await started({
+      prepareCredentials: async (_agent, plan) => ({ ...plan, keyParts: { launcher: plan.spec.key, credentials: ':credentials:a' }, spec: { ...plan.spec, key: `${plan.spec.key}:credentials:a:github-identity:u` } }),
+      credentialsKey: async () => credentials
+    })
+    expect(await restarts()).toBe(false)
+    credentials = ':credentials:a:broker'
+    expect(await restarts()).toBe(true)
+    credentials = null
+    expect(await restarts()).toBe(false)
   })
 })
 

@@ -238,6 +238,17 @@ const VAULT_TIER_MODEL: Readonly<Record<VaultEngine, (tier: WorkComplexity) => s
   antigravity: (tier) => ANTIGRAVITY_API_KEY_TIER_MODEL[tier]
 }
 
+/** A vault plan only asks the open vault (no prompt, and its lock window is not restarted), so its key is read by planning. */
+export function withVaultSpecKey(launcher: AcpLauncher): AcpLauncher {
+  return {
+    ...launcher,
+    async specKey(ctx) {
+      const plan = await launcher.plan(ctx)
+      return 'error' in plan ? null : plan.spec.key
+    }
+  }
+}
+
 /** Claude in a vault. */
 export function createVaultClaudeLauncher(deps: VaultLauncherDeps): AcpLauncher {
   return {

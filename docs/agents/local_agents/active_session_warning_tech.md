@@ -7,8 +7,8 @@ Behaviour and rules: [The Active-Session Warning](active_session_warning.md).
 | Layer | Files |
 |---|---|
 | Shared | `src/shared/agentSessions.ts` — `AgentActiveSession` (`agentId`, `chatId`, `title`, `startedAt?`), `AgentActiveSessionsResult`, `AGENT_SESSIONS_CHANGED_CHANNEL` (`agentSessions:changed`) |
-| Service (Hub core) | `src/main/services/activeAgentSessions.ts` — `activeAgentSessions(profileUserId)`, `liveAgentIds(profileUserId)`; `src/main/services/taskRunnerState.ts` — `onTaskRunnerWorkingChanged` |
-| IPC | `src/main/ipc/agent_sessions.ipc.ts` — `agentSessions:active`, registered in `src/main/ipc/index.ts` |
+| Service (Hub core) | `src/main/services/agentBackgroundWork.ts` — `nextMessageStopsWork`, `installBackgroundWorkWatch`; `src/main/services/activeAgentSessions.ts` — `activeAgentSessions(profileUserId)`, `liveAgentIds(profileUserId)`; `src/main/services/taskRunnerState.ts` — `onTaskRunnerWorkingChanged` |
+| IPC | `src/main/ipc/agent_sessions.ipc.ts` — `agentSessions:active`, `agentSessions:background-work`, registered in `src/main/ipc/index.ts` |
 | Preload | `src/preload/index.ts` — `window.api.agentSessions.active()` / `.onChanged(handler)` (returns an unsubscribe) |
 | Renderer | `src/renderer/src/hooks/useAgentSessions.ts` (`useAgentActiveSessions`, `AGENT_SESSIONS_KEY`); `src/renderer/src/components/agents/AgentActiveSessionNotice.tsx`; `useActiveSessionNotices` in `components/chat/ComposerReadiness.tsx`; mounted by `ChatInput.tsx`, `tasks/TaskView.tsx` (`TaskSessionNotice`) and `agents/local/AgentTasksTab.tsx` |
 
@@ -17,6 +17,7 @@ Behaviour and rules: [The Active-Session Warning](active_session_warning.md).
 - `agentSessions:active` → `{ok: true, sessions}` (newest first), or `{ok: false, code: 'not_activated'}` before a profile is active. Returned as data, because a thrown `DomainError.code` does not survive the bridge; the hook reads a failure as an empty list.
 - `agentSessions:last-run` `(chatId, agentId)` → `{ok: true, running, lastRun}` (`lastRun`: `{last, current, differs}` or null), or `not_activated`; answered by `agentRunModels.ts`. `agentSessions:active` sessions also carry `runsOn` (what the running turn was started on, `differs`, `plannedAt`) and `waiting` (`changed` or `restart`, and the chat it waits on), filled from `agentTurnRegistry.ts`, which the ACP driver feeds (`turnModels`). Used by the Runs with line and the composer rows, not by the warning itself; see [The Local Engine](engine.md#changing-an-agents-model-while-its-own-chat-is-answering)
 - `agentSessions:changed` (push) — sent through `publishEvent` on every `onRunOpened` / `onRunClosed`, when a turn's prompt goes out, when its process wait begins or ends, and whenever a task runner starts or stops *working* in a chat. Carries the chat id; the renderer only re-reads.
+- `agentSessions:background-work` `(agentId, chatId | null)` → `{ok: true, stops}` or `not_activated`; `window.api.agentSessions.backgroundWork`. `stops` is the only thing that leaves main (the work may be in another profile's chat). `nextMessageStopsWork` is false while a turn runs in `chatId`, for custom, remote, development and conductor agents, and unless `acpDriver.nextTurnRestarts` says the process the agent runs would be replaced (live key compared with the launcher's `specKey` and `credentialsKey`; null keys answer false). It reads the work again after that await. `installBackgroundWorkWatch` (started in `hub/core.ts`) pushes `agentSessions:changed` only when an agent starts or stops having such work.
 
 ## Services & Key Methods
 

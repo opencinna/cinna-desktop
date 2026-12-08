@@ -73,6 +73,7 @@ const status = (cinna: CinnaApp) => cinna.page.getByRole('status', { name: 'Agen
 const runsWith = (cinna: CinnaApp) => cinna.page.getByRole('region', { name: 'Runs with' })
 const waitingRow = (cinna: CinnaApp) => status(cinna).getByRole('listitem').filter({ hasText: 'This agent’s settings changed, so your message waits for' })
 const lastRunRow = (cinna: CinnaApp) => status(cinna).getByRole('listitem').filter({ hasText: /The last run used/ })
+const backgroundWorkRow = (cinna: CinnaApp) => status(cinna).getByRole('listitem').filter({ hasText: 'Sending stops this agent’s background work.' })
 
 interface World { agentId: string; folder: string; shot: (name: string) => Promise<void>; info: TestInfo }
 
@@ -363,7 +364,7 @@ test('@live S4 one Codex model → another while the chat runs: the second chat 
   } finally { await dump(cinna, world) }
 })
 
-test('@live S5 Claude leaves a shell command running, Codex is chosen: the next message in the same chat does not hang', async ({ cinna, codexRecords }, info) => {
+test('@live S5 Claude leaves a shell command running, Codex is chosen: the row warns that Send stops it, and the next message in the same chat does not hang', async ({ cinna, codexRecords }, info) => {
   test.setTimeout(10 * 60_000)
   const world = await arrange(cinna, codexRecords, info, CLAUDE)
   const word = codeword()
@@ -384,10 +385,15 @@ test('@live S5 Claude leaves a shell command running, Codex is chosen: the next 
     await cinna.page.locator('.app-sidebar-wrap').getByText(chatA.title, { exact: true }).last().click()
     await expect(lastRunRow(cinna)).toHaveCount(1, { timeout: 15_000 })
     await noticePanelSettled(lastRunRow(cinna))
+    // The engine changed and Claude's shell command still runs: the row warns that Send stops it.
+    await expect(backgroundWorkRow(cinna)).toHaveCount(1, { timeout: 15_000 })
+    await expect(backgroundWorkRow(cinna).getByRole('button', { name: 'Why the background work stops', exact: true })).toBeVisible()
+    await noticePanelSettled(backgroundWorkRow(cinna))
     expect(alive(), 'the command still runs as the message is sent').toBe(true)
     await world.shot('s5-before-send')
     const sentAt = Date.now()
     await recall(cinna, world, 's5b', [word])
+    await expect(backgroundWorkRow(cinna)).toHaveCount(0)
     console.log(`S5 answered ${Date.now() - sentAt} ms after Send; background command alive: ${alive()}, finished: ${existsSync(join(world.folder, 'bg-finished'))}`)
     expectRanOn(cinna, 's5b', 'codex', new RegExp(`^${CODEX_LIVE_MODEL}$`))
     await expect.poll(alive, { timeout: 90_000, message: 'the background command is over' }).toBe(false)

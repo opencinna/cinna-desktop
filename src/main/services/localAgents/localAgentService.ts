@@ -670,7 +670,7 @@ function acquireRuntimeSave(agentId: string): { release: () => void } {
   }
 }
 
-/** A runtime save, told to every window: the watcher says nothing of it while a turn runs, nor ever for a bare agent. */
+/** A runtime or approval save, told to every window: the watcher says nothing of it while a turn runs, nor ever for a bare agent. */
 function runtimeSaved(rootId: string, agentId: string): void {
   publishEvent(LOCAL_AGENT_CHANGED_CHANNEL, { rootId, agentId, reason: 'rescan' } satisfies LocalAgentChangedPayload, 'all')
 }
@@ -2604,6 +2604,7 @@ export const localAgentService = {
     // the choice it had before the click.
     scannerService.markRootDirty(root.id)
     const dto = this.scanFolder(root, agentDir)
+    runtimeSaved(root.id, agentId)
     return this.overlayEnabled(userId, [dto])[0]
   },
 
@@ -2799,6 +2800,7 @@ export const localAgentService = {
     // the choice it had before the click.
     scannerService.markRootDirty(root.id)
     const dto = this.scanFolder(root, agentDir)
+    runtimeSaved(root.id, agentId)
     return this.overlayEnabled(userId, [dto])[0]
   },
 

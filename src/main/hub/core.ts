@@ -48,6 +48,7 @@ import { onRunClosed } from '../services/runExecutionState'
 import { onScheduleRunCompleted } from '../services/localScheduleEvents'
 import { mcpManager } from '../mcp/manager'
 import { installAgentReadiness } from './agentReadiness'
+import { installBackgroundWorkWatch } from '../services/agentBackgroundWork'
 import { chatModeService } from '../services/chatModeService'
 import { shutdownOpencodeBootstraps } from '../agents/drivers/acp/acpLaunchers'
 import { installCloudUpdateFollow } from '../agents/cloudUpdateFollow'
@@ -222,6 +223,8 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
   installClaudeAuthFollow()
   installCredentialReadiness(path => serviceCredentialService.metadataForPath(path))
   installAgentReadiness()
+  // The composer's "Sending stops this agent’s background work" follows that work.
+  installBackgroundWorkWatch()
   // A message's Run resolves the agent's folder where a turn's folder view is built.
   installUserCommandWorkspace(agentCommandWorkspace)
   // Commands run from messages died with the last app; so do their logs.

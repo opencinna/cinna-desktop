@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import type { AgentReadiness } from '../../../../shared/agentDrivers'
 import type { AntigravityAuthStatus, ClaudeApproval } from '../../../../shared/engine'
 import type { ReadinessOptions } from '../driver'
-import type { AcpLauncher } from './acpLaunchers'
+import type { AcpLaunchContext, AcpLauncher } from './acpLaunchers'
 import { ACP_PROTOCOL_VERSION, type AcpRuntimeMode } from './types'
 import type { CodexBinaryKnown } from './codexLauncher'
 import { ANTIGRAVITY_NOT_INSTALLED, antigravityHome, antigravityServerArgs } from './antigravityEnv'
@@ -312,6 +312,8 @@ export interface AntigravityLauncherDeps {
    * A failure is returned as its user-facing sentence.
    */
   binary(): Promise<{ path: string } | { error: string }>
+  /** What {@link binary} would answer without resolving anything, or null ({@link AcpLauncher.specKey}). */
+  binaryResolved?(): Promise<{ path: string } | null>
   /** Free, and never starts a download. `fresh` retries a failed install. */
   binaryKnown(options?: ReadinessOptions): Promise<CodexBinaryKnown>
   /** The user home's login, read where the server keeps it (never by starting it). */
@@ -389,9 +391,32 @@ export function createAntigravityLauncher(deps: AntigravityLauncherDeps): AcpLau
       ? { state: 'not_logged_in', reason: ANTIGRAVITY_NOT_LOGGED_IN, login: 'antigravity' }
       : { state: 'ok', reason: null }
   }
+  /** The server a launch starts and its key; an isolated folder's `home` is only named here, not prepared. */
+  const processOf = async (ctx: AcpLaunchContext, folder: NonNullable<AcpLaunchContext['folder']>, path: string) => {
+    const userEnv = await deps.env()
+    const home = folder.runtimeMode === 'native' ? null : deps.home?.(ctx.userId, ctx.agentId, folder.path) ?? antigravityIsolatedHome(folder.path)
+    const env: Record<string, string> = { ...userEnv, ...(home ? { GEMINI_HOME: home } : {}) }
+    const args = [...antigravityServerArgs(platform)]
+    // The model, the mode and the instructions are per session, so they
+    // stay out of the key: one warm server serves every chat of the agent.
+    const key = createHash('sha256').update(JSON.stringify([
+      path, args, folder.path,
+      Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
+    ])).digest('hex').slice(0, 32)
+    return { userEnv, env, home, args, key }
+  }
   return {
     id: 'antigravity',
     readiness,
+    // The login is left to readiness: a plan asks the keychain afresh, which a display must not.
+    async specKey(ctx) {
+      try {
+        const binary = ctx.folder ? await deps.binaryResolved?.() : null
+        return binary ? (await processOf(ctx, ctx.folder!, binary.path)).key : null
+      } catch {
+        return null
+      }
+    },
     // The server reports no login over ACP; the home's own state says which.
     async telemetryAuth() {
       const auth = await deps.auth().catch(() => null)
@@ -429,11 +454,9 @@ export function createAntigravityLauncher(deps: AntigravityLauncherDeps): AcpLau
         const settings = deps.settings(ctx.userId, ctx.agentId)
         const native = ctx.folder.runtimeMode === 'native'
         phase = 'environment'
-        const userEnv = await deps.env()
-        const env: Record<string, string> = { ...userEnv }
-        if (!native) {
+        const { userEnv, env, home, args, key } = await processOf(ctx, ctx.folder, binary.path)
+        if (home) {
           phase = 'home'
-          const home = deps.home?.(ctx.userId, ctx.agentId, ctx.folder.path) ?? antigravityIsolatedHome(ctx.folder.path)
           prepareAntigravityHome({ home, userHome: antigravityHome(userEnv), platform })
           phase = 'skills'
           const skill = deps.tasksSkill?.() ?? null
@@ -444,17 +467,9 @@ export function createAntigravityLauncher(deps: AntigravityLauncherDeps): AcpLau
           const dashboards = deps.dashboardsSkill?.(ctx.userId, ctx.agentId) ?? null
           if (dashboards?.dir) installAntigravitySkill(home, { name: dashboards.name, dir: dashboards.dir })
           else if (dashboards) removeAntigravitySkill(home, dashboards.name)
-          env.GEMINI_HOME = home
         }
         phase = 'instructions'
         const instructions = deps.systemPrompt(ctx.userId, ctx.agentId, ctx.folder.runtimeMode)
-        const args = [...antigravityServerArgs(platform)]
-        // The model, the mode and the instructions are per session, so they
-        // stay out of the key: one warm server serves every chat of the agent.
-        const key = createHash('sha256').update(JSON.stringify([
-          binary.path, args, ctx.folder.path,
-          Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
-        ])).digest('hex').slice(0, 32)
         return {
           spec: { command: binary.path, args, env, cwd: ctx.folder.path, key },
           // No elicitation: the server never sends `elicitation/create`; its

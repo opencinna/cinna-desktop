@@ -69,5 +69,14 @@ export type ChatLastRunResult =
   | { ok: true; running: boolean; lastRun: ChatLastRun | null }
   | { ok: false; code: 'not_activated'; message: string }
 
-/** Pushed by main whenever a turn or a task runner takes or lets go of a chat, and when a turn's prompt goes out or its wait begins or ends; the renderer re-reads on it. */
+/**
+ * `agentSessions:background-work`. `stops`: the next message to the agent
+ * restarts it and stops work it runs in the background. Only that much leaves
+ * main: the work may be in another profile's chat. Data, never thrown.
+ */
+export type AgentBackgroundWorkResult =
+  | { ok: true; stops: boolean }
+  | { ok: false; code: 'not_activated'; message: string }
+
+/** Pushed by main whenever a turn or a task runner takes or lets go of a chat, when a turn's prompt goes out or its wait begins or ends, and when an agent starts or stops having background work; the renderer re-reads on it. */
 export const AGENT_SESSIONS_CHANGED_CHANNEL = 'agentSessions:changed'

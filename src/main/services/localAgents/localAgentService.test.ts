@@ -2889,6 +2889,18 @@ describe('removing a bare agent', () => {
     expect(localAgentService.setClaudeApproval(USER, agentId, null).desktop.claudeApproval).toBeNull()
   })
 
+  it('tells the windows of each engine’s approval save, which the watcher never sees', async () => {
+    const { onPublishedEvent } = await import('../../host/events')
+    const { LOCAL_AGENT_CHANGED_CHANNEL } = await import('../../../shared/localAgents')
+    const told: unknown[] = []
+    const off = onPublishedEvent(LOCAL_AGENT_CHANGED_CHANNEL, (payload) => told.push(payload))
+    localAgentService.setClaudeApproval(USER, agentId, 'ask')
+    localAgentService.setCodexApproval(USER, agentId, 'auto')
+    localAgentService.setAntigravityApproval(USER, agentId, 'auto')
+    off()
+    expect(told).toEqual(Array(3).fill(expect.objectContaining({ agentId, reason: 'rescan' })))
+  })
+
   it('refuses an approval setting it does not know, rather than storing it', () => {
     // The SDK's own vocabulary has two members that would take the desktop out
     // of the decision entirely. They are not this setting's values.

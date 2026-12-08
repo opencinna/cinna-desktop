@@ -107,6 +107,19 @@ function noFiles(a: { path: string; kind: string }) {
 const broker = (url: string, token: string) => fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' })
 
 describe('Credentials Lock delivery', () => {
+  it('says the engine key’s facts as a turn would, writing nothing', async () => {
+    const a = addAgent('kit')
+    expect(await service.keyFacts(a.id)).toEqual({ generation: (await prepare(a.id)).generation, locked: false })
+    await localToken(a)
+    const { generation, path } = await prepare(a.id)
+    rmSync(path!)
+    expect(await service.keyFacts(a.id)).toEqual({ generation, locked: false })
+    expect(existsSync(path!)).toBe(false)
+    await lockOn(a)
+    expect(await service.keyFacts(a.id)).toEqual({ generation, locked: true })
+    noFiles(a)
+  })
+
   it('turning it on deletes the files, writes none, keeps the generation and switches the env once', async () => {
     const a = addAgent('kit')
     await localToken(a)

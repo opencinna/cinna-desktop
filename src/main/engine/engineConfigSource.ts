@@ -33,7 +33,7 @@ import { tasksSkillInfo } from '../services/tasksSkillService'
 import { artifactsSkillInfo } from '../services/artifacts/artifactsSkill'
 import { dashboardsSkillInfo } from '../services/dashboards/dashboardsSkill'
 import { SKILLS_DIR } from '../kit/skills'
-import { ensureKitAgentSkillsPlugin, type KitAgentSkillsPlugin } from '../services/agentSkillsPlugin'
+import { describeKitAgentSkillsPlugin, ensureKitAgentSkillsPlugin, type KitAgentSkillsPlugin } from '../services/agentSkillsPlugin'
 import { cachedPlugins, type CachedPlugin } from '../services/pluginSkills'
 import { pluginsOffFor } from '../db/agentAddonOff'
 import { readPluginCommand } from '../services/pluginTree'
@@ -238,8 +238,9 @@ async function listLocalModels(): Promise<CachedModel[]> {
  * An agent whose runtime resolves to nothing is still included: `configGenerator`
  * reports it as skipped, which is what lets the Runtime card say *why* an agent
  * cannot run instead of the agent merely being absent from the engine.
+ * `readOnly`: that agent alone, its skills plugin described rather than built.
  */
-export function collectEngineAgents(userId: string): EngineAgentInput[] {
+export function collectEngineAgents(userId: string, readOnly?: { agentId: string }): EngineAgentInput[] {
   // OpenCode reaches the `tasks_*` tools only through `execute`, and the
   // prompt has to say so (`CinnaToolCalls`).
   const context = { ...resolveDesktopPromptContext('opencode'), cinnaCalls: 'codeMode' as const }
@@ -247,6 +248,7 @@ export function collectEngineAgents(userId: string): EngineAgentInput[] {
   const out: EngineAgentInput[] = []
 
   for (const agent of localAgentService.list(userId).agents) {
+    if (readOnly && agent.id !== readOnly.agentId) continue
     // A folder that cannot be read as an agent, or whose contract this build
     // does not understand, is not handed to a model. One that merely fails
     // validation is: chat with it still works, and its findings are shown.
@@ -272,7 +274,7 @@ export function collectEngineAgents(userId: string): EngineAgentInput[] {
     // A kit agent's own skills plugin (only a kit DTO carries `skills`), built
     // before the prompt so the prompt only says "the skill tool has them" when
     // the links folder exists. Scanned fresh by the builder, as Claude's is.
-    const ownPlugin = agent.skills ? ensureKitAgentSkillsPlugin({ id: agent.id, path: agent.path }) : null
+    const ownPlugin = agent.skills ? (readOnly ? describeKitAgentSkillsPlugin : ensureKitAgentSkillsPlugin)({ id: agent.id, path: agent.path }) : null
     // The one kit-versus-bare decision for this agent: it picks the prompt
     // assembler, and the dashboard design pack's read allow follows it, since
     // only the kit assembler names the pack.
@@ -390,10 +392,13 @@ function ownSkills(plugin: KitAgentSkillsPlugin | null): Pick<EngineAgentInput, 
  * the reconcile compares against the same model list the running config was
  * built from, instead of one that drops out whenever a gateway is briefly
  * unreachable and takes the engine down for a restart it did not need.
+ *
+ * `readOnly` answers for that agent alone from what is already known: no model
+ * list is asked for and nothing is written (`AcpLauncher.specKey`).
  */
 export async function collectEngineConfigInput(
   userId: string,
-  options: { refreshModels?: boolean } = {}
+  options: { refreshModels?: boolean; readOnly?: { agentId: string } } = {}
 ): Promise<EngineConfigInput> {
   /**
    * **The cloud catalogue is asked for once, and then never again in this
@@ -422,8 +427,8 @@ export async function collectEngineConfigInput(
    */
   const scope: ModelRefreshScope =
     options.refreshModels === false && cloudCatalogueLoaded ? 'local' : 'all'
-  await refreshModelCache(scope)
-  return { providers: await collectEngineProviders(), agents: collectEngineAgents(userId), skillPaths: collectSkillPaths() }
+  if (!options.readOnly) await refreshModelCache(scope)
+  return { providers: await collectEngineProviders(), agents: collectEngineAgents(userId, options.readOnly), skillPaths: collectSkillPaths() }
 }
 
 /**

@@ -386,8 +386,8 @@ function claudeAdapterEntry(): string {
  */
 function folderSystemPrompt(
   engine: NativeRuntimeEngine
-): (userId: string, agentId: string, mode: AcpRuntimeMode) => string {
-  return (userId, agentId, mode) => {
+): (userId: string, agentId: string, mode: AcpRuntimeMode, readOnly?: boolean) => string {
+  return (userId, agentId, mode, readOnly) => {
     const synthetic = syntheticRuntimeProfiles.get(agentId)
     if (synthetic?.userId === userId) return synthetic.context.instructions
     const utility = aiFunctionProfiles.get(agentId)
@@ -417,7 +417,7 @@ function folderSystemPrompt(
     if (agent.kind === 'bare') return assembleBareAgentPrompt(agent.path, agent.name, context)
     // Codex and Antigravity build no plugin: their pinned skills not on this computer are
     // fetched from here, in the background and once per session (the plugin builder does it too).
-    pinnedSkillAutoFetch.fetchMissing(agentId, agent.skills)
+    if (!readOnly) pinnedSkillAutoFetch.fetchMissing(agentId, agent.skills)
     // "The skill tool has them" only when the plugin carrying them was written;
     // otherwise the prompt points at each `SKILL.md` instead.
     let ownSkills = context.ownSkills
@@ -974,6 +974,7 @@ const acpLaunchers: Partial<Record<AcpLauncherId, AcpLauncher>> = {
         return { error: error instanceof ManagedAssetError ? error.message : CODEX_NOT_INSTALLED }
       }
     },
+    binaryResolved: () => codexBinaryService.resolved(),
     binaryKnown: (options) => codexBinaryKnownFrom({
       state: () => codexBinaryService.state(),
       refresh: () => codexBinaryService.refresh(),
@@ -1023,6 +1024,7 @@ const acpLaunchers: Partial<Record<AcpLauncherId, AcpLauncher>> = {
         return { error: error instanceof ManagedAssetError ? error.message : ANTIGRAVITY_NOT_INSTALLED }
       }
     },
+    binaryResolved: () => antigravityBinaryService.resolved(),
     binaryKnown: (options) => codexBinaryKnownFrom({
       state: () => antigravityBinaryService.state(),
       refresh: () => antigravityBinaryService.refresh(),
@@ -1091,13 +1093,16 @@ const acpLaunchers: Partial<Record<AcpLauncherId, AcpLauncher>> = {
     // on the next turn rather than after a restart, and because the path feeds
     // the launch spec's key, the running child is replaced too.
     binary: () => engineBinaryService.ensure(),
+    binaryResolved: () => engineBinaryService.resolved(),
     // `refreshModels: false` for the same reason the old reconcile passed it:
     // this runs once per turn, and a per-turn fan-out of provider API calls
     // would put network latency in front of every message the user sends. The
     // local credentials are still re-asked, because `ollama pull` happens
     // between one turn and the next.
-    configInput: async (userId) => {
-      const input = await collectEngineConfigInput(userId, { refreshModels: false })
+    configInput: async (userId, readOnly) => {
+      const input = await collectEngineConfigInput(userId, { refreshModels: false, ...(readOnly ? { readOnly } : {}) })
+      // Only ever asked of a folder agent; the rest below are the desktop's own runtimes.
+      if (readOnly) return input
       for (const [agentId, synthetic] of syntheticRuntimeProfiles) {
         if (synthetic.userId !== userId) continue
         const context = synthetic.context
@@ -1134,6 +1139,7 @@ const acpLaunchers: Partial<Record<AcpLauncherId, AcpLauncher>> = {
         return { error: error instanceof ManagedAssetError ? error.message : CLAUDE_NOT_INSTALLED }
       }
     },
+    binaryResolved: () => claudeBinaryService.resolved(),
     binaryKnown: (options) => codexBinaryKnownFrom({
       state: () => claudeBinaryService.state(),
       refresh: () => claudeBinaryService.refresh(),
@@ -1545,7 +1551,14 @@ export const acpDriver = createAcpDriver({
     // serves only turns held for the profile it was launched for (sign-in and sign-out rewrite the
     // file, not the key).
     const identity = githubIdentityKeySuffix(env, prepared.githubEndpoint?.identityProfile)
-    return { ...plan, credentialPrompt: prepared.prompt, spec: { ...plan.spec, env, key: `${plan.spec.key}${credentialKeySuffix(prepared)}${identity}` } }
+    const credentials = credentialKeySuffix(prepared)
+    return { ...plan, credentialPrompt: prepared.prompt, keyParts: { launcher: plan.spec.key, credentials }, spec: { ...plan.spec, env, key: `${plan.spec.key}${credentials}${identity}` } }
+  },
+  credentialsKey: async (agent) => {
+    if (isVaultAgent(agent.id)) return null
+    const { serviceCredentialService } = await import('../../services/serviceCredentials/service')
+    const facts = await serviceCredentialService.keyFacts(agent.id)
+    return facts && credentialKeySuffix({ generation: facts.generation, broker: facts.locked })
   },
   recordModelCatalog: (userId, launcher, metadata, vaultId) => {
     if (isAgentEngine(launcher)) recordRuntimeModelCatalog(userId, launcher, metadata, { vaultId })

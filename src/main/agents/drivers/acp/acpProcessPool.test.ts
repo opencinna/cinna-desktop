@@ -151,6 +151,19 @@ describe('createAcpProcessPool', () => {
     expect(connection.disposals).toBe(1)
   })
 
+  it('reads the live process’s key: none before a start, after an exit, or once a retire marked it', async () => {
+    const { pool } = poolWith([stubConnection(1)])
+    expect(pool.liveKey?.('a')).toBeNull()
+    const release = pool.hold('a')
+    await pool.acquire('a', spec('one'), INIT)
+    expect(pool.liveKey?.('a')).toBe('one')
+    pool.retire('a')
+    expect(pool.status('a').state).toBe('running')
+    expect(pool.liveKey?.('a')).toBeNull()
+    release()
+    expect(pool.liveKey?.('a')).toBeNull()
+  })
+
   it('keeps a utility hold alive after the last chat owner leaves', async () => {
     const connection = stubConnection(42)
     const { pool } = poolWith([connection])

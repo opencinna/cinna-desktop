@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { AgentReadiness } from '../../../../shared/agentDrivers'
 import type { ClaudeApproval, CodexAuthStatus } from '../../../../shared/engine'
 import type { ReadinessOptions } from '../driver'
-import type { AcpLauncher } from './acpLaunchers'
+import type { AcpLaunchContext, AcpLauncher } from './acpLaunchers'
 import { ACP_PROTOCOL_VERSION, type AcpRuntimeMode } from './types'
 import { airClientMeta } from './acpActivity'
 import { codexTelemetryAuth } from './acpTelemetry'
@@ -83,6 +83,8 @@ export interface CodexLauncherDeps {
    * launcher's catch-all below deliberately discards thrown messages.
    */
   binary(): Promise<{ path: string } | { error: string }>
+  /** What {@link binary} would answer without resolving anything, or null ({@link AcpLauncher.specKey}). */
+  binaryResolved?(): Promise<{ path: string } | null>
   /** Free, and never starts a download. `fresh` retries a failed install. */
   binaryKnown(options?: ReadinessOptions): Promise<CodexBinaryKnown>
   auth(options?: ReadinessOptions): Promise<CodexAuthStatus>
@@ -106,9 +108,9 @@ export interface CodexLauncherDeps {
    * **isolated** folder's whole assembled document, or a **native** folder's
    * desktop context alone, because Codex reads that folder's `AGENTS.md`
    * itself. Read on every plan, so an edited folder takes effect on the next
-   * turn.
+   * turn. `readOnly`: starts no fetch of a missing pinned skill.
    */
-  systemPrompt(userId: string, agentId: string, mode: AcpRuntimeMode): string
+  systemPrompt(userId: string, agentId: string, mode: AcpRuntimeMode, readOnly?: boolean): string
   settings(userId: string, agentId: string): {
     model: string | null; effort: string; approval: ClaudeApproval
     /**
@@ -168,8 +170,59 @@ export function createCodexLauncher(deps: CodexLauncherDeps): AcpLauncher {
       ? { state: 'not_logged_in', reason: CODEX_NOT_LOGGED_IN, login: 'codex' }
       : { state: 'ok', reason: null }
   }
+  /** The process a launch starts and its key; `at` names the step, for the log of one that throws. */
+  const processOf = async (ctx: AcpLaunchContext, folder: NonNullable<AcpLaunchContext['folder']>, path: string, at: (phase: string) => void, readOnly = false) => {
+    at('readiness')
+    if (await loggedOut()) return { error: CODEX_NOT_LOGGED_IN }
+    let adapter: string
+    try { adapter = deps.adapterEntry() } catch {
+      logger.error('The Codex ACP adapter is missing from this installation', { agentId: ctx.agentId })
+      return { error: 'The Codex adapter is missing from this installation. Reinstall Cinna Desktop.' }
+    }
+    at('settings')
+    const settings = deps.settings(ctx.userId, ctx.agentId)
+    // Ask for approval is `workspace-write`: edit the folder, ask before
+    // writing outside it. codex-acp 2.0 made `read-only` a real read-only
+    // sandbox; `workspace-write` is what `read-only` was before.
+    const modeId = settings.approval === 'auto' ? 'agent' : 'workspace-write'
+    at('instructions')
+    const config = {
+      // An isolated folder's whole assembled prompt; on the native branch
+      // the desktop's context only, since Codex loads that folder's
+      // `AGENTS.md` and the user's `~/.codex/config.toml` by itself,
+      // exactly as it does for a terminal session there.
+      developer_instructions: deps.systemPrompt(ctx.userId, ctx.agentId, folder.runtimeMode, ...(readOnly ? [true] : [])),
+      ...(settings.model ? { model: settings.model } : {}),
+      model_reasoning_effort: settings.effort,
+      ...CODEX_SHELL_CONFIG,
+      ...codexSandboxConfig(settings.network)
+    }
+    at('runtime')
+    const runtime = deps.nodeRuntime()
+    at('environment')
+    const env = {
+      ...await deps.env(), ...runtime.env,
+      CODEX_PATH: path, CODEX_CONFIG: JSON.stringify(config), INITIAL_AGENT_MODE: modeId
+    }
+    // A changed prompt/model/effort must replace the pooled process, including on resume.
+    const key = createHash('sha256').update(JSON.stringify([
+      runtime.command, runtime.args, adapter, folder.path,
+      Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
+    ])).digest('hex').slice(0, 32)
+    return { settings, modeId, runtime, adapter, env, key }
+  }
   return {
     id: 'codex', readiness,
+    async specKey(ctx) {
+      const binary = ctx.folder ? await deps.binaryResolved?.() : null
+      if (!binary) return null
+      try {
+        const launch = await processOf(ctx, ctx.folder!, binary.path, () => {}, true)
+        return launch.error === undefined ? launch.key : null
+      } catch {
+        return null
+      }
+    },
     authError(error) {
       if (!isAcpAuthRefusal(error)) return null
       let apiKey = false
@@ -204,44 +257,9 @@ export function createCodexLauncher(deps: CodexLauncherDeps): AcpLauncher {
         // is not remembered: the next turn simply tries again.
         const binary = await deps.binary()
         if ('error' in binary) return { error: binary.error }
-        const path = binary.path
-        phase = 'readiness'
-        if (await loggedOut()) return { error: CODEX_NOT_LOGGED_IN }
-        let adapter: string
-        try { adapter = deps.adapterEntry() } catch {
-          logger.error('The Codex ACP adapter is missing from this installation', { agentId: ctx.agentId })
-          return { error: 'The Codex adapter is missing from this installation. Reinstall Cinna Desktop.' }
-        }
-        phase = 'settings'
-        const settings = deps.settings(ctx.userId, ctx.agentId)
-        // Ask for approval is `workspace-write`: edit the folder, ask before
-        // writing outside it. codex-acp 2.0 made `read-only` a real read-only
-        // sandbox; `workspace-write` is what `read-only` was before.
-        const modeId = settings.approval === 'auto' ? 'agent' : 'workspace-write'
-        phase = 'instructions'
-        const config = {
-          // An isolated folder's whole assembled prompt; on the native branch
-          // the desktop's context only, since Codex loads that folder's
-          // `AGENTS.md` and the user's `~/.codex/config.toml` by itself,
-          // exactly as it does for a terminal session there.
-          developer_instructions: deps.systemPrompt(ctx.userId, ctx.agentId, ctx.folder.runtimeMode),
-          ...(settings.model ? { model: settings.model } : {}),
-          model_reasoning_effort: settings.effort,
-          ...CODEX_SHELL_CONFIG,
-          ...codexSandboxConfig(settings.network)
-        }
-        phase = 'runtime'
-        const runtime = deps.nodeRuntime()
-        phase = 'environment'
-        const env = {
-          ...await deps.env(), ...runtime.env,
-          CODEX_PATH: path, CODEX_CONFIG: JSON.stringify(config), INITIAL_AGENT_MODE: modeId
-        }
-        // A changed prompt/model/effort must replace the pooled process, including on resume.
-        const key = createHash('sha256').update(JSON.stringify([
-          runtime.command, runtime.args, adapter, ctx.folder.path,
-          Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
-        ])).digest('hex').slice(0, 32)
+        const launch = await processOf(ctx, ctx.folder, binary.path, (at) => { phase = at })
+        if (launch.error !== undefined) return { error: launch.error }
+        const { settings, modeId, runtime, adapter, env, key } = launch
         return {
           spec: { command: runtime.command, args: [...runtime.args, adapter], env, cwd: ctx.folder.path, key },
           init: { protocolVersion: ACP_PROTOCOL_VERSION,

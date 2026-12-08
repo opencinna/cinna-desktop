@@ -639,6 +639,10 @@ export function createAcpProcessPool(deps: AcpProcessPoolDeps): AcpProcessPool {
       const entry = entries.get(keyFor(agentId))
       return entry?.key === specKey && entry.conn?.alive && !entry.retireOnRelease ? entry.conn : undefined
     },
+    liveKey: (agentId) => {
+      const entry = entries.get(keyFor(agentId))
+      return entry?.conn?.alive && !entry.retireOnRelease ? entry.key ?? null : null
+    },
     acquire,
     hold,
     retire,

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentActiveSession, ChatLastRun, ChatLastRunResult } from '../../../../shared/agentSessions'
+import type { AgentActiveSession, AgentBackgroundWorkResult, ChatLastRun, ChatLastRunResult } from '../../../../shared/agentSessions'
 
 /**
  * "The last run used X. This agent now uses Y": the row's whole life in a real
@@ -11,10 +11,12 @@ import type { AgentActiveSession, ChatLastRun, ChatLastRunResult } from '../../.
 
 const chatDetail = vi.hoisted(() => ({ current: {} as Record<string, unknown> }))
 const agents = vi.hoisted(() => ({ current: [] as unknown[] }))
+const readiness = vi.hoisted(() => ({ current: null as unknown }))
 const runStart = vi.hoisted(() => vi.fn())
 const sessionListeners = vi.hoisted(() => new Set<() => void>())
 let answer: () => Promise<ChatLastRunResult>
 let sessions: AgentActiveSession[]
+let stops: (agentId: string, chatId: string | null) => Promise<AgentBackgroundWorkResult>
 
 function namespace(methods: Record<string, unknown>): unknown {
   return new Proxy(methods, {
@@ -29,14 +31,14 @@ const agent = {
 }
 ;(window as unknown as { api: unknown }).api = new Proxy({}, {
   get(_t, ns: string) {
-    if (ns === 'agents') return namespace({ list: async () => agents.current, checkReadiness: async () => null })
+    if (ns === 'agents') return namespace({ list: async () => agents.current, checkReadiness: async () => readiness.current })
     if (ns === 'chat') return namespace({ get: async () => chatDetail.current })
     if (ns === 'run') return namespace({ start: runStart })
     if (ns === 'localAgents') return namespace({ list: async () => ({ agents: [folder], roots: [], errors: [] }) })
     if (ns === 'engine') return namespace({ defaultRuntime: async () => ({ engine: 'opencode' }), modelCatalog: async () => undefined })
     if (ns === 'sessionTelemetry') return namespace({ get: async () => ({ ok: true, telemetry: null }) })
     if (ns === 'agentSessions') return namespace({
-      lastRun: () => answer(), active: async () => ({ ok: true, sessions }),
+      lastRun: () => answer(), backgroundWork: (agentId: string, chatId: string | null) => stops(agentId, chatId), active: async () => ({ ok: true, sessions }),
       onChanged: (listener: () => void) => { sessionListeners.add(listener); return () => sessionListeners.delete(listener) }
     })
     return namespace({})
@@ -66,6 +68,7 @@ const setChat = (over: Record<string, unknown>): void => {
 beforeEach(async () => {
   answer = says(CHANGED)
   sessions = []
+  stops = async () => ({ ok: true, stops: false })
   runStart.mockReset()
   useComposerDraftStore.setState({ drafts: {} })
   useChatStore.setState({ activeChatId: 'chat-1', pendingUserMessage: null, isStreaming: false, sendError: null })
@@ -163,6 +166,94 @@ describe('the model-change row in an open chat', () => {
     expect(tip.textContent).toContain('so your next message uses more of your plan or budget.')
     expect(tip.parentElement).toBe(document.body)
     expect(help.getAttribute('aria-description')).toBe(tip.textContent)
+  })
+})
+
+describe('the background-work row', () => {
+  const TEXT = 'Sending stops this agent’s background work.'
+  const work = (): HTMLElement | null => screen.queryByText(TEXT)
+  const yes = async (): Promise<AgentBackgroundWorkResult> => ({ ok: true, stops: true })
+  const no = async (): Promise<AgentBackgroundWorkResult> => ({ ok: true, stops: false })
+  afterEach(() => { readiness.current = null })
+
+  it('follows main’s pushes, goes with the send and the turn, and does not flash at its end', async () => {
+    await waitFor(() => expect(row()).not.toBeNull())
+    expect(work()).toBeNull()
+    stops = yes
+    await push()
+    expect(work()).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Why the background work stops' }).getAttribute('aria-description'))
+      .toBe('This agent’s settings changed, so it restarts for your next message. Anything it still runs in the background, in any of its chats, stops then.')
+    let started!: (result: unknown) => void
+    runStart.mockReturnValue(new Promise((resolve) => { started = resolve }))
+    await send()
+    expect(work()).toBeNull()
+    await settle(); await push()
+    expect(work()).toBeNull()
+    await act(async () => { started({ kind: 'started' }) })
+    setChat({ activeRunId: 'run-1', messages: [{ id: 'm', role: 'user', content: 'Go on' }] })
+    await push()
+    expect(work()).toBeNull()
+    let reply!: (result: AgentBackgroundWorkResult) => void
+    stops = () => new Promise((resolve) => { reply = resolve })
+    act(() => useChatStore.setState({ pendingUserMessage: null }))
+    setChat({ activeRunId: null })
+    await settle()
+    expect(work()).toBeNull()
+    await act(async () => { reply({ ok: true, stops: false }) })
+    await settle()
+    expect(work()).toBeNull()
+  })
+
+  it('keeps the newer of two overlapping answers, the first read’s included', async () => {
+    // Mutation: drop `initialData` and the push during the first read asks nothing.
+    cleanup()
+    const replies: ((result: AgentBackgroundWorkResult) => void)[] = []
+    stops = () => new Promise((resolve) => { replies.push(resolve) })
+    client.clear()
+    client.setQueryData(['agents'], agents.current)
+    client.setQueryData(['chat', 'chat-1'], chatDetail.current)
+    render(createElement(QueryClientProvider, { client }, createElement(ChatInput, { chatId: 'chat-1' })))
+    await waitFor(() => expect(replies.length).toBeGreaterThan(0))
+    const first = replies.length
+    await push()
+    expect(replies.length).toBeGreaterThan(first)
+    await act(async () => { replies.at(-1)!({ ok: true, stops: false }) })
+    await act(async () => { for (const reply of replies) reply({ ok: true, stops: true }) })
+    await settle()
+    expect(work()).toBeNull()
+  })
+
+  it('shows on the new-chat screen for the picked agent, which names no chat', async () => {
+    cleanup()
+    const asked = vi.fn(yes)
+    stops = asked
+    render(createElement(QueryClientProvider, { client }, createElement(ChatInput, {
+      chatId: null, selectedAgent: agent as never, pendingAgentIds: ['folder:a'], routerInfo: { router: 'direct', agentName: 'Books', answererName: 'Books' }
+    })))
+    await waitFor(() => expect(work()).not.toBeNull())
+    expect(asked).toHaveBeenCalledWith('folder:a', null)
+  })
+
+  it('is not shown for an agent Send is refused for', async () => {
+    cleanup()
+    stops = yes
+    const refused = { state: 'not_logged_in', reason: 'Codex is not logged in.', login: 'codex' }
+    readiness.current = refused
+    client.setQueryData(['agents'], agents.current = [{ ...agent, readiness: refused }])
+    render(createElement(QueryClientProvider, { client }, createElement(ChatInput, { chatId: 'chat-1' })))
+    expect((await screen.findAllByText(/not logged in/)).length).toBeGreaterThan(0)
+    await push()
+    expect(work()).toBeNull()
+    stops = no
+  })
+
+  it('stands beside the stale-model or the model-change row, right before it', () => {
+    const named = (key: string): never => ({ key, tone: 'warning', icon: null, text: '' }) as never
+    const parts = { folder: null, readinessItem: null, readiness: null, reasonId: 'r', credentials: null, accounts: { rows: [], loaded: true, aiCredentialCovered: false },
+      skillCredentials: null, aiCredential: null, findings: named('findings'), modelChange: named('model-change'), backgroundWork: named('background-work') }
+    expect(assembleNoticeRows({ ...parts, staleModel: named('stale-model') }).map((r) => r.key)).toEqual(['background-work', 'stale-model', 'findings'])
+    expect(assembleNoticeRows({ ...parts, staleModel: null }).map((r) => r.key)).toEqual(['background-work', 'model-change', 'findings'])
   })
 })
 

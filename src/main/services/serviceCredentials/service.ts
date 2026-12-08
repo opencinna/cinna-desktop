@@ -2492,6 +2492,17 @@ export const serviceCredentialService = {
     const broker = locked ? await brokerFor(a) : undefined
     return { ...prepared, skillRuntime: a.skills !== undefined, ...(tokenEndpoint ? { tokenEndpoint } : {}), ...(githubEndpoint ? { githubEndpoint } : {}), ...(broker ? { broker } : {}) }
   },
+  /**
+   * The part of {@link prepare} the engine's pool key is made of (`credentialKeySuffix`), from what
+   * is already stored: nothing is fetched or written and no unlock window moves. Null when a turn
+   * would fetch a value first, so the answer cannot be told.
+   */
+  async keyFacts(id: string): Promise<{ generation: string; locked: boolean } | null> {
+    const a = agent(id), locked = lockSetting(a) !== null, attached = resolve(a).filter(v => v.available)
+    if (attached.some(v => ['expired', 'not_cached'].includes(attachmentState(v.row)))) return null
+    if (!runtimeHost.keystore.isSecureStorageAvailable()) return attached.length ? null : { generation: 'empty', locked }
+    return { generation: (await candidate(attached)).generation, locked }
+  },
   /** `POST /credentials/all` (Credentials Lock), registered on the token endpoint by the hub. */
   brokerRoute,
   /**

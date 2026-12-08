@@ -1283,7 +1283,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const userRows = chatData?.messages?.filter((message) => message.role === 'user').length ?? 0
   const sentUnseen = useChatStore((s) => s.activeChatId === chatId && s.pendingUserMessage !== null && userRows <= s.pendingUserMessage.baselineUserCount)
   const { notices: readinessNotices, dialog: finishSetupDialog } = useComposerNotices(directTarget, readiness, readinessReasonId, draftKey, isStreaming, tellAgent,
-    chatId ? { id: chatId, sending: sending || sentUnseen } : null)
+    { id: chatId, sending: sending || (chatId !== null && sentUnseen) })
   // This chat's turn cannot start until another chat's lets go of the agent's process.
   const processWaitNotice = useProcessWaitNotice(chatId, isStreaming)
   // Only on the new-chat screen, before the session exists: each picked agent

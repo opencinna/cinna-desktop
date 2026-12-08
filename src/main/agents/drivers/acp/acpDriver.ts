@@ -190,6 +190,8 @@ export interface AcpDriverDeps {
    */
   pluginCommands?(userId: string, agent: AgentRow): { agentKey: string; commands: readonly PluginCommandTemplate[] } | null
   prepareCredentials?(agent: AgentRow, plan: AcpLaunchPlan): Promise<AcpLaunchPlan>
+  /** The `keyParts.credentials` {@link prepareCredentials} would give now, read only; null when that cannot be told. */
+  credentialsKey?(agent: AgentRow): Promise<string | null>
   /**
    * Agent Vault: what an agent whose folder view names a vault
    * (`AcpFolderView.vault`) runs on instead of the host launchers. Absent:
@@ -671,11 +673,26 @@ export interface AcpDriver extends AgentDriver {
    * no prompt has been answered on in this process.
    */
   measureContext(chatId: string): Promise<ContextMeasurement>
+  /**
+   * Whether a message sent now would replace the folder or vault agent's live
+   * process because its settings moved since it started. Read only; false when
+   * there is none, when the message would be refused, or when that cannot be
+   * told. Never throws.
+   */
+  nextTurnRestarts(userId: string, agent: AgentRow): Promise<boolean>
+}
+
+/** What an agent's process was started with; stands while the pool's live key is `key`. */
+interface LaunchedProcess {
+  key: string
+  engine: AcpLauncherId
+  keyParts: { launcher: string; credentials: string | null }
 }
 
 export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
   const parkedRuntimes = new Map<string, AcpRuntimeView>()
   const measurable = new Map<string, MeasurableSession>()
+  const launched = new Map<string, LaunchedProcess>()
   /** Turns and follow-up turns running (or queued) per chat. */
   const running = new Map<string, number>()
   /**
@@ -920,7 +937,7 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
             }
           }
           try {
-            return await runTurn(deps, { userId, agent, runtime, launcherId, plan: prepared, input: prepared.credentialPrompt ? withCredentialPrompt(input, prepared.credentialPrompt) : input, parkedRuntimes, observers, activity: sessionActivity, titles, steers: [], steerWire, savedSession: null, turnModel, ...(!input.nested ? { measurable } : {}) })
+            return await runTurn(deps, { userId, agent, runtime, launcherId, plan: prepared, input: prepared.credentialPrompt ? withCredentialPrompt(input, prepared.credentialPrompt) : input, parkedRuntimes, observers, launched, activity: sessionActivity, titles, steers: [], steerWire, savedSession: null, turnModel, ...(!input.nested ? { measurable } : {}) })
           } finally {
             await release?.()
           }
@@ -964,6 +981,30 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
     },
 
     activityStopper: createAcpActivityStopper(sessionActivity),
+
+    async nextTurnRestarts(userId, agent): Promise<boolean> {
+      const live = launched.get(agent.id)
+      const stands = (): boolean => !!live && deps.pool.liveKey?.(agent.id) === live.key
+      if (!live || !stands()) return false
+      try {
+        const runtime = await deps.readRuntime(userId, agent)
+        if (runtime?.type !== 'folder' || !runtime.folder.enabled || runtime.folder.blocksTurn) return false
+        const { folder } = runtime
+        const engine = folder.vault?.engine ?? launcherOfFolder(folder.runtime, deps.defaultEngine?.())
+        const launcher = folder.vault ? deps.vault?.launcher(folder.vault.engine) : deps.launcher(engine)
+        if (!launcher) return false
+        // Another engine is another process, whatever its key: never planned here, which could download it.
+        if (engine !== live.engine) return stands()
+        const key = (await launcher.specKey?.({ userId, agentId: agent.id, folder })) ?? null
+        if (key === null) return false
+        if (key !== live.keyParts.launcher) return stands()
+        const credentials = live.keyParts.credentials === null ? null : (await deps.credentialsKey?.(agent)) ?? null
+        return credentials !== null && credentials !== live.keyParts.credentials && stands()
+      } catch (err) {
+        logger.warn('could not tell whether an agent’s next message restarts it', { agentId: agent.id, error: err instanceof Error ? err.message : String(err) })
+        return false
+      }
+    },
 
     async measureContext(chatId): Promise<ContextMeasurement> {
       // A turn in the chat outranks everything: its first one has no session to name yet.
@@ -1065,6 +1106,8 @@ interface TurnContext {
   runtime: AcpRuntimeView
   parkedRuntimes: Map<string, AcpRuntimeView>
   observers: SessionObservers
+  /** By agent id; see {@link AcpDriver.nextTurnRestarts}. */
+  launched?: Map<string, LaunchedProcess>
   /** The sessions' activity feeds, shared with the between-turn listener. */
   activity: SessionActivityRegistry
   /** The titles a chat's root session gives itself, shared with the between-turn listener. */
@@ -1807,6 +1850,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
     try {
       runtime.validate(chatId)
       connection = await duringStart(deps.pool.acquire(agent.id, plan.spec, plan.init, startupController.signal, onProcessWait, chatId))
+      ctx.launched?.set(agent.id, { key: plan.spec.key, engine: ctx.launcherId, keyParts: plan.keyParts ?? { launcher: plan.spec.key, credentials: null } })
       watchConnectionAuth(connection)
       // The session is this turn's until it answers again (see `MeasurableSession`).
       const known = ctx.measurable?.get(chatId)
