@@ -144,7 +144,7 @@ test('a kit agent’s first gh call installs the managed gh, and the next one ru
     vm.step('run /run:gh-check: no gh yet')
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     await page.getByRole('tablist', { name: 'Agent details' }).getByRole('tab', { name: /^Commands/ }).click()
-    await page.getByRole('listitem').filter({ hasText: '/run:gh-check' }).getByRole('button', { name: 'Run', exact: true }).click()
+    await page.getByRole('listitem').filter({ hasText: '/run:gh-check' }).getByRole('button', { name: 'Run /run:gh-check', exact: true }).click()
     await expect(page.locator('pre code').nth(0)).toHaveText(`${INSTALLING}\ngh exit: 1`)
 
     vm.step('wait for the managed gh')

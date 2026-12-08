@@ -272,7 +272,7 @@ export async function runFromCommands(cinna: CinnaApp, command = 'gh-check'): Pr
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(AGENT)
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByRole('tablist', { name: 'Agent details' }).getByRole('tab', { name: /^Commands/ }).click()
-  await page.getByRole('listitem').filter({ hasText: `/run:${command}` }).getByRole('button', { name: 'Run', exact: true }).click()
+  await page.getByRole('listitem').filter({ hasText: `/run:${command}` }).getByRole('button', { name: `Run /run:${command}`, exact: true }).click()
 }
 
 /** The output of the chat's `n`-th `/run:` (0-based), as its code block shows it. */

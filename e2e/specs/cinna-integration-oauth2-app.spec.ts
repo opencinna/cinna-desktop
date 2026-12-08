@@ -352,7 +352,7 @@ test.describe('OAuth application (oauth2_app) against a real cinna-core and Odoo
         await openAgent(app, AGENT)
         await app.page.getByRole('button', { name: 'Settings', exact: true }).click()
         await app.page.getByRole('tablist', { name: 'Agent details', exact: true }).getByRole('tab', { name: /^Commands/ }).click()
-        await app.page.getByRole('listitem').filter({ hasText: '/run:odoo-check' }).getByRole('button', { name: 'Run', exact: true }).click()
+        await app.page.getByRole('listitem').filter({ hasText: '/run:odoo-check' }).getByRole('button', { name: 'Run /run:odoo-check', exact: true }).click()
         await expect.poll(chats, { message: 'Run opens a new chat' }).toBe(before + 1)
         const output = app.page.locator('.chat-transition > :not(.chat-transition-snapshot)').locator('pre code')
         await expect(output).toContainText('odoo-check: ', { timeout: 90_000 })

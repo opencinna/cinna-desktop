@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { AlertTriangle, Check, Circle, Minus } from 'lucide-react'
+import { AlertTriangle, Check, Circle, Loader2, Minus, Play } from 'lucide-react'
 import { markdownComponents } from '../../../utils/markdownComponents'
 import { useOpenAgentCredentials, useOpenAgentPath } from '../../../hooks/useLocalAgents'
 import { useNewChatFlow } from '../../../hooks/useNewChatFlow'
@@ -12,6 +12,7 @@ import { heldSlotLabel, heldSlotTitle, useHeldSlotAccounts } from '../../chat/co
 import { unwrapIpcError } from '../../../utils/ipcError'
 import { useProtectedCredentials } from '../../../hooks/useCredentialsLock'
 import { Pencil } from 'lucide-react'
+import { SettingsIconButton } from '../../settings/SettingsLayout'
 import { AgentCard } from './AgentCard'
 import { isLocalProtectedRow, ProtectedBadge } from './security/ProtectedValuesList'
 import { EDIT_CREDENTIALS_TITLE, useEditCredentials } from './useEditCredentials'
@@ -318,18 +319,19 @@ export function CommandsCard({ agent }: { agent: LocalAgentDto }): React.JSX.Ele
                   {command.localCommand}
                 </code>
               </div>
-              <button
-                type="button"
-                onClick={() => run(command.name)}
+              {/* A verb repeated on every row is an icon (ux_rules rule 13). */}
+              <SettingsIconButton
+                onClick={() => void run(command.name)}
                 disabled={runningName !== null}
                 title={`Run in a new chat with ${agent.name}`}
-                className="shrink-0 rounded-md px-2 py-1 text-[10px] font-medium
-                  text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)]
-                  hover:text-[var(--color-text)] transition-colors
-                  disabled:cursor-not-allowed disabled:opacity-40"
+                aria-label={`Run /run:${command.name}`}
               >
-                {runningName === command.name ? 'Starting…' : 'Run'}
-              </button>
+                {runningName === command.name ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Play size={14} />
+                )}
+              </SettingsIconButton>
             </li>
           ))}
         </ul>

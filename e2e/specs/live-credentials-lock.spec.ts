@@ -326,7 +326,7 @@ test('@live a locked agent’s real turn unlocks on use, and after Lock now the 
       const chats = async () => (await cinna.page.evaluate(() => window.api.chat.list())).length
       const before = await chats()
       await openAgentSettings(cinna, /^Commands/)
-      await cinna.page.getByRole('listitem').filter({ hasText: '/run:token-check' }).getByRole('button', { name: 'Run', exact: true }).click()
+      await cinna.page.getByRole('listitem').filter({ hasText: '/run:token-check' }).getByRole('button', { name: 'Run /run:token-check', exact: true }).click()
       await expect.poll(chats).toBe(before + 1)
       await expect(shownChat(cinna).locator('pre code')).toContainText(line, { timeout: 60_000 })
       await expect.poll(() => prompts(cinna)).toEqual([REASON, REASON])

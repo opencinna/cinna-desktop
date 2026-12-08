@@ -282,7 +282,7 @@ async function runTokenCheck(cinna: CinnaApp): Promise<void> {
   const chats = async () => (await cinna.page.evaluate(() => window.api.chat.list())).length
   const before = await chats()
   await openAgentSettings(cinna, /^Commands/)
-  await cinna.page.getByRole('listitem').filter({ hasText: '/run:token-check' }).getByRole('button', { name: 'Run', exact: true }).click()
+  await cinna.page.getByRole('listitem').filter({ hasText: '/run:token-check' }).getByRole('button', { name: 'Run /run:token-check', exact: true }).click()
   await expect.poll(chats, { message: 'Run opens a new chat' }).toBe(before + 1)
 }
 
@@ -822,7 +822,7 @@ async function runFileCheck(cinna: CinnaApp, hash: string): Promise<string> {
   const chats = async () => (await cinna.page.evaluate(() => window.api.chat.list())).length
   const before = await chats()
   await openAgentSettings(cinna, /^Commands/)
-  await cinna.page.getByRole('listitem').filter({ hasText: '/run:file-check' }).getByRole('button', { name: 'Run', exact: true }).click()
+  await cinna.page.getByRole('listitem').filter({ hasText: '/run:file-check' }).getByRole('button', { name: 'Run /run:file-check', exact: true }).click()
   await expect.poll(chats, { message: 'Run opens a new chat' }).toBe(before + 1)
   const short = hash.slice(0, 12)
   await expect(output(cinna)).toContainText(`file-check: path=${short} bytes=${short} scratch=True`, { timeout: 60_000 })

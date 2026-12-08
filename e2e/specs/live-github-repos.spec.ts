@@ -130,7 +130,7 @@ async function runFromCommands(cinna: CinnaApp): Promise<void> {
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(AGENT)
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByRole('tablist', { name: 'Agent details' }).getByRole('tab', { name: /^Commands/ }).click()
-  await page.getByRole('listitem').filter({ hasText: '/run:gh-check' }).getByRole('button', { name: 'Run', exact: true }).click()
+  await page.getByRole('listitem').filter({ hasText: '/run:gh-check' }).getByRole('button', { name: 'Run /run:gh-check', exact: true }).click()
 }
 
 /**

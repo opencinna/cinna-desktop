@@ -230,7 +230,7 @@ test.describe('W9 cloud Secret files on a kit agent (real cinna-core)', () => {
       const chats = async () => (await app.page.evaluate(() => window.api.chat.list())).length
       const before = await chats()
       await openAgentTab(/^Commands/)
-      await app.page.getByRole('listitem').filter({ hasText: '/run:file-check' }).getByRole('button', { name: 'Run', exact: true }).click()
+      await app.page.getByRole('listitem').filter({ hasText: '/run:file-check' }).getByRole('button', { name: 'Run /run:file-check', exact: true }).click()
       await expect.poll(chats, { message: 'Run opens a new chat' }).toBe(before + 1)
       const output = shown().locator('pre code')
       await expect(output).toContainText(expected, { timeout: 90_000 })
