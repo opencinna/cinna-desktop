@@ -6,6 +6,8 @@ import type { DefaultMultiAgentRouting } from '../../../shared/chatRouting'
 
 export interface ComposerDraft {
   sending: boolean
+  /** Empty because its message went out, not because the user cleared it; writing anything resets it. */
+  sent: boolean
   text: string
   notes: { id: string; title: string }[]
   /** Files and folders referenced by path (chips); sent as lines naming each path, never read. Unique by `path`. */
@@ -33,10 +35,16 @@ export interface ComposerDraft {
 }
 
 export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
-  sending: false,
+  sending: false, sent: false,
   text: '', notes: [], pathRefs: [], pastes: [],
   files: { attachments: [], uploading: false, error: null, token: null },
   modeSelection: 'auto', pendingAgentIds: null, pendingMcpIds: [], coordinate: false, conductorId: null, multiAgentRouting: null
+}
+
+/** Whether the draft holds something the user would send; mode, agent and MCP picks alone are not it. */
+export function composerDraftHasContent(draft: ComposerDraft): boolean {
+  return draft.text.trim() !== '' || draft.pastes.length > 0 || draft.pathRefs.length > 0 ||
+    draft.notes.length > 0 || draft.files.attachments.length > 0
 }
 
 /**
@@ -112,11 +120,13 @@ export const useComposerDraftStore = create<{
     get().update(key, () => ({ sending: true }))
     return true
   },
-  endSend: (key) => get().update(key, () => ({ sending: false })),
+  endSend: (key) => get().update(key, (draft) => ({ sending: false, sent: !composerDraftHasContent(draft) })),
   update: (key, recipe) => set((state) => {
     const previous = state.drafts[key] ?? EMPTY_COMPOSER_DRAFT
     const patch = recipe(previous)
     if (Object.entries(patch).every(([field, value]) => previous[field as keyof ComposerDraft] === value)) return state
-    return { drafts: { ...state.drafts, [key]: { ...previous, ...patch } } }
+    const next = { ...previous, ...patch }
+    if (next.sent && composerDraftHasContent(next)) next.sent = false
+    return { drafts: { ...state.drafts, [key]: next } }
   })
 }))

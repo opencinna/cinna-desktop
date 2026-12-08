@@ -172,7 +172,7 @@ function byRank<T>(chats: T[], rank: (chat: T) => number): T[] {
     .map(({ chat }) => chat)
 }
 
-const isPinned = (chat: GroupableChat): boolean => chat.pinnedRank !== null && chat.pinnedRank !== undefined
+export const isPinned = (chat: GroupableChat): boolean => chat.pinnedRank !== null && chat.pinnedRank !== undefined
 
 /** The Pinned block: pinned chats only, flat, by rank. Grouping never applies. */
 export function pinnedChats<T extends GroupableChat>(chats: T[]): T[] {

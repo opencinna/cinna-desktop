@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { ListFilter, Plus, Search, Zap } from 'lucide-react'
+import { ListFilter, PencilLine, Plus, Search, Zap } from 'lucide-react'
 import { useChatList, useChatSummaries, useMoveChat } from '../../hooks/useChat'
 import { useAgents } from '../../hooks/useAgents'
 import { useChatModes } from '../../hooks/useChatModes'
 import { useLocalAgents } from '../../hooks/useLocalAgents'
+import { useDraftChats } from '../../hooks/useDraftChats'
 import { useStartNewChat } from '../../hooks/useStartNewChat'
 import { useUIStore } from '../../stores/ui.store'
 import { useChatStore } from '../../stores/chat.store'
@@ -16,10 +17,11 @@ import { ChatGroupHeader } from './ChatGroupHeader'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { useChosenAgentColor } from '../../utils/agentColors'
 import {
-  canStartChat, chatGroupCollapsedByDefault, dayRank, dropRank, groupChats, groupKeysOf, isActiveChat, listRank, pinnedChats,
+  canStartChat, chatGroupCollapsedByDefault, dayRank, dropRank, groupChats, groupKeysOf, isActiveChat, isPinned, listRank, pinnedChats,
   pinnedRank, PINNED_GROUP, settleActiveIds, type DateBucket, type DateGroup
 } from './chatGroups'
 import { ChatsDragContext, type ChatsDrag } from './chatDragContext'
+import { chatRowKey, LeavingRowsContext, useFadingRows } from './useFadingRows'
 import { useChatSearchStore } from '../../stores/chatSearch.store'
 import { findShortcutLabel } from './search/chatSearchText'
 
@@ -27,6 +29,10 @@ type ChatRow = NonNullable<ReturnType<typeof useChatList>['data']>[number]
 
 /** The drag group of the ungrouped list; no group or day key takes this form. */
 const FLAT_GROUP = 'flat'
+
+/** Where the two blocks' rows are drawn, for their fade; no group key takes these forms. */
+const ACTIVE_PLACE = 'active'
+const DRAFTS_PLACE = 'drafts'
 
 /** How long a failed drop's notice stays. */
 const MOVE_NOTICE_MS = 4_000
@@ -81,6 +87,17 @@ export function ChatList(): React.JSX.Element {
   const viewingChatId = onChatView ? selectedChatId : null
   const pointerIn = usePointerOnList()
   const [activeIds, setActiveIds] = useState<string[]>([])
+  // The Drafts block: chats left with an unsent message, below Pinned. Not held
+  // by the pointer: a chat comes and goes here by the user's own click or send,
+  // and waiting for the pointer to leave the list read as a random delay. Only those in neither block above it; a draft there is a
+  // pencil on its row. The chat on screen does not join, so typing moves
+  // nothing. One opened from the block stays while it is edited, even emptied
+  // on the way to a rewrite, and leaves when its message has gone out or,
+  // emptied, when the user looks elsewhere.
+  // Switched off in the menu, every draft is a pencil on its row.
+  const showDrafts = useUIStore((s) => s.chatShowDrafts)
+  const drafts = useDraftChats(chats)
+  const [draftIds, setDraftIds] = useState<string[]>([])
   if (!pointerIn.inside && !menuOpen && !renaming) {
     const active = showActive
       ? (chats ?? []).filter((chat) =>
@@ -89,36 +106,50 @@ export function ChatList(): React.JSX.Element {
     const next = settleActiveIds(activeIds, active)
     if (next.length !== activeIds.length || next.some((id, i) => id !== activeIds[i])) setActiveIds(next)
   }
-  const activeRows = useMemo(() => {
+  if (!menuOpen && !renaming) {
+    const inActive = new Set(activeIds)
+    const drafted = (chats ?? []).filter((chat) => {
+      if (!showDrafts || inActive.has(chat.id) || isPinned(chat)) return false
+      // Due in the Active block once the pointer is off the list: it waits in place, not here.
+      if (!draftIds.includes(chat.id) && showActive && isActiveChat(chat, streamingChatId)) return false
+      if (chat.id !== viewingChatId) return drafts.written.has(chat.id) && !drafts.sending.has(chat.id)
+      return draftIds.includes(chat.id) && !drafts.sent.has(chat.id)
+    })
+    const nextDrafts = settleActiveIds(draftIds, drafted)
+    if (nextDrafts.length !== draftIds.length || nextDrafts.some((id, i) => id !== draftIds[i])) setDraftIds(nextDrafts)
+  }
+  const [activeRows, draftRows] = useMemo(() => {
     const byId = new Map((chats ?? []).map((chat) => [chat.id, chat]))
-    return activeIds.flatMap((id) => byId.get(id) ?? [])
-  }, [chats, activeIds])
+    const rowsOf = (ids: string[]): ChatRow[] => ids.flatMap((id) => byId.get(id) ?? [])
+    return [rowsOf(activeIds), rowsOf(draftIds)]
+  }, [chats, activeIds, draftIds])
   const listed = useMemo(() => {
-    if (activeRows.length === 0) return chats ?? []
-    const inActive = new Set(activeRows.map((chat) => chat.id))
-    return (chats ?? []).filter((chat) => !inActive.has(chat.id))
-  }, [chats, activeRows])
-  // A chat opened from the block is shown where it goes when it leaves: its
+    if (activeRows.length === 0 && draftRows.length === 0) return chats ?? []
+    const inBlock = new Set([...activeRows, ...draftRows].map((chat) => chat.id))
+    return (chats ?? []).filter((chat) => !inBlock.has(chat.id))
+  }, [chats, activeRows, draftRows])
+  // A chat opened from either block is shown where it goes when it leaves: its
   // groups open and its row scrolls into view, still selected, so it does not
   // vanish. Only one opened from there — the open chat also passes through
   // the block on every turn it runs, and that must not open a group the user
   // closed.
-  // Set by a click on an Active row; any other open (another row, a task
+  // Set by a click on a row of a block; any other open (another row, a task
   // page, the list mounting over an open chat) is not one, and clears it.
-  const openedFromActive = useRef<string | null>(null)
+  const openedFromBlock = useRef<string | null>(null)
   useEffect(() => {
-    if (openedFromActive.current !== selectedChatId) openedFromActive.current = null
+    if (openedFromBlock.current !== selectedChatId) openedFromBlock.current = null
   }, [selectedChatId])
-  const activeBefore = useRef<string[]>([])
+  const blocksBefore = useRef<string[]>([])
   useEffect(() => {
-    const before = activeBefore.current
-    activeBefore.current = activeIds
-    const open = openedFromActive.current
+    const before = blocksBefore.current
+    const now = [...activeIds, ...draftIds]
+    blocksBefore.current = now
+    const open = openedFromBlock.current
     if (!open || open !== useChatStore.getState().activeChatId) return
-    if (!before.includes(open) || activeIds.includes(open)) return
-    openedFromActive.current = null
+    if (!before.includes(open) || now.includes(open)) return
+    openedFromBlock.current = null
     if (chats?.some((chat) => chat.id === open)) useUIStore.getState().setRevealChatId(open)
-  }, [activeIds, chats])
+  }, [activeIds, draftIds, chats])
 
   const byAgent = useUIStore((s) => s.chatGroupByAgent)
   const byDate = useUIStore((s) => s.chatGroupByDate)
@@ -206,9 +237,19 @@ export function ChatList(): React.JSX.Element {
   const agentColorOf = (chat: ChatRow): string | undefined =>
     chosenColor(summaries?.[chat.id]?.with.agentId ?? chat.agentId) ?? undefined
 
+  /** An unsent message waiting in a chat that is not on screen, where the composer shows it. */
+  const hasDraft = (chat: ChatRow): boolean =>
+    chat.id !== viewingChatId && drafts.written.has(chat.id) && !drafts.sending.has(chat.id)
+
   // Each row's place in the list as drawn: it moves when a group above it
   // opens or closes, which is when an open tooltip must close.
   let position = 0
+  // Every row drawn, by its place: what `useFadingRows` compares.
+  const drawnRows: string[] = []
+  const draw = (place: string, chat: ChatRow): string => {
+    drawnRows.push(chatRowKey(place, chat.id))
+    return place
+  }
   // `underWho`: the rows sit under a "who" group header, so they take no dot.
   const rows = (group: string, list: ChatRow[], onDrop: ReturnType<typeof dropInto>, underWho = false): React.JSX.Element[] =>
     list.map((chat) => (
@@ -219,6 +260,9 @@ export function ChatList(): React.JSX.Element {
         index={position++}
         folderAgentId={folderAgentOf(chat)}
         agentColor={underWho ? undefined : agentColorOf(chat)}
+        hasDraft={hasDraft(chat)}
+        draftMark
+        place={draw(group, chat)}
         dragGroup={group}
         onDropChat={onDrop}
       />
@@ -243,6 +287,106 @@ export function ChatList(): React.JSX.Element {
         </div>
       )
     })
+
+  const list =
+    isLoading ? (
+      <div className="px-2.5 py-2 text-xs text-[var(--color-text-muted)]">Loading...</div>
+    ) : !chats || chats.length === 0 ? (
+      <div className="px-2.5 py-6 text-center text-xs text-[var(--color-text-muted)]">
+        No chats yet — click + to start one
+      </div>
+    ) : (
+      <div className="px-1.5 py-1 space-y-px">
+        {activeRows.length > 0 && (
+          // Never collapsed and never reordered: it exists to be seen, and
+          // the menu's switch is how it goes away.
+          <div role="group" aria-label="Active" className="chat-row-block space-y-px pb-1 mb-1 border-b border-[var(--color-border)]">
+            <div className="flex items-center gap-1 px-1.5 py-0.5 text-[var(--color-text-muted)]">
+              <Zap size={12} className="shrink-0" aria-hidden="true" />
+              <span className="text-[10px]">Active</span>
+            </div>
+            <div className="pl-3 space-y-px">
+              {activeRows.map((chat) => (
+                <ChatItem
+                  key={chat.id}
+                  chat={chat}
+                  summary={summaries?.[chat.id]}
+                  index={position++}
+                  folderAgentId={folderAgentOf(chat)}
+                  agentColor={agentColorOf(chat)}
+                  hasDraft={hasDraft(chat)}
+                  draftMark
+                  place={draw(ACTIVE_PLACE, chat)}
+                  onOpen={() => { openedFromBlock.current = chat.id }}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+        {pinned.length > 0 && (
+          // Set off from the list below by the same rule as Active.
+          <div role="group" aria-label="Pinned" className="space-y-px pb-1 mb-1 border-b border-[var(--color-border)]">
+            <ChatGroupHeader
+              label="Pinned"
+              collapsed={pinnedClosed}
+              onToggle={() => setCollapsed(PINNED_GROUP, !pinnedClosed)}
+            />
+            {!pinnedClosed && (
+              <div className="pl-3 space-y-px">{rows(PINNED_GROUP, pinned, dropInto('pinned', pinned, pinnedRank))}</div>
+            )}
+          </div>
+        )}
+        {draftRows.length > 0 && (
+          // As Active: never collapsed, never reordered. The header's
+          // pencil speaks for the rows, so they carry none.
+          <div role="group" aria-label="Drafts" className="chat-row-block space-y-px pb-1 mb-1 border-b border-[var(--color-border)]">
+            <div className="flex items-center gap-1 px-1.5 py-0.5 text-[var(--color-text-muted)]">
+              <PencilLine size={12} className="shrink-0" aria-hidden="true" />
+              <span className="text-[10px]">Drafts</span>
+            </div>
+            <div className="pl-3 space-y-px">
+              {draftRows.map((chat) => (
+                <ChatItem
+                  key={chat.id}
+                  chat={chat}
+                  summary={summaries?.[chat.id]}
+                  index={position++}
+                  folderAgentId={folderAgentOf(chat)}
+                  agentColor={agentColorOf(chat)}
+                  hasDraft={hasDraft(chat)}
+                  place={draw(DRAFTS_PLACE, chat)}
+                  onOpen={() => { openedFromBlock.current = chat.id }}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+        {grouping.kind === 'flat' && byList(FLAT_GROUP, grouping.chats)}
+        {grouping.kind === 'date' && days(grouping.groups)}
+        {grouping.kind === 'who' &&
+          grouping.groups.map((group) => {
+            const closed = isCollapsed(group, grouping.groups.length)
+            return (
+              <div key={group.key} className="space-y-px">
+                <ChatGroupHeader
+                  label={group.who.name}
+                  collapsed={closed}
+                  onToggle={() => setCollapsed(group.key, !closed)}
+                  who={group.who}
+                  available={canStartChat(group.who, agents, folderAgents?.agents)}
+                />
+                {!closed && (
+                  <div className="pl-3 space-y-px">
+                    {group.dates ? days(group.dates, true) : byList(group.key, group.chats, true)}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+      </div>
+    )
+  const scroller = useRef<HTMLDivElement>(null)
+  const fading = useFadingRows(list, drawnRows, scroller)
 
   return (
     <div className="flex flex-col h-full">
@@ -273,79 +417,13 @@ export function ChatList(): React.JSX.Element {
         </div>
       )}
       <div
+        ref={scroller}
         className="app-scroll-fade flex-1 overflow-y-auto"
         onMouseMove={pointerIn.onMouseMove}
       >
-        {isLoading ? (
-          <div className="px-2.5 py-2 text-xs text-[var(--color-text-muted)]">Loading...</div>
-        ) : !chats || chats.length === 0 ? (
-          <div className="px-2.5 py-6 text-center text-xs text-[var(--color-text-muted)]">
-            No chats yet — click + to start one
-          </div>
-        ) : (
-          <ChatsDragContext.Provider value={dragValue}>
-          <div className="px-1.5 py-1 space-y-px">
-            {activeRows.length > 0 && (
-              // Never collapsed and never reordered: it exists to be seen, and
-              // the menu's switch is how it goes away.
-              <div role="group" aria-label="Active" className="space-y-px pb-1 mb-1 border-b border-[var(--color-border)]">
-                <div className="flex items-center gap-1 px-1.5 py-0.5 text-[var(--color-text-muted)]">
-                  <Zap size={12} className="shrink-0" aria-hidden="true" />
-                  <span className="text-[10px]">Active</span>
-                </div>
-                <div className="pl-3 space-y-px">
-                  {activeRows.map((chat) => (
-                    <ChatItem
-                      key={chat.id}
-                      chat={chat}
-                      summary={summaries?.[chat.id]}
-                      index={position++}
-                      folderAgentId={folderAgentOf(chat)}
-                      agentColor={agentColorOf(chat)}
-                      onOpen={() => { openedFromActive.current = chat.id }}
-                    />
-                  ))}
-                </div>
-              </div>
-            )}
-            {pinned.length > 0 && (
-              // Set off from the list below by the same rule as Active.
-              <div role="group" aria-label="Pinned" className="space-y-px pb-1 mb-1 border-b border-[var(--color-border)]">
-                <ChatGroupHeader
-                  label="Pinned"
-                  collapsed={pinnedClosed}
-                  onToggle={() => setCollapsed(PINNED_GROUP, !pinnedClosed)}
-                />
-                {!pinnedClosed && (
-                  <div className="pl-3 space-y-px">{rows(PINNED_GROUP, pinned, dropInto('pinned', pinned, pinnedRank))}</div>
-                )}
-              </div>
-            )}
-            {grouping.kind === 'flat' && byList(FLAT_GROUP, grouping.chats)}
-            {grouping.kind === 'date' && days(grouping.groups)}
-            {grouping.kind === 'who' &&
-              grouping.groups.map((group) => {
-                const closed = isCollapsed(group, grouping.groups.length)
-                return (
-                  <div key={group.key} className="space-y-px">
-                    <ChatGroupHeader
-                      label={group.who.name}
-                      collapsed={closed}
-                      onToggle={() => setCollapsed(group.key, !closed)}
-                      who={group.who}
-                      available={canStartChat(group.who, agents, folderAgents?.agents)}
-                    />
-                    {!closed && (
-                      <div className="pl-3 space-y-px">
-                        {group.dates ? days(group.dates, true) : byList(group.key, group.chats, true)}
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-          </div>
-          </ChatsDragContext.Provider>
-        )}
+        <ChatsDragContext.Provider value={dragValue}>
+          <LeavingRowsContext.Provider value={fading.leaving}>{fading.tree}</LeavingRowsContext.Provider>
+        </ChatsDragContext.Provider>
       </div>
       </div>
     </div>
@@ -418,6 +496,8 @@ function GroupChatsMenu(): React.JSX.Element {
   const toggleByDate = useUIStore((s) => s.toggleChatGroupByDate)
   const showActive = useUIStore((s) => s.chatShowActive)
   const toggleShowActive = useUIStore((s) => s.toggleChatShowActive)
+  const showDrafts = useUIStore((s) => s.chatShowDrafts)
+  const toggleShowDrafts = useUIStore((s) => s.toggleChatShowDrafts)
 
   // Keyboard, as a menu: the first item takes focus on opening, the arrows
   // move between the items, and Escape closes and gives focus back.
@@ -481,6 +561,7 @@ function GroupChatsMenu(): React.JSX.Element {
             {item('Group by Date', byDate, toggleByDate)}
             <div role="separator" className="my-1 border-t border-[var(--color-border)]" />
             {item('Show Active group', showActive, toggleShowActive)}
+            {item('Show Drafts group', showDrafts, toggleShowDrafts)}
           </div>,
           document.body
         )}

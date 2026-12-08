@@ -1,4 +1,4 @@
-import { FolderOpen, Pencil, Pin, PinOff, Trash2 } from 'lucide-react'
+import { Eraser, FolderOpen, Pencil, Pin, PinOff, Trash2 } from 'lucide-react'
 import { CONTEXT_MENU_ITEM as ITEM, ContextMenu, useContextMenuAction } from '../ui/ContextMenu'
 
 interface ChatRowMenuProps {
@@ -14,6 +14,8 @@ interface ChatRowMenuProps {
   deleteDisabled: boolean
   onPin: () => Promise<unknown>
   onRename: () => void
+  /** Only a chat left with an unsent message has one to discard. */
+  onDiscardDraft?: () => void
   onOpenFolder: () => Promise<unknown>
   onDelete: () => void
   onClose: () => void
@@ -26,7 +28,7 @@ interface ChatRowMenuProps {
  * pick that succeeds; a pick that fails stays open and says why.
  */
 export function ChatRowMenu({
-  x, y, anchor, pinned, canOpenFolder, deleteDisabled, onPin, onRename, onOpenFolder, onDelete, onClose
+  x, y, anchor, pinned, canOpenFolder, deleteDisabled, onPin, onRename, onDiscardDraft, onOpenFolder, onDelete, onClose
 }: ChatRowMenuProps): React.JSX.Element {
   const { busy, error, run } = useContextMenuAction(onClose)
 
@@ -45,6 +47,12 @@ export function ChatRowMenu({
         <button type="button" role="menuitem" className={ITEM} disabled={busy}
           onClick={() => void run(onOpenFolder, 'Could not open the agent folder.')}>
           <FolderOpen size={12} aria-hidden="true" />Open Folder
+        </button>
+      )}
+      {onDiscardDraft && (
+        <button type="button" role="menuitem" className={ITEM} disabled={busy}
+          onClick={() => { onDiscardDraft(); onClose() }}>
+          <Eraser size={12} aria-hidden="true" />Discard draft
         </button>
       )}
       <div role="separator" className="my-1 border-t border-[var(--color-border)]" />

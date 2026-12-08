@@ -2101,6 +2101,19 @@
     backdrop-filter: blur(6px);
     animation: chat-search-fade-in 160ms ease;
   }
+  /* Chats list rows: a short fade as one comes or goes (useFadingRows holds
+     the list while rows leave; ROW_FADE_OUT_MS is the same 110ms). The Active
+     and Drafts blocks go with their last row. */
+  @keyframes chat-row-entering { from { opacity: 0; } }
+  @keyframes chat-row-leaving { to { opacity: 0; } }
+  [data-chat-row][data-leaving] { pointer-events: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    .chat-row-fade, .chat-row-block { animation: chat-row-entering 180ms ease-out; }
+    [data-motion-fade] :is(.chat-row-fade, .chat-row-block) { animation: none; }
+    .chat-row-fade[data-leaving],
+    .chat-row-block:not(:has([data-chat-row]:not([data-leaving]))) { animation: chat-row-leaving 110ms ease-in forwards; }
+  }
+
   @keyframes chat-search-fade-in { from { opacity: 0; } }
   .chat-search-column {
     position: absolute; left: 0; right: 0; margin: 0 auto;

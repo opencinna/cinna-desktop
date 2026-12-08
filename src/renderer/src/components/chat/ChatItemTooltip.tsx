@@ -14,6 +14,8 @@ const GLOW_CHANCE = 0.35
 interface ChatItemTooltipProps {
   id: string
   summary: ChatListSummary
+  /** The start of the chat's unsent message; empty for none. */
+  draft?: string
   /** What "Started" falls back to for a chat with no messages yet. */
   createdAt: Date
   popoverRef: React.RefObject<HTMLDivElement | null>
@@ -44,7 +46,7 @@ export function WhoIcon({ who, className = 'mt-0.5' }: { who: ChatListSummary['w
  * lingers beside the next row. Every row it shows is fixed for a given chat —
  * nothing arrives after it opens.
  */
-export function ChatItemTooltip({ id, summary, createdAt, popoverRef, onMouseEnter, onMouseLeave, style }: ChatItemTooltipProps): React.JSX.Element {
+export function ChatItemTooltip({ id, summary, draft, createdAt, popoverRef, onMouseEnter, onMouseLeave, style }: ChatItemTooltipProps): React.JSX.Element {
   const now = new Date()
   // The secondary buttons' border glow, under the same Extra UI animation
   // preference: one pass, on some openings only and from a random corner, so a
@@ -93,6 +95,12 @@ export function ChatItemTooltip({ id, summary, createdAt, popoverRef, onMouseEnt
           <>
             <dt className="text-[var(--color-text-muted)]">Lasted</dt>
             <dd className="truncate text-[var(--color-text-secondary)]">{lasted}</dd>
+          </>
+        )}
+        {draft && (
+          <>
+            <dt className="text-[var(--color-text-muted)]">Draft</dt>
+            <dd className="line-clamp-2 break-words text-[var(--color-text-secondary)]">{draft}</dd>
           </>
         )}
       </dl>

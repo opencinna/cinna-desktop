@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { Loader2, Square, Trash2 } from 'lucide-react'
+import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
+import { Loader2, PencilLine, Square, Trash2 } from 'lucide-react'
 import { SafeIcon } from '../ui/SafeIcon'
 import { useChatStore } from '../../stores/chat.store'
 import { useDeleteChat, useInterruptChat, useRenameChat, useSetChatPinned } from '../../hooks/useChat'
@@ -13,6 +13,10 @@ import { HOVER_CLOSE_DELAY_MS } from '../ui/useHoverPopover'
 import { ChatItemTooltip } from './ChatItemTooltip'
 import { hasChatSummaryContent } from '../../utils/chatSummaryFormat'
 import { ChatRowMenu } from './ChatRowMenu'
+import { useComposerDraftKey } from '../../hooks/useComposerDraft'
+import { useComposerDraftStore } from '../../stores/composerDraft.store'
+import { composerDraftExcerpt, discardComposerDraft } from '../../utils/composerDraftContent'
+import { chatRowKey, LeavingRowsContext } from './useFadingRows'
 import { useChatsDrag } from './chatDragContext'
 import { unreadResultIndicator } from '../ui/runResultIndicators'
 import { DashboardOriginRowMark } from './DashboardOriginPill'
@@ -62,15 +66,27 @@ interface ChatItemProps {
    * the color itself.
    */
   agentColor?: string
+  /** The block or group the row is drawn in, for its fade-out. */
+  place?: string
+  /** An unsent message waits in this chat: its start in the tooltip, Discard draft in the menu. */
+  hasDraft?: boolean
+  /** Mark the draft with a pencil. Not in the Drafts block, whose header has it. */
+  draftMark?: boolean
 }
 
-export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGroup, onDropChat, onOpen, agentColor }: ChatItemProps): React.JSX.Element {
+export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGroup, onDropChat, onOpen, agentColor, place = '', hasDraft = false, draftMark = false }: ChatItemProps): React.JSX.Element {
   const activeChatId = useChatStore((s) => s.activeChatId)
   const setActiveChatId = useChatStore((s) => s.setActiveChatId)
   const setActiveView = useUIStore((s) => s.setActiveView)
   const setActiveJobId = useUIStore((s) => s.setActiveJobId)
+  const draftKey = useComposerDraftKey(chat.id)
+  // A vault chat's words stay out of the sidebar: its vault may be locked.
+  const draftExcerpt = useComposerDraftStore((s) => {
+    const draft = hasDraft && !chat.vaultId ? s.drafts[draftKey] : undefined
+    return draft ? composerDraftExcerpt(draft) : ''
+  })
   // Only a start time says nothing the list's order has not: no tooltip then.
-  const summary = loaded && hasChatSummaryContent(loaded) ? loaded : undefined
+  const summary = loaded && (hasChatSummaryContent(loaded) || draftExcerpt) ? loaded : undefined
   const deleteChat = useDeleteChat()
   const renameChat = useRenameChat()
   const setPinned = useSetChatPinned()
@@ -183,13 +199,15 @@ export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGrou
   // waits for the row, which for a chat just moved out of hiding only exists
   // once the list has been read again.
   const revealChatId = useUIStore((s) => s.revealChatId)
+  // On its way out, the request is for the row taking its place.
+  const leaving = useContext(LeavingRowsContext).has(chatRowKey(place, chat.id))
   const [revealed, setRevealed] = useState(false)
   useEffect(() => {
-    if (revealChatId !== chat.id) return
+    if (revealChatId !== chat.id || leaving) return
     triggerRef.current?.scrollIntoView?.({ block: 'nearest' })
     useUIStore.getState().setRevealChatId(null)
     setRevealed(true)
-  }, [revealChatId, chat.id, triggerRef])
+  }, [revealChatId, chat.id, leaving, triggerRef])
   useEffect(() => {
     if (!revealed) return
     const timer = setTimeout(() => setRevealed(false), REVEAL_MS)
@@ -259,7 +277,8 @@ export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGrou
         onDropChat(drag.id, chat.id, place)
       }}
       data-chat-row={chat.id}
-      className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-md cursor-pointer text-xs transition-colors ${
+      data-leaving={leaving || undefined}
+      className={`chat-row-fade group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-md cursor-pointer text-xs transition-colors ${
         isActive
           ? 'app-nav-active text-[var(--color-text)]'
           // The portaled tooltip is not a DOM child, so `:hover` ends on the way
@@ -322,6 +341,11 @@ export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGrou
           {renameChat.isPending && renameChat.variables ? renameChat.variables.title.trim() : chat.title}
         </span>
       )}
+      {!renaming && hasDraft && draftMark && (
+        <span role="img" aria-label="Unsent draft" title={showTooltip ? undefined : 'Unsent draft'} data-chat-draft className="shrink-0 text-[var(--color-text-muted)]">
+          <PencilLine size={11} aria-hidden="true" />
+        </span>
+      )}
       {/* A vault chat: its transcript lives in the agent's vault (the sidebar's agent row wears the same safe; a lock means locked or unlocked, never "is a vault"). */}
       {!renaming && chat.vaultId && (
         <span role="img" aria-label="In a vault" title="In a vault" data-vault-chat className="shrink-0 text-[var(--color-text-muted)]">
@@ -362,6 +386,7 @@ export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGrou
         <ChatItemTooltip
           id={tooltipId}
           summary={summary}
+          draft={draftExcerpt}
           createdAt={chat.createdAt ?? chat.updatedAt}
           popoverRef={tooltip.popoverRef}
           onMouseEnter={holdTooltip}
@@ -386,6 +411,7 @@ export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGrou
         deleteDisabled={isRunning || isInterrupting || deleteChat.isPending}
         onPin={() => setPinned.mutateAsync({ chatId: chat.id, pinned: chat.pinnedRank === null || chat.pinnedRank === undefined })}
         onRename={startRename}
+        onDiscardDraft={hasDraft ? () => discardComposerDraft(draftKey) : undefined}
         onOpenFolder={() => (folderAgentId ? openAgentPath.mutateAsync({ agentId: folderAgentId }) : Promise.resolve())}
         onDelete={() => deleteChat.mutate(chat.id)}
         onClose={closeMenu}

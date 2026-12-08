@@ -82,7 +82,8 @@ Defines message presentation, transcript text actions and unsent composer state.
 2. Visit another chat, agent page or settings screen. Returning restores that surface's draft, including explicit mode deselection. The new-chat screen and each agent start page remain independent.
 3. The restored textarea resizes, focuses with the caret at the end and scrolls to its last line. Menus and note previews stay closed; reopening a draft used to place the caret at the start, so typing accidentally prepended text.
 4. Sending consumes submitted content only after dispatch. Preparation failure leaves it available for retry; newer changes made while preparation runs remain in the source draft.
-5. The Local Development start screen restores its own per-profile text draft and places the caret at the end. Build runtime selections remain saved settings; that composer does not gain general chat file, note or capability pickers.
+5. A chat left with an unsent message appears in the Chats list's [Drafts block](../chat_list_grouping/drafts_block.md) (or wears a pencil in Pinned or Active), shows the start of it in its tooltip and offers **Discard draft** in its row menu. Drafts live in memory only, so the block is empty after a restart. Only chat drafts are listed; the new-chat screen's and agent pages' are not.
+6. The Local Development start screen restores its own per-profile text draft and places the caret at the end. Build runtime selections remain saved settings; that composer does not gain general chat file, note or capability pickers.
 
 ### Reusing message text
 

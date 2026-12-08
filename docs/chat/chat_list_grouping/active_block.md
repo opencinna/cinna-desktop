@@ -34,7 +34,7 @@ The chats that are working or have a result nobody has looked at yet are drawn t
 
 ## Business Rules
 
-- **Each chat is drawn once.** A chat in the block is taken out of Pinned and out of its group while it is there. A group — or Pinned — whose every chat is active is not drawn.
+- **Each chat is drawn once.** A chat in the block is taken out of Pinned, out of its group and out of the [Drafts block](drafts_block.md) while it is there; if it has an unsent message its row wears a pencil. A group — or Pinned — whose every chat is active is not drawn.
 - **Newcomers go on top; rows already there keep their order.** A run ending, or a result arriving on a row already in the block, never moves it inside the block: a list that reshuffles as runs finish is a list that cannot be read. Chats joining together are ordered among themselves as the flat list would order them (dragged place, else recency).
 - **Nothing changes under the pointer.** Opening an unread chat reads it immediately, so without the hold the row would leave from under the click that opened it, and a newcomer would push the whole list down under the pointer. An open row menu holds the block because the menu belongs to its row; a rename holds it because moving the row remounts it and throws away the input and what was typed in it. Only membership waits: a row's spinner and result icon change in place during the hold.
 - **Where the pointer is comes from every mouse move in the window**, not from the list's enter and leave events: a menu or tooltip that closes under a pointer that has not moved produces no leave at all, and the block would stay frozen. A move over a row's portaled menu or tooltip counts as on the list. The pointer leaving the window, or the window losing focus, counts as off.
@@ -66,6 +66,7 @@ chat:list (polled: activeRunId, lastRunResult) + chat.store (open chat streaming
   -> else settleActiveIds(current, active) -> newcomers on top, the rest in place
   -> Active block rows
   -> the rest -> pinnedChats() -> Pinned block
+             -> Drafts block (see drafts_block.md)
              -> groupChats() -> groups
 Open chat leaves the block, and was opened from it -> revealChatId -> groups open, row scrolls and outlines
 ```
@@ -74,6 +75,7 @@ Open chat leaves the block, and was opened from it -> revealChatId -> groups ope
 
 - [Technical details](chat_list_grouping_tech.md#the-active-block) — the pure functions, the pointer tracking, the store field and the tests.
 - [Chats List Grouping](chat_list_grouping.md) — the menu the switch lives in, the groups a chat leaves and returns to, and the reveal that opens them.
+- [The Drafts block](drafts_block.md) — the block below Pinned that a chat with an unsent message joins once it is out of Active and off screen.
 - [Chats List Order](../chat_list_order/chat_list_order.md) — Pinned, which the block sits above and takes chats out of; drag order, which does not apply inside it; the row menu and rename that hold it.
 - [Sidebar Session Status](../session_status/session_status.md) — the running and unread-result state the block reads, and what counts as reading a result.
 - [UX rules](../../development/ui_guidelines/ux_rules.md) — nothing moves under the pointer.

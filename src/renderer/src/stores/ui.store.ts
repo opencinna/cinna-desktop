@@ -88,6 +88,7 @@ const PREVIEW_CONTENTS_KEY = 'cinna-preview-contents-open'
 const CHAT_GROUP_BY_AGENT_KEY = 'cinna-chat-group-by-agent'
 const CHAT_GROUP_BY_DATE_KEY = 'cinna-chat-group-by-date'
 const CHAT_SHOW_ACTIVE_KEY = 'cinna-chat-show-active'
+const CHAT_SHOW_DRAFTS_KEY = 'cinna-chat-show-drafts'
 const CHAT_GROUPS_COLLAPSED_KEY = 'cinna-chat-groups-collapsed'
 // The top bar's Tasks button (on unless turned off), and the Tasks view's
 // last Agents | Recent | Board | List choice.
@@ -381,6 +382,8 @@ interface UIStore {
   chatGroupByDate: boolean
   /** Running and unread chats drawn in their own block above Pinned; off by default. */
   chatShowActive: boolean
+  /** Chats left with an unsent message drawn in their own block below Pinned; on unless turned off. */
+  chatShowDrafts: boolean
   /**
    * The user's open/closed choice per Chats-list group key (`chatGroups.ts`),
    * true = closed. A key with no entry follows the group's default.
@@ -449,6 +452,7 @@ interface UIStore {
   toggleChatGroupByAgent: () => void
   toggleChatGroupByDate: () => void
   toggleChatShowActive: () => void
+  toggleChatShowDrafts: () => void
   setChatGroupCollapsed: (key: string, collapsed: boolean) => void
   expandChatGroups: (keys: string[]) => void
 }
@@ -511,6 +515,7 @@ export const useUIStore = create<UIStore>((set, get) => ({
   chatGroupByAgent: localStorage.getItem(CHAT_GROUP_BY_AGENT_KEY) === '1',
   chatGroupByDate: localStorage.getItem(CHAT_GROUP_BY_DATE_KEY) === '1',
   chatShowActive: localStorage.getItem(CHAT_SHOW_ACTIVE_KEY) === '1',
+  chatShowDrafts: localStorage.getItem(CHAT_SHOW_DRAFTS_KEY) !== '0',
   chatGroupCollapsed: readChatGroupCollapsed(),
   setAgentPageMode: (mode) => set({ agentPageMode: mode }),
   setAgentPageTabRequest: (tab) => set({ agentPageTabRequest: tab === null ? null : normalizeAgentPageTab(tab) }),
@@ -666,6 +671,12 @@ export const useUIStore = create<UIStore>((set, get) => ({
       const next = !state.chatShowActive
       localStorage.setItem(CHAT_SHOW_ACTIVE_KEY, next ? '1' : '0')
       return { chatShowActive: next }
+    }),
+  toggleChatShowDrafts: () =>
+    set((state) => {
+      const next = !state.chatShowDrafts
+      localStorage.setItem(CHAT_SHOW_DRAFTS_KEY, next ? '1' : '0')
+      return { chatShowDrafts: next }
     }),
   setChatGroupCollapsed: (key, collapsed) =>
     set((state) => {
