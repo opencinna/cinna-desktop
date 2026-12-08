@@ -13,6 +13,7 @@ const {
   forgetVaultRuntimeModelCatalogs, getRuntimeModelCatalog, getVaultRuntimeModelCatalog,
   installRuntimeModelCatalogProbe,
   installRuntimeModelCatalogVariant,
+  codexModelName,
   parseCodexModelsCache,
   readCodexModelsCache,
   recordRuntimeModelCatalog,
@@ -148,6 +149,22 @@ describe('runtime model catalog', () => {
     recordRuntimeModelCatalog('vf', 'claude', session('b', ['a', 'b', 'c']), { defaultModel: true })
     recordRuntimeModelCatalog('vf', 'claude', session('a', ['a', 'b']), { vaultId: 'v1' })
     expect((await getVaultRuntimeModelCatalog('vf', 'claude', 'v1')).defaultModelId).toBe('b')
+  })
+
+  it('names a Codex model the same from the CLI’s cache, a session and a vault’s session', async () => {
+    const ids = ['gpt-5.6-luna', 'gpt-6-luna', 'gpt-reserve', 'codex-auto-review']
+    const names = async (read: Promise<{ models: { name: string }[] }>): Promise<string[]> => (await read).models.map((m) => m.name)
+    const expected = ['GPT-5.6-Luna', 'GPT-6-Luna', 'GPT-Reserve', 'Codex Auto Review']
+    writeFileSync(join(codexDir, 'models_cache.json'), JSON.stringify({ models: ids.map((slug, i) => ({ slug, visibility: 'list', display_name: expected[i] })) }))
+    expect(await names(getRuntimeModelCatalog('names', 'codex'))).toEqual(expected)
+    // What codex-acp makes of the same four names.
+    const session = { configOptions: [{ id: 'model', options: ids.map((value, i) => ({ value, description: '', name: ['5.6 Luna', '6 Luna', 'Reserve', 'Codex Auto Review'][i] })) }] }
+    recordRuntimeModelCatalog('names', 'codex', session)
+    recordRuntimeModelCatalog('names', 'codex', session, { vaultId: 'v1' })
+    expect(await names(getRuntimeModelCatalog('names', 'codex'))).toEqual(expected)
+    expect(await names(getVaultRuntimeModelCatalog('names', 'codex', 'v1'))).toEqual(expected)
+    expect(codexModelName('gpt-5.5-mini', 'GPT-5.5 mini')).toBe(codexModelName('gpt-5.5-mini', '5.5 Mini'))
+    expect(codexModelName('gpt-x', 'Something Else')).toBe('Something Else')
   })
 
   describe('a Codex model only the session names', () => {

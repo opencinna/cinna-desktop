@@ -209,9 +209,25 @@ function storedCatalog(userId: string, engine: AgentEngine, vaultId?: string): R
   return null
 }
 
+/**
+ * One name per Codex model, whichever list it came from. The CLI's cache says
+ * `GPT-5.6-Luna`; codex-acp says `5.6 Luna` for the same model (its
+ * `formatModelDisplayName` drops a leading `GPT-` and spaces the rest). Both
+ * come out as `GPT-5.6-Luna`; a name that was never a `GPT-` one is left alone.
+ */
+export function codexModelName(id: string, name: string): string {
+  if (!/^gpt-/i.test(id)) return name
+  const words = (text: string): string[] => text.replace(/^gpt-/i, '').split(/[-/\s]+/).filter(Boolean)
+  const shown = words(name)
+  // What codex-acp left of one: the id's own words, or a version first.
+  const gpt = /^gpt-/i.test(name) || /^\d/.test(name) || shown.join(' ').toLowerCase() === words(id).join(' ').toLowerCase()
+  return gpt ? ['GPT', ...shown.map(word => word.charAt(0).toUpperCase() + word.slice(1))].join('-') : name
+}
+
+/** A list as it is handed out. Codex's names are settled here, so a list saved by an earlier version reads the same. */
 const copy = (catalog: RuntimeModelCatalog): RuntimeModelCatalog => ({
   ...catalog,
-  models: catalog.models.map(model => ({ ...model })),
+  models: catalog.models.map(model => ({ ...model, ...(catalog.engine === 'codex' ? { name: codexModelName(model.id, model.name) } : {}) })),
   ...(catalog.effortsByModel
     ? { effortsByModel: Object.fromEntries(Object.entries(catalog.effortsByModel).map(([id, list]) => [id, list.map(effort => ({ ...effort }))])) }
     : {})
@@ -228,7 +244,7 @@ export async function getRuntimeModelCatalog(userId: string, engine: AgentEngine
   if (stored) return copy(stored)
   if (engine === 'codex') {
     const cached = readCodexModelsCache(await codexHome())
-    if (cached) return cached
+    if (cached) return copy(cached)
   }
   return unavailable(engine)
 }
