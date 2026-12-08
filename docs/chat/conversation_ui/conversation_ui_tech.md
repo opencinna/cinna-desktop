@@ -295,7 +295,8 @@ Tests: `src/renderer/src/components/chat/ChatInput.readiness.test.tsx` (the fold
 
 ### Loading indicator
 
-- Inline in `MessageStream` — three `span` dots with staggered `animationDelay` and `animate-bounce`. No wrapper bubble or icon.
+- `src/renderer/src/components/chat/StreamingDots.tsx` — three `span` dots with staggered `animationDelay` and `animate-bounce`; `small` below streamed content. No wrapper bubble or icon.
+- **coin-easter-egg** — 5% of runs (`COIN_EASTER_EGG_CHANCE` in `src/renderer/src/utils/coinEasterEgg.ts`) show a coin animation instead. Picked by hashing `liveRunId`, so it holds for the whole run. Off with Extra UI animation off or reduced motion.
 
 ## Configuration
 

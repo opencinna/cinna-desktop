@@ -30,6 +30,7 @@ import { ComponentRefScopeContext } from '../dashboards/ComponentCard'
 import { ArtifactPublishToolBlock, parsePublishResult } from '../artifacts/ArtifactPublishTool'
 import { ArtifactCardsSource, useArtifactsSupport } from '../../hooks/useArtifacts'
 import { ARTIFACTS_PROVIDER_NAME, ARTIFACTS_PUBLISH_TOOL, type ArtifactCardDto } from '../../../../shared/artifacts'
+import { StreamingDots } from './StreamingDots'
 import { useMessageContextMenu } from './MessageContextMenu'
 import { ToolCallBlock } from './ToolCallBlock'
 import { ThinkingBlock } from './ThinkingBlock'
@@ -1712,13 +1713,7 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
             renderNodes.push({
               slot: 'plain',
               key: 'stream-dots-pre',
-              node: (
-                <div className="flex gap-1 py-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-text-muted)] animate-bounce" style={{ animationDelay: '0ms' }} />
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-text-muted)] animate-bounce" style={{ animationDelay: '150ms' }} />
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-text-muted)] animate-bounce" style={{ animationDelay: '300ms' }} />
-                </div>
-              )
+              node: <StreamingDots />
             })
           }
 
@@ -2097,24 +2092,12 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
 
         {/* Persistent streaming indicator — stays at the bottom of all blocks
             while the stream is active so the user always sees progress. */}
-        {isStreaming && hasStreamingContent && (
-          <div className="flex gap-1 py-1">
-            <span className="w-1 h-1 rounded-full bg-[var(--color-text-muted)] animate-bounce" style={{ animationDelay: '0ms' }} />
-            <span className="w-1 h-1 rounded-full bg-[var(--color-text-muted)] animate-bounce" style={{ animationDelay: '150ms' }} />
-            <span className="w-1 h-1 rounded-full bg-[var(--color-text-muted)] animate-bounce" style={{ animationDelay: '300ms' }} />
-          </div>
-        )}
+        {isStreaming && hasStreamingContent && <StreamingDots small />}
 
         {/* Sent while the turn runs, waiting for it to end. Inside the content
             box, so following the bottom keeps them in view. */}
         <QueuedMessages view={queuedView} />
-        {isStreaming && !hasStreamingContent && queuedView.holdsSent && (
-          <div className="flex gap-1 py-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-text-muted)] animate-bounce" style={{ animationDelay: '0ms' }} />
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-text-muted)] animate-bounce" style={{ animationDelay: '150ms' }} />
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-text-muted)] animate-bounce" style={{ animationDelay: '300ms' }} />
-          </div>
-        )}
+        {isStreaming && !hasStreamingContent && queuedView.holdsSent && <StreamingDots />}
       </div>
     </div>
       {/* A sibling of the scroll container, never inside it: useStickToBottom
