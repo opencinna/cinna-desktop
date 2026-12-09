@@ -1,10 +1,11 @@
 import { useId, useRef, useState } from 'react'
-import { AppWindow, ArrowLeft, CalendarDays, Database, FileKey, FileLock2, HardDrive, KeyRound, ListTodo, Mail, PlugZap, Search, Send, Video, type LucideIcon } from 'lucide-react'
+import { AppWindow, ArrowLeft, CalendarDays, ChevronDown, ChevronRight, Database, FileKey, FileLock2, HardDrive, KeyRound, ListTodo, Mail, PlugZap, Search, Send, Video, type LucideIcon } from 'lucide-react'
 import type { LocalCredentialType, ServiceCredentialDto, ServiceCredentialFileInfo } from '../../../../shared/serviceCredentials'
 import { credentialResult } from '../../hooks/useServiceCredentials'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { SECRET_FILE_REFUSAL_TEXT, readSecretFile, secretFileSizeText, shortSha256, type PickedSecretFile } from '../../utils/secretFile'
 import { SettingsButton, SettingsCard, SettingsLabel, settingsInputClass } from './SettingsLayout'
+import { API_TOKEN_SCHEME_OPTIONS, AUTH_SCHEME_INFO, ApiTokenAdvancedFields, ApiTokenDeclaredFields, SCHEME_INPUTS, isSchemeOrParamError, apiTokenParams, initialExtraRows, shouldOpenAdvanced, withoutInactiveSchemeInputs, type ExtraParamRow } from './ApiTokenCredentialFields'
 
 const credentialTypes: { type: LocalCredentialType; name: string; description: string; icon: LucideIcon }[] = [
   { type: 'api_token', name: 'API token', description: 'Bearer tokens and custom API headers', icon: KeyRound },
@@ -85,7 +86,14 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
   const [name, setName] = useState(record?.name ?? '')
   const [serviceUri, setServiceUri] = useState(record?.serviceUri ?? '')
   const [notes, setNotes] = useState(record?.notes ?? '')
-  const [values, setValues] = useState<Record<string, string | boolean>>(() => defaults(type))
+  const [values, setValues] = useState<Record<string, string | boolean>>(() => ({ ...defaults(type), ...(type === 'api_token' && record?.apiToken ? { api_token_type: record.apiToken.scheme } : {}) }))
+  // An api_token's declared fields come from the record (C9: server-owned), its stored free-form keys are rows with empty values.
+  const declared = type === 'api_token' ? record?.apiToken?.declaredFields ?? [] : []
+  const [declaredValues, setDeclaredValues] = useState<Record<string, string>>({})
+  const [extraRows, setExtraRows] = useState<ExtraParamRow[]>(() => type === 'api_token' ? initialExtraRows(record?.apiToken) : [])
+  // Advanced parameters: closed unless UI-D1 says the record uses them; a failed save opens it.
+  const [advancedOpen, setAdvancedOpen] = useState(() => type === 'api_token' && shouldOpenAdvanced(record?.apiToken))
+  const [moreOpen, setMoreOpen] = useState(false)
   const [replace, setReplace] = useState(!record || mustReplace)
   const [error, setError] = useState(''), [pending, setPending] = useState(false)
   // A Secret file: the file picked (its bytes go to main on Save, never on screen) and a refusal said beside the picker.
@@ -105,8 +113,12 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
           if (type === 'google_service_account') {
             try { data = JSON.parse(String(values.service_account_json ?? '{}')) } catch { throw new Error('Enter valid service account JSON.') }
           } else {
-            data = { ...values }
-            if (type === 'api_token' && values.api_token_type !== 'custom') delete data.api_token_template
+            data = type === 'api_token'
+              ? { ...withoutInactiveSchemeInputs(values, values.api_token_type), params: apiTokenParams(declared, declaredValues, extraRows) }
+              : { ...values }
+            // The stored scheme's input is write-only: left empty it is not sent, and main keeps the stored one.
+            const own = type === 'api_token' ? SCHEME_INPUTS[values.api_token_type as keyof typeof SCHEME_INPUTS] : undefined
+            if (own && values.api_token_type === record?.apiToken?.scheme && String(data[own.key] ?? '').trim() === '') delete data[own.key]
           }
         }
         const result = await window.api.serviceCredentials.save({ id: record?.id, name, type, serviceUri: serviceUri.trim(), notes, values: data })
@@ -117,7 +129,12 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
         }
         credentialResult(result)
         setValues({}); setPicked(null); onClose()
-      } catch (err) { setError(unwrapIpcError(err)) } finally { setPending(false) }
+      } catch (err) {
+        const message = unwrapIpcError(err)
+        setError(message)
+        // Open Advanced only when the refusal is about the scheme or the parameters; the error stays under Save.
+        if (type === 'api_token' && replace && isSchemeOrParamError(message)) setAdvancedOpen(true)
+      } finally { setPending(false) }
     }}>
       {framed && <div className="flex items-center gap-2"><h3 className="flex-1 text-[14px] font-medium">{record ? 'Edit' : 'New'} {credentialTypeName(type)}</h3>{onBack && <SettingsButton disabled={pending} onClick={onBack}><ArrowLeft size={14} />Change type</SettingsButton>}</div>}
       <fieldset disabled={pending} className="space-y-3">
@@ -135,12 +152,19 @@ export function LocalCredentialForm({ type, record, onBack, onClose, framed = tr
               : <><SettingsLabel htmlFor={`${id}-${field.key}`}>{field.label}</SettingsLabel><input id={`${id}-${field.key}`} className={settingsInputClass} autoComplete="off" type={field.type ?? 'text'} placeholder={field.placeholder} value={String(values[field.key] ?? '')} onChange={e => setValues(v => ({ ...v, [field.key]: e.target.value }))} /></>}
           </div>)}
           {type === 'api_token' && <>
-            <div className="space-y-1"><SettingsLabel htmlFor={`${id}-header`}>Authentication header</SettingsLabel><select id={`${id}-header`} className={settingsInputClass} value={String(values.api_token_type)} onChange={e => setValues(v => ({ ...v, api_token_type: e.target.value }))}><option value="bearer">Bearer token</option><option value="custom">Custom header</option></select></div>
-            {values.api_token_type === 'custom' && <div className="space-y-1"><SettingsLabel htmlFor={`${id}-template`} info="Use {TOKEN} where the token value belongs, for example X-API-Key: {TOKEN}. This template is not secret.">Header template</SettingsLabel><input id={`${id}-template`} className={settingsInputClass} placeholder="X-API-Key: {TOKEN}" value={String(values.api_token_template ?? '')} onChange={e => setValues(v => ({ ...v, api_token_template: e.target.value }))} /></div>}
+            <ApiTokenDeclaredFields id={id} declared={declared} values={declaredValues} onChange={(key, value) => setDeclaredValues(v => ({ ...v, [key]: value }))} />
+            <ApiTokenAdvancedFields id={id} open={advancedOpen} onOpenChange={setAdvancedOpen} values={values} onValue={(key, value) => setValues(v => ({ ...v, [key]: value }))}
+              rows={extraRows} onRows={setExtraRows} declaredCount={declared.length} keptScheme={record?.apiToken?.scheme} keptPlaceholder={WRITE_ONLY_PLACEHOLDER} />
           </>}
           {type === 'google_service_account' && <div className="space-y-1"><SettingsLabel htmlFor={`${id}-json`}>Service account JSON</SettingsLabel><textarea id={`${id}-json`} className={`${settingsInputClass} font-mono`} rows={7} autoComplete="off" value={String(values.service_account_json ?? '')} onChange={e => setValues(v => ({ ...v, service_account_json: e.target.value }))} /></div>}
         </>}
-        <details><summary className="cursor-pointer text-[13px] font-medium text-[var(--color-accent)]">More options</summary><div className="mt-3 space-y-1"><SettingsLabel htmlFor={`${id}-notes`}>Notes</SettingsLabel><textarea id={`${id}-notes`} className={settingsInputClass} value={notes} onChange={e => setNotes(e.target.value)} /></div></details>
+        <div>
+          <button type="button" aria-expanded={moreOpen} aria-controls={`${id}-more`} onClick={() => setMoreOpen(o => !o)}
+            className="flex w-full items-center gap-1.5 rounded py-0.5 text-left text-[13px] font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]">
+            {moreOpen ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}More options
+          </button>
+          {moreOpen && <div id={`${id}-more`} className="mt-2 space-y-1"><SettingsLabel htmlFor={`${id}-notes`}>Notes</SettingsLabel><textarea id={`${id}-notes`} className={settingsInputClass} value={notes} onChange={e => setNotes(e.target.value)} /></div>}
+        </div>
       </fieldset>
       <div className="flex justify-end gap-2 pt-1"><SettingsButton disabled={pending} onClick={onClose}>Cancel</SettingsButton><button type="submit" disabled={pending || !name.trim() || (isFile && (!record || mustReplace) && !picked)} className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-[14px] font-medium text-white transition-colors hover:bg-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-30">{pending ? 'Saving…' : 'Save'}</button></div>
       {error && <p role="alert" className="text-[var(--color-danger)] text-[13px]">{error}</p>}
@@ -199,14 +223,22 @@ export const WRITE_ONLY_PLACEHOLDER = 'Unchanged'
  * The value fields of a local credential `type`, write-only (Credentials Lock's Replace…): the
  * same labels and controls as {@link LocalCredentialForm}, every one empty with
  * {@link WRITE_ONLY_PLACEHOLDER}, nothing read back. A checkbox becomes Unchanged / On / Off,
- * the Authentication header select starts at Unchanged, and the Header template shows only for
- * Custom header. `values` are what was typed; {@link writeOnlyCredentialValues} turns them into
- * what to send. `compact` is the dialog scale (Finish setup), with `inputClass` its field style.
+ * the Auth scheme select starts at Unchanged, and a scheme's own input (Header template,
+ * Username, Query parameter name) shows only once that scheme is chosen. An `api_token` also gets
+ * one input per stored parameter: the lock's flat `params.<key>` among `fields`, masked when
+ * listed in `secretFields`. `values` are what was typed (flat keys); {@link writeOnlyCredentialValues}
+ * turns them into what to send. `compact` is the dialog scale (Finish setup), with `inputClass` its field style.
  */
-export function WriteOnlyCredentialFields({ type, values, onChange, autoFocus = false, compact = false, inputClass = settingsInputClass }: {
+export function WriteOnlyCredentialFields({ type, values, onChange, fields: stored = [], secretFields = [], fieldLabels = {}, autoFocus = false, compact = false, inputClass = settingsInputClass }: {
   type: LocalCredentialType
   values: Record<string, string>
   onChange: (key: string, value: string) => void
+  /** The record's flat fields (Credentials Lock rows): `params.<key>` adds a parameter's input. */
+  fields?: readonly string[]
+  /** Those of `fields` that are secret: their inputs are masked. */
+  secretFields?: readonly string[]
+  /** Declared labels of those fields by name; a free-form parameter keeps its key. */
+  fieldLabels?: Readonly<Record<string, string>>
   autoFocus?: boolean
   compact?: boolean
   inputClass?: string
@@ -230,10 +262,18 @@ export function WriteOnlyCredentialFields({ type, values, onChange, autoFocus = 
           placeholder={WRITE_ONLY_PLACEHOLDER} value={values[field.key] ?? ''} onChange={set(field.key)} />}
     </div>)}
     {type === 'api_token' && <>
-      <div className="space-y-1">{label(`${id}-header`, 'Authentication header')}<select id={`${id}-header`} className={inputClass} value={values.api_token_type ?? ''} onChange={set('api_token_type')}>
-        <option value="">{WRITE_ONLY_PLACEHOLDER}</option><option value="bearer">Bearer token</option><option value="custom">Custom header</option>
+      {stored.filter(field => field.startsWith('params.')).map(field => <div key={field} className="space-y-1" data-param-field={field}>
+        {label(`${id}-${field}`, fieldLabels[field] ?? field.slice('params.'.length))}
+        <input id={`${id}-${field}`} className={inputClass} autoComplete="off" spellCheck={false} type={secretFields.includes(field) ? 'password' : 'text'}
+          placeholder={WRITE_ONLY_PLACEHOLDER} value={values[field] ?? ''} onChange={set(field)} />
+      </div>)}
+      <div className="space-y-1">{label(`${id}-header`, 'Auth scheme', AUTH_SCHEME_INFO)}<select id={`${id}-header`} className={inputClass} value={values.api_token_type ?? ''} onChange={set('api_token_type')}>
+        <option value="">{WRITE_ONLY_PLACEHOLDER}</option>{API_TOKEN_SCHEME_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select></div>
-      {values.api_token_type === 'custom' && <div className="space-y-1">{label(`${id}-template`, 'Header template', 'Use {TOKEN} where the token value belongs, for example X-API-Key: {TOKEN}. This template is not secret.')}<input id={`${id}-template`} className={inputClass} autoComplete="off" spellCheck={false} placeholder={WRITE_ONLY_PLACEHOLDER} value={values.api_token_template ?? ''} onChange={set('api_token_template')} /></div>}
+      {(() => {
+        const input = SCHEME_INPUTS[values.api_token_type as keyof typeof SCHEME_INPUTS]
+        return input && <div className="space-y-1">{label(`${id}-${input.key}`, input.label, input.info)}<input id={`${id}-${input.key}`} className={`${inputClass}${input.mono ? ' font-mono' : ''}`} autoComplete="off" spellCheck={false} placeholder={WRITE_ONLY_PLACEHOLDER} value={values[input.key] ?? ''} onChange={set(input.key)} /></div>
+      })()}
     </>}
     {type === 'google_service_account' && <div className="space-y-1">{label(`${id}-json`, 'Service account JSON')}<textarea id={`${id}-json`} autoFocus={autoFocus} className={`${inputClass} font-mono`} rows={7} autoComplete="off" spellCheck={false} placeholder={WRITE_ONLY_PLACEHOLDER} value={values.service_account_json ?? ''} onChange={set('service_account_json')} /></div>}
   </div>
@@ -242,12 +282,12 @@ export function WriteOnlyCredentialFields({ type, values, onChange, autoFocus = 
 /**
  * What {@link WriteOnlyCredentialFields} sends: only the fields filled in, as text (main reads
  * them as the kit does). A service account's JSON becomes its fields (only those in `keeps`,
- * the type's fields, when given); a Bearer token drops the template.
+ * the type's fields, when given); an `api_token` keeps only the chosen scheme's own input (none when the scheme is Unchanged).
  * @throws Error for service account JSON that does not parse.
  */
 export function writeOnlyCredentialValues(type: LocalCredentialType, values: Record<string, string>, keeps?: readonly string[]): Record<string, string> {
   const filled = Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim() !== ''))
-  if (type === 'api_token' && filled.api_token_type !== 'custom') delete filled.api_token_template
+  if (type === 'api_token') return withoutInactiveSchemeInputs(filled, filled.api_token_type)
   if (type !== 'google_service_account' || filled.service_account_json === undefined) return filled
   let parsed: unknown
   try { parsed = JSON.parse(filled.service_account_json) } catch { throw new Error('Enter valid service account JSON.') }

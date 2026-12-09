@@ -577,7 +577,7 @@ function ReplaceForm({ row, pending, failure, onCancel, onSave, onInvalid }: {
       }}
     >
       <fieldset disabled={pending}>
-        <WriteOnlyCredentialFields type={type} values={values} autoFocus onChange={(key, value) => setValues((current) => ({ ...current, [key]: value }))} />
+        <WriteOnlyCredentialFields type={type} values={values} fields={row.fields} secretFields={row.secretFields} fieldLabels={row.fieldLabels} autoFocus onChange={(key, value) => setValues((current) => ({ ...current, [key]: value }))} />
       </fieldset>
       <div className="flex justify-end gap-2 pt-1">
         <SettingsButton disabled={pending} onClick={onCancel}>Cancel</SettingsButton>

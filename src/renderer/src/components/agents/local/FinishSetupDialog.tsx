@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, Circle, Loader2, ShieldCheck } from 'lucide-react'
-import { pairedSkillSlot, slotSignInKey, slotSignInKeys, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type LocalCredentialType, type OAuthAppDto, type ServiceCredentialDto, type SlotOAuthAction, type UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
+import { pairedSkillSlot, slotSignInKey, slotSignInKeys, type ApiTokenDeclaredField, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type LocalCredentialType, type OAuthAppDto, type ServiceCredentialDto, type SlotOAuthAction, type UnavailableCredentialAccount } from '../../../../../shared/serviceCredentials'
 import type { ProtectedCredentialDto } from '../../../../../shared/credentialsLock'
 import { unwrapLocalAgentOutcome } from '../../../../../shared/localAgents'
 import { credentialResult, slotOAuthAppsQueryOptions, useCredentialSetup, useOAuthApps } from '../../../hooks/useServiceCredentials'
@@ -210,9 +210,37 @@ function optionKey(option: CredentialSetupOption): string {
   return `${option.group}:${option.ref}`
 }
 
-/** The `.env` names a slot shows rows for: none once an attachment satisfies it, or when it declares no `fields`. */
+/**
+ * An `api_token` slot's declared fields (contract 1.39.0, C5) by their `.env` name, `<envPrefix>PARAM_<KEY>`:
+ * required and optional alike, since main takes every one of them in `setEnvValues` (and writes the slot's
+ * non-bearer auth lines itself, so those are never asked for here).
+ */
+function declaredEnvFields(slot: CredentialSetupSlot): Map<string, ApiTokenDeclaredField> {
+  const out = new Map<string, ApiTokenDeclaredField>()
+  if (slot.envPrefix === null) return out
+  for (const field of slot.apiToken?.declaredFields ?? []) out.set(`${slot.envPrefix}PARAM_${field.key.toUpperCase()}`, field)
+  return out
+}
+
+/** Every `.env` name a slot can be given here: its `fields`, then its declared parameters not already among them. */
+function envKeysOf(slot: CredentialSetupSlot): string[] {
+  const declared = [...declaredEnvFields(slot).keys()].filter((key) => !slot.expectedKeys.includes(key))
+  return declared.length ? [...slot.expectedKeys, ...declared] : slot.expectedKeys
+}
+
+/** The `.env` names a slot shows rows for: none once an attachment satisfies it, or when it declares no `fields` and no parameters. */
 function keysOf(slot: CredentialSetupSlot): string[] {
-  return slot.state === 'connected' ? [] : slot.expectedKeys
+  return slot.state === 'connected' ? [] : envKeysOf(slot)
+}
+
+/** A declared non-secret field's `default`, as the starting text of its input while its `.env` name is not set (C5). */
+function declaredDefaults(slots: readonly CredentialSetupSlot[]): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const slot of slots) {
+    if (slot.state === 'connected') continue
+    for (const [key, field] of declaredEnvFields(slot)) if (!field.secret && field.default && !slot.presentKeys.includes(key)) out[key] = field.default
+  }
+  return out
 }
 
 function nonEmpty(drafts: Record<string, string>, keys: readonly string[]): Record<string, string> {
@@ -261,6 +289,8 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
   /** What Open credentials/.env did, when it says more than "opened": shown where an error would be. */
   const [notice, setNotice] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  /** Declared fields' defaults, shown (and saved) until the user types over them; they never count as unsaved. */
+  const [defaults, setDefaults] = useState<Record<string, string>>({})
   /** Done is saving what was typed; it closes when that lands. */
   const [finishing, setFinishing] = useState(false)
   const requested = useFinishSetupStore((s) => followRequests && agentId !== null && s.pending.includes(agentId))
@@ -369,6 +399,8 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
         focusSeq={edit?.seq ?? 0}
         autoAttached={autoAttached ?? []}
         drafts={drafts}
+        defaults={defaults}
+        onDefaults={(next) => setDefaults((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next))}
         onDraft={(key, value) => setDrafts((current) => ({ ...current, [key]: value }))}
         error={error}
         notice={notice}
@@ -402,7 +434,7 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
           })
         }}
         onSave={(keys, onSaved) => {
-          const values = nonEmpty(drafts, keys)
+          const values = nonEmpty({ ...defaults, ...drafts }, keys)
           if (busy || Object.keys(values).length === 0) return
           report(null)
           save.mutate({ id: agentId, values }, { onSuccess: onSaved, onError: (err) => report(unwrapIpcError(err)) })
@@ -410,7 +442,7 @@ export function useFinishSetup(agentId: string | null, agentName: string, option
         onDone={(keys) => {
           if (busy) return
           // What was typed and not yet saved is saved first; a refusal keeps the dialog open.
-          const values = nonEmpty(drafts, keys)
+          const values = nonEmpty({ ...defaults, ...drafts }, keys)
           if (Object.keys(values).length === 0) {
             close()
             return
@@ -472,6 +504,8 @@ export function FinishSetupDialog({
   focusSeq = 0,
   autoAttached,
   drafts,
+  defaults,
+  onDefaults,
   onDraft,
   error,
   notice,
@@ -498,6 +532,9 @@ export function FinishSetupDialog({
   focusSeq?: number
   autoAttached: readonly string[]
   drafts: Record<string, string>
+  /** Declared fields' defaults by `.env` name; `drafts` win. */
+  defaults: Record<string, string>
+  onDefaults: (defaults: Record<string, string>) => void
   onDraft: (key: string, value: string) => void
   error: string | null
   /** A note that is not an error (Open credentials/.env revealed the file instead). */
@@ -571,7 +608,16 @@ export function FinishSetupDialog({
   /** Held slots whose "Use another credential instead" is open, by slot name. */
   const [another, setAnother] = useState<Record<string, boolean>>({})
   const hidden = hiddenKeys(slots, another)
-  const allKeys = slots.flatMap(keysOf).filter((key) => !hidden.has(key))
+  const defaultsNow = declaredDefaults(slots)
+  const defaultsText = JSON.stringify(defaultsNow)
+  useEffect(() => { onDefaults(defaultsNow) }, [defaultsText]) // eslint-disable-line react-hooks/exhaustive-deps
+  const shownDrafts = { ...defaults, ...drafts }
+  // Done saves a slot's declared defaults only once the user typed something for that slot; defaults alone write nothing.
+  const doneKeys = slots.flatMap((slot) => {
+    const slotKeys = keysOf(slot).filter((key) => !hidden.has(key))
+    const typed = slotKeys.some((key) => (drafts[key] ?? '').trim() !== '')
+    return slotKeys.filter((key) => typed || (drafts[key] ?? '').trim() !== '' || !(key in defaults))
+  })
   // Only what is on screen guards Escape: a folded slot's fields are cleared as it folds, and never count.
   // A sign-in waiting in the browser keeps the dialog open while its line (and so its Cancel, the way out) is on
   // screen: the same condition the row renders the line on. Done, Finish later, Escape and the backdrop wait.
@@ -646,11 +692,11 @@ export function FinishSetupDialog({
             held={held}
             another={!!another[slot.name]}
             onAnother={() => toggleAnother(slot)}
-            drafts={drafts}
+            drafts={shownDrafts}
             onDraft={onDraft}
             busy={busy}
             attachingKey={attachingKey}
-            saving={savingKeys.some((key) => slot.expectedKeys.includes(key))}
+            saving={savingKeys.some((key) => envKeysOf(slot).includes(key))}
             onUse={onUse}
             opening={opening}
             onOpenEnv={onOpenEnv}
@@ -679,7 +725,7 @@ export function FinishSetupDialog({
                 held={held}
                 another={!!another[`skill:${skillSlot.slot}`]}
                 onAnother={() => setAnother((current) => ({ ...current, [`skill:${skillSlot.slot}`]: !current[`skill:${skillSlot.slot}`] }))}
-                drafts={drafts}
+                drafts={shownDrafts}
                 onDraft={onDraft}
                 busy={busy}
                 attachingKey={attachingKey}
@@ -701,7 +747,7 @@ export function FinishSetupDialog({
             Finish later
           </button>
         )}
-        <button ref={doneRef} type="button" className={`${PRIMARY} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`} disabled={busy} aria-disabled={signingIn || undefined} onClick={() => { if (signingIn) setWaitNote(true); else onDone(allKeys) }}>
+        <button ref={doneRef} type="button" className={`${PRIMARY} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`} disabled={busy} aria-disabled={signingIn || undefined} onClick={() => { if (signingIn) setWaitNote(true); else onDone(doneKeys) }}>
           {finishing ? <Loader2 size={14} className="animate-spin" aria-label="Saving" /> : 'Done'}
         </button>
       </DialogFooter>
@@ -726,6 +772,24 @@ function KeyName({ name, prefix }: { name: string; prefix: string | null }): Rea
       ) : (
         <span className="min-w-0 truncate text-[var(--color-text)]">{name}</span>
       )}
+    </span>
+  )
+}
+
+/**
+ * A declared parameter's name in KeyName's column: its label (the `.env` name in the tooltip), `*` when
+ * required, "optional" otherwise, as the Settings form marks it.
+ */
+/** The token's row in a slot that declares fields: named like the declared ones. */
+const TOKEN_FIELD: ApiTokenDeclaredField = { key: 'api_token', label: 'API token', required: true, secret: true }
+
+function DeclaredName({ name, field }: { name: string; field: ApiTokenDeclaredField }): React.JSX.Element {
+  return (
+    <span className="flex w-48 shrink-0 items-baseline gap-1 text-[13px]" title={name}>
+      <span className="min-w-0 truncate text-[var(--color-text)]">{field.label}</span>
+      {field.required
+        ? <span aria-hidden="true" className="shrink-0 text-[var(--color-danger)]">*</span>
+        : <span className="shrink-0 text-[12px] text-[var(--color-text-muted)]">optional</span>}
     </span>
   )
 }
@@ -976,6 +1040,7 @@ function SlotRow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entering, enterInline])
   const keys = alternatives ? keysOf(slot) : []
+  const declared = declaredEnvFields(slot)
   /** No `fields`: the kit reads any `<prefix><FIELD>`, so there is no name to ask for. */
   const fieldless = alternatives && slot.state !== 'connected' && slot.expectedKeys.length === 0 && slot.envPrefix !== null
   /** Set names the user chose to replace: they show a field again until saved or cancelled. */
@@ -998,7 +1063,7 @@ function SlotRow({
 
   useEffect(() => {
     if (saved === 0 || !rowRef.current) return
-    const empty = [...rowRef.current.querySelectorAll<HTMLInputElement>('input[type="password"]')].find((input) => input.value === '')
+    const empty = [...rowRef.current.querySelectorAll<HTMLInputElement>('input[type="password"], input[data-env-field]')].find((input) => input.value === '')
     ;(empty ?? rowRef.current.querySelector<HTMLElement>('[data-replace]'))?.focus()
   }, [saved])
 
@@ -1120,15 +1185,19 @@ function SlotRow({
 
       {keys.length > 0 && (
         <>
-          {keys.map((key) =>
-            editable.includes(key) ? (
-              <div key={key} className="flex h-9 items-center gap-2">
+          {keys.map((key) => {
+            // A slot that declares fields labels its token like them, so the block has one template (the `.env` name stays in the title).
+            const declaredField = declared.get(key) ?? (declared.size > 0 && slot.envPrefix !== null && key === `${slot.envPrefix}API_TOKEN` ? TOKEN_FIELD : undefined)
+            return <Fragment key={key}>{editable.includes(key) ? (
+              <div className="flex h-9 items-center gap-2">
                 <label className="flex min-w-0 flex-1 items-center gap-2">
-                  <KeyName name={key} prefix={slot.envPrefix} />
+                  {declaredField ? <DeclaredName name={key} field={declaredField} /> : <KeyName name={key} prefix={slot.envPrefix} />}
                   <input
                     ref={focusOnMount(`field:${key}`)}
-                    type="password"
-                    aria-label={key}
+                    data-env-field
+                    type={declaredField && !declaredField.secret ? 'text' : 'password'}
+                    aria-label={declaredField?.label ?? key}
+                    placeholder={declaredField?.placeholder}
                     autoComplete="off"
                     spellCheck={false}
                     value={drafts[key] ?? ''}
@@ -1156,8 +1225,8 @@ function SlotRow({
                 )}
               </div>
             ) : (
-              <div key={key} className="flex h-9 items-center gap-2">
-                <KeyName name={key} prefix={slot.envPrefix} />
+              <div className="flex h-9 items-center gap-2">
+                {declaredField ? <DeclaredName name={key} field={declaredField} /> : <KeyName name={key} prefix={slot.envPrefix} />}
                 <span className="flex min-w-0 flex-1 items-center gap-1 text-[13px] text-[var(--color-text-secondary)]">
                   <CheckCircle2 size={14} aria-hidden="true" className="text-[var(--color-severity-ok-text)]" />
                   Set
@@ -1173,8 +1242,13 @@ function SlotRow({
                   Replace
                 </button>
               </div>
-            )
-          )}
+            )}
+            {/* In both states, so a Replace or a save moves nothing under it (rule 1). */}
+            {declaredField?.description && (
+              <div className="pl-[12.5rem] text-[13px] leading-5 text-[var(--color-text-muted)]">{declaredField.description}</div>
+            )}
+            </Fragment>
+          })}
           {/* Only while a name is editable; it comes and goes with Replace, Cancel and a save, never with typing. */}
           {editable.length > 0 && (
             <div className="flex justify-end">

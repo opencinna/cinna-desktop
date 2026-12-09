@@ -189,7 +189,7 @@ describe('ProtectedValuesList', () => {
     expect(token.type).toBe('password')
     expect(token.value).toBe('')
     expect(token.placeholder).toBe('Unchanged')
-    const header = within(form).getByLabelText('Authentication header') as HTMLSelectElement
+    const header = within(form).getByLabelText('Auth scheme') as HTMLSelectElement
     expect(header.tagName).toBe('SELECT')
     expect(header.value).toBe('')
     expect(within(form).queryByRole('textbox', { name: /Header template/ })).toBeNull()
@@ -212,12 +212,32 @@ describe('ProtectedValuesList', () => {
     await screen.findByRole('button', { name: 'Reveal Vendor API' })
     fireEvent.click(within(row()).getByRole('button', { expanded: false }))
     const form = await screen.findByRole('form', { name: 'Replace Vendor API' })
-    fireEvent.change(within(form).getByLabelText('Authentication header'), { target: { value: 'custom' } })
+    fireEvent.change(within(form).getByLabelText('Auth scheme'), { target: { value: 'custom' } })
     // The template field is there for Custom header only.
     expect((within(form).getByRole('textbox', { name: /Header template/ }) as HTMLInputElement).placeholder).toBe('Unchanged')
     fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
     expect(await within(form).findByText('Vendor API would not be complete: the lock keeps a credential only whole.')).toBeTruthy()
     expect(credentialsLock.replace).toHaveBeenCalledWith('folder:alpha', 'rec-1', { api_token_type: 'custom' })
+  })
+
+  it('Replace… lists an api_token’s parameters write-only, masking the secret ones, and sends flat params.<key> with the chosen scheme’s input', async () => {
+    protectedRows = [{ ...VENDOR, fields: ['api_token', 'api_token_type', 'basic_username', 'params.email', 'params.sig'], secretFields: ['api_token', 'params.sig'] }]
+    renderList()
+    await screen.findByRole('button', { name: 'Reveal Vendor API' })
+    fireEvent.click(within(row()).getByRole('button', { expanded: false }))
+    const form = await screen.findByRole('form', { name: 'Replace Vendor API' })
+    const email = within(form).getByLabelText('email') as HTMLInputElement
+    expect(email.type).toBe('text')
+    expect(email.placeholder).toBe('Unchanged')
+    expect((within(form).getByLabelText('sig') as HTMLInputElement).type).toBe('password')
+    fireEvent.change(email, { target: { value: 'me@example.com' } })
+    fireEvent.change(within(form).getByLabelText('Auth scheme'), { target: { value: 'custom' } })
+    fireEvent.change(within(form).getByLabelText('Header template'), { target: { value: 'X-Key: {TOKEN}' } })
+    fireEvent.change(within(form).getByLabelText('Auth scheme'), { target: { value: 'basic' } })
+    fireEvent.change(within(form).getByLabelText('Username'), { target: { value: '{param.email}' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(credentialsLock.replace).toHaveBeenCalledWith('folder:alpha', 'rec-1',
+      { 'params.email': 'me@example.com', api_token_type: 'basic', basic_username: '{param.email}' }))
   })
 
   it('Replace is a plain call: Saving… while it runs, its outcome kept by the list', async () => {

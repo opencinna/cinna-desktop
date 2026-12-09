@@ -197,6 +197,72 @@ describe('Finish setup', () => {
     expect(field('mail', 'MAIL_LOGIN').value).toBe('')
   })
 
+  it('asks for an api_token slot’s declared parameters by label, masked only when secret, optional ones too', async () => {
+    setup = { oauthAccount: true, setupNeeded: true, skillSlots: [], slots: [slot({
+      name: 'vendor', envPrefix: 'VENDOR_', expectedKeys: ['VENDOR_API_TOKEN', 'VENDOR_PARAM_EMAIL'],
+      apiToken: { auth: { scheme: 'basic', username: '{param.email}' }, declaredFields: [
+        { key: 'email', label: 'Account email', required: true, secret: false, description: 'The address you sign in with.', placeholder: 'you@example.com' },
+        { key: 'pin', label: 'PIN', required: false, secret: true }
+      ] }
+    })] }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await screen.findByTestId('finish-setup-slot-vendor')
+    const vendor = row('vendor')
+    const shape = [...vendor.querySelectorAll('*')].map((el) => `${el.tagName}.${el.getAttribute('class')}`).join('|')
+    expect(field('vendor', 'API token').type).toBe('password')
+    expect(within(vendor).getByTitle('VENDOR_API_TOKEN')).toBeTruthy()
+    const email = field('vendor', 'Account email')
+    expect(email.type).toBe('text')
+    expect(email.placeholder).toBe('you@example.com')
+    expect(within(vendor).getByTitle('VENDOR_PARAM_EMAIL')).toBeTruthy()
+    expect(within(vendor).getByText('The address you sign in with.')).toBeTruthy()
+    // The optional one is offered as well, masked; the scheme's own lines are main's to write, never asked.
+    expect(field('vendor', 'PIN').type).toBe('password')
+    expect(within(vendor).getByText('optional')).toBeTruthy()
+    expect(within(vendor).queryByLabelText(/USERNAME|API_TOKEN_TYPE|QUERY_PARAM_NAME/)).toBeNull()
+    fireEvent.change(email, { target: { value: 'me@example.com' } })
+    fireEvent.change(field('vendor', 'PIN'), { target: { value: '1234' } })
+    expect([...vendor.querySelectorAll('*')].map((el) => `${el.tagName}.${el.getAttribute('class')}`).join('|')).toBe(shape)
+    fireEvent.click(within(vendor).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(setEnvValues).toHaveBeenCalledWith(AGENT, { VENDOR_PARAM_EMAIL: 'me@example.com', VENDOR_PARAM_PIN: '1234' }))
+  })
+
+  it('starts a declared non-secret field at its default while unset, and shows an optional declared one set in .env as Set', async () => {
+    setup = { oauthAccount: true, setupNeeded: true, skillSlots: [], slots: [slot({
+      name: 'vendor', envPrefix: 'VENDOR_', expectedKeys: ['VENDOR_API_TOKEN'], presentKeys: ['VENDOR_PARAM_SITE'],
+      apiToken: { auth: null, declaredFields: [
+        { key: 'region', label: 'Region', required: false, secret: false, default: 'eu' },
+        { key: 'site', label: 'Site', required: false, secret: false, default: 'main' }
+      ] }
+    })] }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await screen.findByTestId('finish-setup-slot-vendor')
+    const vendor = row('vendor')
+    // Set beats its default: no field for it.
+    expect(within(vendor).queryByLabelText('Site')).toBeNull()
+    expect(within(vendor).getByText('Set')).toBeTruthy()
+    expect(field('vendor', 'Region').value).toBe('eu')
+    fireEvent.change(field('vendor', 'API token'), { target: { value: 'tok' } })
+    fireEvent.click(within(vendor).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(setEnvValues).toHaveBeenCalledWith(AGENT, { VENDOR_API_TOKEN: 'tok', VENDOR_PARAM_REGION: 'eu' }))
+  })
+
+  it('Done with nothing typed writes no declared defaults', async () => {
+    setup = { oauthAccount: true, setupNeeded: true, skillSlots: [], slots: [slot({
+      name: 'vendor', envPrefix: 'VENDOR_', expectedKeys: ['VENDOR_API_TOKEN'], presentKeys: [],
+      apiToken: { auth: null, declaredFields: [{ key: 'region', label: 'Region', required: false, secret: false, default: 'eu' }] }
+    })] }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await screen.findByTestId('finish-setup-slot-vendor')
+    expect(field('vendor', 'Region').value).toBe('eu')
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Done' }))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(setEnvValues).not.toHaveBeenCalled()
+  })
+
   it('keeps a refusal in the dialog, with the reason main gave', async () => {
     renderHarness()
     fireEvent.click(screen.getByText('open'))

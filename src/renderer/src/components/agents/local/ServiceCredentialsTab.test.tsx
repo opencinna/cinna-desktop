@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ServiceCredentialAttachmentDto } from '../../../../../shared/serviceCredentials'
+import type { ApiTokenShape, ServiceCredentialAttachmentDto } from '../../../../../shared/serviceCredentials'
 import type { LocalAgentDto } from '../../../../../shared/localAgents'
 
 /**
@@ -14,11 +14,13 @@ import type { LocalAgentDto } from '../../../../../shared/localAgents'
 let stored: Record<string, string[]> = {}
 let release: (() => void) | null = null
 let extra: ServiceCredentialAttachmentDto[] = []
+/** A local api_token record's stored shape by ref (contract 1.39.0), as main lists it. */
+let shapes: Record<string, ApiTokenShape> = {}
 const attachments = vi.fn(async () => ({ ok: true, value: [...extra, ...Object.entries(stored).flatMap(([group, refs]) => refs.map((ref): ServiceCredentialAttachmentDto => ({
   ref, origin: group === 'local' ? 'local' : 'cloud', group, groupLabel: group === 'local' ? 'This computer' : group === 'acct' ? 'Ann' : 'Signed-out account',
   state: group === 'local' ? 'ready' : group === 'acct' ? 'not_cached' : 'account_unavailable', serverUrl: group === 'acct' ? 'https://core.example.com' : null,
   account: group === 'acct' ? { name: 'Ann Lee', email: 'ann@example.com' } : null,
-  credential: group === 'local' || group === 'acct' ? { id: ref, origin: group === 'local' ? 'local' : 'cloud', cloudId: group === 'acct' ? `core-${ref}` : null, name: `Cred ${ref}`, type: 'api_token', serviceUri: null, notes: null, status: 'complete', isPlaceholder: false, relation: group === 'acct' ? 'shared' : 'owned', ownerEmail: group === 'acct' ? 'ann@example.com' : null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null } : null
+  credential: group === 'local' || group === 'acct' ? { id: ref, origin: group === 'local' ? 'local' : 'cloud', cloudId: group === 'acct' ? `core-${ref}` : null, name: `Cred ${ref}`, type: 'api_token', serviceUri: null, notes: null, status: 'complete', isPlaceholder: false, relation: group === 'acct' ? 'shared' : 'owned', ownerEmail: group === 'acct' ? 'ann@example.com' : null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null, ...(shapes[ref] ? { apiToken: shapes[ref] } : {}) } : null
 })))] }))
 const setAttachments = vi.fn(async (_id: string, group: string, refs: string[]) => {
   if (release === null && refs.includes('y')) await new Promise<void>(resolve => { release = resolve })
@@ -393,6 +395,34 @@ describe('ServiceCredentialsTab: Credentials Lock (round 3)', () => {
     expect((screen.getByRole('button', { name: 'Detach Cred x' }) as HTMLButtonElement).disabled).toBe(false)
     expect(listProtected).not.toHaveBeenCalled()
     expect(useFinishSetupStore.getState().editing['folder:a']).toBeUndefined()
+  })
+
+  it('unlocked: an api_token record’s form lays out its declared fields and opens Advanced parameters per UI-D1', async () => {
+    enabled = false
+    api.credentialsLock = lockApi
+    stored = { local: ['x', 'z'] }; release = null
+    shapes = {
+      x: { scheme: 'basic', declaredFields: [{ key: 'email', label: 'Account email', required: true, secret: false }], params: [{ key: 'email', secret: false }] },
+      z: { scheme: 'query', declaredFields: [], params: [{ key: 'region', secret: false }] }
+    }
+    try {
+      renderLocked()
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit Cred x' }))
+      fireEvent.click(await screen.findByLabelText('Replace stored values'))
+      // A slot-preset scheme with its declared fields: the field is on the form, Advanced stays closed.
+      expect(screen.getByRole('textbox', { name: /Account email/ })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Advanced parameters' }).getAttribute('aria-expanded')).toBe('false')
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      const editZ = screen.getByRole('button', { name: 'Edit Cred z' })
+      await waitFor(() => expect((editZ as HTMLButtonElement).disabled).toBe(false))
+      fireEvent.click(editZ)
+      const z = within(editZ.closest('li')!)
+      fireEvent.click(await z.findByLabelText('Replace stored values'))
+      // Its own scheme and an undeclared parameter: open, with the stored key as a row.
+      expect(z.getByRole('button', { name: 'Advanced parameters' }).getAttribute('aria-expanded')).toBe('true')
+      expect((z.getByLabelText('Auth scheme') as HTMLSelectElement).value).toBe('query')
+      expect((z.getByRole('textbox', { name: 'Parameter key' }) as HTMLInputElement).value).toBe('region')
+    } finally { shapes = {} }
   })
 
   it('locked: every protected row and local row has the pencil, a row with no slot opening Edit credentials on nothing', async () => {
