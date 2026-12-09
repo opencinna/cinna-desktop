@@ -189,6 +189,8 @@ export interface ProtectedCredentialDto {
   type: string
   /** The record's Service URI (not secret), or null. */
   serviceUri: string | null
+  /** An `api_token`'s declared fields' labels by flat field name (`params.<key>`); absent when it has none. */
+  fieldLabels?: Record<string, string>
   /** When its values were last protected or replaced (epoch ms); null for a cloud record. */
   protectedAt: number | null
   /** Every field the type keeps. */

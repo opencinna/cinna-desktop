@@ -493,6 +493,28 @@ describe('Credentials Lock auto-protection', () => {
     expect(vi.mocked(publishEvent)).toHaveBeenCalledWith(CREDENTIALS_LOCK_CHANGED, { agentId: differs.id })
   })
 
+  it('moves an api_token’s PARAM_<KEY> lines as protected params with the slot’s declared fields; the same values again write nothing', async () => {
+    const env = 'JIRA_API_TOKEN=tok-jira\nJIRA_API_TOKEN_TYPE=basic\nJIRA_BASIC_USERNAME={param.email}\nJIRA_PARAM_EMAIL=me@org.com\n'
+    const a = addKitAgent(env)
+    writeFileSync(join(a.path, 'cinna-agent.json'), JSON.stringify({ name: 'Ledger', credentials: [{ name: 'Jira', type: 'api_token', env_prefix: 'JIRA_', declared_fields: [{ key: 'email', label: 'Email' }] }] }))
+    listener!(a.id)
+    await until(() => world.rows.size === 1 && envOf(a).includes('moved into Cinna'))
+    const [record] = service.list()
+    expect(record).toMatchObject({ name: 'Jira', status: 'complete', apiToken: { scheme: 'basic', declaredFields: [{ key: 'email', label: 'Email', required: true, secret: false }], params: [{ key: 'email', secret: false, filled: true }] } })
+    expect(await fieldsOf(record.id)).toEqual({ api_token: 'tok-jira', api_token_type: 'basic', basic_username: '{param.email}', params: [{ key: 'email', value: 'me@org.com', secret: false }],
+      declared_fields: [{ key: 'email', label: 'Email', required: true, secret: false }] })
+    // Another agent's first scan finds the same lines over a record it attaches: they match (params compared deep), so they go without a write.
+    const b = addKitAgent(env, true, 'other')
+    writeFileSync(join(b.path, 'cinna-agent.json'), JSON.stringify({ name: 'Ledger', credentials: [{ name: 'Jira', type: 'api_token', env_prefix: 'JIRA_', declared_fields: [{ key: 'email', label: 'Email' }] }] }))
+    await service.setAttachments(b.id, 'local', [record.id]); await settle(b)
+    const save = vi.spyOn(service, 'save')
+    listener!(b.id)
+    await until(() => envOf(b).includes('moved into Cinna'))
+    await sleep(100)
+    expect(save).not.toHaveBeenCalled()
+    expect(envOf(b)).not.toContain('tok-jira')
+  })
+
   it('a lock-on whose confirmation listed nothing, or fewer names than moved, still raises the notice', async () => {
     const a = addKitAgent('STRAY=1\n', false)
     desktopStateService.setCredentialsLock(a.path, { lockAfterMs: 300_000 })
@@ -570,6 +592,20 @@ describe('Finish setup into the lock', () => {
     await autoProtect.saveSetupValues(a.id, a.path, { MAIL_PASSWORD: 'new-secret' })
     expect(world.rows.size).toBe(1)
     expect(await fieldsOf(own.id)).toEqual({ host: 'h', port: 993, login: 'me', password: 'new-secret' })
+  })
+
+  it('an api_token slot with declared fields: its PARAM values make params, and a required one missing is refused', async () => {
+    const a = addKitAgent(null)
+    writeFileSync(join(a.path, 'cinna-agent.json'), JSON.stringify({ name: 'Ledger', credentials: [{ name: 'Jira', type: 'api_token', env_prefix: 'JIRA_', declared_fields: [{ key: 'email' }, { key: 'pin', secret: true, required: false }] }] }))
+    await expect(autoProtect.saveSetupValues(a.id, a.path, { JIRA_API_TOKEN: 'tok' })).rejects.toMatchObject({ code: 'invalid_input', message: expect.stringMatching(/Jira is not complete/) })
+    expect(world.rows.size).toBe(0)
+    await autoProtect.saveSetupValues(a.id, a.path, { JIRA_API_TOKEN: 'tok', JIRA_API_TOKEN_TYPE: 'basic', JIRA_BASIC_USERNAME: '{param.email}', JIRA_PARAM_EMAIL: 'me@org.com', JIRA_PARAM_PIN: '1234' })
+    const [record] = service.list()
+    expect(record.status).toBe('complete')
+    expect((await fieldsOf(record.id))?.params).toEqual([{ key: 'email', value: 'me@org.com', secret: false }, { key: 'pin', value: '1234', secret: true }])
+    // An update merges over the record's params.
+    await autoProtect.saveSetupValues(a.id, a.path, { JIRA_PARAM_PIN: '5678' })
+    expect((await fieldsOf(record.id))?.params).toEqual([{ key: 'email', value: 'me@org.com', secret: false }, { key: 'pin', value: '5678', secret: true }])
   })
 
   it('refuses a slot that would not be complete, changing nothing', async () => {

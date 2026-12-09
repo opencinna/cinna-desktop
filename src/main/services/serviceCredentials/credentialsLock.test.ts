@@ -371,7 +371,9 @@ describe('Credentials Lock delivery', () => {
       const ok = await broker(url, token)
       expect(ok.status).toBe(200)
       const body = await ok.json() as { credentials: any[]; generation: string }
-      expect(body.credentials).toEqual([expect.objectContaining({ name: 'Vendor API', service_uri: 'api', credential_data: { http_header_name: 'Authorization', http_header_value: 'Bearer local-fixture-secret-123', service_uri: 'api' } })])
+      expect(body.credentials).toEqual([expect.objectContaining({ name: 'Vendor API', service_uri: 'api', credential_data: { http_header_name: 'Authorization', http_header_value: 'Bearer local-fixture-secret-123', http_query_name: null, http_query_value: null, auth_scheme: 'bearer', params: {}, secret_param_keys: [], service_uri: 'api' } })])
+      // What the form entered stays in main: the broker answers with `entry` only.
+      expect(JSON.stringify(body)).not.toContain('local_values')
       expect(body.generation).toBe((await prepare(a.id)).generation)
       // Unlocked now: the next read is answered without a prompt.
       expect((await broker(url, token)).status).toBe(200)

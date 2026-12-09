@@ -15,6 +15,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { dashboardRepo, type DashboardRow, type DashboardTileRow, isCloudTileRow } from '../../db/dashboards'
 import { getSettingsScopeUserId } from '../../auth/scope'
 import { createLogger } from '../../logger/logger'
+import { envSlotFilled } from '../localAgents/agentFolderText'
 import { localAgentService } from '../localAgents/localAgentService'
 import { desktopStateService } from '../localAgents/desktopStateService'
 import { kitAgentDeliverableSkills } from '../agentSkillsPlugin'
@@ -163,7 +164,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function credentialSlotReady(slot: LocalAgentCredentialState): boolean {
   if (!slot.optional) return slot.satisfied
   if (slot.attachment) return slot.attachment.state === 'ready'
-  return slot.expectedKeys.length === 0 ? slot.presentKeys.length > 0 : slot.presentKeys.length === slot.expectedKeys.length
+  return envSlotFilled(slot)
 }
 
 /**

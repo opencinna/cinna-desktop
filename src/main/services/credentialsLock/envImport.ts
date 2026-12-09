@@ -14,10 +14,11 @@
 import type { CinnaAgentManifest, CredentialSlot } from '../../../shared/kit/manifest'
 import { slotEnvPrefix } from '../../../shared/kit/manifest'
 import type { CredentialsOutsideReason } from '../../../shared/credentialsLock'
-import { LOCAL_CREDENTIAL_TYPES, type LocalCredentialType } from '../../../shared/serviceCredentials'
+import { API_TOKEN_SCHEMES, LOCAL_CREDENTIAL_TYPES, type LocalCredentialType } from '../../../shared/serviceCredentials'
 import { parseEnvLine } from '../localAgents/agentFolderText'
 import { pySplitLines, pySplitLinesKeepEnds, pyStrip } from '../localAgents/envFile'
-import { localComplete, localCredentialFields } from '../serviceCredentials/transforms'
+import { localComplete, localEnvField, lockFieldOfEnv, lockValuesOf, recordValuesOfLock } from '../serviceCredentials/transforms'
+import { API_TOKEN_PARAM_FIELD_PREFIX, normaliseDeclaredFields } from '../../../shared/apiTokenAuth'
 
 /** One slot to import: main only, since it carries the values. */
 export interface EnvImportSlot {
@@ -71,18 +72,42 @@ export function coerce(field: string, raw: string): unknown {
 }
 
 /**
- * An `api_token` slot's header shape, made what the local record renders the same way the
- * kit does (`_api_token_header`): `bearer` (or none) is `Authorization: Bearer <token>`;
- * any other type renders `api_token_template`, which a local record does only for `custom`,
- * so such a type becomes `custom`. A non-bearer type without a template is refused (false):
- * the record would need one. Mutates `values`.
+ * An `api_token` slot's auth scheme, made one a local record keeps, the way the kit reads it
+ * (`_derive_api_token`): none is `bearer`, and `bearer`, `custom`, `basic` and `query` stay (each
+ * scheme's own input is `localComplete`'s to check); any other type renders `api_token_template`
+ * as `custom` does, so such a type becomes `custom`, and without a template it is refused (false).
+ * Mutates `values`.
  */
 export function apiTokenHeader(values: Record<string, unknown>): boolean {
   const type = values.api_token_type
-  if (type === undefined || type === 'bearer') return true
+  if (type === undefined || (API_TOKEN_SCHEMES as readonly unknown[]).includes(type)) return true
   if (typeof values.api_token_template !== 'string' || values.api_token_template === '') return false
   values.api_token_type = 'custom'
   return true
+}
+
+/**
+ * A slot's record values from its `.env` fields (lower-cased, after the prefix, coerced) over
+ * `base`, the values of the record it updates (absent for a new record), or null when an
+ * `api_token`'s type cannot be kept ({@link apiTokenHeader}). An `api_token`'s `param_<key>`
+ * fields become params (C4/C6: secret unless the slot declares the field `secret: false`; the record is sealed
+ * whole either way), and a new record takes the slot's `declared_fields`; an updated one keeps its own (C9).
+ * The slot's `auth` is not applied: the kit does not apply it to `.env` either.
+ */
+export function slotRecordValues(slot: CredentialSlot, env: Record<string, unknown>, base?: Record<string, unknown>): Record<string, unknown> | null {
+  const type = slot.type
+  const flat: Record<string, unknown> = { ...lockValuesOf(type, base ?? {}) }
+  for (const [field, value] of Object.entries(env)) flat[lockFieldOfEnv(type, field)] = value
+  if (type !== 'api_token') return flat
+  if (!apiTokenHeader(flat)) return null
+  const declared = normaliseDeclaredFields(slot.declared_fields)
+  const stand = base ?? (declared.length ? { declared_fields: declared } : {})
+  // A declared non-secret field `.env` does not give (and the updated record has no value for) starts at its `default`.
+  for (const field of normaliseDeclaredFields(stand.declared_fields)) {
+    const name = API_TOKEN_PARAM_FIELD_PREFIX + field.key
+    if (!field.secret && field.default && (flat[name] === undefined || flat[name] === '')) flat[name] = field.default
+  }
+  return recordValuesOfLock(type, flat, stand)
 }
 
 /** How many names `.env` gives a non-empty value: the Security tab's N. */
@@ -127,22 +152,21 @@ export function planEnvImport(manifest: CinnaAgentManifest, text: string, attach
     // A secret file is never a `.env` value: its slot's names are not imported (files are protected by their own path).
     const local = slot.type !== 'file' && (LOCAL_CREDENTIAL_TYPES as readonly string[]).includes(slot.type)
     if (!local) { under.forEach((key) => why(key, 'unsupported_type', slotName)); continue }
-    const fields = localCredentialFields(slot.type)
     // Once a record covers the slot the kit reads no `<prefix>*` name for it: a name the
     // record cannot keep would be lost, so such a slot is not imported at all.
-    const unknownFields = under.filter((key) => !fields.includes(key.slice(prefix.length).toLowerCase())).sort()
+    const unknownFields = under.filter((key) => !localEnvField(slot.type, key.slice(prefix.length).toLowerCase())).sort()
     if (unknownFields.length > 0) {
       under.forEach((key) => why(key, 'unknown_field', slotName, unknownFields))
       continue
     }
     const envNames = [...under].sort()
-    const slotValues: Record<string, unknown> = { ...(bases.get(slot.name) ?? {}) }
+    const env: Record<string, unknown> = {}
     for (const key of envNames) {
       const field = key.slice(prefix.length).toLowerCase()
-      slotValues[field] = coerce(field, values.get(key)!)
+      env[field] = coerce(field, values.get(key)!)
     }
-    if (slot.type === 'api_token' && !apiTokenHeader(slotValues)) { envNames.forEach((key) => why(key, 'incomplete', slotName)); continue }
-    if (!localComplete(slot.type, slotValues)) { envNames.forEach((key) => why(key, 'incomplete', slotName)); continue }
+    const slotValues = slotRecordValues(slot, env, bases.get(slot.name))
+    if (!slotValues || !localComplete(slot.type, slotValues)) { envNames.forEach((key) => why(key, 'incomplete', slotName)); continue }
     envNames.forEach((key) => imported.add(key))
     slots.push({
       name: slotName,

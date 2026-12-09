@@ -1,17 +1,48 @@
 /** Values stay in Hub memory. Longest first prevents overlapping-secret leaks. */
 const values = new Set<string>()
 let pattern: RegExp | null = null
-const sensitive = /password|private_key|api_token$|api_key$|access_token|refresh_token|http_header_value|^token$|identity_token|secret/i
+const sensitive = /password|private_key|api_token$|api_key$|access_token|refresh_token|http_header_value|http_query_value|^token$|identity_token|secret/i
+/** Keep `value` (at least 8 characters, as every remembered secret) as itself and as JSON string content. */
+function remember(value: string): void {
+  if (value.length < 8) return
+  // Match both decoded output and the JSON string content written to files.
+  // This includes PEM newlines, quotes, backslashes and control characters.
+  values.add(value)
+  values.add(JSON.stringify(value).slice(1, -1))
+  pattern = null
+}
+/** An `api_token` param entry (`{key, value, secret}`, contract 1.39.0). */
+const isParamEntry = (item: unknown): item is { key: string; value?: unknown; secret?: unknown } =>
+  !!item && typeof item === 'object' && !Array.isArray(item) && typeof (item as { key?: unknown }).key === 'string' && 'value' in item
+/**
+ * Remember the secret strings in `value`, by key. An `api_token`'s params are secret only when
+ * marked: a `{key, value, secret: true}` entry's value, and a delivered `params[k]` for `k` in
+ * `secret_param_keys`; a non-secret param stays in clear, whatever its key is called (C2).
+ */
 export function rememberCredentialSecrets(value: unknown, key = ''): void {
   if (typeof value === 'string' && sensitive.test(key) && value.length >= 8) {
-    // Match both decoded output and the JSON string content written to files.
-    // This includes PEM newlines, quotes, backslashes and control characters.
-    values.add(value)
-    values.add(JSON.stringify(value).slice(1, -1))
-    if (key === 'http_header_value' && value.startsWith('Bearer ') && value.length >= 15) { values.add(value.slice(7)); values.add(JSON.stringify(value.slice(7)).slice(1, -1)) }
-    pattern = null
+    remember(value)
+    // The credential inside an Authorization header: a Bearer token, or a Basic header's base64.
+    if (key === 'http_header_value' && value.startsWith('Bearer ') && value.length >= 15) remember(value.slice(7))
+    if (key === 'http_header_value' && value.startsWith('Basic ') && value.length >= 14) remember(value.slice(6))
+  } else if (Array.isArray(value)) {
+    for (const item of value) {
+      if (isParamEntry(item)) { if (item.secret === true && typeof item.value === 'string') remember(item.value) }
+      else rememberCredentialSecrets(item, key)
+    }
   } else if (value && typeof value === 'object') {
-    for (const [k, v] of Object.entries(value)) rememberCredentialSecrets(v, k)
+    const record = value as Record<string, unknown>
+    const params = record.params
+    const delivered = params && typeof params === 'object' && !Array.isArray(params)
+    if (delivered) {
+      const secretKeys = Array.isArray(record.secret_param_keys) ? record.secret_param_keys : []
+      for (const k of secretKeys) {
+        const v = typeof k === 'string' && Object.hasOwn(params, k) ? (params as Record<string, unknown>)[k] : undefined
+        if (typeof v === 'string') remember(v)
+      }
+    }
+    // `secret_param_keys` holds names, not values.
+    for (const [k, v] of Object.entries(record)) if (!(delivered && k === 'params') && k !== 'secret_param_keys') rememberCredentialSecrets(v, k)
   }
 }
 export function redactCredentialText(text: string): string {

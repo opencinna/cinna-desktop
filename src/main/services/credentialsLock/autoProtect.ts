@@ -38,6 +38,7 @@
  */
 import { closeSync, constants as fsConstants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeSync, type Dirent, type Stats } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
 import { localAgentService } from '../localAgents/localAgentService'
 import { desktopStateService } from '../localAgents/desktopStateService'
@@ -46,7 +47,7 @@ import { turnLock } from '../localAgents/turnLock'
 import { slotEnvPrefix, type CinnaAgentManifest, type CredentialSlot } from '../../../shared/kit/manifest'
 import { credentialHelper } from '../serviceCredentials/helper'
 import { serviceCredentialService } from '../serviceCredentials/service'
-import { localComplete, localCredentialFields, secretFileValues } from '../serviceCredentials/transforms'
+import { localComplete, localEnvField, secretFileValues } from '../serviceCredentials/transforms'
 import { ownedTopLevelNames } from '../serviceCredentials/files'
 import { handoverGit } from '../handoverGit'
 import { readManifest, manifestPath, readStamp, stampsMatch, type ManifestStamp } from '../../kit/manifestIo'
@@ -54,7 +55,7 @@ import { publishEvent } from '../../host/events'
 import { LocalAgentError } from '../../errors'
 import { createLogger } from '../../logger/logger'
 import { isVaultAgent } from '../../vault/isVaultAgent'
-import { apiTokenHeader, coerce, effectiveValues, planEnvImport, rewriteEnvImport, type EnvImportSlot } from './envImport'
+import { coerce, effectiveValues, planEnvImport, rewriteEnvImport, slotRecordValues, type EnvImportSlot } from './envImport'
 import { LOCAL_CREDENTIAL_FIELDS, LOCAL_CREDENTIAL_TYPES, SECRET_FILE_MAX_BYTES, SECRET_FILES_AGENT_TOTAL_MAX_BYTES, isSecretFileName, type LocalCredentialType, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
 import {
   CREDENTIALS_LOCK_CHANGED,
@@ -549,7 +550,8 @@ function sameAsRecord(items: EnvCandidate[], bases: ReadonlyMap<string, Record<s
     const stored = item.updateId ? bases.get(item.name) : undefined
     if (!stored) continue
     const keys = Object.keys(item.values)
-    if (Object.keys(stored).length === keys.length && keys.every((key) => stored[key] === item.values[key])) same.add(item.name)
+    // Deep: an `api_token`'s params and declared fields are lists.
+    if (Object.keys(stored).length === keys.length && keys.every((key) => isDeepStrictEqual(stored[key], item.values[key]))) same.add(item.name)
   }
   return same
 }
@@ -927,28 +929,33 @@ export const autoProtect = {
         const slotName = slot.name.trim()
         if (slot.type === 'file' || !(LOCAL_CREDENTIAL_TYPES as readonly string[]).includes(slot.type)) refuse(`${slotName} is a credential type Cinna cannot keep under the lock. Nothing was saved.`)
         const type = slot.type as LocalCredentialType
-        const fields = localCredentialFields(type)
+        const keeps = (field: string): boolean => localEnvField(type, field)
         for (const key of given) {
-          if (!fields.includes(key.slice(prefix.length).toLowerCase())) refuse(`${key} is not a field ${slotName} can keep under the lock. Nothing was saved.`)
+          if (!keeps(key.slice(prefix.length).toLowerCase())) refuse(`${key} is not a field ${slotName} can keep under the lock. Nothing was saved.`)
         }
         const state = states.find((s) => s.name === slot.name)
         const record = state?.attachment ? metadata.find((m) => m.id === state.attachment!.credentialId) : undefined
         const local = record?.origin === 'local' ? serviceCredentialService.localRecordInfo(record.id) : null
-        let base: Record<string, unknown> = {}
+        // `.env` fields (lower-cased, after the prefix) over the record's values (`base`), as `.env` import merges them.
+        const env: Record<string, unknown> = {}
+        let base: Record<string, unknown> | undefined
         if (local) {
           try { base = (await serviceCredentialService.localFields(local.dto.id)) ?? {} }
-          catch { base = {} /* sealed while locked: the given values must make the record whole on their own */ }
+          catch {
+            // Sealed while locked: the given values must make the record whole on their own (its declared fields still count).
+            base = local.dto.apiToken?.declaredFields.length ? { declared_fields: local.dto.apiToken.declaredFields } : {}
+          }
         } else {
           for (const [key, value] of envValues) {
             if (!key.startsWith(prefix) || key.length <= prefix.length) continue
             const field = key.slice(prefix.length).toLowerCase()
-            if (fields.includes(field)) base[field] = coerce(field, value)
+            if (keeps(field)) env[field] = coerce(field, value)
           }
         }
-        const merged: Record<string, unknown> = { ...base }
-        for (const key of given) { const field = key.slice(prefix.length).toLowerCase(); merged[field] = coerce(field, values[key]); remaining.delete(key) }
-        if ((type === 'api_token' && !apiTokenHeader(merged)) || !localComplete(type, merged)) refuse(`${slotName} is not complete: the lock keeps a credential only whole, so fill in every field it needs. Nothing was saved.`)
-        const envNames = [...envValues.keys()].filter((key) => key.startsWith(prefix) && key.length > prefix.length && fields.includes(key.slice(prefix.length).toLowerCase()))
+        for (const key of given) { const field = key.slice(prefix.length).toLowerCase(); env[field] = coerce(field, values[key]); remaining.delete(key) }
+        const merged = slotRecordValues(slot, env, base)
+        if (!merged || !localComplete(type, merged)) refuse(`${slotName} is not complete: the lock keeps a credential only whole, so fill in every field it needs. Nothing was saved.`)
+        const envNames = [...envValues.keys()].filter((key) => key.startsWith(prefix) && key.length > prefix.length && keeps(key.slice(prefix.length).toLowerCase()))
         plans.push({
           slot: slotName,
           slotKey: slot.name,

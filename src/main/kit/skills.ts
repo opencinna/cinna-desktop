@@ -30,6 +30,8 @@ import type {
   LocalAgentSkillCredential,
   LocalAgentSkillIssue
 } from '../../shared/localAgents'
+import type { ApiTokenSlotDeclaration } from '../../shared/serviceCredentials'
+import { normaliseDeclaredFields, normaliseSlotAuth } from '../../shared/apiTokenAuth'
 
 /* ------------------------------------------------------- contract constants */
 
@@ -307,6 +309,13 @@ export function skillVersionProblem(raw: FrontmatterValue | undefined): string |
 
 /* ------------------------------------------------- credential declarations */
 
+/** A plugin slot's `auth` and `fields` (C5), normalised; null when it declares neither usable. */
+function apiTokenDeclarationOf(auth: unknown, fields: unknown): ApiTokenSlotDeclaration | null {
+  const normalisedAuth = normaliseSlotAuth(auth)
+  const declaredFields = normaliseDeclaredFields(fields)
+  return normalisedAuth || declaredFields.length > 0 ? { auth: normalisedAuth, declaredFields } : null
+}
+
 function bounded(value: string, limit = 64): string {
   return value.length <= limit ? value : `${value.slice(0, limit)}…`
 }
@@ -371,7 +380,10 @@ export function parseCredentialDeclarations(
     }
 
     seen.add(slot)
-    credentials.push({ slot, type, description })
+    // An `api_token` slot of a plugin's manifest may say its `auth` and `fields` (contract 1.39.0,
+    // C5): read tolerantly, malformed parts dropped, as core's parser does. SKILL.md never carries them (C9).
+    const apiToken = type === 'api_token' && file !== 'SKILL.md' ? apiTokenDeclarationOf(item.auth, item.fields) : null
+    credentials.push({ slot, type, description, ...(apiToken ? { apiToken } : {}) })
   }
   return { credentials, problem: null }
 }

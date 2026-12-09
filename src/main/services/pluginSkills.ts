@@ -30,6 +30,7 @@ import {
 import { readPluginTree, type PluginTree } from './pluginTree'
 import type { LocalAgentPluginCredentials, LocalAgentSkill, LocalAgentSkillCredential } from '../../shared/localAgents'
 import type { MarketplacePluginDisabled, MarketplacePluginPin } from '../../shared/kit/manifest'
+import { mergeApiTokenDeclarations } from '../../shared/apiTokenAuth'
 
 /** Why a plugin skill was not delivered. */
 export const PLUGIN_SKILL_TEXT = {
@@ -168,8 +169,13 @@ export function pluginCredentialsOf(plugins: readonly CachedPlugin[], taken: Rea
     const merged: LocalAgentSkillCredential[] = []
     const add = (declared: LocalAgentSkillCredential): void => {
       const kept = merged.find((v) => v.type === declared.type && v.slot === declared.slot)
-      if (!kept) merged.push({ slot: declared.slot, type: declared.type, description: declared.description })
-      else if (!kept.description && declared.description) kept.description = declared.description
+      if (!kept) merged.push({ slot: declared.slot, type: declared.type, description: declared.description, ...(declared.apiToken ? { apiToken: declared.apiToken } : {}) })
+      else {
+        if (!kept.description && declared.description) kept.description = declared.description
+        // The manifest's `auth` wins and `fields` are unioned by key, first wins (C5).
+        const apiToken = mergeApiTokenDeclarations(kept.apiToken, declared.apiToken)
+        if (apiToken) kept.apiToken = apiToken
+      }
     }
     plugin.tree!.credentials.forEach(add)
     for (const row of rows) if (row.pluginName === plugin.pin.name && row.deliverable) row.credentials.forEach(add)

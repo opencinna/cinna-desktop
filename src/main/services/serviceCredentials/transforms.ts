@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { ServiceCredentialBundle, ServiceCredentialEntry, ServiceCredentialFileInfo, ServiceCredentialInput, ServiceCredentialSecretFile } from '../../../shared/serviceCredentials'
+import type { ApiTokenShape, ServiceCredentialBundle, ServiceCredentialEntry, ServiceCredentialFileInfo, ServiceCredentialInput, ServiceCredentialSecretFile } from '../../../shared/serviceCredentials'
 import { LOCAL_CREDENTIAL_FIELDS, LOCAL_CREDENTIAL_TYPES, SECRET_FILE_MAX_BYTES, SECRET_FILES_AGENT_TOTAL_MAX_BYTES, isSecretFileName } from '../../../shared/serviceCredentials'
+import { API_TOKEN_PARAM_FIELD_PREFIX, deriveApiToken, effectiveScheme, flattenApiTokenValues, missingApiTokenFields, normaliseDeclaredFields, unflattenApiTokenValues, validateApiTokenData } from '../../../shared/apiTokenAuth'
 const fields: Readonly<Record<string, readonly string[]>> = LOCAL_CREDENTIAL_FIELDS
 const required: Record<string, string[]> = {
   api_token: ['api_token'], email_imap: ['host', 'port', 'login', 'password'],
@@ -107,11 +108,69 @@ export function validateLocal(input: ServiceCredentialInput): Record<string, unk
     if (result.mime_type !== undefined && typeof result.mime_type !== 'string') throw coded('invalid_file_credential', SECRET_FILE_REFUSALS.invalid_file_credential)
     if (result.mime_type === '') delete result.mime_type
   }
+  if (input.type === 'api_token') {
+    // The two lists of an `api_token` (C1, C9): every param, and the slot's declared fields (kept on
+    // create only: `save` puts the stored copy back on update). Core's rules and messages.
+    if (values.params !== undefined) result.params = values.params
+    if (values.declared_fields !== undefined) {
+      if (!Array.isArray(values.declared_fields)) throw new Error('Invalid credential field.')
+      result.declared_fields = normaliseDeclaredFields(values.declared_fields)
+    }
+    return validateApiTokenData(result)
+  }
   return result
 }
+/**
+ * An update of a local `api_token` record: its stored `declared_fields` win over the input's (C9:
+ * server-owned), and a record that has none (`shape` absent: saved before contract 1.39.0, or by a
+ * form that sent none) keeps none, so an existing record is never flagged afresh (C9 Q1).
+ */
+export function withStoredDeclaredFields(input: ServiceCredentialInput, shape: ApiTokenShape | undefined): ServiceCredentialInput {
+  if (!input.values || typeof input.values !== 'object' || Array.isArray(input.values)) return input
+  const { declared_fields: _given, ...values } = input.values
+  return { ...input, values: shape?.declaredFields.length ? { ...values, declared_fields: shape.declaredFields } : values }
+}
+/** The one input each non-bearer scheme needs, with the sentence for it missing. */
+const SCHEME_INPUT_KEYS = { custom: ['api_token_template', 'Enter the Header template'], basic: ['basic_username', 'Enter the Username'], query: ['query_param_name', 'Enter the Query parameter name'] } as const
+/**
+ * An update's values that keep the stored scheme (`shape.scheme`) but omit that scheme's own input
+ * (write-only: the form cannot show it): the input's key, else null. `values` as the form sent them.
+ */
+export function omittedSchemeInput(values: ServiceCredentialInput['values'], shape: ApiTokenShape | undefined): 'api_token_template' | 'basic_username' | 'query_param_name' | null {
+  if (!shape || !values || typeof values !== 'object' || Array.isArray(values)) return null
+  const scheme = effectiveScheme(values)
+  if (scheme === 'bearer' || scheme !== shape.scheme) return null
+  const [key] = SCHEME_INPUT_KEYS[scheme]
+  return typeof values[key] === 'string' && values[key].trim() !== '' ? null : key
+}
+/**
+ * `input` with the stored value of its omitted scheme input put back (`key`, from {@link omittedSchemeInput});
+ * `stored` are the record's readable values, null when they are not (sealed). A scheme input nobody can supply is refused.
+ */
+export function withStoredSchemeInput(input: ServiceCredentialInput, key: 'api_token_template' | 'basic_username' | 'query_param_name', stored: Record<string, unknown> | null): ServiceCredentialInput {
+  const kept = stored?.[key]
+  if (typeof kept === 'string' && kept.trim() !== '') return { ...input, values: { ...input.values, [key]: kept } }
+  const scheme = effectiveScheme(input.values ?? {}) as keyof typeof SCHEME_INPUT_KEYS
+  throw new Error(SCHEME_INPUT_KEYS[scheme][1])
+}
+/** A local `api_token` record's shape without a value (`ServiceCredentialDto.apiToken`), from its values as entered. */
+export function apiTokenShape(values: Record<string, unknown>): ApiTokenShape {
+  const params = Array.isArray(values.params)
+    ? values.params.filter((item): item is { key: string; secret?: unknown; value?: unknown } => !!item && typeof item === 'object' && typeof (item as { key?: unknown }).key === 'string')
+      .map(item => ({ key: item.key, secret: item.secret === true, filled: typeof item.value === 'string' && item.value !== '' }))
+    : []
+  return { scheme: effectiveScheme(values), declaredFields: normaliseDeclaredFields(values.declared_fields), params }
+}
+/**
+ * Whether a local record's values make it complete. An `api_token` is core's `missing_fields` (the
+ * token, the scheme's input, the required declared fields) over values core would accept.
+ */
 export function localComplete(type: string, values: Record<string, unknown>): boolean {
-  return (required[type] ?? []).every(k => values[k] !== undefined && values[k] !== '') &&
-    !(type === 'api_token' && values.api_token_type === 'custom' && !values.api_token_template)
+  if (type === 'api_token') {
+    try { validateApiTokenData(values) } catch { return false }
+    return missingApiTokenFields(values).length === 0
+  }
+  return (required[type] ?? []).every(k => values[k] !== undefined && values[k] !== '')
 }
 const secret: Record<string, string[]> = {
   api_token: ['api_token'], email_imap: ['password'], email_smtp: ['password'], odoo: ['api_token'],
@@ -119,10 +178,48 @@ const secret: Record<string, string[]> = {
 }
 /** The fields of a local record of `type` that are secret (a form masks them). */
 export function localSecretFields(type: string): readonly string[] { return Object.hasOwn(secret, type) ? secret[type] : [] }
+/** A `.env` field (`<P>PARAM_<KEY>` lower-cased, the kit's `_with_api_token_auth`) that is an `api_token` param. */
+const ENV_PARAM_FIELD = /^param_([a-z][a-z0-9_]{0,39})$/
+/**
+ * Whether a slot of `type` keeps the `.env` field `field` (the name after its prefix, lower-cased)
+ * in a local record: one of the type's fields, or for an `api_token` a param (`param_<key>`).
+ */
+export function localEnvField(type: string, field: string): boolean {
+  return localCredentialFields(type).includes(field) || (type === 'api_token' && ENV_PARAM_FIELD.test(field))
+}
+/** A `.env` field as the Credentials Lock's flat field (D6): `param_<key>` is `params.<key>`; the rest as is. */
+export function lockFieldOfEnv(type: string, field: string): string {
+  const param = type === 'api_token' ? ENV_PARAM_FIELD.exec(field) : null
+  return param ? API_TOKEN_PARAM_FIELD_PREFIX + param[1] : field
+}
+/**
+ * A protected record's field names in the Credentials Lock (D6, names only): the type's fields, and
+ * for an `api_token` one `params.<key>` per stored param (from its metadata), the secret ones among
+ * `secretFields` with the token.
+ */
+export function localLockFields(type: string, shape?: ApiTokenShape): { fields: string[]; secretFields: string[] } {
+  const params = type === 'api_token' ? shape?.params ?? [] : []
+  return {
+    fields: [...localCredentialFields(type), ...params.map(p => API_TOKEN_PARAM_FIELD_PREFIX + p.key)],
+    secretFields: [...localSecretFields(type), ...params.filter(p => p.secret).map(p => API_TOKEN_PARAM_FIELD_PREFIX + p.key)]
+  }
+}
+/** A record's values in the lock's flat form (D6): an `api_token`'s params as `params.<key>`, without its lists. */
+export function lockValuesOf(type: string, values: Record<string, unknown>): Record<string, unknown> {
+  return type === 'api_token' ? flattenApiTokenValues(values) : values
+}
+/**
+ * Flat lock values back into a record's values over `base` (its stored values, or a stand-in): an
+ * `api_token`'s `params.<key>` merged into its params, a new one secret (`unflattenApiTokenValues`).
+ */
+export function recordValuesOfLock(type: string, flat: Record<string, unknown>, base: Record<string, unknown> = {}): Record<string, unknown> {
+  return type === 'api_token' ? unflattenApiTokenValues(flat, base) : flat
+}
 /**
  * A local record's fields as {@link validateLocal} took them, read back from its stored bundle
  * (Credentials Lock: Replace merges over them, Reveal shows them). Main only: these are values.
- * An `api_token` keeps only the header it renders, so it reads back as the token behind
+ * An `api_token` saved since contract 1.39.0 reads back as entered (`local_values`: params and
+ * declared fields included). One saved before keeps only the header it renders, so it reads back as the token behind
  * `Authorization: Bearer`, or else as a `custom` template `<Header>: {TOKEN}` whose token is the
  * header's value; either renders the same header again through {@link localBundle}.
  */
@@ -140,6 +237,7 @@ export function localFieldsOf(bundle: ServiceCredentialBundle): Record<string, u
     return pick({ filename: bundle.secret_file?.filename ?? data.filename, content_base64: bundle.secret_file?.content_base64, mime_type: data.mime_type })
   }
   if (type === 'api_token') {
+    if (bundle.local_values && typeof bundle.local_values === 'object') return structuredClone(bundle.local_values)
     const data = bundle.entry.credential_data ?? {}
     const name = typeof data.http_header_name === 'string' ? data.http_header_name : 'Authorization'
     const value = typeof data.http_header_value === 'string' ? data.http_header_value : ''
@@ -153,12 +251,13 @@ export function localBundle(id: string, input: ServiceCredentialInput, values: R
   let data = { ...values }
   let serviceAccount: Record<string, unknown> | null = null
   let secretFile: ServiceCredentialSecretFile | null = null
+  let localValues: Record<string, unknown> | null = null
   if (input.type === 'api_token') {
-    const template = values.api_token_type === 'custom' ? String(values.api_token_template ?? 'Authorization: Bearer {TOKEN}') : 'Authorization: Bearer {TOKEN}'
-    const header = template.replaceAll('{TOKEN}', String(values.api_token ?? ''))
-    const colon = header.indexOf(':')
-    data = colon < 0 ? { http_header_name: 'Authorization', http_header_value: header } : { http_header_name: header.slice(0, colon).trim(), http_header_value: header.slice(colon + 1).trim() }
+    // C2 exactly (header or query pair, `auth_scheme`, `params`, `secret_param_keys`); the values as
+    // entered stay beside it for Replace and Reveal, never in `entry`.
+    data = { ...deriveApiToken(values) }
     if (input.serviceUri) data.service_uri = input.serviceUri
+    localValues = structuredClone(values)
   } else if (input.type === 'google_service_account') {
     serviceAccount = data
     data = { file_path: `credentials/${id}/credentials.json`, project_id: data.project_id, client_email: data.client_email }
@@ -173,5 +272,5 @@ export function localBundle(id: string, input: ServiceCredentialInput, values: R
   }
   const entry: ServiceCredentialEntry = { id, name: input.name.trim(), type: input.type, notes: input.notes ?? null,
     service_uri: input.serviceUri || null, is_placeholder: !localComplete(input.type, values), credential_data: data }
-  return { id, revision: '', entry, service_account_file: serviceAccount, ssh_key: null, ...(input.type === 'file' ? { secret_file: secretFile } : {}) }
+  return { id, revision: '', entry, service_account_file: serviceAccount, ssh_key: null, ...(input.type === 'file' ? { secret_file: secretFile } : {}), ...(localValues ? { local_values: localValues } : {}) }
 }

@@ -21,8 +21,10 @@
  *
  * Pure: skill rows and attachment metadata in, states out. No values.
  */
+import { envSlotFilled } from '../localAgents/agentFolderText'
 import { ACCOUNT_UNAVAILABLE, type LocalAgentCredentialState, type LocalAgentPluginCredentials, type LocalAgentSkill, type LocalAgentSkillCredential } from '../../../shared/localAgents'
-import type { ServiceCredentialDto } from '../../../shared/serviceCredentials'
+import type { ApiTokenSlotDeclaration, ServiceCredentialDto } from '../../../shared/serviceCredentials'
+import { mergeApiTokenDeclarations } from '../../../shared/apiTokenAuth'
 import type { SlotSpec } from './slotMatch'
 
 /** One `(slot, type)` the agent's deliverable skills declare. */
@@ -40,6 +42,8 @@ export interface SkillSlot {
   description: string | null
   /** The pinned catalog revisions among the declaring skills, for `provision-local`. */
   catalog: { packageUuid: string; revisionNumber: number }[]
+  /** An `api_token` slot's `auth` / declared fields (a plugin manifest's, C5), merged as core merges them; absent when none declares them. */
+  apiToken?: ApiTokenSlotDeclaration
 }
 
 /** Attachment metadata as `serviceCredentialService.metadataForPath` answers it. */
@@ -60,6 +64,8 @@ export function collectSkillSlots(skills: readonly LocalAgentSkill[] | undefined
       out.set(key, entry)
     }
     if (entry.description === null) entry.description = declared.description
+    const apiToken = mergeApiTokenDeclarations(entry.apiToken, declared.apiToken)
+    if (apiToken) entry.apiToken = apiToken
     return entry
   }
   for (const skill of skills ?? []) {
@@ -144,7 +150,7 @@ export function ownSlotFor<T extends Pick<LocalAgentCredentialState, 'name' | 't
 /** Whether an agent slot holds its values: its attachment is ready, or with none `.env` fills it. Optional does not count as filled. */
 export function ownSlotFilled(slot: Pick<LocalAgentCredentialState, 'attachment' | 'expectedKeys' | 'presentKeys'>): boolean {
   if (slot.attachment) return slot.attachment.state === 'ready'
-  return slot.presentKeys.length > 0 && slot.presentKeys.length >= slot.expectedKeys.length
+  return envSlotFilled(slot)
 }
 
 /**

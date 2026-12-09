@@ -362,6 +362,33 @@ it('updates and clears Service URI without replacing stored token values', async
   }
 })
 
+it('an api_token keeps its shape in metadata (no values), and its stored declared fields win on update (C9)', async () => {
+  const declared = [{ key: 'email', label: 'Email', required: true, secret: false }, { key: 'pin', label: 'pin', required: false, secret: true }]
+  const c = await service.save({ name: 'Jira', type: 'api_token', serviceUri: 'jira', values: { api_token: 'fixture-jira-token-1', api_token_type: 'basic', basic_username: '{param.email}',
+    params: [{ key: 'email', value: 'me@org.com', secret: false }, { key: 'pin', value: 'fixture-pin-123', secret: false }, { key: 'extra', value: 'x', secret: false }], declared_fields: declared } })
+  expect(c.apiToken).toEqual({ scheme: 'basic', declaredFields: declared, params: [{ key: 'email', secret: false, filled: true }, { key: 'pin', secret: true, filled: true }, { key: 'extra', secret: false, filled: true }] })
+  expect(c.status).toBe('complete')
+  const row = JSON.stringify(service.list().find(m => m.id === c.id))
+  expect(row).not.toMatch(/me@org\.com|fixture-pin|fixture-jira|\{param/)
+  // An update cannot drop or swap the declared fields: the stored ones decide completeness and secrecy.
+  const updated = await service.save({ id: c.id, name: 'Jira', type: 'api_token', serviceUri: 'jira', values: { api_token: 'fixture-jira-token-2', api_token_type: 'basic', basic_username: '{param.email}',
+    params: [{ key: 'pin', value: 'fixture-pin-123', secret: false }], declared_fields: [] } })
+  expect(updated.apiToken?.declaredFields).toEqual(declared)
+  expect(updated.apiToken?.params).toEqual([{ key: 'pin', secret: true, filled: true }])
+  expect(updated.status).toBe('incomplete')
+  expect((await service.localFields(c.id))?.declared_fields).toEqual(declared)
+  // A metadata-only update keeps the shape.
+  expect((await service.save({ id: c.id, name: 'Jira 2', type: 'api_token', serviceUri: 'jira' })).apiToken).toEqual(updated.apiToken)
+  // A record with no declared fields never gains them from an update.
+  const plain = await service.save({ name: 'Plain', type: 'api_token', values: { api_token: 'fixture-plain-token' } })
+  expect(plain.apiToken).toEqual({ scheme: 'bearer', declaredFields: [], params: [] })
+  const again = await service.save({ id: plain.id, name: 'Plain', type: 'api_token', values: { api_token: 'fixture-plain-token', declared_fields: declared } })
+  expect(again.apiToken?.declaredFields).toEqual([])
+  expect(again.status).toBe('complete')
+  // Core's validation message, as is.
+  await expect(service.save({ name: 'Q', type: 'api_token', values: { api_token: 't', api_token_type: 'query' } })).rejects.toThrow("query_param_name is required for api_token_type 'query'")
+})
+
 it('rejects list and sync requests for another profile or a changed server before HTTP', async () => {
   await login('local-core')
   world.list.mockClear()
@@ -1100,6 +1127,15 @@ describe('auto-attach and the Finish setup state', () => {
     expect(await service.autoAttach(a.id)).toEqual([{ slot: 'acme', credentialName: 'Acme full' }])
   })
 
+  it('passes an api_token slot’s auth and declared fields to the Finish setup state, names only', async () => {
+    const apiToken = { auth: { scheme: 'basic' as const, username: '{param.email}' }, declaredFields: [{ key: 'email', label: 'Email', required: true, secret: false }] }
+    const a = kitAgent([{ ...slot('jira', 'jira-api'), apiToken } as ReturnType<typeof slot>, slot('plain', 'plain-api')])
+    await login('account-b')
+    const [jira, plain] = service.setupState(a.id).slots
+    expect(jira.apiToken).toEqual(apiToken)
+    expect(plain).not.toHaveProperty('apiToken')
+  })
+
   it('appends through attach without dropping what is there', async () => {
     const a = kitAgent([slot('acme', 'acme-api')])
     world.metadata = [rec('one', 'Acme one', 'acme-api'), rec('two', 'Acme two', 'acme-api')]
@@ -1127,6 +1163,14 @@ describe('skill slots: auto-attach, provision-local and the Finish setup state',
     return a
   }
   const group = (a: { id: string }, user: string) => service.attachments(a.id).filter(v => v.group === key(user)).map(v => v.ref)
+
+  it('passes a plugin slot’s auth and declared fields to its skill slot in the Finish setup state', async () => {
+    const apiToken = { auth: null, declaredFields: [{ key: 'org', label: 'org', required: true, secret: false }] }
+    const a = skillAgent([])
+    a.pluginCredentials = [{ plugin: 'jira', entryUuid: 'u', problem: null, credentials: [{ slot: 'jira-api', type: 'api_token', description: null, apiToken }] }]
+    await login('account-b')
+    expect(service.setupState(a.id).skillSlots).toMatchObject([{ slot: 'jira-api', plugins: ['jira'], apiToken }])
+  })
 
   it('tells a background caller a turn refused the write, and attaches nothing meanwhile', async () => {
     const a = skillAgent([skill('erp-orders', [{ slot: 'erp-api' }])])
@@ -2748,4 +2792,23 @@ describe('accounts that cannot supply an agent’s credentials', () => {
     expect(service.profileAccount('account-b')).toMatchObject({ key: key('account-b'), userId: 'account-b', name: 'Bob', reason: 'other_profile', aiCredential: true, credentials: 0 })
     expect(service.profileAccount('account-a')).toBeNull()
   })
+})
+
+it('a replace that keeps the scheme but omits its write-only input keeps the stored input; one nobody can supply is refused', async () => {
+  const custom = await service.save({ name: 'Custom', type: 'api_token', values: { api_token: 'fixture-old-1', api_token_type: 'custom', api_token_template: 'X-Key: {TOKEN}' } })
+  const next = await service.save({ id: custom.id, name: 'Custom', type: 'api_token', values: { api_token: 'fixture-new-1', api_token_type: 'custom' } })
+  expect(next.status).toBe('complete')
+  expect(await service.localFields(custom.id)).toMatchObject({ api_token: 'fixture-new-1', api_token_type: 'custom', api_token_template: 'X-Key: {TOKEN}' })
+  // A typed input wins; another scheme needs its own input, as core says.
+  await service.save({ id: custom.id, name: 'Custom', type: 'api_token', values: { api_token: 'fixture-new-2', api_token_type: 'custom', api_token_template: 'X-Other: {TOKEN}' } })
+  expect(await service.localFields(custom.id)).toMatchObject({ api_token_template: 'X-Other: {TOKEN}' })
+  expect((await service.save({ id: custom.id, name: 'Custom', type: 'api_token', values: { api_token: 'fixture-new-3', api_token_type: 'bearer' } })).status).toBe('complete')
+  const basic = await service.save({ name: 'Basic', type: 'api_token', values: { api_token: 'fixture-old-2', api_token_type: 'basic', basic_username: 'bob' } })
+  await service.save({ id: basic.id, name: 'Basic', type: 'api_token', values: { api_token: 'fixture-new-4', api_token_type: 'basic' } })
+  expect(await service.localFields(basic.id)).toMatchObject({ basic_username: 'bob' })
+  // Not readable: the input cannot be kept, so it is asked for.
+  const query = await service.save({ name: 'Query', type: 'api_token', values: { api_token: 'fixture-old-3', api_token_type: 'query', query_param_name: 'key' } })
+  const row = world.rows.get(query.id)!
+  world.rows.set(query.id, { ...row, payload_enc: Buffer.from('not-decryptable') })
+  await expect(service.save({ id: query.id, name: 'Query', type: 'api_token', values: { api_token: 'fixture-new-5', api_token_type: 'query' } })).rejects.toThrow('Enter the Query parameter name')
 })

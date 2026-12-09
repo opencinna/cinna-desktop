@@ -117,6 +117,8 @@ import { scaffoldService } from './scaffoldService'
 import { ENV_FILE, folderIndexLauncher, scannerService } from './scannerService'
 import { turnLock } from './turnLock'
 import { envValueProblem, mergeEnv } from './envFile'
+import { parseEnvKeysText } from './agentFolderText'
+import { apiTokenAuthValues } from '../../../shared/apiTokenAuth'
 import { gitService } from './gitService'
 import { getProfileScopeUserId } from '../../auth/scope'
 import { catalogLocalInstalls } from '../catalogLocalInstalls'
@@ -407,6 +409,35 @@ function credentialsSeed(agent: LocalAgentDto): string {
 
 /** A `.env` variable name a line may define. */
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/** An `api_token` slot's `<prefix>PARAM_<KEY>` names, one per declared field (C4, C9), required or not. */
+function declaredParamNames(slot: LocalAgentCredentialState): string[] {
+  if (!slot.envPrefix || !slot.apiToken) return []
+  return slot.apiToken.declaredFields.map((field) => `${slot.envPrefix}PARAM_${field.key.toUpperCase()}`)
+}
+
+/**
+ * Finish setup writes a token for an `api_token` slot whose `auth` is not `bearer`: the slot's
+ * non-secret auth lines go with it (`<prefix>API_TOKEN_TYPE` and the scheme's input, core's
+ * `prefill_from_slot`), so the user types only the token and the declared fields. Only for a slot
+ * no record is attached to and whose `.env` sets no `<prefix>API_TOKEN_TYPE` yet (`envKeys`, read
+ * only then): the user's own choice is never overwritten. Mutates `values`.
+ */
+function withSlotAuthLines(slots: readonly LocalAgentCredentialState[], values: Record<string, string>, envKeys: () => ReadonlySet<string>): void {
+  let keys: ReadonlySet<string> | null = null
+  for (const slot of slots) {
+    const auth = slot.apiToken?.auth
+    const prefix = slot.envPrefix
+    if (!auth || auth.scheme === 'bearer' || !prefix || slot.attachment || !(`${prefix}API_TOKEN` in values) || `${prefix}API_TOKEN_TYPE` in values) continue
+    keys ??= envKeys()
+    if (keys.has(`${prefix}API_TOKEN_TYPE`)) continue
+    for (const [field, value] of Object.entries(apiTokenAuthValues(auth))) {
+      const name = `${prefix}${field.toUpperCase()}`
+      // A slot's text, written as a line only when it is a plain name and one line (as any value).
+      if (ENV_NAME.test(name) && !envValueProblem(value) && !(name in values)) values[name] = value
+    }
+  }
+}
 
 function errnoOf(err: unknown): string {
   return (err as NodeJS.ErrnoException)?.code ?? 'unknown'
@@ -1675,7 +1706,8 @@ export const localAgentService = {
     }
     const entries = Object.entries(values as Record<string, unknown>)
     if (entries.length === 0) throw new LocalAgentError('invalid_input', 'Nothing to save.')
-    const declared = new Set(agent.credentials.flatMap((slot) => slot.expectedKeys))
+    // An `api_token` slot's declared fields (C9) are names too, the optional ones included.
+    const declared = new Set(agent.credentials.flatMap((slot) => [...slot.expectedKeys, ...declaredParamNames(slot)]))
     const clean: Record<string, string> = {}
     for (const [key, value] of entries) {
       // A declared name is still teammate-authored manifest text: only a plain
@@ -1689,6 +1721,13 @@ export const localAgentService = {
     }
 
     const { root, agentDir } = this.locate(userId, agentId)
+    withSlotAuthLines(agent.credentials, clean, () => {
+      try {
+        return existsSync(join(agentDir, ENV_FILE)) ? parseEnvKeysText(readFileSync(resolveWithinRoot(agentDir, ENV_FILE), 'utf8')) : new Set<string>()
+      } catch {
+        return new Set<string>()
+      }
+    })
     if (desktopStateService.read(agentDir, kindOf(root)).credentialsLock) {
       const { autoProtect } = await import('../credentialsLock/autoProtect')
       // `lock_off`: the lock was turned off meanwhile and nothing was saved; `.env` takes the values below.

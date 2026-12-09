@@ -14,7 +14,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { localAgentService } from '../localAgents/localAgentService'
 import { credentialHelper } from '../serviceCredentials/helper'
 import { serviceCredentialService } from '../serviceCredentials/service'
-import { decodeSecretFileContent, isTextBytes, localComplete, localCredentialFields, localSecretFields, secretFileValues } from '../serviceCredentials/transforms'
+import { decodeSecretFileContent, isTextBytes, localComplete, localLockFields, lockValuesOf, recordValuesOfLock, secretFileValues } from '../serviceCredentials/transforms'
 import { publishEvent } from '../../host/events'
 import { runtimeHost } from '../../host/runtimeHost'
 import { LocalAgentError } from '../../errors'
@@ -75,7 +75,9 @@ function protectedRows(userId: string, agentId: string, options: { cloud?: boole
     const type = info.dto.type
     const file = type === 'file' ? info.dto.file ?? null : null
     const row: ProtectedCredentialDto = { ref: v.ref, source: 'local', kind: type === 'file' ? 'file' : 'value', slot: slots.find((slot) => slot.attachment?.credentialId === v.ref)?.name ?? null,
-      name: info.dto.name, type, serviceUri: info.dto.serviceUri ?? null, protectedAt: info.updatedAt, fields: [...localCredentialFields(type)], secretFields: [...localSecretFields(type)] }
+      name: info.dto.name, type, serviceUri: info.dto.serviceUri ?? null, protectedAt: info.updatedAt, ...localLockFields(type, info.dto.apiToken) }
+    const labels = Object.fromEntries((info.dto.apiToken?.declaredFields ?? []).filter((f) => f.label && f.label !== f.key).map((f) => [`params.${f.key}`, f.label]))
+    if (Object.keys(labels).length) row.fieldLabels = labels
     if (type === 'file') row.file = { filename: file?.filename ?? info.dto.name, size: file?.size ?? 0, sha256: file?.sha256 ?? '', mimeType: file?.mimeType ?? null, text: file?.text === true }
     return [row]
   })
@@ -239,9 +241,22 @@ export const credentialsLockApi = {
         if (!(error instanceof SealedRecordError)) return failure(error)
         sealed = true
       }
-      const merged = { ...stored, ...given }
       const type = row.type as LocalCredentialType
-      if ((type === 'api_token' && !apiTokenHeader(merged)) || !localComplete(type, merged)) {
+      // Flat (D6): an `api_token`'s params are `params.<key>` fields, merged over the stored ones and put back into its params.
+      const flat = { ...lockValuesOf(type, stored), ...given }
+      const shape = serviceCredentialService.localRecordInfo(row.ref)?.dto.apiToken
+      // Sealed, nothing stored is read: the record's declared fields still decide, and a param left out would be lost.
+      const base = sealed && shape ? { declared_fields: shape.declaredFields, params: shape.params.map((p) => ({ key: p.key, value: '', secret: p.secret })) } : stored
+      const schemeKept = type !== 'api_token' || apiTokenHeader(flat)
+      // Sealed, the stored scheme is unread: a Replace that names none would save the record as bearer.
+      if (sealed && type === 'api_token' && shape && shape.scheme !== 'bearer' && flat.api_token_type === undefined) {
+        return { ok: false, code: 'record_sealed', message: `Unlock ${row.name} first, or enter every field it needs.` }
+      }
+      const merged = recordValuesOfLock(type, flat, base)
+      // Only a param that held a value is lost when left out; one saved blank stays blank (`filled: false`; older metadata has no bit: filled).
+      const blankKeys = new Set((shape?.params ?? []).filter((p) => p.filled === false).map((p) => p.key))
+      const lost = sealed && Array.isArray(merged.params) && merged.params.some((p: { key?: string; value?: unknown }) => p.value === '' && !blankKeys.has(String(p.key)))
+      if (!schemeKept || lost || !localComplete(type, merged)) {
         // Another build's key sealed it: no unlock here opens it, so the whole record is entered again.
         if (sealed && credentialsSealing.stateNow() === 'other-build') {
           return { ok: false, code: 'invalid_input', message: `${row.name} was sealed by another build: enter every field it needs.` }
@@ -287,7 +302,7 @@ export const credentialsLockApi = {
         return { ok: true, kind: 'binary', filename: file.filename, size: file.bytes.length, sha256: createHash('sha256').update(file.bytes).digest('hex') }
       }
       const out: Record<string, string> = {}
-      for (const [field, value] of Object.entries(fields.values)) if (value !== undefined && value !== null) out[field] = String(value)
+      for (const [field, value] of Object.entries(lockValuesOf(row.type, fields.values))) if (value !== undefined && value !== null) out[field] = String(value)
       return { ok: true, kind: 'values', values: out }
     } finally { credentialsLockService.dropKeyIfIdle() }
   },

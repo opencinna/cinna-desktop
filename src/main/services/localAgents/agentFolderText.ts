@@ -5,7 +5,8 @@
  * a vault agent's details are read from inside its vault
  * (`vault/vaultAgentDetails.ts`), and both parse the same way.
  */
-import type { ServiceCredentialDto } from '../../../shared/serviceCredentials'
+import type { ApiTokenSlotDeclaration, ServiceCredentialDto } from '../../../shared/serviceCredentials'
+import { normaliseDeclaredFields, normaliseSlotAuth } from '../../../shared/apiTokenAuth'
 import type { HelperFlavor } from '../../../shared/vault/protocol'
 import { slotEnvPrefix, type CinnaAgentManifest, type CredentialSlot } from '../../../shared/kit/manifest'
 import { ACCOUNT_UNAVAILABLE, type LocalAgentCredentialState, type LocalAgentStatusSummary } from '../../../shared/localAgents'
@@ -67,12 +68,18 @@ export function parseEnvLine(raw: string): { key: string; value: string } | null
  * kit's reader sends `Authorization: Bearer <token>`, as Core and the local
  * transform do. Expecting them would hold a bearer slot unready, and Finish
  * setup would ask for both, until the user filled in values nothing needs.
- * A custom header still works: they are read when set.
+ * A custom header still works: they are read when set. `basic_username` and
+ * `query_param_name` (contract 1.39.0) are the same: the slot's `auth` says them.
+ *
+ * An `api_token` slot that declares `declared_fields` (C9) also expects
+ * `<prefix>PARAM_<KEY>` for each required one (and its token, even with no
+ * `fields`): core calls such a credential incomplete, so the slot stays unready
+ * until they are filled.
  */
 const OPTIONAL_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  api_token: ['api_token_type', 'api_token_template']
+  api_token: ['api_token_type', 'api_token_template', 'basic_username', 'query_param_name']
 }
-function expectedKeysFor(slot: CredentialSlot, prefix: string | null): string[] {
+function expectedKeysFor(slot: CredentialSlot, prefix: string | null, apiToken: ApiTokenSlotDeclaration | null): string[] {
   let fields = Array.isArray(slot.fields)
     ? slot.fields.filter((f): f is string => typeof f === 'string')
     : []
@@ -82,7 +89,20 @@ function expectedKeysFor(slot: CredentialSlot, prefix: string | null): string[] 
     fields = kept.length > 0 ? kept : ['api_token']
   }
   if (prefix === null) return []
+  const required = apiToken?.declaredFields.filter((field) => field.required).map((field) => `param_${field.key}`) ?? []
+  if (required.length > 0) {
+    if (!fields.some((f) => f.toLowerCase() === 'api_token')) fields = [...fields, 'api_token']
+    fields = [...fields, ...required.filter((name) => !fields.some((f) => f.toLowerCase() === name))]
+  }
   return fields.map((field) => `${prefix}${field.toUpperCase()}`)
+}
+
+/** An `api_token` slot's `auth` and `declared_fields`, normalised; null for another type or when it declares neither. */
+export function slotApiToken(slot: CredentialSlot): ApiTokenSlotDeclaration | null {
+  if (slot.type !== 'api_token') return null
+  const auth = normaliseSlotAuth(slot.auth)
+  const declaredFields = normaliseDeclaredFields(slot.declared_fields)
+  return auth || declaredFields.length > 0 ? { auth, declaredFields } : null
 }
 
 /**
@@ -91,10 +111,20 @@ function expectedKeysFor(slot: CredentialSlot, prefix: string | null): string[] 
  * gathers each `<prefix><anything>` with a non-empty value and is satisfied by
  * one of them.
  */
-function presentKeysFor(prefix: string | null, expectedKeys: string[], envKeys: ReadonlySet<string>, fieldless: boolean): string[] {
-  if (!fieldless) return expectedKeys.filter((key) => envKeys.has(key))
+function presentKeysFor(prefix: string | null, expectedKeys: string[], envKeys: ReadonlySet<string>, fieldless: boolean, apiToken: ApiTokenSlotDeclaration | null = null): string[] {
+  if (!fieldless) {
+    const present = expectedKeys.filter((key) => envKeys.has(key))
+    // An optional declared field set in .env shows as set; it is never expected, so readiness is unchanged.
+    const optional = prefix === null ? [] : (apiToken?.declaredFields ?? []).filter((field) => !field.required).map((field) => `${prefix}PARAM_${field.key.toUpperCase()}`)
+    return [...present, ...optional.filter((key) => envKeys.has(key) && !present.includes(key))]
+  }
   if (prefix === null) return []
   return [...envKeys].filter((key) => key.startsWith(prefix)).sort()
+}
+
+/** `.env` fills a slot: every expected name is present, or, for a slot with no expected names, any name is. Optional extras never count. */
+export function envSlotFilled(slot: Pick<LocalAgentCredentialState, 'expectedKeys' | 'presentKeys'>): boolean {
+  return slot.expectedKeys.length === 0 ? slot.presentKeys.length > 0 : slot.expectedKeys.every((key) => slot.presentKeys.includes(key))
 }
 
 export function credentialStates(
@@ -107,9 +137,10 @@ export function credentialStates(
     .filter((slot): slot is CredentialSlot => slot !== null && typeof slot === 'object')
     .map((slot) => {
       const prefix = slotEnvPrefix(slot)
-      const expectedKeys = expectedKeysFor(slot, prefix)
+      const apiToken = slotApiToken(slot)
+      const expectedKeys = expectedKeysFor(slot, prefix, apiToken)
       const fieldless = expectedKeys.length === 0
-      const presentKeys = presentKeysFor(prefix, expectedKeys, envKeys, fieldless)
+      const presentKeys = presentKeysFor(prefix, expectedKeys, envKeys, fieldless, apiToken)
       const optional = slot.optional === true
       // The tiers `serviceCredentials/slotMatch.ts` attaches and offers by; change both together.
       const sameType = attached.filter(c => c.type === slot.type)
@@ -118,7 +149,7 @@ export function credentialStates(
       const tiers = (records: typeof sameType) => (typeof slot.service_uri === 'string' && slot.service_uri
         ? [records.filter(c => c.serviceUri === slot.service_uri), byFile(records)]
         : [records.filter(c => c.name === slot.name), records.filter(c => c.serviceUri === slot.name), byFile(records)]).find(group => group.length) ?? []
-      const envFilled = fieldless ? presentKeys.length > 0 : presentKeys.length === expectedKeys.length
+      const envFilled = envSlotFilled({ expectedKeys, presentKeys })
       // A record of an account that cannot supply it now (`account_unavailable`) is never delivered,
       // so it decides nothing over a live attachment or a filled `.env`: the tiers are chosen over
       // live records first, so a held record matching by name never hides a live one matching by
@@ -143,7 +174,8 @@ export function credentialStates(
         // prefix. A slot whose name yields no prefix can only be filled by an
         // attachment, so with none it is missing (a warning, not a block).
         satisfied:
-          optional || (attachment ? attachment.state === 'ready' : envFilled)
+          optional || (attachment ? attachment.state === 'ready' : envFilled),
+        ...(apiToken ? { apiToken } : {})
       }
     })
 }

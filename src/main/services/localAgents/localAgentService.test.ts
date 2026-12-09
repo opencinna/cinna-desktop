@@ -1732,6 +1732,31 @@ describe('setEnvValues', () => {
     expect(JSON.stringify(states)).not.toContain('w-secret')
   })
 
+  it('an api_token slot with auth and declared fields: takes its PARAM names, and writes its auth lines with the token unless .env has a type', async () => {
+    const path = manifestPath(agentDir)
+    const manifest = JSON.parse(readFileSync(path, 'utf8'))
+    manifest.credentials = [
+      { name: 'Jira', type: 'api_token', env_prefix: 'JIRA_', auth: { scheme: 'basic', username: '{param.email}' }, declared_fields: [{ key: 'email' }, { key: 'site', required: false }] },
+      { name: 'Maps', type: 'api_token', env_prefix: 'MAPS_', fields: ['api_token'], auth: { scheme: 'query', query_param: 'key' } },
+      { name: 'Plain', type: 'api_token', env_prefix: 'PLAIN_', fields: ['api_token'], auth: { scheme: 'bearer' } }
+    ]
+    writeFileSync(path, JSON.stringify(manifest, null, 2))
+    const states = await localAgentService.setEnvValues(USER, agentId, { JIRA_API_TOKEN: 'tok', JIRA_PARAM_EMAIL: 'me@org.com', JIRA_PARAM_SITE: 'eu', PLAIN_API_TOKEN: 'p' })
+    expect(readFileSync(join(agentDir, ENV), 'utf8')).toBe(
+      'JIRA_API_TOKEN=tok\nJIRA_PARAM_EMAIL=me@org.com\nJIRA_PARAM_SITE=eu\nPLAIN_API_TOKEN=p\nJIRA_API_TOKEN_TYPE=basic\nJIRA_BASIC_USERNAME={param.email}\n'
+    )
+    expect(states.find((s) => s.name === 'Jira')?.satisfied).toBe(true)
+    // A type the user set in .env is theirs: nothing is added.
+    writeFileSync(join(agentDir, ENV), 'MAPS_API_TOKEN_TYPE=bearer\n')
+    await localAgentService.setEnvValues(USER, agentId, { MAPS_API_TOKEN: 'm' })
+    expect(readFileSync(join(agentDir, ENV), 'utf8')).toBe('MAPS_API_TOKEN_TYPE=bearer\nMAPS_API_TOKEN=m\n')
+    writeFileSync(join(agentDir, ENV), '')
+    await localAgentService.setEnvValues(USER, agentId, { MAPS_API_TOKEN: 'm' })
+    expect(readFileSync(join(agentDir, ENV), 'utf8')).toBe('MAPS_API_TOKEN=m\nMAPS_API_TOKEN_TYPE=query\nMAPS_QUERY_PARAM_NAME=key\n')
+    // An undeclared PARAM name is still refused.
+    await expect(localAgentService.setEnvValues(USER, agentId, { JIRA_PARAM_OTHER: 'x' })).rejects.toThrow(/not a credential/)
+  })
+
   it('creates the file when there is none', async () => {
     declare()
     await localAgentService.setEnvValues(USER, agentId, { WEATHER_API_KEY: 'x' })

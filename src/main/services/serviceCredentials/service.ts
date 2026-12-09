@@ -10,6 +10,7 @@ import { userRepo } from '../../db/users'
 import { credentialAccountRepo, credentialRefRepo, type CredentialAccountRecord, type CredentialRefRecord } from '../../db/credentialAccounts'
 import { unavailableReason as accountReason } from './accountAvailability'
 import { credentialDto, serviceCredentialRepo as repo, type ServiceCredentialRow } from '../../db/serviceCredentials'
+import { envSlotFilled } from '../localAgents/agentFolderText'
 import { localAgentService } from '../localAgents/localAgentService'
 import { desktopStateService } from '../localAgents/desktopStateService'
 import { CREDENTIALS_PROTECT_OWNER, turnLock } from '../localAgents/turnLock'
@@ -23,7 +24,7 @@ import type { CredentialsLockSetting } from '../../../shared/credentialsLock'
 import { serviceCredentialCloud } from './cloud'
 import { createCredentialTokenServer, type CredentialTokenAnswer, type CredentialTokenRequest, type TokenServerRoute } from './tokenServer'
 import type { CinnaSendResult } from '../cinna-http'
-import { listedFileFacts, localBundle, localFieldsOf, secretFileInfo, secretFileOf, secretFilesOverTotal, secretFilesTotalRefusal, validateLocal } from './transforms'
+import { apiTokenShape, listedFileFacts, localBundle, omittedSchemeInput, localFieldsOf, secretFileInfo, secretFileOf, secretFilesOverTotal, secretFilesTotalRefusal, validateLocal, withStoredDeclaredFields, withStoredSchemeInput } from './transforms'
 import { autoMatch, isDeadKey, slotCandidates, type SlotSpec } from './slotMatch'
 import { collectSkillSlots, judgeSkillSlot, ownSlotFor, skillSlotSpec, slotClaimed, type SkillSlot } from './skillSlots'
 import { AGENT_API_KEY_PAUSED_STATUSES, NO_MATCHING_OAUTH_APP, SERVICE_CREDENTIALS_CHANGED, OAUTH_APP_TYPE, type SlotOAuthAppsDto, isGoogleOAuthType, isOAuthAuthorizableType, type OAuthAppDto, type OAuthConnectFlow, type OAuthCredentialStatus, type SlotOAuthAction, type AutoAttachedCredential, type CredentialSetupDto, type CredentialSetupOption, type CredentialSetupSkillSlot, type CredentialSetupSlot, type SkillProvisionOutcome, type UnavailableCredentialAccount, type SkillProvisionSlot, type ServiceCredentialAttachOptions, type ServiceCredentialAttachments, type ServiceCredentialAttachmentRef, type ServiceCredentialAttachmentDto, type ServiceCredentialBundle, type ServiceCredentialDto, type ServiceCredentialEntry, type ServiceCredentialInput } from '../../../shared/serviceCredentials'
@@ -1272,7 +1273,7 @@ function spec(slot: LocalAgentCredentialState): SlotSpec { return { name: slot.n
  * that declares no `fields` (no expected names), some name under its prefix does.
  */
 function envFilled(slot: LocalAgentCredentialState): boolean {
-  return slot.expectedKeys.length > 0 ? slot.presentKeys.length === slot.expectedKeys.length : slot.presentKeys.length > 0
+  return envSlotFilled(slot)
 }
 /** The scanner's verdict on a slot, restated: what Finish setup shows and auto-attach skips. */
 function slotState(slot: LocalAgentCredentialState): CredentialSetupSlot['state'] {
@@ -2072,7 +2073,19 @@ export const serviceCredentialService = {
       }
       validateLocal({ ...input, values: {} })
     } else {
-      const values = validateLocal(input); rememberCredentialSecrets(values)
+      let given = input
+      if (old && input.type === 'api_token') {
+        const shape = credentialDto(old).apiToken
+        given = withStoredDeclaredFields(input, shape)
+        // Write-only: a replace that keeps the scheme but leaves its input empty keeps the stored input.
+        const omitted = omittedSchemeInput(given.values, shape)
+        if (omitted) {
+          let stored: Record<string, unknown> | null = null
+          try { const kept = await decrypt(old); stored = kept ? localFieldsOf(kept) : null } catch { stored = null }
+          given = withStoredSchemeInput(given, omitted, stored)
+        }
+      }
+      const values = validateLocal(given); rememberCredentialSecrets(values)
       bundle = localBundle(id, input, values)
     }
     rememberCredentialSecrets(bundle)
@@ -2088,7 +2101,7 @@ export const serviceCredentialService = {
     const metadata: ServiceCredentialDto = { id, origin: 'local', cloudId: null, name: bundle.entry.name, type: input.type, serviceUri: bundle.entry.service_uri, notes: bundle.entry.notes,
       status: bundle.entry.is_placeholder ? 'incomplete' : 'complete', isPlaceholder: bundle.entry.is_placeholder,
       relation: 'owned', ownerEmail: null, localUseAllowed: true, revision: null, hasValues: true, expiresAt: null, keyStatus: null, agentApi: null, keyBlocked: null, oauthStatus: null, grantedUserEmail: null, oauthAppName: null, grantedUserName: null,
-      ...(input.type === 'file' ? { file } : {}) }
+      ...(input.type === 'file' ? { file } : {}), ...(input.type === 'api_token' && bundle.local_values ? { apiToken: apiTokenShape(bundle.local_values) } : {}) }
     // New values for a record only locked agents use are sealed again at once: no prompt (L13).
     const packed = await pack(id, bundle, old, old ? await sealDecision(id) : false)
     // Encrypting awaited: refuse to overwrite (or bring back) a record changed or removed meanwhile.
@@ -2438,6 +2451,7 @@ export const serviceCredentialService = {
         state: verdict,
         attached: judged ? (() => { const judgedState = attachmentState(judged.row, !lockSetting(a)); return { credential: attachedDto!, state: judgedState, ...sealedByOf(judgedState) } })() : null,
         expectedKeys: slot.expectedKeys, presentKeys: slot.presentKeys,
+        ...(slot.apiToken ? { apiToken: slot.apiToken } : {}),
         options,
         notReady,
         account: heldAccountOf,
@@ -2461,6 +2475,7 @@ export const serviceCredentialService = {
       const oauth = slotOAuth(slot.type, !filled && !otherBuild, renew)
       return {
         slot: slot.slot, type: slot.type, skills: slot.skills, plugins: slot.plugins, marketplace: slot.marketplace, description: slot.description,
+        ...(slot.apiToken ? { apiToken: slot.apiToken } : {}),
         // Sealed by another build: set, so never missing (nothing attaches a second record), as an agent slot.
         state: filled ? 'connected' : own ? slotState(own) : heldSkill ? ACCOUNT_UNAVAILABLE : otherBuild ? 'other_build' : 'missing',
         attached: attachment ? { credential: withoutState(attachment), state: attachment.state, ...sealedByOf(attachment.state) } : null,

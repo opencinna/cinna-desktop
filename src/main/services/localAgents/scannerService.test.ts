@@ -7,6 +7,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { envSlotFilled } from './agentFolderText'
+import { ownSlotFilled } from '../serviceCredentials/skillSlots'
 import { createTestDatabase, type TestDatabase } from '../../db/testSupport/nodeSqlite'
 
 /**
@@ -1592,6 +1594,51 @@ it('expects only the token of an api_token slot that also declares its header ty
   writeFileSync(join(dir, 'credentials/.env'), 'ACME_API_TOKEN=x\nSHAPE_API_TOKEN=y\n')
   expect(scan()[0]).toMatchObject({ presentKeys: ['ACME_API_TOKEN'], satisfied: true })
   expect(scan()[1]).toMatchObject({ presentKeys: ['SHAPE_API_TOKEN'], satisfied: true })
+})
+
+it('an optional declared param set in .env never stands in for the token, and never blocks it', () => {
+  const dir = scaffold('optional-param-agent')
+  const manifest = readManifest(manifestPath(dir))
+  manifest.credentials = [{ name: 'Vendor', type: 'api_token', env_prefix: 'VENDOR_', fields: ['api_token'], declared_fields: [{ key: 'site', required: false }] }]
+  writeManifest(manifestPath(dir), manifest)
+  installCredentialReadiness(() => [])
+  const scan = () => scannerService.scanRoot(USER, root).agents[0].credentials[0]
+  writeFileSync(join(dir, 'credentials/.env'), 'VENDOR_PARAM_SITE=eu\n')
+  expect(scan()).toMatchObject({ presentKeys: ['VENDOR_PARAM_SITE'], satisfied: false })
+  expect(envSlotFilled(scan())).toBe(false)
+  writeFileSync(join(dir, 'credentials/.env'), 'VENDOR_API_TOKEN=x\nVENDOR_PARAM_SITE=eu\n')
+  expect(scan()).toMatchObject({ presentKeys: ['VENDOR_API_TOKEN', 'VENDOR_PARAM_SITE'], satisfied: true })
+  expect(envSlotFilled(scan())).toBe(true)
+  expect(ownSlotFilled(scan())).toBe(true)
+  expect(envSlotFilled({ expectedKeys: [], presentKeys: ['A'] })).toBe(true)
+  expect(envSlotFilled({ expectedKeys: [], presentKeys: [] })).toBe(false)
+})
+
+it('an api_token slot with declared fields expects the token and each required PARAM_<KEY>, and carries its auth and fields', () => {
+  const dir = scaffold('declared-agent')
+  const manifest = readManifest(manifestPath(dir))
+  manifest.credentials = [
+    { name: 'Jira', type: 'api_token', env_prefix: 'JIRA_', auth: { scheme: 'basic', username: '{param.email}' },
+      declared_fields: [{ key: 'email', label: 'Account email' }, { key: 'site', required: false }, { key: 'Bad Key' }] },
+    { name: 'Shape', type: 'api_token', env_prefix: 'SHAPE_', fields: ['api_token', 'basic_username', 'query_param_name'], auth: { scheme: 'digest' } }
+  ]
+  writeManifest(manifestPath(dir), manifest)
+  installCredentialReadiness(() => [])
+  const scan = () => scannerService.scanRoot(USER, root).agents[0].credentials
+  expect(scan()[0]).toMatchObject({ expectedKeys: ['JIRA_API_TOKEN', 'JIRA_PARAM_EMAIL'], satisfied: false, apiToken: { auth: { scheme: 'basic', username: '{param.email}' },
+    declaredFields: [{ key: 'email', label: 'Account email', required: true, secret: false }, { key: 'site', label: 'site', required: false, secret: false }] } })
+  // A scheme's input is the slot's shape, never expected; an unknown scheme is no auth.
+  expect(scan()[1]).toMatchObject({ expectedKeys: ['SHAPE_API_TOKEN'] })
+  expect(scan()[1]).not.toHaveProperty('apiToken')
+  writeFileSync(join(dir, 'credentials/.env'), 'JIRA_API_TOKEN=x\n')
+  expect(scan()[0]).toMatchObject({ presentKeys: ['JIRA_API_TOKEN'], satisfied: false })
+  writeFileSync(join(dir, 'credentials/.env'), 'JIRA_API_TOKEN=x\nJIRA_PARAM_EMAIL=me@org.com\n')
+  expect(scan()[0]).toMatchObject({ presentKeys: ['JIRA_API_TOKEN', 'JIRA_PARAM_EMAIL'], satisfied: true })
+  // An optional declared field set in .env shows as present, without becoming expected.
+  writeFileSync(join(dir, 'credentials/.env'), 'JIRA_API_TOKEN=x\nJIRA_PARAM_EMAIL=me@org.com\nJIRA_PARAM_SITE=eu\n')
+  expect(scan()[0]).toMatchObject({ expectedKeys: ['JIRA_API_TOKEN', 'JIRA_PARAM_EMAIL'], presentKeys: ['JIRA_API_TOKEN', 'JIRA_PARAM_EMAIL', 'JIRA_PARAM_SITE'], satisfied: true })
+  writeFileSync(join(dir, 'credentials/.env'), 'JIRA_API_TOKEN=x\nJIRA_PARAM_SITE=eu\n')
+  expect(scan()[0]).toMatchObject({ presentKeys: ['JIRA_API_TOKEN', 'JIRA_PARAM_SITE'], satisfied: false })
 })
 
 it('fills a slot with a prefix and no fields by any set name under the full prefix, as the kit does', () => {

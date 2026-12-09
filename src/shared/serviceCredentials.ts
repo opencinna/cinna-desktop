@@ -12,7 +12,7 @@ export const LOCAL_CREDENTIAL_FIELDS: Readonly<Record<LocalCredentialType, reado
   email_smtp: ['host', 'port', 'username', 'password', 'from_email', 'use_tls', 'use_ssl'],
   odoo: ['url', 'database_name', 'login', 'api_token'],
   google_service_account: ['type', 'project_id', 'private_key_id', 'private_key', 'client_email', 'client_id', 'auth_uri', 'token_uri', 'auth_provider_x509_cert_url', 'client_x509_cert_url', 'universe_domain'],
-  api_token: ['api_token', 'api_token_type', 'api_token_template'],
+  api_token: ['api_token', 'api_token_type', 'api_token_template', 'basic_username', 'query_param_name'],
   file: ['filename', 'content_base64', 'mime_type']
 }
 /**
@@ -93,9 +93,36 @@ export interface ServiceCredentialDto {
   grantedUserName: string | null
   /** A `file` record: its file's name, size and SHA-256 (never the content); a cloud record's from its last delivery, null when none came. Absent for other types and before a delivery. */
   file?: ServiceCredentialFileInfo | null
+  /** A local `api_token` record written since contract 1.39.0: its non-secret shape (no values). Absent for every other record. */
+  apiToken?: ApiTokenShape
 }
+/** `api_token` auth schemes (contract 1.39.0, C1); a missing type is `bearer`. */
+export const API_TOKEN_SCHEMES = ['bearer', 'custom', 'basic', 'query'] as const
+export type ApiTokenScheme = typeof API_TOKEN_SCHEMES[number]
+/** One stored parameter of an `api_token` record (C1 `params[]`). */
+export interface ApiTokenParam { key: string; value: string; secret: boolean }
+/**
+ * A parameter a slot declares (C5 / C9: `cinna-agent.json` `declared_fields`, plugin.json `fields`), normalised:
+ * `label` defaults to `key`, `required` to true, `secret` to false. A record keeps the copy it was created with.
+ */
+export interface ApiTokenDeclaredField { key: string; label: string; required: boolean; secret: boolean; description?: string; placeholder?: string; default?: string }
+/** A slot's `auth` (C5): `scheme` maps to `api_token_type`, `template`/`username`/`query_param` to the scheme's input. */
+export interface ApiTokenSlotAuth { scheme: ApiTokenScheme; template?: string; username?: string; query_param?: string }
+/**
+ * A local `api_token` record's shape without a value: what the form needs to open Advanced parameters (UI-D1) and
+ * lay out the declared inputs, and what the Credentials Lock lists as `params.<key>` fields.
+ */
+export interface ApiTokenShape { scheme: ApiTokenScheme; declaredFields: ApiTokenDeclaredField[]; /** `filled`: the param held a value when saved (absent on older metadata: treated as filled). */
+  params: { key: string; secret: boolean; filled?: boolean }[] }
+/** An `api_token` slot's declaration (C5), as the setup surfaces show it; absent when the slot declares neither key. */
+export interface ApiTokenSlotDeclaration { auth: ApiTokenSlotAuth | null; declaredFields: ApiTokenDeclaredField[] }
 export interface ServiceCredentialInput {
   id?: string; name: string; type: LocalCredentialType; serviceUri?: string; notes?: string
+  /**
+   * The record's fields; absent keeps the stored values. An `api_token` also takes `params` (`ApiTokenParam[]`, every
+   * entry, declared and free-form) and, on create only, `declared_fields` (`ApiTokenDeclaredField[]`); on update the
+   * stored `declared_fields` win (C9: server-owned).
+   */
   values?: Record<string, unknown>
 }
 /**
@@ -191,6 +218,12 @@ export interface ServiceCredentialBundle {
   service_account_file: Record<string, unknown> | null; ssh_key: null
   /** A `file` credential's content (Core 1.30.0+); absent from an older Core's items and from every other type. */
   secret_file?: ServiceCredentialSecretFile | null
+  /**
+   * A local `api_token` record written since contract 1.39.0: its values as entered (template,
+   * username template, params, declared fields), read back by Replace and Reveal. Main only, sealed
+   * with the bundle; never rendered into a file or the broker's answer (they take `entry` only).
+   */
+  local_values?: Record<string, unknown>
 }
 /**
  * A credential the Finish setup dialog offers for a slot: a record in the active profile's account,
@@ -228,6 +261,8 @@ export interface CredentialSetupSlot {
    * `sealedBy`: as `ServiceCredentialAttachmentDto.sealedBy`, for `sealed_other_build`.
    */
   attached: { credential: ServiceCredentialDto; state: ServiceCredentialAttachmentState; sealedBy?: HelperFlavor | null } | null
+  /** An `api_token` slot's `auth` / `declared_fields` (contract 1.39.0); absent when it declares neither. */
+  apiToken?: ApiTokenSlotDeclaration
   /** `<envPrefix><FIELD>` names the slot reads from `credentials/.env`; empty when it declares no `fields`. */
   expectedKeys: string[]
   /** As `LocalAgentCredentialState.presentKeys`: for a slot with no `fields`, every set name under `envPrefix`. */
@@ -292,6 +327,8 @@ export interface CredentialSetupSkillSlot {
   marketplace: boolean
   /** The first declaring skill's (else plugin's) description of it, if any. */
   description: string | null
+  /** An `api_token` slot's `auth` / declared fields from a plugin manifest (contract 1.39.0, C5), merged; absent when none declares them. */
+  apiToken?: ApiTokenSlotDeclaration
   /** `connected`: a strictly matching attachment is ready; `env`: only authored skills declare it and `credentials/.env` fills the agent's own slot for it (that slot's state stands for it); `account_unavailable`: held, and `other_build`: sealed by another build, as `CredentialSetupSlot.state`. */
   state: 'connected' | 'env' | 'account_unavailable' | 'other_build' | 'missing'
   /** The strictly matching attachment the slot is judged by, ready when `connected`; `sealedBy` as `CredentialSetupSlot.attached`. */

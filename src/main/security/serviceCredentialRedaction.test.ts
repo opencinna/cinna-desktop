@@ -43,3 +43,15 @@ it('redacts API keys and JSON-escaped file values at every streaming boundary', 
   }
   expect(redactCredentialValues(JSON.stringify(values))).toBe(JSON.stringify({ private_key: '***REDACTED***', password: '***REDACTED***', api_key: '***REDACTED***' }))
 })
+
+it('redacts an api_token’s query value, secret params and a Basic header’s base64, never a non-secret param', () => {
+  // A delivered payload (C2) and a local record's values (C1) both say which params are secret.
+  rememberCredentialSecrets({ credential_data: { http_header_value: 'Basic bWVAb3JnLmNvbTp0b2s=', http_query_value: 'query-token-123',
+    params: { client_secret: 'client-secret-456', email: 'me-the-user@org.com', api_key: 'a-public-api-key' }, secret_param_keys: ['client_secret'] } })
+  rememberCredentialSecrets({ local_values: { api_token: 'stored-token-789', params: [{ key: 'pin', value: 'listed-secret-000', secret: true }, { key: 'password_hint', value: 'listed-clear-111', secret: false }],
+    declared_fields: [{ key: 'pin', label: 'PIN code here', required: true, secret: true }] } })
+  expect(redactCredentialValues('bWVAb3JnLmNvbTp0b2s= query-token-123 client-secret-456 stored-token-789 listed-secret-000'))
+    .toBe(Array(5).fill('***REDACTED***').join(' '))
+  expect(redactCredentialValues('me-the-user@org.com a-public-api-key listed-clear-111 PIN code here client_secret'))
+    .toBe('me-the-user@org.com a-public-api-key listed-clear-111 PIN code here client_secret')
+})

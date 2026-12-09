@@ -68,6 +68,45 @@ describe('planEnvImport', () => {
     expect(plan.unmapped).toEqual([{ name: 'VENDOR_API_API_TOKEN', reason: 'already_attached', slot: 'Vendor API' }])
   })
 
+  it('api_token: imports PARAM_<KEY> as protected params, BASIC_USERNAME and QUERY_PARAM_NAME, with the slot’s declared fields', () => {
+    const slots = manifest([{ name: 'Jira', type: 'api_token', env_prefix: 'JIRA_', auth: { scheme: 'basic', username: '{param.email}' },
+      declared_fields: [{ key: 'email', label: 'Email' }, { key: 'site', required: false }] }])
+    const basic = planEnvImport(slots, 'JIRA_API_TOKEN=tok\nJIRA_API_TOKEN_TYPE=basic\nJIRA_BASIC_USERNAME={param.email}\nJIRA_PARAM_EMAIL=me@org.com\nJIRA_PARAM_EXTRA_ID=7\n')
+    expect(basic.unmapped).toEqual([])
+    expect(basic.slots[0].envNames).toEqual(['JIRA_API_TOKEN', 'JIRA_API_TOKEN_TYPE', 'JIRA_BASIC_USERNAME', 'JIRA_PARAM_EMAIL', 'JIRA_PARAM_EXTRA_ID'])
+    expect(basic.slots[0].values).toEqual({ api_token: 'tok', api_token_type: 'basic', basic_username: '{param.email}',
+      params: [{ key: 'email', value: 'me@org.com', secret: false }, { key: 'extra_id', value: '7', secret: true }],
+      declared_fields: [{ key: 'email', label: 'Email', required: true, secret: false }, { key: 'site', label: 'site', required: false, secret: false }] })
+    // A required declared field missing: incomplete, as core calls it.
+    expect(planEnvImport(slots, 'JIRA_API_TOKEN=tok\nJIRA_API_TOKEN_TYPE=basic\nJIRA_BASIC_USERNAME=me\n').unmapped.map((u) => u.reason)).toEqual(['incomplete', 'incomplete', 'incomplete'])
+    // No type in .env is bearer, as the kit reads it: the slot's auth is not applied.
+    expect(planEnvImport(slots, 'JIRA_API_TOKEN=tok\nJIRA_PARAM_EMAIL=e\n').slots[0].values).toMatchObject({ api_token: 'tok', params: [{ key: 'email', value: 'e', secret: false }] })
+    expect(planEnvImport(slots, 'JIRA_API_TOKEN=tok\nJIRA_PARAM_EMAIL=e\n').slots[0].values).not.toHaveProperty('api_token_type')
+    const query = planEnvImport(SLOTS, 'VENDOR_API_API_TOKEN=tok\nVENDOR_API_API_TOKEN_TYPE=query\nVENDOR_API_QUERY_PARAM_NAME=key\n')
+    expect(query.slots[0].values).toEqual({ api_token: 'tok', api_token_type: 'query', query_param_name: 'key' })
+    // A query scheme without its name, or one core would refuse: incomplete.
+    expect(planEnvImport(SLOTS, 'VENDOR_API_API_TOKEN=tok\nVENDOR_API_API_TOKEN_TYPE=query\n').slots).toEqual([])
+    expect(planEnvImport(SLOTS, 'VENDOR_API_API_TOKEN=tok\nVENDOR_API_API_TOKEN_TYPE=query\nVENDOR_API_QUERY_PARAM_NAME=a b\n').slots).toEqual([])
+    // A param name the kit would not read as one is a field the record cannot keep.
+    expect(planEnvImport(SLOTS, 'VENDOR_API_API_TOKEN=tok\nVENDOR_API_PARAM_=x\n').unmapped[0]).toMatchObject({ reason: 'unknown_field', unknownFields: ['VENDOR_API_PARAM_'] })
+  })
+
+  it('api_token: a declared field starts at its default when .env gives none, and is secret only as declared (undeclared PARAM names are secret)', () => {
+    const slots = manifest([{ name: 'Jira', type: 'api_token', env_prefix: 'JIRA_', declared_fields: [{ key: 'region', required: false, default: 'eu' }, { key: 'email', required: false }, { key: 'pin', required: false, secret: true }] }])
+    const plan = planEnvImport(slots, 'JIRA_API_TOKEN=tok\nJIRA_PARAM_EMAIL=me@org.com\nJIRA_PARAM_PIN=1\nJIRA_PARAM_OTHER=x\n')
+    expect(plan.slots[0].values.params).toEqual([
+      { key: 'email', value: 'me@org.com', secret: false }, { key: 'other', value: 'x', secret: true }, { key: 'pin', value: '1', secret: true }, { key: 'region', value: 'eu', secret: false }])
+    // A value in .env beats the default.
+    expect(planEnvImport(slots, 'JIRA_API_TOKEN=tok\nJIRA_PARAM_REGION=us\n').slots[0].values.params).toEqual([{ key: 'region', value: 'us', secret: false }])
+  })
+
+  it('api_token: an update merges .env params into the record’s, keeping their flags and its own declared fields', () => {
+    const slots = manifest([{ name: 'Jira', type: 'api_token', env_prefix: 'JIRA_', declared_fields: [{ key: 'email' }, { key: 'org' }] }])
+    const stored = { api_token: 'old', params: [{ key: 'email', value: 'a@b', secret: false }] }
+    const plan = planEnvImport(slots, 'JIRA_API_TOKEN=new\nJIRA_PARAM_ORG=acme\n', new Set(), new Map([['Jira', stored]]))
+    expect(plan.slots[0].values).toEqual({ api_token: 'new', params: [{ key: 'email', value: 'a@b', secret: false }, { key: 'org', value: 'acme', secret: true }] })
+  })
+
   it('reads the last assignment of a name, and an emptied name is not a value', () => {
     const plan = planEnvImport(SLOTS, 'VENDOR_API_API_TOKEN=old\nVENDOR_API_API_TOKEN=new\nSTRAY=x\nSTRAY=""\n')
     expect(plan.slots[0].values).toEqual({ api_token: 'new' })

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pluginCredentialsOf, type CachedPlugin } from './pluginSkills'
 import { readPluginTree } from './pluginTree'
+import { collectSkillSlots } from './serviceCredentials/skillSlots'
 import type { MarketplacePluginPin } from '../../shared/kit/manifest'
 
 /**
@@ -66,5 +67,28 @@ describe('pluginCredentialsOf', () => {
       { plugin: 'broken', entryUuid: 'uuid-broken', credentials: [{ slot: 'https://x.example.com', type: 'api_token', description: null }],
         problem: '.cinna-plugin/plugin.json is not a readable JSON object' }
     ])
+  })
+
+  it('carries an api_token slot’s auth and fields from plugin.json, normalised; plugins declaring the same slot merge as core does', () => {
+    cinna('jira', [
+      { slot: 'https://org.example.net', type: 'api_token', auth: { scheme: 'basic', username: '{param.email}' },
+        fields: [{ key: 'email', label: 'Account email', placeholder: 'name@company.com' }, { key: 'BAD' }] },
+      { slot: 'https://plain.example.com', type: 'api_token', auth: { scheme: 'digest' } },
+      { slot: 'https://erp.example.com', type: 'oauth2_app', auth: { scheme: 'basic' }, fields: [{ key: 'x' }] }
+    ])
+    cinna('wiki', [{ slot: 'https://org.example.net', type: 'api_token', auth: { scheme: 'bearer' }, fields: [{ key: 'email', label: 'Other label' }, { key: 'site', required: false, secret: true }] }])
+    skill('jira', 'search', '  - slot: https://org.example.net\n    type: api_token\n    description: From the skill\n')
+    const plugins = pluginCredentialsOf([cached('jira'), cached('wiki')], new Set())
+    const email = { key: 'email', label: 'Account email', required: true, secret: false, placeholder: 'name@company.com' }
+    expect(plugins[0].credentials).toEqual([
+      { slot: 'https://org.example.net', type: 'api_token', description: 'From the skill', apiToken: { auth: { scheme: 'basic', username: '{param.email}' }, declaredFields: [email] } },
+      // An unknown scheme is no auth; another type never carries them.
+      { slot: 'https://plain.example.com', type: 'api_token', description: null },
+      { slot: 'https://erp.example.com', type: 'oauth2_app', description: null }
+    ])
+    // The first declaration's auth wins; fields are unioned by key, the first occurrence winning.
+    const [jira] = collectSkillSlots([], plugins)
+    expect(jira).toMatchObject({ slot: 'https://org.example.net', plugins: ['jira', 'wiki'], apiToken: { auth: { scheme: 'basic', username: '{param.email}' },
+      declaredFields: [email, { key: 'site', label: 'site', required: false, secret: true }] } })
   })
 })

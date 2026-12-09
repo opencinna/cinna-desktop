@@ -43,6 +43,7 @@ vi.mock('../localAgents/scannerService', () => ({ markAllRootsDirty() {} }))
 vi.mock('../../shell/env', () => ({ getShellEnv: async () => process.env, usableTool: async (bin: string) => bin }))
 vi.mock('../serviceCredentials/cloud', () => ({ serviceCredentialCloud: { list: async () => ({ items: [] }), materialize: async () => ({ items: [], refused: [] }), provisionLocal: async () => ({ slots: [] }) } }))
 import { credentialsLockApi } from './credentialsLockApi'
+import { SealedRecordError } from './sealing'
 import { credentialsLockService } from './credentialsLockService'
 import { autoProtect, autoProtectTiming } from './autoProtect'
 import { serviceCredentialService as service } from '../serviceCredentials/service'
@@ -175,6 +176,61 @@ describe('Protected values', () => {
     await service.setAttachments(a.id, 'local', [own.id]); await settle(a)
     expect(await credentialsLockApi.replace(U, a.id, own.id, { api_token: 'new-token' })).toEqual({ ok: true })
     expect(await service.localFields(own.id)).toEqual({ api_token: 'new-token', api_token_type: 'custom', api_token_template: 'X-Key: {TOKEN}' })
+  })
+
+  it('an api_token’s params are flat fields: listed as params.<key> (secret ones protected), Replace merges them, Reveal shows them', async () => {
+    const a = addKitAgent()
+    const own = await service.save({ name: 'Vendor API', type: 'api_token', values: { api_token: 'old-token', api_token_type: 'basic', basic_username: '{param.email}',
+      params: [{ key: 'email', value: 'me@org.com', secret: false }, { key: 'pin', value: 'pin-secret-1', secret: true }], declared_fields: [{ key: 'email' }] } })
+    await service.setAttachments(a.id, 'local', [own.id]); await settle(a)
+    const listed = credentialsLockApi.protectedList(U, a.id)
+    expect(listed.ok && listed.rows[0]).toMatchObject({ fields: ['api_token', 'api_token_type', 'api_token_template', 'basic_username', 'query_param_name', 'params.email', 'params.pin'], secretFields: ['api_token', 'params.pin'] })
+    expect(JSON.stringify(listed)).not.toMatch(/pin-secret|me@org|old-token/)
+    expect(await credentialsLockApi.replace(U, a.id, own.id, { 'params.pin': 'pin-secret-2' })).toEqual({ ok: true })
+    expect(await service.localFields(own.id)).toEqual({ api_token: 'old-token', api_token_type: 'basic', basic_username: '{param.email}',
+      params: [{ key: 'email', value: 'me@org.com', secret: false }, { key: 'pin', value: 'pin-secret-2', secret: true }], declared_fields: [{ key: 'email', label: 'email', required: true, secret: false }] })
+    // A param the record does not have is not a field of it; a scheme core refuses is not complete.
+    expect(await credentialsLockApi.replace(U, a.id, own.id, { 'params.other': 'x' })).toMatchObject({ ok: false, code: 'invalid_input' })
+    expect(await credentialsLockApi.replace(U, a.id, own.id, { api_token_type: 'query' })).toMatchObject({ ok: false, code: 'invalid_input' })
+    answer('approve')
+    expect(await credentialsLockApi.reveal(U, a.id, own.id)).toEqual({ ok: true, kind: 'values', values: { api_token: 'old-token', api_token_type: 'basic', basic_username: '{param.email}', 'params.email': 'me@org.com', 'params.pin': 'pin-secret-2' } })
+  })
+
+  it('lists a declared param’s label with the row, and none for a free-form one', async () => {
+    const a = addKitAgent()
+    const own = await service.save({ name: 'Vendor API', type: 'api_token', values: { api_token: 't', params: [{ key: 'email', value: 'e', secret: false }, { key: 'free', value: 'f', secret: false }], declared_fields: [{ key: 'email', label: 'Account email' }] } })
+    await service.setAttachments(a.id, 'local', [own.id]); await settle(a)
+    const listed = credentialsLockApi.protectedList(U, a.id)
+    expect(listed.ok && listed.rows[0].fieldLabels).toEqual({ 'params.email': 'Account email' })
+  })
+
+  it('a sealed api_token: Replace needs re-entry only of params that held a value (filled), older metadata counting as filled', async () => {
+    const a = addKitAgent()
+    const own = await service.save({ name: 'Vendor API', type: 'api_token', values: { api_token: 'old-token', params: [{ key: 'note', value: '', secret: false }] } })
+    await service.setAttachments(a.id, 'local', [own.id]); await settle(a)
+    expect(JSON.parse(world.rows.get(own.id)!.metadata).apiToken.params).toEqual([{ key: 'note', secret: false, filled: false }])
+    const real = service.localFields.bind(service)
+    const seal = vi.spyOn(service, 'localFields').mockRejectedValue(new SealedRecordError())
+    try {
+      expect(await credentialsLockApi.replace(U, a.id, own.id, { api_token: 'new-token' })).toEqual({ ok: true })
+      seal.mockRestore()
+      expect(await real(own.id)).toEqual({ api_token: 'new-token', params: [{ key: 'note', value: '', secret: false }] })
+      // Metadata saved before the bit existed: the blank param counts as lost, so the record must be unlocked first.
+      const row = world.rows.get(own.id)!
+      const meta = JSON.parse(row.metadata); delete meta.apiToken.params[0].filled; row.metadata = JSON.stringify(meta)
+      vi.spyOn(service, 'localFields').mockRejectedValue(new SealedRecordError())
+      expect(await credentialsLockApi.replace(U, a.id, own.id, { api_token: 'newer-token' })).toMatchObject({ ok: false, code: 'record_sealed' })
+    } finally { vi.mocked(service.localFields).mockRestore?.() }
+  })
+
+  it('a sealed non-bearer api_token: a Replace naming no scheme is refused, not saved as bearer', async () => {
+    const a = addKitAgent()
+    const own = await service.save({ name: 'Vendor API', type: 'api_token', values: { api_token: 'old-token', api_token_type: 'custom', api_token_template: 'X {token}' } })
+    await service.setAttachments(a.id, 'local', [own.id]); await settle(a)
+    const seal = vi.spyOn(service, 'localFields').mockRejectedValue(new SealedRecordError())
+    try {
+      expect(await credentialsLockApi.replace(U, a.id, own.id, { api_token: 'new-token' })).toMatchObject({ ok: false, code: 'record_sealed' })
+    } finally { seal.mockRestore() }
   })
 
   it('Remove detaches; the record goes only when no other agent attaches it', async () => {

@@ -17,6 +17,7 @@
 
 import { buildName, type LocalAgentVaultInfo } from './vault/types'
 import type { HelperFlavor } from './vault/protocol'
+import type { ApiTokenSlotDeclaration } from './serviceCredentials'
 import type {
   AgentPublication,
   AgentRuntimeRef,
@@ -368,6 +369,8 @@ export interface LocalAgentCredentialState {
    */
   attachment?: { credentialId: string; state: string; sealedBy?: HelperFlavor | null } | null
   satisfied: boolean
+  /** An `api_token` slot's `auth` / `declared_fields` (contract 1.39.0), normalised; absent when it declares neither. */
+  apiToken?: ApiTokenSlotDeclaration
 }
 
 /**
@@ -479,6 +482,8 @@ export interface LocalAgentSkillCredential {
   slot: string
   type: string
   description: string | null
+  /** An `api_token` slot's `auth` / `fields` from a plugin's `.cinna-plugin/plugin.json` (contract 1.39.0, C5); absent when it declares neither. */
+  apiToken?: ApiTokenSlotDeclaration
   /**
    * Whether an attached credential of this `type` whose Service URI is exactly `slot` is ready
    * (strict, as Core's `require_slot`), or, on an authored skill, the agent's own slot of the same

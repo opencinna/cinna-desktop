@@ -87,8 +87,13 @@ A skill in the agent's own folder (the running script is under
 :meth:`_Credentials.require_slot` then answer for that agent slot, as the kit's
 ``cinna_credentials.py`` does: the attached credential matching it, usable or
 not, and only with none attached its ``credentials/.env`` values in the shape a
-delivered entry has (an ``api_token`` as its HTTP header). Catalog and
+delivered entry has (an ``api_token`` derived as the platform delivers it:
+header or query pair, ``auth_scheme``, ``params``). Catalog and
 marketplace skills run from outside the folder and keep the strict lookup.
+
+``api_token`` helpers (kit contract 1.39.0, same names and messages as the
+platform's): :meth:`_Credentials.api_token_auth`,
+:meth:`_Credentials.api_token_headers` and :meth:`_Credentials.credential_param`.
 
 This module must stay importable with no network and without ``requests``:
 ``AgentApiSession`` is defined on first use; the token endpoint is called with
@@ -699,6 +704,8 @@ def _env_file_values(path: Path) -> dict[str, str]:
 
 def _env_field(field: str, raw: str) -> Any:
     """A ``.env`` value typed as the kit's ``_coerce`` types it."""
+    if field.startswith("param_"):
+        return raw  # an api_token parameter (<P>PARAM_<KEY>) is always text
     if field == "port" or field.endswith("_port"):
         try:
             return int(raw.strip())
@@ -710,6 +717,101 @@ def _env_field(field: str, raw: str) -> Any:
         if raw.strip().lower() in ("false", "no", "0", "off"):
             return False
     return raw
+
+
+_API_TOKEN_TYPE = "api_token"
+_DEFAULT_TOKEN_TEMPLATE = "Authorization: Bearer {TOKEN}"
+_TOKEN_SCHEMES = ("bearer", "custom", "basic", "query")
+_PARAM_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+# One pass over both placeholder kinds, so a substituted value is never re-scanned.
+_PLACEHOLDER = re.compile(r"\{TOKEN\}|\{param\.([a-z][a-z0-9_]{0,39})\}")
+_FILL_IN_FIX = "Fix: open the agent's Credentials tab and fill in the token."
+#: The ``api_token`` fields that only shape the header or query pair: never required in ``.env``.
+_API_TOKEN_SHAPE_FIELDS = ("api_token_type", "api_token_template", "basic_username", "query_param_name")
+
+
+def _render(template: str, token: str, params: dict[str, str]) -> str:
+    """Replace ``{TOKEN}`` and ``{param.<key>}``; an absent param renders as ``""``."""
+
+    def substitute(match: re.Match[str]) -> str:
+        key = match.group(1)
+        return token if key is None else params.get(key, "")
+
+    return _PLACEHOLDER.sub(substitute, template)
+
+
+def _split_header(rendered: str) -> tuple[str, str]:
+    """``"Name: value"`` split at the first colon; no colon is an Authorization value."""
+    if ":" in rendered:
+        header, value = rendered.split(":", 1)
+        return header.strip(), value.strip()
+    return "Authorization", rendered
+
+
+def _derive_api_token(data: dict[str, Any]) -> dict[str, Any]:
+    """The delivered payload for raw ``api_token`` data, as the platform derives it
+    (core's ``api_token_auth.derive``, the kit's ``_derive_api_token``): no
+    ``api_token_type`` is ``bearer``, an unknown one ``custom``; ``basic`` is
+    ``Authorization: Basic base64(username:token)``; ``query`` has only the
+    query pair. ``params`` is a list of ``{key, value, secret}``."""
+    scheme = data.get("api_token_type", "bearer")
+    scheme = scheme if scheme in _TOKEN_SCHEMES else "custom"
+    token = "" if data.get("api_token") is None else str(data.get("api_token"))
+    params: dict[str, str] = {}
+    secret_keys: list[str] = []
+    raw = data.get("params")
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+            continue
+        key = item["key"]
+        params[key] = "" if item.get("value") is None else str(item.get("value"))
+        if item.get("secret") is True and key not in secret_keys:
+            secret_keys.append(key)
+    header: str | None = None
+    value: str | None = None
+    query: str | None = None
+    query_value: str | None = None
+    if scheme == "bearer":
+        header, value = "Authorization", f"Bearer {token}"
+    elif scheme == "custom":
+        template = data.get("api_token_template", _DEFAULT_TOKEN_TEMPLATE)
+        template = _DEFAULT_TOKEN_TEMPLATE if template is None else str(template)
+        header, value = _split_header(_render(template, token, params))
+    elif scheme == "basic":
+        username = _render(str(data.get("basic_username") or ""), token, params)
+        encoded = base64.b64encode(f"{username}:{token}".encode()).decode("ascii")
+        header, value = "Authorization", f"Basic {encoded}"
+    else:
+        query, query_value = data.get("query_param_name") or None, token
+    return {
+        "http_header_name": header,
+        "http_header_value": value,
+        "http_query_name": query,
+        "http_query_value": query_value,
+        "auth_scheme": scheme,
+        "params": params,
+        "secret_param_keys": secret_keys,
+    }
+
+
+def _declared_secret_keys(own: dict) -> set[str]:
+    """Keys the slot's ``declared_fields`` mark ``secret`` in cinna-agent.json."""
+    declared = own.get("declared_fields")
+    return {
+        field["key"]
+        for field in (declared if isinstance(declared, list) else [])
+        if isinstance(field, dict) and isinstance(field.get("key"), str) and field.get("secret") is True
+    }
+
+
+def _uses_query_auth(data: dict) -> bool:
+    """A delivered ``api_token`` payload that authenticates by query parameter:
+    ``auth_scheme`` says so; without one (an older platform) only a query pair
+    and no header does."""
+    scheme = data.get("auth_scheme")
+    if scheme is not None:
+        return scheme == "query"
+    return bool(data.get("http_query_name")) and not data.get("http_header_name")
 
 
 def _env_entry(root: Path, own: dict, slot: str) -> dict | None:
@@ -729,23 +831,30 @@ def _env_entry(root: Path, own: dict, slot: str) -> dict | None:
     }
     fields = own.get("fields")
     wanted = [f.lower() for f in fields if isinstance(f, str)] if isinstance(fields, list) else []
-    if own.get("type") == "api_token":
+    if own.get("type") == _API_TOKEN_TYPE:
         # Unset, they mean a plain bearer token; Desktop does not ask for them either.
-        wanted = [f for f in wanted if f not in ("api_token_type", "api_token_template")]
+        wanted = [f for f in wanted if f not in _API_TOKEN_SHAPE_FIELDS]
     if not data or any(field not in data for field in wanted):
         return None
-    if own.get("type") == "api_token":
+    if own.get("type") == _API_TOKEN_TYPE:
         if "api_token" not in data:
             return None
-        template = "Authorization: Bearer {TOKEN}"
-        if data.get("api_token_type") == "custom":
-            template = str(data.get("api_token_template") or template)
-        header, colon, value = template.replace("{TOKEN}", str(data["api_token"])).partition(":")
-        data = {"http_header_name": header.strip(), "http_header_value": value.strip()} if colon \
-            else {"http_header_name": "Authorization", "http_header_value": header}
+        # As the kit's ``_with_api_token_auth``: each ``param_<key>`` is a param,
+        # secret when the slot's ``declared_fields`` say so; then derived.
+        secret = _declared_secret_keys(own)
+        raw: dict[str, Any] = {}
+        params: list[dict] = []
+        for field, value in data.items():
+            key = field[len("param_"):] if field.startswith("param_") else None
+            if key and _PARAM_KEY.match(key):
+                params.append({"key": key, "value": str(value), "secret": key in secret})
+            else:
+                raw[field] = value
+        data = _derive_api_token({**raw, "params": params})
     return {
         "id": f"env:{name}", "name": name, "type": own["type"], "notes": None,
         "service_uri": slot, "is_placeholder": False, "credential_data": data,
+        "env_prefix": prefix,
     }
 
 
@@ -1112,6 +1221,73 @@ class _Credentials:
         ``.key_status``) for an issued key synced without its token.
         """
         return self._require_slot_in(self._load(slot), slot)
+
+    def api_token_auth(self, slot: str) -> dict[str, dict[str, str]]:
+        """
+        Return ``{"headers": {name: value} | {}, "query": {name: value} | {}}``
+        for the ``api_token`` credential of ``slot``, whatever its scheme:
+        bearer, custom and basic fill ``headers``, query fills ``query``.
+        Send both as they are. Raises :class:`CredentialMissing` like
+        :meth:`require_slot`, and :class:`CredentialError` for a credential of
+        another type or one without a token value. Reads fresh.
+        """
+        data = self._api_token_data(slot)
+        header, header_value = data.get("http_header_name"), data.get("http_header_value")
+        query, query_value = data.get("http_query_name"), data.get("http_query_value")
+        if header and header_value:
+            return {"headers": {str(header): str(header_value)}, "query": {}}
+        if query and query_value:
+            return {"headers": {}, "query": {str(query): str(query_value)}}
+        raise CredentialError(slot, "api_token", f"credential '{slot}' has no token value. {_FILL_IN_FIX}")
+
+    def api_token_headers(self, slot: str) -> dict[str, str]:
+        """
+        Return ``{header name: header value}`` for the ``api_token`` credential
+        of ``slot``. A ``query`` credential has no header and raises
+        :class:`CredentialError` (use :meth:`api_token_auth`); this never
+        returns an empty dict. Reads fresh.
+        """
+        data = self._api_token_data(slot)
+        if _uses_query_auth(data):
+            raise CredentialError(slot, "api_token", f"credential '{slot}' uses query auth; use api_token_auth()")
+        header, value = data.get("http_header_name"), data.get("http_header_value")
+        if not header or not value:
+            raise CredentialError(slot, "api_token", f"credential '{slot}' has no token value. {_FILL_IN_FIX}")
+        return {str(header): str(value)}
+
+    def credential_param(self, slot: str, key: str, required: bool = True) -> str | None:
+        """
+        Return the extra parameter ``key`` of the credential for ``slot``
+        (``credential_data.params``), or None when it is missing or empty and
+        ``required`` is false. A required missing key raises
+        :class:`CredentialError` (from ``credentials/.env`` the message names
+        the variable too); a missing or placeholder slot raises
+        :class:`CredentialMissing`. Messages never contain a value. Reads fresh.
+        """
+        entry = self.require_slot(slot)
+        data = entry.get("credential_data")
+        params = data.get("params") if isinstance(data, dict) else None
+        value = params.get(key) if isinstance(params, dict) else None
+        if value is None or value == "":
+            if not required:
+                return None
+            message = f"credential '{slot}' has no parameter '{key}'. Add it under Advanced parameters."
+            prefix = entry.get("env_prefix")
+            if str(entry.get("id") or "").startswith("env:") and isinstance(prefix, str) and prefix:
+                message += f" In credentials/.env set {prefix}PARAM_{key.upper()}."
+            raise CredentialError(slot, "api_token", message)
+        return str(value)
+
+    def _api_token_data(self, slot: str) -> dict:
+        """The delivered ``credential_data`` of the ``api_token`` credential for ``slot``."""
+        entry = self.require_slot(slot)
+        if entry.get("type") != _API_TOKEN_TYPE:
+            raise CredentialError(
+                slot, "api_token",
+                f"credential '{slot}' is of type '{entry.get('type')}', not '{_API_TOKEN_TYPE}'.",
+            )
+        data = entry.get("credential_data")
+        return data if isinstance(data, dict) else {}
 
     def agent_api_session(self, slot: str) -> Any:
         """

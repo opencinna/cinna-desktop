@@ -286,9 +286,10 @@ print(json.dumps([(credentials.by_slot(s) or {}).get('credential_data') for s in
       ].join('\n'))
       const read = (folder: string, env: Record<string, string> = {}) => JSON.parse(execFileSync('python3', ['-B', join(folder, 'read.py'), 'erp-api', 'custom.example', 'mail', 'half', 'google', 'Custom'],
         { env: { PATH: process.env.PATH, ...env } as NodeJS.ProcessEnv, encoding: 'utf8' }))
+      const derived = { http_query_name: null, http_query_value: null, params: {}, secret_param_keys: [] }
       expect(read(own)).toEqual([
-        { http_header_name: 'Authorization', http_header_value: 'Bearer t1' },
-        { http_header_name: 'X-Api-Key', http_header_value: 't2' },
+        { http_header_name: 'Authorization', http_header_value: 'Bearer t1', auth_scheme: 'bearer', ...derived },
+        { http_header_name: 'X-Api-Key', http_header_value: 't2', auth_scheme: 'custom', ...derived },
         { host: 'imap.example', port: 993, is_ssl: true },
         null, null, null
       ])
@@ -317,6 +318,85 @@ except CredentialMissing as e:
       expect(required({ name: 'x', service_uri: 'erp-api', unavailable_reason: 'sealed' })).toBe('sealed')
       expect(required({ is_placeholder: true })).toBe('not_configured')
       expect(required({ type: 'odoo', service_uri: 'erp-api' })).toBe('env:erp-api')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('api_token helpers: api_token_auth for any scheme, api_token_headers refusing query, credential_param with core’s messages', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cinna-api-token-'))
+    try {
+      const file = join(dir, 'credentials.json')
+      const entry = (id: string, data: Record<string, unknown>, type = 'api_token') => ({ id, name: id, type, service_uri: id, is_placeholder: false, credential_data: data })
+      writeFileSync(file, JSON.stringify([
+        entry('basic', { http_header_name: 'Authorization', http_header_value: 'Basic bWVAb3JnLmNvbTp0b2s=', http_query_name: null, http_query_value: null, auth_scheme: 'basic', params: { email: 'me@org.com' }, secret_param_keys: [] }),
+        entry('query', { http_header_name: null, http_header_value: null, http_query_name: 'api_key', http_query_value: 'tok', auth_scheme: 'query', params: { region: 'eu' }, secret_param_keys: [] }),
+        // A payload from before contract 1.39.0: the header pair alone.
+        entry('old', { http_header_name: 'X-Key', http_header_value: 'v' }),
+        entry('empty', { http_header_name: 'Authorization', http_header_value: '', auth_scheme: 'bearer' }),
+        entry('mail', { host: 'h' }, 'email_imap')
+      ]))
+      const out = run(`
+from core.cinna_api import credentials, CredentialError, CredentialMissing
+print(credentials.api_token_auth('basic'), credentials.api_token_headers('basic'))
+print(credentials.api_token_auth('query'))
+print(credentials.api_token_auth('old'), credentials.api_token_headers('old'))
+print(credentials.credential_param('basic', 'email'), credentials.credential_param('basic', 'org', required=False), credentials.credential_param('old', 'org', False))
+for call in (lambda: credentials.api_token_headers('query'), lambda: credentials.credential_param('old', 'org'), lambda: credentials.api_token_auth('empty'), lambda: credentials.api_token_auth('mail'), lambda: credentials.credential_param('nothing', 'x')):
+    try:
+        call()
+    except CredentialError as e:
+        print(type(e).__name__, e.reason, e)
+    except CredentialMissing as e:
+        print(type(e).__name__, e.reason)
+`, { CINNA_SLOTS_FILE: file })
+      expect(out.split('\n')).toEqual([
+        "{'headers': {'Authorization': 'Basic bWVAb3JnLmNvbTp0b2s='}, 'query': {}} {'Authorization': 'Basic bWVAb3JnLmNvbTp0b2s='}",
+        "{'headers': {}, 'query': {'api_key': 'tok'}}",
+        "{'headers': {'X-Key': 'v'}, 'query': {}} {'X-Key': 'v'}",
+        'me@org.com None None',
+        "CredentialError api_token credential 'query' uses query auth; use api_token_auth()",
+        "CredentialError api_token credential 'old' has no parameter 'org'. Add it under Advanced parameters.",
+        "CredentialError api_token credential 'empty' has no token value. Fix: open the agent's Credentials tab and fill in the token.",
+        "CredentialError api_token credential 'mail' is of type 'email_imap', not 'api_token'.",
+        'CredentialMissing not_linked'
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('an own skill’s api_token slot from .env: basic and query derived, params secret per declared_fields, the .env hint on a missing param', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cinna-own-api-token-'))
+    try {
+      const own = join(dir, 'agent', 'skills', 'jira', 'scripts')
+      for (const folder of [own, join(dir, 'agent', 'credentials')]) mkdirSync(folder, { recursive: true })
+      writeFileSync(join(own, 'read.py'), `import sys, json; sys.path.insert(0, ${JSON.stringify(SHIM)})
+from core.cinna_api import credentials, CredentialError
+print(json.dumps(credentials.require_slot('jira')['credential_data'], sort_keys=True))
+print(credentials.api_token_auth('maps'))
+print(credentials.credential_param('jira', 'pin'))
+try:
+    credentials.credential_param('jira', 'org')
+except CredentialError as e:
+    print(e)
+`)
+      writeFileSync(join(dir, 'agent', 'cinna-agent.json'), JSON.stringify({ credentials: [
+        { name: 'jira', type: 'api_token', env_prefix: 'JIRA_', fields: ['api_token', 'basic_username'], declared_fields: [{ key: 'email' }, { key: 'pin', secret: true }] },
+        { name: 'maps', type: 'api_token', env_prefix: 'MAPS_' }
+      ] }))
+      writeFileSync(join(dir, 'agent', 'credentials', '.env'), [
+        'JIRA_API_TOKEN=tok', 'JIRA_API_TOKEN_TYPE=basic', 'JIRA_BASIC_USERNAME={param.email}', 'JIRA_PARAM_EMAIL=me@org.com', 'JIRA_PARAM_PIN=0042',
+        'MAPS_API_TOKEN=m', 'MAPS_API_TOKEN_TYPE=query', 'MAPS_QUERY_PARAM_NAME=key'
+      ].join('\n'))
+      const out = execFileSync('python3', ['-B', join(own, 'read.py')], { env: { PATH: process.env.PATH } as NodeJS.ProcessEnv, encoding: 'utf8' }).trim().split('\n')
+      expect(JSON.parse(out[0])).toEqual({ http_header_name: 'Authorization', http_header_value: 'Basic bWVAb3JnLmNvbTp0b2s=', http_query_name: null, http_query_value: null,
+        auth_scheme: 'basic', params: { email: 'me@org.com', pin: '0042' }, secret_param_keys: ['pin'] })
+      expect(out.slice(1)).toEqual([
+        "{'headers': {}, 'query': {'key': 'm'}}",
+        '0042',
+        "credential 'jira' has no parameter 'org'. Add it under Advanced parameters. In credentials/.env set JIRA_PARAM_ORG."
+      ])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
