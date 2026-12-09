@@ -22,7 +22,7 @@ The chats that are working or have a result nobody has looked at yet are drawn t
 
 ### A turn in the open chat
 
-1. The user opens a chat from its group and sends a message. The chat is running, but it stays in its group: the chat on screen never joins the block, since its turn is already in front of the user and joining would move its row out and back on every message.
+1. The user opens a chat from its group and sends a message. The chat is running, but it stays out of the block (with date grouping on it is dated now and sits in Today): the chat on screen never joins the block, since its turn is already in front of the user and joining would move its row out and back on every message.
 2. The user switches to another chat, a task page or Settings while the turn runs. The chat is no longer on screen, so it joins the block (once the pointer is off the list).
 3. A chat that is in the block when the user opens it — opened from there — stays until it is no longer active, as in the flow above.
 
@@ -48,6 +48,7 @@ The chats that are working or have a result nobody has looked at yet are drawn t
 
 - Pinning or unpinning a chat that is in the block shows no change until it leaves; it then appears in or out of Pinned. The pin itself is saved at once: the row's menu offers **Unpin** the next time it opens.
 - A result that arrives while the pointer rests on the list joins the block only when the pointer leaves. The row's icon shows it in place meanwhile.
+- With date grouping on, a chat that starts running moves to Today at once, even with the pointer on the list (a running chat is dated now), and joins the block when the pointer leaves. The hold governs the block, not the day a chat is dated into.
 - A chat that joined the block while the user was elsewhere and returns to a closed group when it is read is out of sight — deliberately, per the reveal rule above: it was not opened from the block.
 
 ### What it does not do
