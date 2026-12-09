@@ -199,6 +199,10 @@ export interface ManagedListConfirm {
   action: string
   cancel: string
   pending: boolean
+  /** The action is not dangerous (it deletes nothing that is not rebuilt): the accent, not the danger red. */
+  tone?: 'danger' | 'primary'
+  /** Both buttons stay where they are but cannot be pressed (a result is on show), without the busy spinner. */
+  disabled?: boolean
   onConfirm: () => void
   onCancel: () => void
 }
@@ -354,7 +358,7 @@ export function ManagedListRow({
             ref={cancelRef}
             type="button"
             onClick={confirm.onCancel}
-            disabled={confirm.pending}
+            disabled={confirm.pending || confirm.disabled}
             className={`inline-flex shrink-0 items-center rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg-secondary)] ${s.button} font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-hover)] disabled:cursor-not-allowed disabled:opacity-50`}
           >
             {confirm.cancel}
@@ -362,9 +366,13 @@ export function ManagedListRow({
           <button
             type="button"
             onClick={confirm.onConfirm}
-            disabled={confirm.pending}
+            disabled={confirm.pending || confirm.disabled}
             aria-busy={confirm.pending}
-            className={`inline-flex shrink-0 items-center rounded-[7px] border border-[var(--color-danger)] bg-[var(--color-danger)] ${s.button} font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50`}
+            className={`inline-flex shrink-0 items-center rounded-[7px] border ${
+              confirm.tone === 'primary'
+                ? 'border-[var(--color-accent)] bg-[var(--color-accent)]'
+                : 'border-[var(--color-danger)] bg-[var(--color-danger)]'
+            } ${s.button} font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50`}
           >
             {/* Both labels laid out in one cell, the hidden one holding the
                 width: the spinner arriving neither widens the button nor
@@ -552,6 +560,8 @@ function useTriggeredMenu(): {
 
 export interface ManagedListMenuItem {
   label: string
+  /** The item's glyph, before the label (ux_rules rule 8). */
+  icon?: ReactNode
   onSelect: () => void
   tone?: 'danger'
   disabled?: boolean
@@ -588,6 +598,7 @@ export function ManagedListMenu({
               }}
               className={`${CONTEXT_MENU_ITEM} ${item.tone === 'danger' ? 'text-[var(--color-danger)]' : ''}`}
             >
+              {item.icon}
               {item.label}
             </button>
           ))}

@@ -20,6 +20,7 @@ import { InstallRuntimeDialog } from '../settings/InstallRuntimeDialog'
 import { SettingsCard, SettingsLabel, SettingsSection, settingsDropdownRowClass, settingsInputClass } from '../settings/SettingsLayout'
 
 import { DevelopmentRecheckButton } from './DevelopmentRecheckButton'
+import { SyncedAgentsSection } from './SyncedAgentsSection'
 
 export function DevelopmentSettings({ data, onOpenWorkspace, onSetup, onCheck, checking }: {
   data?: DevelopmentContext
@@ -140,6 +141,7 @@ export function DevelopmentSettings({ data, onOpenWorkspace, onSetup, onCheck, c
         </div>
       </SettingsCard>
     </SettingsSection>
+    {data && <SyncedAgentsSection profileId={data.profileId} workspacePath={data.workspacePath} />}
     {installing && plan && <InstallRuntimeDialog plan={plan} willSelect selectionDescription={`When it finishes, local build sessions use ${plan.label}.`} install={install} failure={failure} onCancel={() => setInstalling(null)} />}
   </div>
 }

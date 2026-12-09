@@ -458,6 +458,11 @@ export const agentRepo = {
     })
   },
 
+  /** An agent's row by id, whoever owns it (ids are global). Machine-wide main views only. */
+  getAnyOwner(agentId: string): AgentRow | undefined {
+    return getDb().select().from(agents).where(eq(agents.id, agentId)).get()
+  },
+
   /** A vault agent's row by id, whoever owns it (ids are global). */
   findVault(agentId: string): AgentRow | undefined {
     return getDb().select().from(agents).where(and(eq(agents.id, agentId), eq(agents.source, VAULT_AGENT_SOURCE))).get()

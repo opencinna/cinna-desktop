@@ -129,6 +129,19 @@ export const chatRepo = {
     return !!row?.deletedAt
   },
 
+  /**
+   * A chat by id, whichever profile owns it. For main-process views that are
+   * machine-wide (the sync overview's running build sessions); never an
+   * answer to the renderer on its own.
+   */
+  getAnyOwner(chatId: string): Pick<ChatRow, 'id' | 'userId' | 'title' | 'agentId' | 'deletedAt'> | undefined {
+    return getDb()
+      .select({ id: chats.id, userId: chats.userId, title: chats.title, agentId: chats.agentId, deletedAt: chats.deletedAt })
+      .from(chats)
+      .where(eq(chats.id, chatId))
+      .get()
+  },
+
   /** Whether anything has been said or attached in the chat yet. */
   hasContent(chatId: string): boolean {
     const vault = vaultReadRoute(chatId)

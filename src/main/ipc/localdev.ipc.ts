@@ -8,6 +8,8 @@ import { toolchain } from '../localdev/toolchain'
 import type { LocalDevState } from '../../shared/localDevState'
 import { ipcHandle } from './_wrap'
 import { checkCinnaCliUpdate, updateCinnaCli } from '../localdev/cliUpdateService'
+import { syncOverviewService } from '../localdev/syncOverviewService'
+import type { SyncOverview } from '../../shared/syncOverview'
 
 /**
  * Active-profile local development and shared desktop tool inspection.
@@ -99,5 +101,31 @@ export function registerLocalDevHandlers(): void {
   ipcHandle('localdev:add-to-path', async () => {
     userActivation.requireActivated()
     return localDevService.addToPath()
+  })
+
+  // What syncs on this computer, machine-wide. Reads are ungated like
+  // `get-state` (the footer icon mounts before activation); every action is gated.
+  ipcHandle('localdev:get-sync-overview', async (): Promise<SyncOverview> => syncOverviewService.get())
+  ipcHandle('localdev:refresh-sync-overview', async (): Promise<SyncOverview> => syncOverviewService.refresh())
+  ipcHandle('localdev:stop-sync-session', async (_event, identifier: unknown) => {
+    userActivation.requireActivated()
+    if (typeof identifier !== 'string') return { ok: false, error: 'This sync session is no longer listed.' }
+    return syncOverviewService.stop(identifier)
+  })
+  ipcHandle('localdev:synced-agents', async (_event, sizes: unknown) => {
+    userActivation.requireActivated()
+    return syncOverviewService.syncedAgents(sizes === true)
+  })
+  ipcHandle('localdev:free-synced-agent-space', async (_event, agentId: unknown) => {
+    userActivation.requireActivated()
+    return syncOverviewService.freeSpace(typeof agentId === 'string' ? agentId : '')
+  })
+  ipcHandle('localdev:remove-synced-agent-copy', async (_event, agentId: unknown) => {
+    userActivation.requireActivated()
+    return syncOverviewService.removeLocalCopy(typeof agentId === 'string' ? agentId : '')
+  })
+  ipcHandle('localdev:open-synced-agent-folder', async (_event, agentId: unknown) => {
+    userActivation.requireActivated()
+    return syncOverviewService.openFolder(typeof agentId === 'string' ? agentId : '')
   })
 }

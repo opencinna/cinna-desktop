@@ -71,10 +71,12 @@ const IDLE: Reasons = { hover: false, inside: false, focus: false, pinned: false
 export function useHoverPopover<
   T extends HTMLElement = HTMLButtonElement,
   P extends HTMLElement = HTMLDivElement
->(placement: PopoverPlacement): HoverPopoverApi<T, P> {
-  // Rows inside may grow (a refusal line under a Stop): they grow downward, so
-  // nothing moves out from under the pointer (`ux_rules.md` §1).
-  const popover = usePopover<T, P>(placement, { keepTopWhileOpen: true })
+>(placement: PopoverPlacement, options: { keepTopWhileOpen?: boolean } = {}): HoverPopoverApi<T, P> {
+  // Rows inside may grow (a refusal line under a Stop): by default they grow
+  // downward, so nothing moves out from under the pointer (`ux_rules.md` §1).
+  // `keepTopWhileOpen: false` keeps an `above-*` popover's bottom edge instead:
+  // it grows upward and never covers its own trigger.
+  const popover = usePopover<T, P>(placement, { keepTopWhileOpen: options.keepTopWhileOpen ?? true })
   const { open, setOpen, triggerRef, popoverRef } = popover
   const id = useId()
   const reasons = useRef<Reasons>({ ...IDLE })

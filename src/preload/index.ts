@@ -109,6 +109,7 @@ import type { FinderQuickActionResult, FinderQuickActionStatus } from '../shared
 import { NOTIFICATION_OPEN_CHAT_CHANNEL, type NotificationOpenChat } from '../shared/desktopNotifications'
 import { EXTERNAL_CONTROLLER_LINK_CHANNEL, isExternalControllerLinkMessage, type ExternalControllerLinkMessage, type ExternalControllerLinkMeta, type ExternalControllerLinkPort, type ExternalControllerStatus } from '../shared/externalController/link'
 import { LOCAL_DEV_STATE_CHANNEL, type LocalDevState, type ManagedLocalDevCli } from '../shared/localDevState'
+import { SYNC_OVERVIEW_CHANNEL, type SyncedAgentActionResult, type SyncedAgentsResult, type SyncOverview, type SyncStopResult } from '../shared/syncOverview'
 import type { CinnaCliUpdate } from '../shared/cinnaCli'
 import {
   CREDENTIALS_LOCK_CHANGED,
@@ -2213,7 +2214,25 @@ const api = {
       const listener = (_event: IpcRendererEvent, state: LocalDevState): void => handler(state)
       ipcRenderer.on(LOCAL_DEV_STATE_CHANNEL, listener)
       return () => ipcRenderer.off(LOCAL_DEV_STATE_CHANNEL, listener)
-    }
+    },
+    /** What syncs on this computer, machine-wide: Mutagen sessions and running build turns, by profile. */
+    getSyncOverview: (): Promise<SyncOverview> => ipcRenderer.invoke('localdev:get-sync-overview'),
+    /** Read the sessions again now (the footer popover opened). */
+    refreshSyncOverview: (): Promise<SyncOverview> => ipcRenderer.invoke('localdev:refresh-sync-overview'),
+    /** Fires when the overview changes. Returns an unsubscribe. */
+    onSyncOverview: (handler: (overview: SyncOverview) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, overview: SyncOverview): void => handler(overview)
+      ipcRenderer.on(SYNC_OVERVIEW_CHANNEL, listener)
+      return () => ipcRenderer.off(SYNC_OVERVIEW_CHANNEL, listener)
+    },
+    /** Pause one listed Mutagen session. A failure is data. */
+    stopSyncSession: (identifier: string): Promise<SyncStopResult> => ipcRenderer.invoke('localdev:stop-sync-session', identifier),
+    /** The signed-in profile's synced agents; `sizes` measures them (slower). */
+    syncedAgents: (sizes: boolean): Promise<SyncedAgentsResult> => ipcRenderer.invoke('localdev:synced-agents', sizes),
+    freeSyncedAgentSpace: (agentId: string): Promise<SyncedAgentActionResult> => ipcRenderer.invoke('localdev:free-synced-agent-space', agentId),
+    /** Unsync with `--delete-files`: the local copy goes, the cloud agent stays. */
+    removeSyncedAgentCopy: (agentId: string): Promise<SyncedAgentActionResult> => ipcRenderer.invoke('localdev:remove-synced-agent-copy', agentId),
+    openSyncedAgentFolder: (agentId: string): Promise<SyncStopResult> => ipcRenderer.invoke('localdev:open-synced-agent-folder', agentId)
   },
 
   /**

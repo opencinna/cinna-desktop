@@ -49,6 +49,7 @@ import {
 import { createLogger } from './logger/logger'
 import { installLogBroadcast } from './host/desktop/logBroadcast'
 import { localDevService } from './localdev/localDevService'
+import { syncOverviewService } from './localdev/syncOverviewService'
 import { connectIntentService, registerConnectScheme } from './host/desktop/connectIntentService'
 import { deepLinkService, deepLinkUrlFromArgv } from './host/desktop/deepLinkService'
 import {
@@ -561,6 +562,9 @@ function startup(): void {
   // Whether the active profile's Cinna server relays dictation: read fresh on
   // each profile activation (and switch), never awaited by `speech:status`.
   userActivation.onProfileReady(() => { void coreRelayAccess.refresh() })
+  // The sync overview is machine-wide, but which group is the signed-in profile's follows a switch at once (no CLI spawn).
+  userActivation.onProfileReady(() => { void syncOverviewService.regroup() })
+  userActivation.onProfileClosing(() => { void syncOverviewService.regroup() })
 
   // Linux (and, later, Windows) deliver the URL by re-launching the app with it
   // appended to argv rather than through `open-url`; the E2E suite uses the
@@ -640,6 +644,8 @@ app.on('will-quit', (event) => {
   stopExternalControllerForQuit()
   // shutdownHubCore persists partial turns and signals children synchronously;
   // Electron does not await the subsequent process-exit promises.
+  // Its poll timer is unref'd; a quit still should not leave it running.
+  syncOverviewService.dispose()
   void shutdownHubCore()
   // Except one: a vault chat's saved rows are still in its journal queue, and
   // they exist nowhere else. Hold the quit (≤3 s inside the vault service)
