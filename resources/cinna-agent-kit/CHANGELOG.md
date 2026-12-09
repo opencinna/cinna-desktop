@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `fced7bed9dc40cb3`.
+Your current kit is version `970122096fcd66e2`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,32 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.38.0 — Choose what syncs: the `sync` section
+
+Additive. Every 1.x folder stays valid. Older tools accept the section, because
+the schema allows unknown keys.
+
+- `cinna-agent.json` gains an optional `sync` object with `auto` and
+  `on_request`, arrays of workspace-relative paths. It adjusts what a cloud
+  agent's workspace syncs live and what is only fetched on request. A missing or
+  invalid section means the defaults. A local agent ignores it until it is
+  published.
+- Some paths are never synced and cannot be listed: root `credentials/`, and
+  `node_modules`, `.venv`, `__pycache__`, `.cinna`, `.mypy_cache`,
+  `.pytest_cache`, `.DS_Store` and version control folders (`.git`, `.svn`,
+  `.hg`, `.bzr`, `_darcs`) anywhere, also in another letter case where that
+  lower-cases to the same name.
+- `kit.py validate` warns (never errors) on a wrong type (`null` for a list too),
+  a blank or absolute path, a drive letter, an empty, `.` or `..` part, a glob or
+  control character, a backslash, a leading `!`, a "never" path, or one path in
+  both lists. A bad entry makes the whole `sync` section count as invalid, so the
+  defaults apply.
+- `kit.py validate` no longer asks a synced cloud agent's folder to be named
+  after its slug: a folder called `workspace` beside `.cinna/config.json` passes.
+- Guide 11 explains what syncs and the commands `cinna sync ls`, `get`, `put`
+  and `scope`. They need a cinna-cli newer than 0.8.1; if `cinna sync ls` is
+  missing, use `cinna exec`.
 
 ## 1.37.1 — Declare a plugin's slot when the agent's own code reads it
 
