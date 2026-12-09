@@ -69,6 +69,8 @@ export interface ChatGroupFallback {
 export interface ChatGroupOptions {
   byAgent: boolean
   byDate: boolean
+  /** When the list last saw each chat running: see {@link chatDate}. */
+  ranAt?: ReadonlyMap<string, Date>
 }
 
 export interface DateGroup<T> {
@@ -127,9 +129,17 @@ export function chatWho(
   return { key: 'none', who: NO_ONE }
 }
 
-/** The last message's time, or the row's own when it has none yet. */
-export function chatDate(chat: GroupableChat, summary: ChatListSummary | undefined): Date {
-  return summary?.lastMessageAt ? new Date(summary.lastMessageAt) : new Date(chat.updatedAt)
+/**
+ * The last message's time, or the row's own when it has none yet — or, if
+ * later, when the list last saw the chat running (`ranAt`). The summaries are
+ * read again only when a turn ends, so during a run its last message is the
+ * one before it: without `ranAt` a weeks-old chat would sit in Previous chats,
+ * often closed, for the whole run, and fall back there for a moment after it
+ * while the summary is fetched.
+ */
+export function chatDate(chat: GroupableChat, summary: ChatListSummary | undefined, ranAt?: Date): Date {
+  const last = summary?.lastMessageAt ? new Date(summary.lastMessageAt) : new Date(chat.updatedAt)
+  return ranAt && ranAt.getTime() > last.getTime() ? ranAt : last
 }
 
 /**
@@ -142,8 +152,8 @@ export function listRank(chat: GroupableChat): number {
 }
 
 /** Where a chat sits inside a day group: dragged place, else the date that put it in the day. */
-export function dayRank(chat: GroupableChat, summary: ChatListSummary | undefined): number {
-  return chat.sortKey ?? chatDate(chat, summary).getTime() + tieBreak(chat.id)
+export function dayRank(chat: GroupableChat, summary: ChatListSummary | undefined, ranAt?: Date): number {
+  return chat.sortKey ?? chatDate(chat, summary, ranAt).getTime() + tieBreak(chat.id)
 }
 
 /**
@@ -183,12 +193,13 @@ function byDay<T extends GroupableChat>(
   chats: T[],
   parentKey: string,
   summaries: Record<string, ChatListSummary> | undefined,
-  now: Date
+  now: Date,
+  ranAt?: ReadonlyMap<string, Date>
 ): DateGroup<T>[] {
   // The bucket is the chat's date, never its dragged place: a drag reorders
   // inside a day and cannot move a chat to another.
-  const dated = byRank(chats, (chat) => dayRank(chat, summaries?.[chat.id]))
-    .map((chat) => ({ chat, bucket: dateBucket(chatDate(chat, summaries?.[chat.id]), now) }))
+  const dated = byRank(chats, (chat) => dayRank(chat, summaries?.[chat.id], ranAt?.get(chat.id)))
+    .map((chat) => ({ chat, bucket: dateBucket(chatDate(chat, summaries?.[chat.id], ranAt?.get(chat.id)), now) }))
   return DATE_BUCKETS.map(({ bucket, label }) => ({
     key: `${parentKey}|${bucket}`,
     bucket,
@@ -213,7 +224,7 @@ export function groupChats<T extends GroupableChat>(
 ): ChatGrouping<T> {
   const chats = byRank(all.filter((chat) => !isPinned(chat)), listRank)
   if (!options.byAgent && !options.byDate) return { kind: 'flat', chats }
-  if (!options.byAgent) return { kind: 'date', groups: byDay(chats, DATE_ONLY_PARENT, summaries, now) }
+  if (!options.byAgent) return { kind: 'date', groups: byDay(chats, DATE_ONLY_PARENT, summaries, now, options.ranAt) }
   const groups = new Map<string, WhoGroup<T>>()
   for (const chat of chats) {
     const { key, who } = chatWho(chat, summaries?.[chat.id], fallback)
@@ -228,7 +239,7 @@ export function groupChats<T extends GroupableChat>(
     .map((group) => ({ group, at: recency(group) }))
     .sort((a, b) => b.at - a.at)
     .map(({ group }) => group)
-  if (options.byDate) for (const group of out) group.dates = byDay(group.chats, group.key, summaries, now)
+  if (options.byDate) for (const group of out) group.dates = byDay(group.chats, group.key, summaries, now, options.ranAt)
   return { kind: 'who', groups: out }
 }
 

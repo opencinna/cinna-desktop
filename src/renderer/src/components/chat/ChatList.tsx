@@ -182,9 +182,21 @@ export function ChatList(): React.JSX.Element {
   // changes, and that is every second: each poll's rows carry `Date` fields,
   // which TanStack's structural sharing cannot match, so every poll yields a
   // new array.
+  // A running chat is dated now (see `chatDate`): it goes to Today the moment
+  // its run starts — the streaming open chat before the list has polled the
+  // run — and stays there after it, until its summary has the new messages.
+  // Kept for the session; a chat's newer summary simply outdates its entry.
+  const ranAtSeen = useRef(new Map<string, Date>())
+  const ranAt = useMemo(() => {
+    const now = new Date()
+    for (const chat of chats ?? []) {
+      if (chat.activeRunId || chat.id === streamingChatId) ranAtSeen.current.set(chat.id, now)
+    }
+    return new Map(ranAtSeen.current)
+  }, [chats, streamingChatId])
   const grouping = useMemo(
-    () => groupChats(listed, summaries, { agents: agents ?? [], modes: modes ?? [] }, { byAgent, byDate }, new Date()),
-    [listed, summaries, agents, modes, byAgent, byDate]
+    () => groupChats(listed, summaries, { agents: agents ?? [], modes: modes ?? [] }, { byAgent, byDate, ranAt }, new Date()),
+    [listed, summaries, agents, modes, byAgent, byDate, ranAt]
   )
   // Above everything, and never grouped.
   const pinned = useMemo(() => pinnedChats(listed), [listed])
@@ -334,7 +346,7 @@ export function ChatList(): React.JSX.Element {
           />
           {closed ? peek(group.key, group.chats, underWho) : (
             <div className="pl-3 space-y-px">
-              {rows(group.key, group.chats, dropInto('chats', group.chats, (chat) => dayRank(chat, summaries?.[chat.id])), underWho)}
+              {rows(group.key, group.chats, dropInto('chats', group.chats, (chat) => dayRank(chat, summaries?.[chat.id], ranAt.get(chat.id))), underWho)}
             </div>
           )}
         </div>

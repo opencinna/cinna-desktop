@@ -57,6 +57,26 @@ describe('groupChats', () => {
     ])
   })
 
+  it('dates a chat by when it was last seen running, when that is later than its last message', () => {
+    // The summary still has the message before the run; the run started now.
+    const chats = [chat('ran', on(26)), chat('quiet', on(26)), chat('today', on(26, 0))]
+    const summaries = { ran: summary(agent('a-1', 'A'), on(10)), quiet: summary(agent('a-1', 'A'), on(10)) }
+    const ranAt = new Map([['ran', now], ['quiet', on(5)]])
+    const grouping = groupChats(chats, summaries, fallback, { byAgent: false, byDate: true, ranAt }, now)
+    if (grouping.kind !== 'date') throw new Error(grouping.kind)
+    // A run older than the last message changes nothing.
+    expect(grouping.groups.map((g) => [g.key, ids(g.chats)])).toEqual([
+      ['all|today', ['ran', 'today']],
+      ['all|previous', ['quiet']]
+    ])
+    const nested = groupChats(chats, summaries, fallback, { byAgent: true, byDate: true, ranAt }, now)
+    if (nested.kind !== 'who') throw new Error(nested.kind)
+    expect(nested.groups[0].dates?.map((g) => [g.key, ids(g.chats)])).toEqual([
+      ['agent:a-1|today', ['ran']],
+      ['agent:a-1|previous', ['quiet']]
+    ])
+  })
+
   it('sorts inside a day by the date that placed it there', () => {
     const chats = [chat('early-message', on(26, 1)), chat('late-message', on(26, 0))]
     const grouping = groupChats(chats, {

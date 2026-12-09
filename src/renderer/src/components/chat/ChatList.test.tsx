@@ -819,3 +819,73 @@ describe('the open chat peeks out of a closed group', () => {
     expect(screen.getByText('Pinned two')).toBeTruthy()
   })
 })
+
+describe('a run moves its chat to Today at once', () => {
+  const day = 86_400_000
+  const old = new Date(Date.now() - 30 * day)
+  const writer = (date: Date): ChatListSummary => ({ ...summary, with: { kind: 'agent', name: 'Writer', color: null, agentId: 'a-writer' }, firstMessageAt: date, lastMessageAt: date })
+  const row = (id: string, title: string, updatedAt: Date) =>
+    ({ id, title, agentId: 'a-writer', modeId: null, pinnedRank: null, sortKey: null, updatedAt, createdAt: old, activeRunId: null as string | null })
+  const oldX = row('x', 'Old X', old)
+  const oldY = row('y', 'Old Y', new Date(old.getTime() - day))
+  const todayT = row('t', 'Today T', new Date())
+  // Where the row is drawn: the label of the last group header above it.
+  const placeOf = (id: string): string | null => {
+    const el = document.querySelector(`[data-chat-row="${id}"]`)
+    if (!el) return null
+    const above = [...document.querySelectorAll('[data-chat-group]')].filter((h) => h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+    return above.pop()?.textContent ?? null
+  }
+  const poll = async (next: object[]): Promise<void> => {
+    await act(async () => {
+      client.setQueryData(['chats'], next)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+  afterEach(() => act(() => useChatStore.setState({ activeChatId: null, isStreaming: false })))
+  async function shown(rows: ReturnType<typeof row>[], grouping: { chatGroupByAgent: boolean; chatShowActive: boolean }) {
+    list.mockResolvedValue(rows)
+    // Main reads the summaries again only when a turn ends: they stay as they are here.
+    listSummaries.mockResolvedValue(Object.fromEntries(rows.map((r) => [r.id, writer(r.updatedAt)])))
+    useUIStore.setState({ ...grouping, chatGroupByDate: true, activeView: 'chat' })
+    render(view())
+    await waitFor(() => expect(client.getQueryData(['chats', 'summaries'])).toBeTruthy())
+    await waitFor(() => expect(document.querySelectorAll('[data-chat-row]').length).toBeGreaterThan(0))
+  }
+
+  for (const chatGroupByAgent of [false, true]) {
+    it(`takes a chat out of a closed Previous chats into Today with its running mark${chatGroupByAgent ? ', inside its agent' : ''}`, async () => {
+      await shown([oldX, oldY, todayT], { chatGroupByAgent, chatShowActive: false })
+      // Previous chats is closed beside Today: the old chat is not drawn.
+      expect(placeOf('x')).toBeNull()
+      // On the list: nothing waits for the pointer here.
+      fireEvent.mouseMove(screen.getByText('Today T').closest('.overflow-y-auto') as HTMLElement)
+      await poll([{ ...oldX, updatedAt: new Date(), activeRunId: 'run-1' }, oldY, todayT])
+      expect(placeOf('x')).toBe('Today')
+      expect(within(document.querySelector('[data-chat-row="x"]') as HTMLElement).getByRole('button', { name: 'Interrupt session' })).toBeTruthy()
+      expect(placeOf('y')).toBeNull()
+
+      // The run ends before the summaries are read again: it stays in Today.
+      await poll([{ ...oldX, updatedAt: new Date(), activeRunId: null }, oldY, todayT])
+      expect(placeOf('x')).toBe('Today')
+    })
+  }
+
+  it('makes Today for the open chat the moment its turn streams, before the list has polled the run', async () => {
+    useChatStore.setState({ activeChatId: 'x', isStreaming: false })
+    await shown([oldX, oldY], { chatGroupByAgent: false, chatShowActive: true })
+    expect(screen.queryByRole('button', { name: 'Today' })).toBeNull()
+    expect(placeOf('x')).toBe('Previous chats')
+    act(() => useChatStore.setState({ isStreaming: true }))
+    expect(screen.getByRole('button', { name: 'Today', expanded: true })).toBeTruthy()
+    expect(placeOf('x')).toBe('Today')
+  })
+
+  it('leaves a chat that is not running where its last message puts it', async () => {
+    await shown([oldX, oldY, todayT], { chatGroupByAgent: false, chatShowActive: false })
+    // A touch of the row with no run (a setting changed) is not activity.
+    await poll([{ ...oldX, updatedAt: new Date() }, oldY, todayT])
+    expect(placeOf('x')).toBeNull()
+    expect(placeOf('t')).toBe('Today')
+  })
+})
