@@ -72,9 +72,18 @@ interface ChatItemProps {
   hasDraft?: boolean
   /** Mark the draft with a pencil. Not in the Drafts block, whose header has it. */
   draftMark?: boolean
+  /**
+   * The row is the open chat peeking out of a closed group. A "Show in the
+   * Chats list" request waits until the groups are open and the row is in its
+   * own place.
+   */
+  peeked?: boolean
+  /** Scroll the row into view once it is drawn, then call `onScrolled`. */
+  scrollIntoView?: boolean
+  onScrolled?: () => void
 }
 
-export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGroup, onDropChat, onOpen, agentColor, place = '', hasDraft = false, draftMark = false }: ChatItemProps): React.JSX.Element {
+export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGroup, onDropChat, onOpen, agentColor, place = '', hasDraft = false, draftMark = false, peeked = false, scrollIntoView = false, onScrolled }: ChatItemProps): React.JSX.Element {
   const activeChatId = useChatStore((s) => s.activeChatId)
   const setActiveChatId = useChatStore((s) => s.setActiveChatId)
   const setActiveView = useUIStore((s) => s.setActiveView)
@@ -203,11 +212,18 @@ export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGrou
   const leaving = useContext(LeavingRowsContext).has(chatRowKey(place, chat.id))
   const [revealed, setRevealed] = useState(false)
   useEffect(() => {
-    if (revealChatId !== chat.id || leaving) return
+    if (revealChatId !== chat.id || leaving || peeked) return
     triggerRef.current?.scrollIntoView?.({ block: 'nearest' })
     useUIStore.getState().setRevealChatId(null)
     setRevealed(true)
-  }, [revealChatId, chat.id, leaving, triggerRef])
+  }, [revealChatId, chat.id, leaving, peeked, triggerRef])
+  // A chat just opened whose row peeks out of a closed group: scrolled into
+  // view once, when the row is on screen.
+  useEffect(() => {
+    if (!scrollIntoView) return
+    triggerRef.current?.scrollIntoView?.({ block: 'nearest' })
+    onScrolled?.()
+  }, [scrollIntoView, onScrolled, triggerRef])
   useEffect(() => {
     if (!revealed) return
     const timer = setTimeout(() => setRevealed(false), REVEAL_MS)

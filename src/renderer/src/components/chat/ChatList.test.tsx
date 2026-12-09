@@ -738,6 +738,8 @@ describe('the open chat peeks out of a closed group', () => {
     fireEvent.contextMenu(rowOf('Writer old'))
     expect(screen.getByRole('menuitem', { name: 'Pin' })).toBeTruthy()
     fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Pin' })).toBeNull())
 
     act(() => useChatStore.setState({ activeChatId: 'n-1' }))
     await waitFor(() => expect(screen.queryByText('Writer old')).toBeNull())
@@ -778,5 +780,42 @@ describe('the open chat peeks out of a closed group', () => {
     expect(screen.getByText('Writer old')).toBeTruthy()
     expect(screen.queryByText('Writer older')).toBeNull()
     expect(scrolled).not.toHaveBeenCalled()
+  })
+
+  it('keeps the same row element when its day group is closed by hand', async () => {
+    await shown({ 'all|previous': false }, 'n-2')
+    const before = rowOf('Writer old')
+    fireEvent.click(screen.getByRole('button', { name: 'Previous chats', expanded: true }))
+    expect(screen.queryByText('Writer older')).toBeNull()
+    expect(rowOf('Writer old')).toBe(before)
+  })
+
+  it('on "Show in the Chats list" for a peeked chat, opens the groups and scrolls the row once it is in place', async () => {
+    const collapsed = { 'all|previous': true }
+    await shown(collapsed, 'n-2')
+    await waitFor(() => expect(scrolled).toHaveBeenCalled())
+    // Each scroll notes whether its group was open: the row scrolls from its own place.
+    const groupOpenAtScroll: boolean[] = []
+    scrolled.mockReset()
+    scrolled.mockImplementation(() => groupOpenAtScroll.push(!!screen.queryByText('Writer older')))
+    act(() => useUIStore.getState().setRevealChatId('n-2'))
+    await waitFor(() => expect(useUIStore.getState().revealChatId).toBeNull())
+    expect(useUIStore.getState().chatGroupCollapsed['all|previous']).toBe(false)
+    expect(screen.getByText('Writer older')).toBeTruthy()
+    expect(groupOpenAtScroll).toEqual([true])
+  })
+
+  it('holds the previous open chat\'s peek while the pointer is on the list, and drops it when the pointer leaves', async () => {
+    await shown({ 'all|previous': true, pinned: true }, 'n-2')
+    fireEvent.mouseMove(document.querySelector('.app-scroll-fade') as HTMLElement)
+    act(() => useChatStore.setState({ activeChatId: 'n-5' }))
+    expect(screen.getByText('Writer old')).toBeTruthy()
+    expect(screen.getByText('Pinned two')).toBeTruthy()
+    expect(rowOf('Writer old').className).not.toContain('app-nav-active')
+    expect(rowOf('Pinned two').className).toContain('app-nav-active')
+
+    fireEvent.mouseMove(document.body)
+    await waitFor(() => expect(screen.queryByText('Writer old')).toBeNull())
+    expect(screen.getByText('Pinned two')).toBeTruthy()
   })
 })
