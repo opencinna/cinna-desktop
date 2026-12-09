@@ -513,6 +513,8 @@ function checkCredentials(report: Report, manifest: CinnaAgentManifest): void {
       }
     }
 
+    checkApiTokenDeclaration(report, raw, label, type)
+
     if (raw.optional !== undefined && typeof raw.optional !== 'boolean') {
       report.error('manifest.credentials.optional', `\`${label}.optional\` must be a boolean.`, MANIFEST_FILE)
     }
@@ -525,6 +527,109 @@ function checkCredentials(report: Report, manifest: CinnaAgentManifest): void {
       )
     }
   })
+}
+
+// Contract 1.39.0: an api_token slot's `auth` and `declared_fields` (kit.py `_validate_api_token_declaration`).
+const API_TOKEN_AUTH_SCHEMES = ['bearer', 'custom', 'basic', 'query']
+const API_TOKEN_FIELD_KEY = /^[a-z][a-z0-9_]{0,39}$/
+const API_TOKEN_QUERY_PARAM = /^[A-Za-z0-9_.-]{1,64}$/
+const API_TOKEN_PLACEHOLDER = /\{param\.([^}]*)\}/g
+const API_TOKEN_MAX_FIELDS = 20
+const API_TOKEN_TEXT_MAX = 255
+const API_TOKEN_DESCRIPTION_MAX = 1024
+
+/**
+ * kit.py's `auth` / `declared_fields` checks, warnings only: a host that ignores both keys still
+ * runs the slot as a plain token slot. Each code names the field it is about.
+ */
+function checkApiTokenDeclaration(report: Report, slot: Record<string, unknown>, label: string, type: unknown): void {
+  const { auth, declared_fields: declared } = slot
+  if (auth === undefined && declared === undefined) return
+  if (type !== 'api_token') {
+    for (const [name, value] of [['auth', auth], ['declared_fields', declared]] as const) {
+      if (value !== undefined) {
+        report.warn(`manifest.credentials.${name}.ignored`, `\`${label}.${name}\` is used only by an \`api_token\` slot; it is ignored for type ${JSON.stringify(type)}.`, MANIFEST_FILE)
+      }
+    }
+    return
+  }
+  const keys = new Set<string>()
+  if (declared !== undefined) {
+    const where = `${label}.declared_fields`
+    if (!Array.isArray(declared)) {
+      report.warn('manifest.credentials.declared_fields.type', `\`${where}\` must be an array of field objects; it is ignored.`, MANIFEST_FILE)
+    } else {
+      if (declared.length > API_TOKEN_MAX_FIELDS) {
+        report.warn('manifest.credentials.declared_fields.too_many', `\`${where}\` declares more than ${API_TOKEN_MAX_FIELDS} fields.`, MANIFEST_FILE)
+      }
+      declared.forEach((field, position) => {
+        const at = `${where}[${position}]`
+        if (!isRecord(field)) {
+          report.warn('manifest.credentials.declared_fields.item', `\`${at}\` must be an object with a \`key\`.`, MANIFEST_FILE)
+          return
+        }
+        const key = field.key
+        if (typeof key !== 'string' || !API_TOKEN_FIELD_KEY.test(key)) {
+          report.warn('manifest.credentials.declared_fields.key', `\`${at}.key\` must match ^[a-z][a-z0-9_]{0,39}$ (lowercase letters, digits and _, starting with a letter).`, MANIFEST_FILE)
+          return
+        }
+        if (keys.has(key)) report.warn('manifest.credentials.declared_fields.key.duplicate', `\`${at}.key\` "${key}" is declared twice.`, MANIFEST_FILE)
+        keys.add(key)
+        for (const [name, limit] of [['label', API_TOKEN_TEXT_MAX], ['description', API_TOKEN_DESCRIPTION_MAX], ['placeholder', API_TOKEN_TEXT_MAX], ['default', API_TOKEN_TEXT_MAX]] as const) {
+          const value = field[name]
+          if (value !== undefined && value !== null && (typeof value !== 'string' || value.length > limit)) {
+            report.warn(`manifest.credentials.declared_fields.${name}`, `\`${at}.${name}\` must be text of at most ${limit} characters.`, MANIFEST_FILE)
+          }
+        }
+        for (const name of ['required', 'secret'] as const) {
+          const value = field[name]
+          if (value !== undefined && value !== null && typeof value !== 'boolean') {
+            report.warn(`manifest.credentials.declared_fields.${name}`, `\`${at}.${name}\` must be true or false.`, MANIFEST_FILE)
+          }
+        }
+        if (field.secret === true && field.default !== undefined && field.default !== null) {
+          report.warn('manifest.credentials.declared_fields.default', `\`${at}.default\` is set on a secret field; a secret never has a default in the manifest. Remove it.`, MANIFEST_FILE)
+        }
+      })
+    }
+  }
+  if (auth === undefined) return
+  const where = `${label}.auth`
+  if (!isRecord(auth)) {
+    report.warn('manifest.credentials.auth.type', `\`${where}\` must be an object with a \`scheme\`; it is ignored.`, MANIFEST_FILE)
+    return
+  }
+  const scheme = auth.scheme
+  if (typeof scheme !== 'string' || !API_TOKEN_AUTH_SCHEMES.includes(scheme)) {
+    report.warn('manifest.credentials.auth.scheme', `\`${where}.scheme\` must be one of: ${API_TOKEN_AUTH_SCHEMES.join(', ')}.`, MANIFEST_FILE)
+    return
+  }
+  for (const name of ['template', 'username', 'query_param'] as const) {
+    const value = auth[name]
+    if (value !== undefined && value !== null && (typeof value !== 'string' || value.length > API_TOKEN_TEXT_MAX)) {
+      report.warn(`manifest.credentials.auth.${name}`, `\`${where}.${name}\` must be text of at most ${API_TOKEN_TEXT_MAX} characters.`, MANIFEST_FILE)
+    }
+  }
+  if (scheme === 'basic' && !(typeof auth.username === 'string' && auth.username.trim())) {
+    report.warn('manifest.credentials.auth.username.required', `\`${where}.username\` is required for the scheme 'basic'.`, MANIFEST_FILE)
+  }
+  if (scheme === 'query') {
+    const queryParam = auth.query_param
+    if (!(typeof queryParam === 'string' && queryParam.trim())) {
+      report.warn('manifest.credentials.auth.query_param.required', `\`${where}.query_param\` is required for the scheme 'query'.`, MANIFEST_FILE)
+    } else if (!API_TOKEN_QUERY_PARAM.test(queryParam)) {
+      report.warn('manifest.credentials.auth.query_param.pattern', `\`${where}.query_param\` must match ^[A-Za-z0-9_.\\-]{1,64}$.`, MANIFEST_FILE)
+    }
+  }
+  // Only the scheme's own input is rendered: {TOKEN} and {param.<key>}, <key> a declared field.
+  const rendered = scheme === 'custom' ? 'template' : scheme === 'basic' ? 'username' : null
+  const template = rendered ? auth[rendered] : undefined
+  if (rendered && typeof template === 'string') {
+    const unknown = [...template.matchAll(API_TOKEN_PLACEHOLDER)].map((m) => m[1]).filter((key) => !keys.has(key))
+    if (unknown.length) {
+      report.warn(`manifest.credentials.auth.${rendered}.unknown_param`, `\`${where}.${rendered}\` references unknown param "${unknown[0]}"; declare it as a field of this slot's declared_fields.`, MANIFEST_FILE)
+    }
+  }
 }
 
 function checkSchedules(report: Report, manifest: CinnaAgentManifest): void {

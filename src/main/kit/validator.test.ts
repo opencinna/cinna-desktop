@@ -278,6 +278,23 @@ describe('validateAgentFolder — manifest errors', () => {
     expect(warned(['api_token_type', 'api_token_template', 'api_token'])).toBe(false)
   })
 
+  it('warns, as kit.py does, about a malformed api_token auth or declared_fields, never an error', () => {
+    const warnings = (slot: Record<string, unknown>): string[] => {
+      patchManifest(agentDir, (m) => { m.credentials = [{ name: 'Vendor', env_prefix: 'VENDOR_', fields: ['api_token'], type: 'api_token', ...slot }] })
+      const report = validateAgentFolder(agentDir, OPTIONS)
+      expect(report.errors).toEqual([])
+      return codes(report.warnings).filter((c) => c.startsWith('manifest.credentials.auth') || c.startsWith('manifest.credentials.declared_fields'))
+    }
+    expect(warnings({ auth: { scheme: 'basic', username: '{param.email}' }, declared_fields: [{ key: 'email' }] })).toEqual([])
+    expect(warnings({ auth: { scheme: 'basic' } })).toEqual(['manifest.credentials.auth.username.required'])
+    expect(warnings({ auth: { scheme: 'query', query_param: 'api key' } })).toEqual(['manifest.credentials.auth.query_param.pattern'])
+    expect(warnings({ auth: { scheme: 'custom', template: 'X-Key: {param.k}' } })).toEqual(['manifest.credentials.auth.template.unknown_param'])
+    expect(warnings({ auth: { scheme: 'oauth' } })).toEqual(['manifest.credentials.auth.scheme'])
+    expect(warnings({ declared_fields: [{ key: 'Email' }, { key: 'a', secret: true, default: 'x' }, { key: 'a' }] }))
+      .toEqual(['manifest.credentials.declared_fields.key', 'manifest.credentials.declared_fields.default', 'manifest.credentials.declared_fields.key.duplicate'])
+    expect(warnings({ type: 'email_imap', auth: { scheme: 'basic' } })).toEqual(['manifest.credentials.auth.ignored'])
+  })
+
   it('warns about an engine it does not recognise but does not reject the folder', () => {
     // Contract 1.2.0's tolerant read, at the one layer that can brick a folder:
     // an *error* here makes `scannerService` mark the agent `invalid` and
