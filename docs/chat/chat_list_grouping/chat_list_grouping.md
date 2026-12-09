@@ -42,6 +42,12 @@ The sidebar's Chats list can be grouped by who each chat is with, by the day of 
 1. A task page's **⋯ → Show in the Chats list** names a chat whose group is collapsed.
 2. The groups around it open — the who group and, when grouping by date too, its day — and stay open; the row then scrolls into view and is outlined as usual ([Sidebar Session Status](../session_status/session_status.md#a-row-pointed-at-from-elsewhere)).
 
+### The open chat in a closed group
+
+1. The user collapses a group, or opens a chat whose group is already collapsed (from search, a task page, or the list mounting over it).
+2. The chat's row stays, alone, under the outermost closed header: straight under a closed who header with no day header, under the closed day when the who group is open, under Pinned for a pinned chat. It is selected and has the usual row menu.
+3. Opening another chat ends the peek. Nothing was written to the open/closed state, so the group is as closed as the user left it.
+
 ## Business Rules
 
 - **Grouping reads what the summary resolved.** The who group comes from the chat row summary, resolved in main, because only main can tell a hidden chat-owned runtime from an agent the user chose. A plain chat bound to such a runtime sits under its **mode**, never under a group named after the runtime.
@@ -52,6 +58,10 @@ The sidebar's Chats list can be grouped by who each chat is with, by the day of 
 - **The start button appears only where a chat can start.** For an agent it follows the Agents list's chat shortcut: the agent must still be listed and enabled, and a folder agent must not be one that is refused a turn (a manifest that does not parse, a duplicate id, a newer contract). Validation findings alone do not withhold it: such an agent runs, and its composer shows them. A deleted, disabled or refused agent's group keeps its count and has no button — a button that opens a composer the agent cannot answer in is worse than none. A chat mode or the plain **Chat** group can always start.
 - **A pending agent pick beats a pending mode.** If both requests reach the new-chat screen together, the agent is selected and the mode request dropped; letting the mode run afterwards would clear the agents the pick had just selected. A mode deleted since the list was drawn is dropped too, without closing the chat that was open.
 - **Nothing shifts under the pointer.** The start button has a fixed slot of its own; it is always rendered (invisible until hover or focus), so it is reachable by Tab and showing it moves nothing.
+- **The open chat does not vanish with its group.** The open chat is `activeChatId`, whatever opened it. A closed group shows that row alone (see above), so the user never loses sight of where they are; hiding it made a selected chat appear nowhere in the list. The Active and Drafts blocks are unchanged. The peek writes nothing to the collapse state, and the row is not draggable and no drop target: a closed group has no neighbours to place a drop by. The header is unchanged (dimmed or chevron as before).
+- **A peek scrolls into view once.** A chat opened from outside the list scrolls its peeked row into view a single time. Closing the open chat's group by hand scrolls nothing: the click is right under the row, and moving the list under the pointer is the jump the user did not ask for.
+- **The previous chat's peek is held while the user is in the list.** While the pointer is on the list, a row menu is open or a row is being renamed, the chat open before keeps its peek (not scrolled to), as the Active block does. Opening a row below it would otherwise drop the row above and move everything under the pointer.
+- **Show in the Chats list on a peeked chat opens its groups first**, then scrolls and flashes the row in its own place; the peeked copy does not take the request, or the flash would land on a row about to move.
 - **Revealing only opens.** A reveal expands the groups it needs — only the Pinned block for a pinned chat, none for a chat in the [Active block](active_block.md) or the [Drafts block](drafts_block.md) — and never collapses others; a chat that is not listed yet is found when the list is next read.
 - **An open row summary closes when a group above it opens or closes**, because the row has moved; it is positioned once, on opening.
 - **A row says who it is with by a dot only where no header does.** A chat whose main agent has a chosen [color](../../agents/agents/agent_colors.md) shows a small dot of that color before its title — in the flat list, under date groups alone, in Pinned, in the Active block and in Drafts. Under a who group, nested days included, the rows have no dot: the header's tinted icon already names the agent, and a dot on every row beneath it would only repeat it. An agent left at None gives no dot anywhere. The dot sits in the row's left padding, so a title never moves when a dot arrives or goes, and dotted and plain rows keep their titles aligned.
@@ -61,6 +71,7 @@ The sidebar's Chats list can be grouped by who each chat is with, by the day of 
 
 - It does not filter or hide chats: every listed chat appears in exactly one group, or in the Pinned block above them — pinned chats are never grouped — or, while it is active, in the [Active block](active_block.md) above Pinned, or, when it is none of those and holds an unsent message, in the [Drafts block](drafts_block.md) below Pinned — and then nowhere else. Hidden chats (job runs) stay hidden as before.
 - It does not group by model, by job or by folder, and there is no manual ordering of groups — that is what [Job folders](../../jobs/jobs/jobs.md) are for. Chats inside a group can be reordered by hand; that is [Chats List Order](../chat_list_order/chat_list_order.md).
+- It does not write the collapse state for a peeked chat, and does not peek a chat that is not open: a closed group never shows rows other than the open chat's (and the held previous one).
 - It does not change what the row, its tooltip or its session status show.
 
 ## Architecture Overview
