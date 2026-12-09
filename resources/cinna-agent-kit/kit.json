@@ -1,6 +1,6 @@
 {
-  "kit_version": "970122096fcd66e2",
-  "contract_version": "1.38.0",
+  "kit_version": "3c7a2d8f3dcfe4ba",
+  "contract_version": "1.39.0",
   "platform_url": "https://opencinna.io",
   "kit_base_url": "https://opencinna.io/api/agent-start",
   "start_url": "https://opencinna.io/agent-start",
