@@ -112,6 +112,37 @@ export async function fakeLocalDevServer(accounts: readonly FakeAccount[]): Prom
  */
 const FAKE_CINNA = `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "cinna, version ${FAKE_CLI_VERSION}"; exit 0; fi
+FX="$HOME/sync-fixture"
+if [ "$1" = "sync" ] && [ "$2" = "sessions" ]; then
+  printf '{"result":"ok","schema":1,"sessions":[%s]}\\n' "$(awk 'NR>1{printf ","} {printf "%s",$0}' "$FX/sessions.ndjson")"; exit 0
+fi
+if [ "$1" = "sync" ] && [ "$2" = "stop" ]; then
+  id="$3"
+  if grep -qx "$id" "$FX/stop-fail" 2>/dev/null; then
+    printf '{"result":"error","code":"stop_failed","detail":"Mutagen could not pause the session %s"}\\n' "$id"; exit 1
+  fi
+  sed "/\\"identifier\\":\\"$id\\"/s/\\"state\\":\\"[a-z]*\\"/\\"state\\":\\"paused\\"/" "$FX/sessions.ndjson" > "$FX/sessions.tmp" && mv "$FX/sessions.tmp" "$FX/sessions.ndjson"
+  printf '{"result":"ok","identifier":"%s","state":"paused"}\\n' "$id"; exit 0
+fi
+if [ "$1" = "account" ] && [ "$2" = "synced-agents" ]; then
+  file="$FX/agents.ndjson"
+  case " $* " in *" --sizes "*)
+    file="$FX/agents-sized.ndjson"
+    n=0; while [ -f "$FX/sizes-gate" ] && [ $n -lt 150 ]; do sleep 0.2; n=$((n+1)); done ;;
+  esac
+  printf '{"result":"ok","schema":1,"agents":[%s]}\\n' "$(awk 'NR>1{printf ","} {printf "%s",$0}' "$file")"; exit 0
+fi
+if [ "$1" = "agent" ] && [ "$2" = "free-space" ]; then
+  printf '{"result":"ok","freed_bytes":12582912,"kept":[{"path":"notes.txt","reason":"only on this computer"}]}\\n'; exit 0
+fi
+if [ "$1" = "agent" ] && [ "$2" = "unsync" ]; then
+  id="$3"
+  if grep -qx "$id" "$FX/unsynced-id" 2>/dev/null; then
+    printf '{"result":"error","code":"unsynced_changes","detail":"Unsynced changes","files":["src/a.py","src/b.py","notes/c.md","d.txt"],"file_count":4}\\n'; exit 1
+  fi
+  for f in agents agents-sized; do grep -v "\\"agent_id\\":\\"$id\\"" "$FX/$f.ndjson" > "$FX/$f.tmp"; mv "$FX/$f.tmp" "$FX/$f.ndjson"; done
+  printf '{"result":"ok","agent_id":"%s","deleted":true,"kept":[]}\\n' "$id"; exit 0
+fi
 if [ "$1" = "account" ]; then
   case "$2" in
     --help)
