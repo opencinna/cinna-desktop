@@ -159,6 +159,14 @@ export function ChatList(): React.JSX.Element {
   const isCollapsed = (group: { key: string; bucket?: DateBucket }, siblings: number): boolean =>
     collapsedState[group.key] ?? chatGroupCollapsedByDefault(group, siblings)
   const revealChatId = useUIStore((s) => s.revealChatId)
+  // A chat just opened (search, a task page, the list mounting over it) whose
+  // row peeks out of a closed group scrolls that row into view, once.
+  const [scrollPeekFor, setScrollPeekFor] = useState<string | null>(selectedChatId)
+  const [openSeen, setOpenSeen] = useState(selectedChatId)
+  if (openSeen !== selectedChatId) {
+    setOpenSeen(selectedChatId)
+    setScrollPeekFor(selectedChatId)
+  }
   // Only for a row whose summary has not loaded yet: see `chatWho`.
   const { data: agents } = useAgents()
   const { data: modes } = useChatModes()
@@ -267,6 +275,33 @@ export function ChatList(): React.JSX.Element {
         onDropChat={onDrop}
       />
     ))
+  // The open chat in a closed group peeks out: its row alone, under the
+  // outermost closed header, until another chat is opened. Nothing is written
+  // to the collapse state, and the row is no drag source or target — a drop in
+  // a closed group has no neighbours to place by. `place` is the innermost
+  // group the chat lives in, as when the group is open, so closing it keeps
+  // the row where it is rather than fading it out and back.
+  let peekDrawn = false
+  const peek = (place: string, list: ChatRow[], underWho = false): React.JSX.Element | null => {
+    const chat = selectedChatId ? list.find((row) => row.id === selectedChatId) : undefined
+    if (!chat) return null
+    peekDrawn = true
+    return (
+      <PeekRow scroll={scrollPeekFor === chat.id} onScrolled={() => setScrollPeekFor(null)}>
+        <ChatItem
+          key={chat.id}
+          chat={chat}
+          summary={summaries?.[chat.id]}
+          index={position++}
+          folderAgentId={folderAgentOf(chat)}
+          agentColor={underWho ? undefined : agentColorOf(chat)}
+          hasDraft={hasDraft(chat)}
+          draftMark
+          place={draw(place, chat)}
+        />
+      </PeekRow>
+    )
+  }
   const byList = (group: string, list: ChatRow[], underWho = false): React.JSX.Element[] =>
     rows(group, list, dropInto('chats', list, listRank), underWho)
   const days = (groups: DateGroup<ChatRow>[], underWho = false): React.JSX.Element[] =>
@@ -279,7 +314,7 @@ export function ChatList(): React.JSX.Element {
             collapsed={closed}
             onToggle={() => setCollapsed(group.key, !closed)}
           />
-          {!closed && (
+          {closed ? peek(group.key, group.chats, underWho) : (
             <div className="pl-3 space-y-px">
               {rows(group.key, group.chats, dropInto('chats', group.chats, (chat) => dayRank(chat, summaries?.[chat.id])), underWho)}
             </div>
@@ -331,7 +366,7 @@ export function ChatList(): React.JSX.Element {
               collapsed={pinnedClosed}
               onToggle={() => setCollapsed(PINNED_GROUP, !pinnedClosed)}
             />
-            {!pinnedClosed && (
+            {pinnedClosed ? peek(PINNED_GROUP, pinned) : (
               <div className="pl-3 space-y-px">{rows(PINNED_GROUP, pinned, dropInto('pinned', pinned, pinnedRank))}</div>
             )}
           </div>
@@ -375,7 +410,10 @@ export function ChatList(): React.JSX.Element {
                   who={group.who}
                   available={canStartChat(group.who, agents, folderAgents?.agents)}
                 />
-                {!closed && (
+                {closed ? (
+                  // Straight under the who header, with no day header (D3).
+                  peek(group.dates?.find((day) => day.chats.some((chat) => chat.id === selectedChatId))?.key ?? group.key, group.chats, true)
+                ) : (
                   <div className="pl-3 space-y-px">
                     {group.dates ? days(group.dates, true) : byList(group.key, group.chats, true)}
                   </div>
@@ -387,6 +425,11 @@ export function ChatList(): React.JSX.Element {
     )
   const scroller = useRef<HTMLDivElement>(null)
   const fading = useFadingRows(list, drawnRows, scroller)
+  // Not peeking once the list is read, the open chat's scroll is spent:
+  // closing its group later is the user's own click, right under the row.
+  useEffect(() => {
+    if (scrollPeekFor && chats && !peekDrawn) setScrollPeekFor(null)
+  })
 
   return (
     <div className="flex flex-col h-full">
@@ -426,6 +469,25 @@ export function ChatList(): React.JSX.Element {
         </ChatsDragContext.Provider>
       </div>
       </div>
+    </div>
+  )
+}
+
+/**
+ * The open chat's row under a closed header. It scrolls itself into view when
+ * it is drawn for a chat just opened — once it is on screen, not while the
+ * list as last drawn is still fading out.
+ */
+function PeekRow({ scroll, onScrolled, children }: { scroll: boolean; onScrolled: () => void; children: React.ReactNode }): React.JSX.Element {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!scroll) return
+    ref.current?.scrollIntoView?.({ block: 'nearest' })
+    onScrolled()
+  }, [scroll, onScrolled])
+  return (
+    <div ref={ref} data-chat-peek="" className="pl-3 space-y-px">
+      {children}
     </div>
   )
 }

@@ -693,3 +693,90 @@ describe('the main agent\'s color dot', () => {
     expect(dotted()).toEqual(['Pinned writer'])
   })
 })
+
+describe('the open chat peeks out of a closed group', () => {
+  const day = 86_400_000
+  const old = new Date(Date.now() - 30 * day)
+  const rows = [
+    { id: 'n-1', title: 'Writer today', agentId: 'a-writer', modeId: null, pinnedRank: null, updatedAt: new Date(), createdAt: new Date() },
+    { id: 'n-2', title: 'Writer old', agentId: 'a-writer', modeId: null, pinnedRank: null, updatedAt: old, createdAt: new Date() },
+    { id: 'n-3', title: 'Writer older', agentId: 'a-writer', modeId: null, pinnedRank: null, updatedAt: new Date(old.getTime() - day), createdAt: new Date() },
+    { id: 'n-4', title: 'Pinned one', agentId: 'a-writer', modeId: null, pinnedRank: 2, updatedAt: new Date(), createdAt: new Date() },
+    { id: 'n-5', title: 'Pinned two', agentId: 'a-writer', modeId: null, pinnedRank: 1, updatedAt: new Date(), createdAt: new Date() }
+  ]
+  const titles = (): string[] => [...document.querySelectorAll('[data-chat-row]')].map((row) => row.textContent ?? '')
+  const scrolled = vi.fn()
+  beforeEach(() => {
+    list.mockResolvedValue(rows)
+    listSummaries.mockResolvedValue({})
+    scrolled.mockReset()
+    Element.prototype.scrollIntoView = scrolled
+  })
+  afterEach(() => {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    act(() => useChatStore.setState({ activeChatId: null }))
+  })
+  async function shown(collapsed: Record<string, boolean>, open: string | null, grouping = { chatGroupByAgent: false, chatGroupByDate: true }) {
+    useUIStore.setState({ ...grouping, chatGroupCollapsed: collapsed })
+    useChatStore.setState({ activeChatId: open })
+    render(view())
+    await waitFor(() => expect(document.querySelectorAll('[data-chat-row]').length).toBeGreaterThan(0))
+  }
+  const rowOf = (title: string): HTMLElement => screen.getByText(title).closest('[data-chat-row]') as HTMLElement
+
+  it('shows only the open chat under its closed day, selected and not draggable, until another chat is opened', async () => {
+    const collapsed = { 'all|previous': true }
+    await shown(collapsed, 'n-2')
+    expect(screen.getByRole('button', { name: 'Previous chats', expanded: false })).toBeTruthy()
+    expect(screen.getByText('Writer old')).toBeTruthy()
+    expect(screen.queryByText('Writer older')).toBeNull()
+    expect(rowOf('Writer old').getAttribute('draggable')).not.toBe('true')
+    expect(rowOf('Writer old').className).toContain('app-nav-active')
+    // Opened from outside the list: brought into view.
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' })
+    // The row menu is the usual one.
+    fireEvent.contextMenu(rowOf('Writer old'))
+    expect(screen.getByRole('menuitem', { name: 'Pin' })).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    act(() => useChatStore.setState({ activeChatId: 'n-1' }))
+    await waitFor(() => expect(screen.queryByText('Writer old')).toBeNull())
+    expect(useUIStore.getState().chatGroupCollapsed).toEqual(collapsed)
+  })
+
+  it('peeks straight under a closed who header, with no day header, and under an open who\'s closed day', async () => {
+    const both = { chatGroupByAgent: true, chatGroupByDate: true }
+    await shown({ 'agent:a-writer': true }, 'n-2', both)
+    expect(titles()).toEqual(['Pinned one', 'Pinned two', 'Writer old'])
+    expect(screen.queryByRole('button', { name: /Previous chats/ })).toBeNull()
+    expect(useUIStore.getState().chatGroupCollapsed).toEqual({ 'agent:a-writer': true })
+
+    act(() => useUIStore.setState({ chatGroupCollapsed: { 'agent:a-writer|previous': true } }))
+    expect(screen.getByRole('button', { name: 'Previous chats', expanded: false })).toBeTruthy()
+    expect(screen.getByText('Writer old')).toBeTruthy()
+    expect(screen.queryByText('Writer older')).toBeNull()
+    expect(screen.getByText('Writer today')).toBeTruthy()
+  })
+
+  it('peeks under a closed Pinned header, and not for a chat whose group is open', async () => {
+    await shown({ pinned: true }, 'n-5')
+    expect(screen.getByRole('button', { name: 'Pinned', expanded: false })).toBeTruthy()
+    expect(screen.getByText('Pinned two')).toBeTruthy()
+    expect(screen.queryByText('Pinned one')).toBeNull()
+
+    act(() => useChatStore.setState({ activeChatId: 'n-1' }))
+    expect(screen.queryByText('Pinned two')).toBeNull()
+    expect(screen.getAllByText('Writer today')).toHaveLength(1)
+    expect(useUIStore.getState().chatGroupCollapsed).toEqual({ pinned: true })
+  })
+
+  it('does not scroll when the user closes the open chat\'s group themselves', async () => {
+    await shown({ 'all|previous': false }, 'n-1')
+    scrolled.mockReset()
+    act(() => useChatStore.setState({ activeChatId: 'n-2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Previous chats', expanded: true }))
+    expect(screen.getByText('Writer old')).toBeTruthy()
+    expect(screen.queryByText('Writer older')).toBeNull()
+    expect(scrolled).not.toHaveBeenCalled()
+  })
+})
