@@ -11,7 +11,7 @@ Prepare a signed-in Cinna account for local agent development, then offer a one-
 Setup prepares the machine; an explicit build prompt performs later agent work. The following guarantees concern setup orchestration, not the commands an assistant may subsequently run:
 
 - **No agent is cloned.** Setup prepares the machine; fetching an agent is a later, explicit action.
-- **No Mutagen session is started.** Mutagen is installed and put on the spawn `PATH` so cinna-cli finds *this app's* copy rather than prompting to `brew install` one. Nothing syncs.
+- **No Mutagen session is started.** Mutagen is installed and put on the spawn `PATH` so cinna-cli finds *this app's* copy rather than prompting to `brew install` one. Setup syncs nothing. The sessions a user later starts with `cinna` are only *listed* here ([What syncs on this computer](#what-syncs-on-this-computer)); the desktop never starts, resumes or installs one for the list.
 - **Setup never runs `cinna dev`.** The reconciler drives `cinna account setup`, `cinna account set-token`, `cinna account status` and `cinna account refresh-context` for workspace setup and maintenance. Build-session tools have their own command flows.
 - **Nothing is reimplemented that cinna-cli owns.** The desktop is *installer and orchestrator*: it puts the right binaries somewhere it controls, mints a token, spawns cinna-cli in the right directory, and reads the exit code. Workspace layout, the token exchange, the context package and sync are cinna-cli's, and the desktop reads only the defined CLI result contracts and a fixed set of public guide documents for the build briefing.
 - **The opencode engine is pre-fetched, not owned.** It is not part of the cinna-cli toolchain and this feature does not install it: it asks the engine's own resolver to make sure a usable binary exists. What is decided here is *when*, not *how* or *where*.
@@ -143,6 +143,13 @@ Eligibility requires a remote `agent` target and target ID, excludes explicit `c
 3. Press Update to update the shared managed tooling. The disabled **Updating…** button spins and a status line remains visible; Refresh and another Update cannot overlap it. This is stage feedback, not a measured download percentage. Completion refreshes the readouts and says **Cinna CLI updated.** Discovery or installation errors stay inline, with Refresh or a later Update available to retry.
 4. Updating tools does not answer setup consent, prepare the Agents Home, create an account workspace or mint/refresh an account token. An unanswered or declined setup remains so. Setup and Repair retain their own explicit account actions under **Profile → Local Development**.
 5. An already-ready workspace is temporarily marked installing, then receives the updated CLI version/path/protocol. Failure instead marks the affected tool and requires toolchain attention; Repair can reinstall it. A profile switch prevents the old operation from publishing readiness to the new profile, while an already-started tool install may finish.
+
+### Seeing what syncs on this computer
+
+1. While a Mutagen sync session is connected, the sidebar-footer Local development icon wears a **green dot**, on any profile, including a local one with no Cinna account. The warning dot of `attention` wins over it.
+2. Hovering or focusing the icon opens a popover: the running build sessions and the running sync sessions of **every profile on this computer**, grouped by profile, the signed-in one first. A session row shows its agent's name, and only what needs a look (Connecting, Error, `cinna dev`, a conflict count). Hovering a row shows **Stop syncing**; a stopped row reads *Stopped* until the popover closes. A build row of the signed-in profile opens that chat; another profile's is only listed.
+3. With nothing listed the icon behaves as before and the native tooltip returns. Where the icon only appears because something is listed (a local profile, `idle`), a click pins the popover instead of navigating.
+4. **Build page → Settings → Synced agents** (signed-in profile, ready workspace) lists the agents synced to this computer: state (Live, Paused with *resumes on next use*, Not syncing, Needs attention), last sync, size on disk and how much can be freed, and any files held back for being over the sync size limit. Each row has **Open folder** and a menu: **Stop sync** (only while a session for it is listed), **Free up space** and **Remove local copy**, each confirmed in the row. The section is absent with a cinna-cli too old to list them.
 
 ## Business Rules
 
@@ -376,6 +383,20 @@ The one failure Repair provably cannot clear, and therefore the one verb beside 
 - **It re-reads the state after that wait.** The queue ahead of it can be a whole toolchain install, and the run that just drained may have reached `ready`; archiving a workspace that now works would throw away exactly what the user was trying to get back. If the state is no longer `attention/account_mismatch` it falls through to a plain forced reconcile
 - **A rename the filesystem refused comes back as a state, not a throw** — `attention/account_mismatch` again, with the refusal in its `detail`. The reason stays what it was on purpose: it is still true, and it is what keeps Reconnect on screen to press again once the folder is free. Every other verb on this service answers with a state, and the surfaces that call it have no catch
 
+### What syncs on this computer
+
+The footer icon and the Synced agents section answer *what is syncing here and who owns it*, without taking part in it. Main's `syncOverviewService` reads it from cinna-cli (`cinna sync sessions --json`, every 30 s and whenever the popover opens or a Stop finishes) and pushes a change to every window.
+
+- **Machine-wide, not per profile.** A profile switch stops schedulers only: it cancels no build turn, and Mutagen sessions and the ACP processes of running builds go on. So the overview lists the running build sessions and sync sessions of *every* profile, grouped by the profile they belong to, rather than hiding them on a switch. Hiding them would leave a session syncing and a build spending money with nothing on screen to say so. Which group is the signed-in one follows a switch at once, with no CLI spawn.
+- **Grouping.** A cinna session belongs to a profile when its `account_root` is that profile's `Cloud/<host>~<id>` workspace, or the same folder with an `.old-<stamp>` suffix (a workspace [Reconnect](#reconnect) moved aside is still that account's). The legacy `Cloud/<host>/` folder counts only when exactly one profile is on that host; with two it is ambiguous. Anything else (a session not started by Cinna, an unreadable root, a foreign root) goes to **Unknown profile**, listed last. A session of another kind never claims a profile, because guessing wrong would offer Stop on someone else's work.
+- **Paused sessions are not listed.** A paused session syncs nothing; it appears only in Synced agents as *Paused, resumes on next use*.
+- **Never installs, never starts the daemon.** With no managed `cinna` there is nothing to list and no dot. A Mutagen daemon that starts resumes every saved session, so the overview checks that the daemon's socket exists first (the CLI's own test for "no daemon, no sessions") and does not spawn at all otherwise; this also spares a Python start every 30 s on a Mac that never synced. It also sets `MUTAGEN_DISABLE_AUTOSTART`.
+- **An old cinna-cli is silence, not an error.** Before cinna-cli 0.9.0 `sync sessions` prints usage and exits 2: the overview treats that as unavailable, remembers the binary (size and mtime) and does not ask it again until the file changes. A crash or timeout is transient, logged once, and retried at the next poll.
+- **Mutagen versions.** A daemon started by another Mutagen version refuses this client. The profile's pin is unknown machine-wide, so the newest managed Mutagen is tried first and, on that refusal, each other installed one; the one that answers is remembered.
+- **A Stop that fails says why, on its row.** The popover stays open and the row grows upward, so it never covers the icon under the pointer. Stop only accepts an identifier the last read listed.
+- **Synced agents acts only on what it listed.** Free up space, Remove local copy and Open folder take an agent id the last list returned for the active profile and run in that profile's workspace. *Remove local copy* syncs local edits first, deletes the folder and revokes this computer's token for the agent; the cloud agent is untouched. *Free up space* keeps files that exist only locally, so the figure shown is an upper bound. Unsynced changes refuse the removal and name the files; there is no force option.
+- **Results come back as data**, never as a thrown error, for the reason every verb here does.
+
 ## Architecture Overview
 
 ```
@@ -406,6 +427,10 @@ localDevService.reconcile(userId, force)      ← serialized, same-profile dedup
                                       ├─ LocalDevelopmentPage (setup → composer / guide / build settings)
                                       └─ ProfileLocalDevSettingsSection (every phase)
 
+  syncOverviewService ──cinna sync sessions --json (30 s, popover open)──► localdev:sync-overview
+        └─ every profile's sessions + running build turns ─► LocalDevStatusButton (dot, popover)
+  SyncedAgentsSection ──localdev:synced-agents / free-space / unsync──► cinna account synced-agents …
+
   ConnectIntentPanel ──consent(host, accepted)──► localdev:consent
     (the opt-in checkbox on the cinna://connect confirm screen,
      seeded from any answer this machine already holds)
@@ -424,6 +449,7 @@ localDevService.reconcile(userId, force)      ← serialized, same-profile dedup
 - [The Local Engine](../local_agents/engine.md) — shares `managedAsset.ts`, is the other consumer of the "the directory existing is the proof its bytes were verified" invariant, and owns the binary this feature pre-fetches: the resolution order, the pin and the digest are all the engine's, unchanged
 - [Shell Environment Resolution](../../development/shell_environment/shell_environment.md) — the base every spawned tool's environment is built from
 - [Settings Scope](../../core/settings_scope/settings_scope.md) — `localDevConsent` is default-scoped (an install-wide setting keyed by host), not profile-scoped
+- [Kit contract](../local_agents/kit_contract.md) — contract 1.38.0 adds the manifest's optional `sync` section (`auto` and `on_request` paths for a cloud agent's live sync); the desktop validator and this feature do not read it, cinna-cli does
 - [Local Agents Are Not Synced](../local_agents/local_only.md) — the account workspace is a machine-local folder like any other; nothing here changes that
 
 ## Known gaps
@@ -439,4 +465,5 @@ Carried honestly rather than implied as passing. Build-session validation and li
 - **An agent live-synced from the legacy folder must be restarted after the move.** The folder is renamed under a running sync; nothing re-points it.
 - **A server still pinned to cinna-cli 0.7.0 sends every 7-day token refresh to the Reconnect notice.** 0.7.0 compares token `sub`, which core sets to a per-mint token id, and refuses the rightful owner; 0.7.1 compares `owner_id`, and core pins it from `dea76f07`, so this ends once a server deploys that pin.
 - **A saved build chat on the old path asks for a new build session.** A conversation is bound to its workspace path; one saved in the shared folder reads *This build session ran in a workspace folder this account no longer uses.*
+- **The sync overview needs cinna-cli 0.9.0, unreleased when it was written.** Until a server pins it the footer shows no dot and Settings no Synced agents; this is the "old CLI" path above, not a failure. The spec `e2e/specs/local-dev-sync.spec.ts` runs the real service, grouping, Stop and Settings against a stand-in `cinna` and a plain file for the daemon socket; it does not prove the real CLI's output, the 30 s poll or a real Mutagen daemon.
 - **Archived workspaces are never reaped.** `<host>~<id>.old-<stamp>` folders accumulate in `Cloud/` until the user deletes them, and nothing in the app lists or counts them.
