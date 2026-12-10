@@ -114,12 +114,20 @@ export interface CodexLauncherDeps {
   settings(userId: string, agentId: string): {
     model: string | null; effort: string; approval: ClaudeApproval
     /**
-     * Outbound network for the session's sandboxed commands. Only a build
-     * session sets it: its `cinna` commands call Cinna Core, and the
-     * `workspace-write` sandbox has the network off. Writes stay confined to
-     * the workspace and approval stays as it is.
+     * Outbound network for the session's sandboxed commands. A folder agent
+     * (kit or bare, both modes) and a build session set it: the agent's
+     * scripts call live APIs and a build's `cinna` commands call Cinna Core,
+     * and the `workspace-write` sandbox has the network off. Writes stay
+     * confined to the workspace and approval stays as it is.
      */
     network?: boolean
+    /**
+     * Set only for a folder agent (kit or bare) on `ask`: the pinned skills'
+     * folders and the kit and dashboards paths whose own-command rule settles
+     * an escalated command without asking (`codexAutoApproval.ts`). The plan
+     * carries it with the agent's folder; absent everywhere else.
+     */
+    autoApprove?: { scriptRoots: string[]; workshopKit?: string; dashboardsCheckScript?: string; dashboardsDesign?: string }
   }
 }
 
@@ -281,7 +289,17 @@ export function createCodexLauncher(deps: CodexLauncherDeps): AcpLauncher {
           // typed there later lasts one message. A chat that was never guided
           // says nothing, and a user's own `/plan` lasts as Codex means it to. Never in the `key`:
           // the pooled process is shared by the agent's chats.
-          setup: { modeId, ...(ctx.guidedBuild === undefined ? {} : { configOptions: [{ configId: 'collaboration_mode', value: ctx.guidedBuild ? 'plan' : 'default' }] }) }
+          setup: { modeId, ...(ctx.guidedBuild === undefined ? {} : { configOptions: [{ configId: 'collaboration_mode', value: ctx.guidedBuild ? 'plan' : 'default' }] }) },
+          // Read Cinna-side per ask by the driver's permission gate, from this
+          // turn's plan (rebuilt every turn, so a changed set of pinned skills
+          // applies on the next one); it never reaches the process, so it stays
+          // out of the `key`, as Antigravity's does. Under `auto` nothing is settled here.
+          ...(settings.approval === 'ask' && settings.autoApprove
+            ? { autoApprove: { folder: ctx.folder.path, scriptRoots: [...settings.autoApprove.scriptRoots],
+              ...(settings.autoApprove.workshopKit ? { workshopKit: settings.autoApprove.workshopKit } : {}),
+              ...(settings.autoApprove.dashboardsCheckScript ? { dashboardsCheckScript: settings.autoApprove.dashboardsCheckScript } : {}),
+              ...(settings.autoApprove.dashboardsDesign ? { dashboardsDesign: settings.autoApprove.dashboardsDesign } : {}) } }
+            : {})
         }
       } catch {
         // Errors from CLI/config readers can contain credentials or instructions.

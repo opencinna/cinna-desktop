@@ -79,6 +79,7 @@ const state = vi.hoisted(() => ({
   agySettings: null as null | ((userId: string, agentId: string) => unknown),
   /** The agent id each Antigravity `plan` was asked for, in order. */
   agyPlanned: [] as string[],
+  codexPlanned: [] as string[],
   pinnedFolders: [] as string[],
   pinnedThrows: false,
   pinnedAsked: 0,
@@ -112,6 +113,7 @@ vi.mock('./acp/codexConductorPolicy', () => ({ prepareCodexConductorPolicy: asyn
 } }))
 vi.mock('./acp/codexLauncher', () => ({ createCodexLauncher: (options: { settings: (userId: string, agentId: string) => { effort: string; network?: boolean }; systemPrompt: (userId: string, agentId: string, mode: unknown) => string }) => { state.codexSettings = options.settings; return { id: 'codex',
   plan: async (context: { userId: string; agentId: string; folder: { path: string; runtimeMode?: unknown } }) => {
+    state.codexPlanned.push(context.agentId)
     if (state.utilityPlans) return { spec: { command: 'codex', args: [], env: { CODEX_CONFIG: JSON.stringify({ developer_instructions: options.systemPrompt(context.userId, context.agentId, context.folder.runtimeMode) }) }, cwd: context.folder.path, key: 'utility-key' }, init: { protocolVersion: 1 }, session: { mcpServers: [] }, setup: {} }
     state.ran.push('codex'); state.developmentPaths.push(context.folder.path)
     state.runtimeModes.push(context.folder.runtimeMode)
@@ -465,13 +467,16 @@ describe('driverFor', () => {
     state.development = true
     expect(state.codexSettings?.('user-1', 'builder')).toMatchObject({ approval: 'ask', network: true })
   })
-  it('keeps the network off for every other Codex launch', () => {
+  it('gives a folder agent the network in both modes, and keeps it off for a conductor', () => {
+    // A folder agent's scripts call live APIs; a conductor's sandbox stays
+    // closed. Mutation: drop `network` from the folder branch and the first two fail.
+    vi.mocked(desktopStateService.read).mockReturnValue({ codexApproval: 'ask' } as never)
+    expect(state.codexSettings?.('user-1', 'folder:aaa')).toMatchObject({ approval: 'ask', network: true })
+    vi.mocked(desktopStateService.read).mockReturnValue({ codexApproval: 'auto' } as never)
+    expect(state.codexSettings?.('user-1', 'folder:aaa')).toMatchObject({ approval: 'auto', network: true })
     state.liveRows = [{ ...folderRow('codex'), id: 'conductor:codex', source: 'local', enabled: true,
       driverConfig: { launcher: 'codex', conductorChatId: 'chat-codex', conductorEngine: 'codex', cwd: '/owned/chat-codex', conductorPrompt: 'Chat' } } as AgentRow]
     expect(state.codexSettings?.('user-1', 'conductor:codex').network).toBeUndefined()
-    vi.mocked(desktopStateService.read).mockReturnValue({ codexApproval: 'auto' } as never)
-    expect(state.codexSettings?.('user-1', 'folder:aaa')).toMatchObject({ approval: 'auto' })
-    expect(state.codexSettings?.('user-1', 'folder:aaa').network).toBeUndefined()
   })
   it.each([['simple', 'low'], ['medium', 'medium'], ['complex', 'high'], [undefined, 'medium']])('gives a chat runtime of %s effort Codex %s effort', (complexity, effort) => {
     state.liveRows = [{ ...folderRow('codex'), id: 'conductor:codex', source: 'local', enabled: true,
@@ -712,6 +717,53 @@ describe('the Antigravity folder policy’s inputs', () => {
     state.utilityEngine = 'antigravity'
     const utility = await prepareAiFunctionRuntime('user-1', 'Summarize.', false)
     expect(state.agySettings!('user-1', utility.poolKey)).not.toHaveProperty('autoApprove')
+  })
+})
+
+describe('the Codex folder policy’s inputs', () => {
+  beforeEach(() => {
+    state.pinnedFolders = ['/cache/catalog/word-count']; state.pinnedThrows = false; state.pinnedAsked = 0; state.codexPlanned = []
+    vi.mocked(desktopStateService.read).mockReturnValue({ codexApproval: 'ask' } as never)
+  })
+  const settings = (agentId = 'folder:aaa'): unknown => state.codexSettings!('user-1', agentId)
+
+  it('gives a kit agent on Ask its pinned skills’ folders, and a bare one none', () => {
+    // Mutation: drop `autoApprove` from the folder branch and no Codex ask is settled.
+    expect(settings()).toMatchObject({ approval: 'ask', network: true, autoApprove: { scriptRoots: ['/cache/catalog/word-count'] } })
+    state.kind = 'bare'
+    expect(settings()).toMatchObject({ approval: 'ask', autoApprove: { scriptRoots: [] } })
+  })
+
+  it('gives no policy on Automatic', () => {
+    vi.mocked(desktopStateService.read).mockReturnValue({ codexApproval: 'auto' } as never)
+    expect(settings()).not.toHaveProperty('autoApprove')
+  })
+
+  it('gives neither policy nor network to a conductor, and no policy to a build session', () => {
+    state.liveRows = [{ ...folderRow('codex'), id: 'conductor:codex', source: 'local', enabled: true,
+      driverConfig: { launcher: 'codex', conductorChatId: 'chat-codex', conductorEngine: 'codex', cwd: '/owned/chat-codex', conductorPrompt: 'Chat' } } as AgentRow]
+    expect(settings('conductor:codex')).not.toHaveProperty('autoApprove')
+    expect(settings('conductor:codex')).not.toHaveProperty('network')
+    state.liveRows = []
+    state.development = true
+    expect(settings()).not.toHaveProperty('autoApprove')
+  })
+
+  it('gives neither to a chat runtime or an AI function', async () => {
+    state.utilityPlans = true
+    const agent: AgentRow = { ...folderRow('codex'), id: 'conductor:codex', source: 'local', enabled: true,
+      driverConfig: { launcher: 'codex', conductorChatId: 'chat-codex', conductorEngine: 'codex', cwd: '/owned/chat-codex', conductorPrompt: 'Chat' } }
+    state.liveRows = [agent]
+    await acpLauncherFor('codex')!.plan({ userId: 'user-1', agentId: agent.id, folder: {
+      name: 'Chat', slug: 'chat', description: '', path: '/owned/chat-codex', kind: 'bare', runtimeMode: 'isolated' } })
+    const runtime = settings(state.codexPlanned.at(-1)!)
+    expect(runtime).not.toHaveProperty('autoApprove')
+    expect(runtime).not.toHaveProperty('network')
+    state.liveRows = []
+    state.utilityEngine = 'codex'
+    const utility = await prepareAiFunctionRuntime('user-1', 'Summarize.', false)
+    expect(settings(utility.poolKey)).not.toHaveProperty('autoApprove')
+    expect(settings(utility.poolKey)).not.toHaveProperty('network')
   })
 })
 

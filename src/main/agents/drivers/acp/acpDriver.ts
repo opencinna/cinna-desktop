@@ -102,6 +102,7 @@ import { CONTEXT_CATEGORIES_KNOWN, type ContextMeasurement, type SessionTelemetr
 import { isRefusal, newSessionParams, type AcpLaunchPlan, type AcpLauncher } from './acpLaunchers'
 import type { VaultEngine } from '../../../../shared/vault/protocol'
 import { antigravityAutoApproves } from './antigravityAutoApproval'
+import { codexAutoApproves } from './codexAutoApproval'
 import { mintAcpRequestId, pickPermissionOption, toAcpPermissionRequest } from './acpPermissions'
 import { permissionAsQuestion, permissionQuestionAnswer, toElicitationContent, toInputQuestions, type AcpPermissionQuestion } from './acpQuestions'
 import type { AcpConnection, AcpLauncherId, AcpProcessPool, AcpSessionHandlers, AcpWaitReason } from './types'
@@ -3659,6 +3660,15 @@ async function answerPermission(
   if (ctx.launcherId === 'antigravity' && ctx.plan.autoApprove &&
     antigravityAutoApproves(ctx.plan.autoApprove, params.toolCall)) {
     logger.debug('settled an Antigravity ask from the folder policy', { agentId: agent.id, kind: params.toolCall.kind ?? null })
+    return selected('allow')
+  }
+  // A Codex folder agent on Ask: an escalated command that is its own script or
+  // a read-only command in its folder, asking for no extra permissions or
+  // network host, is settled the same way, by the same rule — allow once,
+  // nothing written. Edits are not: the sandbox already writes in the folder.
+  if (ctx.launcherId === 'codex' && ctx.plan.autoApprove &&
+    codexAutoApproves(ctx.plan.autoApprove, params.toolCall)) {
+    logger.debug('settled a Codex ask from the folder policy', { agentId: agent.id, kind: params.toolCall.kind ?? null })
     return selected('allow')
   }
   let granted = false

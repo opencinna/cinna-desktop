@@ -200,6 +200,22 @@ describe('Codex ACP launcher', () => {
     expect(build.spec.key).not.toBe(plain.spec.key)
   })
 
+  it('puts the folder policy on the plan on Ask only, and never in the process key', async () => {
+    // Read per ask from the turn's plan (`codexAutoApproval.ts`); it never
+    // reaches the process. Mutation: drop the spread and no ask is settled; key it and a changed skill set restarts the process.
+    const autoApprove = { scriptRoots: ['/cache/skill'], workshopKit: '/ws/.cinna-kit', dashboardsCheckScript: '/app/check.py', dashboardsDesign: '/app/design' }
+    const ask = await createCodexLauncher(deps({ settings: () => ({ model: null, effort: 'medium', approval: 'ask', network: true, autoApprove }) })).plan(context)
+    const other = await createCodexLauncher(deps({ settings: () => ({ model: null, effort: 'medium', approval: 'ask', network: true, autoApprove: { scriptRoots: [] } }) })).plan(context)
+    const auto = await createCodexLauncher(deps({ settings: () => ({ model: null, effort: 'medium', approval: 'auto', network: true, autoApprove }) })).plan(context)
+    const none = await createCodexLauncher(deps()).plan(context)
+    if (isRefusal(ask) || isRefusal(other) || isRefusal(auto) || isRefusal(none)) throw new Error('refused')
+    expect(ask.autoApprove).toEqual({ folder: '/tmp/agent', ...autoApprove })
+    expect(auto).not.toHaveProperty('autoApprove')
+    expect(none).not.toHaveProperty('autoApprove')
+    expect(other.spec.key).toBe(ask.spec.key)
+    expect(ask.spec.env.CODEX_CONFIG).not.toContain('/cache/skill')
+  })
+
   it('passes the chosen model and uses automatic review only when selected', async () => {
     const plan = await createCodexLauncher(deps({ settings: () => ({ model: 'my-model', effort: 'high', approval: 'auto' }) })).plan(context)
     if (isRefusal(plan)) throw new Error(plan.error)

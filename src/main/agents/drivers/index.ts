@@ -1004,15 +1004,23 @@ const acpLaunchers: Partial<Record<AcpLauncherId, AcpLauncher>> = {
       if (conductor && isChatConductor(conductor)) return { model: conductorContext(conductor).modelId, effort: codexEffortForComplexity(conductorContext(conductor).complexity), approval: 'ask' }
       const development = desktopFeatures.developmentAgentContext(userId, agentId)
       // A build session drives `cinna` against Cinna Core, which the `workspace-write`
-      // sandbox's network-off would refuse; it alone gets the network. Approval stays `ask`.
+      // sandbox's network-off would refuse, so it gets the network, as a folder
+      // agent does below. Approval stays `ask`.
       if (development) return { model: null, effort: codexEffortForComplexity(development.complexity), approval: 'ask', network: true }
       const agent = localAgentService.get(userId, agentId)
       const model = typeof agent.runtime?.model === 'string' ? agent.runtime.model.trim() || null : null
+      const approval = desktopStateService.read(agent.path, agent.kind).codexApproval ?? 'ask'
       return {
         model,
         // A declared effort beside a declared model wins; otherwise the tier's.
         effort: codexEffortForRuntime(agent.runtime),
-        approval: desktopStateService.read(agent.path, agent.kind).codexApproval ?? 'ask'
+        approval,
+        // A folder agent's scripts call live APIs: its sandboxed commands get
+        // the network in both modes; writes stay confined to the workspace.
+        // The synthetic, utility and conductor branches above keep it off.
+        network: true,
+        // Only here, the folder agent's branch: every branch above asks about every escalation.
+        ...(approval === 'ask' ? { autoApprove: { scriptRoots: ownCommandScriptRoots(agent), ...workshopKitFor(agent), ...dashboardsCheckFor(userId, agentId), ...dashboardsDesignFor(userId, agentId) } } : {})
       }
     }
   }),

@@ -90,7 +90,7 @@ import {
 } from './types'
 import { airClientMeta } from './acpActivity'
 import { opencodeClientMeta } from './opencodeChildren'
-import type { AntigravityAutoApprovalPolicy } from './antigravityAutoApproval'
+import type { OwnCommandPolicy } from '../../../services/localAgents/ownCommandPolicy'
 import { RAW_SDK_MESSAGE_FILTER } from './acpSdkTelemetry'
 import type { CodexBinaryKnown } from './codexLauncher'
 import { ACP_TOOL_STALL_MS } from './acpToolStall'
@@ -264,13 +264,14 @@ export interface AcpLaunchPlan {
    */
   sessionCwd?: string
   /**
-   * Antigravity only, and only for a folder agent on **Ask for approval**: the
-   * folder and the pinned skills' folders the driver's permission gate reads
-   * to settle an in-folder edit, the agent's own script or a read-only command
-   * without asking (`antigravityAutoApproval.ts`). Absent everywhere else, so
-   * a chat runtime, an AI function, a conductor or a build session asks.
+   * Antigravity and Codex only, and only for a folder agent on **Ask for
+   * approval**: the folder and the pinned skills' folders the driver's
+   * permission gate reads to settle the agent's own script or a read-only
+   * command without asking (`antigravityAutoApproval.ts`, which also settles
+   * an in-folder edit; `codexAutoApproval.ts`). Absent everywhere else, so a
+   * chat runtime, an AI function, a conductor or a build session asks.
    */
-  autoApprove?: AntigravityAutoApprovalPolicy
+  autoApprove?: OwnCommandPolicy
   /**
    * The authentication the engine is expected to report
    * (`_auth/status_update`'s `kind`): Claude's `account` on the subscription,

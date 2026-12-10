@@ -568,11 +568,22 @@ function CodexApprovals({ agent }: { agent: LocalAgentDto }): React.JSX.Element 
   const save = useSetCodexApproval()
   const [error, setError] = useState<string | null>(null)
   return <>
-    <p className={PROSE}>
-      Codex can edit files in the agent folder. Access outside its sandbox and network access
-      require approval. Ask for approval sends those requests to this chat; Automatic lets
-      Codex’s reviewer decide. Both modes keep the workspace sandbox enabled.
-    </p>
+    {/* A vault agent's Codex is launched by the vault with its own config, and Cinna settles none of its asks: its sentence is unchanged. */}
+    {agent.vault ? (
+      <p className={PROSE}>
+        Codex can edit files in the agent folder. Access outside its sandbox and network access
+        require approval. Ask for approval sends those requests to this chat; Automatic lets
+        Codex’s reviewer decide. Both modes keep the workspace sandbox enabled.
+      </p>
+    ) : (
+      <p className={PROSE}>
+        Codex can edit files in the agent folder, and its sandboxed commands can reach the
+        network. Access outside the sandbox requires approval. Ask for approval sends those
+        requests to this chat, except the agent’s own scripts and read-only commands in its
+        folder, which run without asking; Automatic lets Codex’s reviewer decide. Both modes keep
+        the workspace sandbox enabled.
+      </p>
+    )}
     {agent.vault ? <VaultApproval agent={agent} labels={{ ask: 'Ask for approval', auto: 'Automatic' }} /> : (
     <div className="mt-3">
       <div className={settingsDropdownRowClass}>

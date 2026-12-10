@@ -16,7 +16,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { LocalAgentKind } from '../../../../shared/localAgents'
@@ -5668,8 +5668,70 @@ describe('an Antigravity folder agent’s asks under its folder policy', () => {
     await parks(world({ launcher: 'antigravity', script: editAsk(join(folder, 'notes', 'probe.txt')) }))
   })
 
-  it('reads the policy only for Antigravity', async () => {
+  it('settles no edit for Codex, whose sandbox already writes in the folder', async () => {
     await parks(world({ launcher: 'codex', script: editAsk(join(folder, 'notes', 'probe.txt')), autoApprove: { folder, scriptRoots: [] } }))
+  })
+})
+
+describe('a Codex folder agent’s escalated commands under its folder policy', () => {
+  let folder: string
+  beforeEach(() => {
+    folder = realpathSync(mkdtempSync(join(tmpdir(), 'codex-policy-')))
+    mkdirSync(join(folder, 'scripts'))
+    writeFileSync(join(folder, 'scripts', 'legal_helpdesk.py'), 'print(1)\n')
+  })
+  afterEach(() => rmSync(folder, { recursive: true, force: true }))
+
+  const OPTIONS = [
+    { optionId: 'accept', name: 'Yes, proceed', kind: 'allow_once' },
+    { optionId: 'acceptForSession', name: 'Yes, and don\'t ask again for this command in this session', kind: 'allow_always' },
+    { optionId: 'decline', name: 'No, continue without running it', kind: 'reject_once' }
+  ]
+  const SCREENSHOT = 'uv --cache-dir app-data/cache/uv run scripts/legal_helpdesk.py > app-data/cache/legal-helpdesk-live-summary.json'
+  /** codex-acp's `CommandReporter.permission`: the shell prefix stripped, the cwd, and `url` / `additionalPermissions` when asked. */
+  const commandAsk = (rawInput: Record<string, unknown>, title = 'Run command'): FakeAcpScript => ({ prompt: { emit: [{ kind: 'permission', options: OPTIONS,
+    toolCall: { toolCallId: 'c1', kind: 'execute', status: 'pending', title, rawInput, locations: [] } }] } })
+  const parks = async (w: World): Promise<void> => {
+    const running = w.run()
+    const asked = await askedFor(w)
+    expect(asked.request).toMatchObject({ kind: 'permission' })
+    pendingRequests.resolve(asked.requestId, { kind: 'permission', reply: 'reject' })
+    await running
+    expect(w.fake.answers('session/request_permission')[0].result).toEqual({ outcome: { outcome: 'selected', optionId: 'decline' } })
+  }
+
+  it('allows the agent\'s own script once, silently: no block, no grant', async () => {
+    // Mutation: drop the Codex branch in `answerPermission` and this ask parks.
+    const w = world({ launcher: 'codex', script: commandAsk({ command: SCREENSHOT, cwd: folder }), autoApprove: { folder, scriptRoots: [] } })
+    const result = await w.run()
+    expect(result.error).toBeUndefined()
+    expect(w.events.filter((event) => event.type === 'needs_input')).toEqual([])
+    expect(w.grants).toEqual([])
+    expect(w.fake.answers('session/request_permission')[0].result).toEqual({ outcome: { outcome: 'selected', optionId: 'accept' } })
+  })
+
+  it('still parks a command run outside the folder', async () => {
+    await parks(world({ launcher: 'codex', script: commandAsk({ command: SCREENSHOT, cwd: tmpdir() }), autoApprove: { folder, scriptRoots: [] } }))
+  })
+
+  it('still parks an ask for extra permissions', async () => {
+    await parks(world({ launcher: 'codex', script: commandAsk({ command: SCREENSHOT, cwd: folder, additionalPermissions: { network: { enabled: true } } }), autoApprove: { folder, scriptRoots: [] } }))
+  })
+
+  it('still parks an ask naming a url', async () => {
+    await parks(world({ launcher: 'codex', script: commandAsk({ command: SCREENSHOT, cwd: folder, url: 'https://api.example.com' }), autoApprove: { folder, scriptRoots: [] } }))
+  })
+
+  it('still parks a network ask', async () => {
+    await parks(world({ launcher: 'codex', script: commandAsk({ command: SCREENSHOT, cwd: folder }, 'socks5 network access to api.example.com'), autoApprove: { folder, scriptRoots: [] } }))
+  })
+
+  it('still parks when the plan carries no policy (Automatic, a chat runtime, a conductor, a build session)', async () => {
+    await parks(world({ launcher: 'codex', script: commandAsk({ command: SCREENSHOT, cwd: folder }) }))
+  })
+
+  it('reads the Codex rule only for Codex', async () => {
+    await parks(world({ launcher: 'claude', script: commandAsk({ command: SCREENSHOT, cwd: folder }), autoApprove: { folder, scriptRoots: [] } }))
   })
 })
 
