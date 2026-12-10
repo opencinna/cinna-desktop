@@ -610,7 +610,7 @@ function safeNameWord(word: string): string {
  * `output-<first word>.txt`.
  */
 export function commandOutputFilename(command: string): string {
-  const words = splitCommandLine(command.trim())
+  const words = splitCommandRedirect(command.trim())?.words
   const script = words ? scriptWord(words) : null
   if (script !== null) {
     const base = script.split(/[/\\]/).pop() ?? ''

@@ -60,6 +60,7 @@ describe('commandFirstWord', () => {
 describe('commandOutputFilename', () => {
   it('names an own script\'s output after the script, else after the first word', () => {
     expect(commandOutputFilename('uv run scripts/check_credentials.py --live')).toBe('output-check_credentials.txt')
+    expect(commandOutputFilename('uv --cache-dir app-data/cache/uv run scripts/check.py > app-data/cache/out.json')).toBe('output-check.txt')
     expect(commandOutputFilename('python3 scripts/a.b.py')).toBe('output-a.b.txt')
     expect(commandOutputFilename('./run.sh --x')).toBe('output-run.txt')
     expect(commandOutputFilename('ls -la')).toBe('output-ls.txt')
