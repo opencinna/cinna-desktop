@@ -257,6 +257,54 @@ describe('ownCommandRefusal', () => {
   })
 })
 
+describe('an own script\'s uv cache and output redirect', () => {
+  // The Codex ask that started it: uv's cache and the script's output both
+  // written under app-data/cache/, which does not exist yet. Mutation: judge
+  // no write target and the protected rows below run unasked; drop the
+  // redirect from the parser and the first test asks.
+  beforeAll(() => {
+    file(join(folder, 'scripts', 'legal_helpdesk.py'))
+    file(join(folder, 'AGENTS.md'))
+  })
+  const SCRIPT = 'uv --cache-dir app-data/cache/uv run scripts/legal_helpdesk.py'
+
+  it('runs the script with its cache and its output in the folder', () => {
+    expect(allowed(`${SCRIPT} > app-data/cache/legal-helpdesk-live-summary.json`)).toBe(true)
+    expect(allowed(`${SCRIPT} >> notes/log.txt`)).toBe(true)
+    expect(allowed('uv --cache-dir=app-data/cache/uv -q run scripts/legal_helpdesk.py')).toBe(true)
+  })
+
+  it.each([
+    ['a redirect to a protected folder', `${SCRIPT} > credentials/out`, OWN_COMMAND_REASONS.protected('credentials/out')],
+    ['a redirect to a secret file', `${SCRIPT} > .env`, OWN_COMMAND_REASONS.protected('.env')],
+    ['a redirect to an instruction file', `${SCRIPT} > AGENTS.md`, OWN_COMMAND_REASONS.protected('AGENTS.md')],
+    ['a redirect to a hidden file', `${SCRIPT} > notes/.hidden`, OWN_COMMAND_REASONS.protected('notes/.hidden')],
+    ['a redirect into the grant store', `${SCRIPT} > app-data/desktop/grants.json`, OWN_COMMAND_REASONS.protected('app-data/desktop/grants.json')],
+    ['a redirect through a symlink out of the folder', `${SCRIPT} > linked/x.json`, OWN_COMMAND_REASONS.outside('linked/x.json')],
+    ['a redirect out of the folder', `${SCRIPT} > ../x.json`, OWN_COMMAND_REASONS.outside('../x.json')],
+    ['a redirect to the folder itself', `${SCRIPT} > .`, OWN_COMMAND_REASONS.protected('.')],
+    ['a cache outside the folder', 'uv --cache-dir /tmp/x run scripts/legal_helpdesk.py', OWN_COMMAND_REASONS.outside('/tmp/x')],
+    ['a cache through a symlink out of the folder', 'uv --cache-dir linked/uv run scripts/legal_helpdesk.py', OWN_COMMAND_REASONS.outside('linked/uv')],
+    ['a cache in a hidden folder', 'uv --cache-dir .cache/uv run scripts/legal_helpdesk.py', OWN_COMMAND_REASONS.protected('.cache/uv')],
+    ['a missing script with a redirect', 'uv run scripts/missing.py > notes/x.txt', OWN_COMMAND_REASONS.scriptMissing('scripts/missing.py')],
+    ['a stderr redirect', `${SCRIPT} 2> err.log`, OWN_COMMAND_REASONS.notSimple],
+    ['stdout and stderr', `${SCRIPT} &> x`, OWN_COMMAND_REASONS.notSimple],
+    ['a pipe', `${SCRIPT} | tee x`, OWN_COMMAND_REASONS.notSimple],
+    ['a redirect to home', `${SCRIPT} > ~/x.json`, OWN_COMMAND_REASONS.notSimple],
+    ['two redirects', `${SCRIPT} > a.json > b.json`, OWN_COMMAND_REASONS.notSimple],
+    ['a stdin redirect', `${SCRIPT} < in`, OWN_COMMAND_REASONS.notSimple],
+    ['a redirect after a read-only basic', 'cat notes/a.txt > notes/b.txt', OWN_COMMAND_REASONS.notSimple],
+    ['an unknown uv global option', 'uv --directory /tmp run scripts/legal_helpdesk.py', OWN_COMMAND_REASONS.notOwn('uv')]
+  ])('refuses %s', (_name, line, expected) => {
+    expect(ownCommandRefusal(policy, folder, line)).toBe(expected)
+  })
+
+  it('judges the redirect from the command\'s cwd', () => {
+    expect(allowed('uv run ../scripts/legal_helpdesk.py > out.json', join(folder, 'notes'))).toBe(true)
+    expect(allowed('uv run ../scripts/legal_helpdesk.py > ../../out.json', join(folder, 'notes'))).toBe(false)
+  })
+})
+
 describe('the menu and the rule agree', () => {
   let caseFolder: string
   beforeAll(() => {

@@ -4,12 +4,22 @@
  * under an interpreter), or one of a few **read-only basics** on paths inside
  * the folder.
  *
- * Two features read it, so they cannot drift apart: Antigravity's
+ * Three features read it, so they cannot drift apart: Antigravity's
  * auto-approval settles a folder agent's `execute` asks by it
  * (`agents/drivers/acp/antigravityAutoApproval.ts`, which keeps its own edit
- * rule and reads the ask's rawInput), and a message's Run / Run in background
- * is checked against it before it runs (`services/userCommands`). Making it
- * stricter or looser changes both, on purpose.
+ * rule and reads the ask's rawInput), Codex's settles a folder agent's
+ * escalated `execute` asks on Ask for approval by it
+ * (`agents/drivers/acp/codexAutoApproval.ts`, which adds Codex's own checks
+ * on the ask), and a message's Run / Run in background is checked against it
+ * before it runs (`services/userCommands`). Making it stricter or looser
+ * changes all three, on purpose.
+ *
+ * An own script may carry uv's global options from a closed set before `run`
+ * (`--cache-dir` inside the folder and writable there) and **one** trailing
+ * output redirect, `> path` or `>> path`, whose target must be inside the
+ * folder and writable there (not hidden, not an instruction file, not
+ * `credentials/`, secrets or the grant store). The read-only basics take no
+ * redirect.
  *
  * The parser is pure and shared with the renderer (`shared/commandRun.ts`);
  * this module adds the filesystem, which is injectable for tests. **Fails
@@ -35,7 +45,8 @@ import {
   parseOptions,
   scriptWordIndex,
   searchShape,
-  splitCommandLine
+  splitCommandRedirect,
+  uvCacheDirs
 } from '../../../shared/commandRun'
 
 /** The agent's folder, and the folders of its pinned (catalog, marketplace) skills, whose scripts count as its own. */
@@ -311,18 +322,27 @@ export function ownCommandRefusal(
     const cwdSegments = segmentsIn(folder, realCwd)
     // A cwd in a protected folder (`credentials/`, `.cinna/`) would let `ls` list it.
     if (cwdSegments === null || isProtected(cwdSegments, 'read')) return OWN_COMMAND_REASONS.cwd
-    const words = splitCommandLine(line)
-    if (!words) return OWN_COMMAND_REASONS.notSimple
-    if (words.length === 0) return OWN_COMMAND_REASONS.empty
+    const split = splitCommandRedirect(line)
+    if (!split) return OWN_COMMAND_REASONS.notSimple
+    const { words, redirect } = split
+    if (words.length === 0) return redirect ? OWN_COMMAND_REASONS.notSimple : OWN_COMMAND_REASONS.empty
     const [command] = words
     if (ENV_ASSIGNMENT.test(command)) return OWN_COMMAND_REASONS.env
     const kit = realKit(policy, fs)
     const pack = realDesignPack(policy, fs)
     const readRoots = [kit, pack].filter((root): root is string => root !== null)
-    if (READ_ONLY_COMMANDS.has(command)) return readOnlyRefusal(folder, realCwd, command, words.slice(1), fs, readRoots)
-    if (command === 'sed') return sedPrintRefusal(folder, realCwd, words.slice(1), fs, readRoots)
-    if (command === 'cp' && pack !== null) return packCopyRefusal(folder, realCwd, pack, words.slice(1), fs)
-    return scriptRefusal(folder, realCwd, policy.scriptRoots, words, fs, kit, realCheckScript(policy, fs))
+    if (READ_ONLY_COMMANDS.has(command) || command === 'sed' || (command === 'cp' && pack !== null)) {
+      // The read-only basics and the pack copy take no redirect.
+      if (redirect) return OWN_COMMAND_REASONS.notSimple
+      if (READ_ONLY_COMMANDS.has(command)) return readOnlyRefusal(folder, realCwd, command, words.slice(1), fs, readRoots)
+      if (command === 'sed') return sedPrintRefusal(folder, realCwd, words.slice(1), fs, readRoots)
+      return packCopyRefusal(folder, realCwd, pack!, words.slice(1), fs)
+    }
+    const script = scriptRefusal(folder, realCwd, policy.scriptRoots, words, fs, kit, realCheckScript(policy, fs))
+    if (script !== null) return script
+    // Where the script's run writes besides its own folder: uv's cache, and the redirect's file.
+    const written = [...uvCacheDirs(words), ...(redirect ? [redirect.path] : [])]
+    return firstRefusal(written, (word) => writeTargetRefusal(folder, realCwd, word, fs))
   } catch {
     return OWN_COMMAND_REASONS.unreadable
   }
@@ -350,6 +370,22 @@ function scriptRefusal(folder: string, cwd: string, scriptRoots: readonly string
     if (segments !== null && segments.length > 0 && !segments.some((s) => s === '.git' || secretName(s))) return null
   }
   return OWN_COMMAND_REASONS.outside(word)
+}
+
+/**
+ * Why `word` (a redirect's file, uv's `--cache-dir`), resolved from `cwd`, is
+ * not somewhere the agent's own script may write unasked, or null when it is:
+ * inside the folder on real paths, not the folder itself, and not protected
+ * for a write (hidden, instruction files, `credentials/`, secrets, the grant
+ * store). A path that cannot be resolved (a dangling link) is refused.
+ */
+function writeTargetRefusal(folder: string, cwd: string, word: string, fs: OwnCommandFs): string | null {
+  const real = realPathOf(resolve(cwd, word), fs)
+  if (real === null) return OWN_COMMAND_REASONS.outside(word)
+  const segments = segmentsIn(folder, real)
+  if (segments === null) return OWN_COMMAND_REASONS.outside(word)
+  if (segments.length === 0 || isProtected(segments, 'write')) return OWN_COMMAND_REASONS.protected(word)
+  return null
 }
 
 /**

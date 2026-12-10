@@ -4,7 +4,7 @@
  * Pure, with no filesystem: the renderer decides the menu's items from it
  * synchronously when the menu opens, and main reuses the same parser for the
  * authoritative rule (`services/localAgents/ownCommandPolicy.ts`), which is
- * also the rule Antigravity's auto-approval uses. `looksAutoRunnable` is the
+ * also the rule Antigravity's and Codex's auto-approval use. `looksAutoRunnable` is the
  * disk-free half of that rule; main checks the rest against the agent's real
  * folder at run time and answers `needs_review` when it fails.
  */
@@ -34,12 +34,55 @@ export interface CommandWordSpan {
  * follows the script). Null exactly where `splitCommandLine` is.
  */
 export function splitCommandSpans(line: string): CommandWordSpan[] | null {
+  const split = splitSpans(line, false)
+  return split ? split.spans : null
+}
+
+/** The one output redirect {@link splitCommandRedirect} accepts: `> path` or `>> path` (`append`). */
+export interface CommandRedirect {
+  path: string
+  append: boolean
+}
+
+/** A simple command's words and its one trailing output redirect, if it has one. */
+export interface CommandWithRedirect {
+  words: string[]
+  redirect: CommandRedirect | null
+}
+
+/**
+ * {@link splitCommandLine} that also accepts **one** trailing output redirect,
+ * `> path` or `>> path` (the target may be glued: `>path`), and hands its
+ * target to the caller, which must judge where it writes. The `>` must follow
+ * whitespace — `2>`, `1>` or `word>` (a file-descriptor redirect, or one glued
+ * to the word before) are refused — and nothing but the target may follow it.
+ * Everything else stays refused: `<`, `&>`, `>&`, `>|`, a second redirect, a
+ * redirect before the last word, a target starting with `!`, and whatever
+ * `splitCommandLine` refuses. A caller that cannot judge the target uses
+ * `splitCommandLine`, which refuses every redirect.
+ */
+export function splitCommandRedirect(line: string): CommandWithRedirect | null {
+  const split = splitSpans(line, true)
+  if (!split) return null
+  const words = split.spans.map((span) => span.word)
+  if (split.redirectAt === null) return { words, redirect: null }
+  // Exactly one word, the target, after the `>`.
+  if (words.length !== split.redirectAt + 1) return null
+  const path = words[split.redirectAt]
+  if (path === '' || path.startsWith('!')) return null
+  return { words: words.slice(0, split.redirectAt), redirect: { path, append: split.append } }
+}
+
+function splitSpans(line: string, allowRedirect: boolean): { spans: CommandWordSpan[]; redirectAt: number | null; append: boolean } | null {
   if (/[\0-\x08\x0a-\x1f\x7f`]/.test(line)) return null
   const words: CommandWordSpan[] = []
   let word = ''
   let start = 0
   let inWord = false
   let quote: "'" | '"' | null = null
+  /** How many words precede the redirect's `>`, once one is seen. */
+  let redirectAt: number | null = null
+  let append = false
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]
     if (quote === "'") {
@@ -58,9 +101,17 @@ export function splitCommandSpans(line: string): CommandWordSpan[] | null {
       if (inWord) { words.push({ word, start, end: i }); word = ''; inWord = false }
       continue
     }
+    if (ch === '>' && allowRedirect && !inWord && redirectAt === null) {
+      redirectAt = words.length
+      if (line[i + 1] === '>') { append = true; i++ }
+      continue
+    }
     if (';&|<>()*?[{~^'.includes(ch)) return null
-    // `#` starts a comment, and `=` expands a command path in zsh, at the start of a word.
-    if (!inWord && (ch === '#' || ch === '=')) return null
+    // `#` starts a comment at the start of a word, and anywhere in one is a glob
+    // operator under zsh's `extendedglob` (`credentials#/t` writes `credentials/t`);
+    // `=` expands a command path in zsh at the start of a word.
+    if (ch === '#') return null
+    if (!inWord && ch === '=') return null
     if (!inWord) start = i
     inWord = true
     if (ch === "'" || ch === '"') { quote = ch; continue }
@@ -73,7 +124,7 @@ export function splitCommandSpans(line: string): CommandWordSpan[] | null {
   }
   if (quote !== null) return null
   if (inWord) words.push({ word, start, end: line.length })
-  return words
+  return { spans: words, redirectAt, append }
 }
 
 /**
@@ -88,6 +139,13 @@ export function shellQuote(word: string): string {
 
 export const INTERPRETERS: ReadonlySet<string> = new Set(['python', 'python3', 'node', 'bash', 'sh'])
 export const UV_RUN_FLAGS: ReadonlySet<string> = new Set(['--quiet', '-q', '--no-project'])
+/**
+ * The uv **global** options that may come before `run`, a closed set: any
+ * other option there fails the form. `--cache-dir` takes a value (`--cache-dir
+ * <dir>` or `--cache-dir=<dir>`), which {@link uvCacheDirs} hands to the rule
+ * to judge, since uv writes there.
+ */
+export const UV_GLOBAL_FLAGS: ReadonlySet<string> = new Set(['--quiet', '-q', '--no-progress', '--offline'])
 /** The read-only basics the own-command rule knows; their option tables live with the fs-aware rule. */
 export const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set(['ls', 'pwd', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'file', 'stat', 'find'])
 
@@ -110,14 +168,46 @@ export function scriptWordIndex(words: string[]): number | null {
   }
   if (INTERPRETERS.has(first)) return named(1)
   if (first === 'uv') {
-    if (words[1] !== 'run') return null
-    let i = 2
+    const globals = uvGlobals(words)
+    if (globals === null) return null
+    let i = globals.runAt + 1
     while (i < words.length && UV_RUN_FLAGS.has(words[i])) i++
     const next = words[i]
     if (next === 'python' || next === 'python3') return named(i + 1)
     return next !== undefined && !next.startsWith('-') && next.endsWith('.py') ? i : null
   }
   return first.includes('/') ? 0 : null
+}
+
+/**
+ * Where `run` is in a `uv [global options] run …` line, and the `--cache-dir`
+ * values given before it; null when the line is not that form or a word
+ * before `run` is outside {@link UV_GLOBAL_FLAGS} and `--cache-dir`.
+ */
+function uvGlobals(words: string[]): { runAt: number; cacheDirs: string[] } | null {
+  if (words[0] !== 'uv') return null
+  const cacheDirs: string[] = []
+  let i = 1
+  for (; i < words.length && words[i] !== 'run'; i++) {
+    const word = words[i]
+    if (UV_GLOBAL_FLAGS.has(word)) continue
+    let value: string | undefined
+    if (word === '--cache-dir') value = words[++i]
+    else if (word.startsWith('--cache-dir=')) value = word.slice('--cache-dir='.length)
+    else return null
+    if (value === undefined || value === '' || value.startsWith('-')) return null
+    cacheDirs.push(value)
+  }
+  return i < words.length ? { runAt: i, cacheDirs } : null
+}
+
+/**
+ * The `--cache-dir` values of a `uv … run` line (empty when it names none, or
+ * is not that form). uv writes its cache there, so the rule requires each to
+ * be inside the agent's folder.
+ */
+export function uvCacheDirs(words: string[]): string[] {
+  return uvGlobals(words)?.cacheDirs ?? []
 }
 
 /* ------------------------------------------------- read-only option tables */
@@ -298,21 +388,29 @@ function readOnlyLooksAllowed(command: string, args: string[]): boolean {
 /**
  * Whether the command could pass the own-command rule, judged without the
  * disk: one simple command that is the agent's own script on a relative path
- * with no `..`, or one of the read-only basics with options from their tables
+ * with no `..` (its `uv --cache-dir` and its one trailing `>`/`>>` target, if
+ * any, relative with no `..` too), or one of the read-only basics with options from their tables
  * (and, for a recursive search, a root that is not the folder itself). The
  * menu offers Run and Run in background only for these; main decides for real
  * at run time.
  */
 export function looksAutoRunnable(command: string): boolean {
-  const words = splitCommandLine(command.trim())
-  if (!words || words.length === 0) return false
+  const split = splitCommandRedirect(command.trim())
+  if (!split || split.words.length === 0) return false
+  const { words, redirect } = split
   const [first] = words
   if (ENV_ASSIGNMENT.test(first)) return false
-  if (READ_ONLY_COMMANDS.has(first)) return readOnlyLooksAllowed(first, words.slice(1))
+  // A redirect only after the agent's own script, never after a read-only basic.
+  if (READ_ONLY_COMMANDS.has(first)) return redirect === null && readOnlyLooksAllowed(first, words.slice(1))
   const script = scriptWord(words)
   if (script === null) return false
-  if (script.startsWith('/') || script.startsWith('\\')) return false
-  return !script.split(/[/\\]/).includes('..')
+  return [script, ...uvCacheDirs(words), ...(redirect ? [redirect.path] : [])].every(relativeInside)
+}
+
+/** A relative path with no `..`: what the disk-free check can say about "inside the folder". */
+function relativeInside(path: string): boolean {
+  if (path.startsWith('/') || path.startsWith('\\')) return false
+  return !path.split(/[/\\]/).includes('..')
 }
 
 /** Why a command does not look auto-runnable: several commands, or one the rule does not know to be safe. */
