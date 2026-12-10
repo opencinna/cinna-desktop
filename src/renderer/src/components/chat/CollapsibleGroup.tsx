@@ -10,10 +10,12 @@ export type CollapsibleStatus = 'pending' | 'done' | 'error'
 /**
  * Only tool-ish steps, the desktop's own `[Cinna]` messages (`cinna_notice`, a
  * blue dot, red for a failure) and an agent's info notices (`agent_notice`, a
- * blue dot) fold into a dots group. Thinking is a standalone block in every
- * mode: folded in, a long agent turn read as one row of dots.
+ * blue dot) fold into a dots group, and so does a permission ask that was
+ * allowed, once its turn is over (`permission`, a green dot) — an open,
+ * denied or live one stays a card. Thinking is a standalone block
+ * in every mode: folded in, a long agent turn read as one row of dots.
  */
-export type CollapsibleKind = 'tool_narration' | 'tool_call' | 'tool_result' | 'cinna_notice' | 'agent_notice'
+export type CollapsibleKind = 'tool_narration' | 'tool_call' | 'tool_result' | 'cinna_notice' | 'agent_notice' | 'permission'
 
 export interface CollapsibleGroupItem {
   key: string

@@ -6,6 +6,7 @@ import type { FakeAcpScript } from '../../src/main/agents/drivers/acp/testSuppor
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import { installFakeAcpEngine } from '../fixtures/fakeAcpEngine'
+import { expandPermissionDots } from '../fixtures/stepsGroup'
 
 const AGENT = 'Status Report Agent'
 const INITIAL = 'Initial status: cedar-2417'
@@ -191,6 +192,7 @@ test('a real ACP turn and saved tool replay never run the folder status command'
 
     await restart(cinna)
     await cinna.page.getByText(TITLE, { exact: true }).click()
+    await expandPermissionDots(cinna.page)
     await expect(cinna.page.getByText('Permission to run a command', { exact: true })).toBeVisible()
     await expect(cinna.page.getByText(COMMAND, { exact: true })).toHaveCount(1)
     await expect(cinna.page.getByRole('button', { name: 'Tool: bash', exact: true })).toHaveCount(1)

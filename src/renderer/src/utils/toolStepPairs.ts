@@ -157,6 +157,41 @@ export function keyToolInput(input?: Record<string, unknown>): string | undefine
   return clipText(value.trim(), INPUT_MAX_LINES, INPUT_MAX_CHARS).text
 }
 
+/** A call's command line (`command` or `cmd`, a string or an argv), when it has one. */
+function commandLine(input?: Record<string, unknown>): string | undefined {
+  const command = input?.command ?? input?.cmd
+  if (typeof command === 'string') return command.trim() || undefined
+  if (Array.isArray(command) && command.every((c) => typeof c === 'string')) return command.join(' ').trim() || undefined
+  return undefined
+}
+
+/**
+ * The name a tool call is shown under. Codex titles a shell call with its own
+ * command line, and that title is the part's tool name (`acpMessages.ts`), so
+ * the card said "Tool: ls -la" over a body repeating `ls -la`. A name that is
+ * only the call's command reads as `Shell`; every other name is kept.
+ */
+export function displayToolName(name: string | undefined, input?: Record<string, unknown>): string | undefined {
+  if (!name) return name
+  const command = commandLine(input)
+  if (!command) return name
+  const trimmed = name.trim()
+  const head = trimmed.endsWith('…') ? trimmed.slice(0, -1) : undefined
+  return trimmed === command || (head && head.length > 0 && command.startsWith(head)) ? 'Shell' : name
+}
+
+/**
+ * True when a call's narration is only the driver's `<name>: <input>` line
+ * (`describeAcpToolCall`) or the input itself — never a sentence that merely
+ * mentions it, which is the agent's own words.
+ */
+export function narrationRestatesInput(narration: string, toolName: string | undefined, input?: Record<string, unknown>): boolean {
+  const text = narration.trim()
+  const key = commandLine(input) ?? keyToolInput(input)
+  if (!text || !key) return false
+  return text === key || (!!toolName && text === `${toolName.trim()}: ${key}`)
+}
+
 function clipNarration(text: string): string | undefined {
   const trimmed = text.trim()
   if (!trimmed) return undefined
@@ -187,7 +222,7 @@ export function buildToolStepPreview(args: {
   const { call, outputs, running, focus } = args
   const preview: ToolStepPreview = { hasCall: !!call, status: 'done', focus }
   if (call) {
-    preview.toolName = call.toolName
+    preview.toolName = displayToolName(call.toolName, call.toolInput)
     preview.input = call.input !== undefined
       ? clipText(call.input, INPUT_MAX_LINES, INPUT_MAX_CHARS).text
       : keyToolInput(call.toolInput)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildToolStepPreview, clipText, keyToolInput, pairToolSteps, toolStepPreview, type ToolStepPart } from './toolStepPairs'
+import { buildToolStepPreview, clipText, displayToolName, keyToolInput, narrationRestatesInput, pairToolSteps, toolStepPreview, type ToolStepPart } from './toolStepPairs'
 
 const call = (toolId?: string, extra: Partial<ToolStepPart> = {}): ToolStepPart => ({ kind: 'tool', text: '', toolId, ...extra })
 const result = (toolId?: string, text = 'out', extra: Partial<ToolStepPart> = {}): ToolStepPart => ({ kind: 'tool_result', text, toolId, ...extra })
@@ -129,5 +129,33 @@ describe('toolStepPreview', () => {
     const started = performance.now()
     expect(buildToolStepPreview({ outputs: [{ text }] }).output!.startsWith('head')).toBe(true)
     expect(performance.now() - started).toBeLessThan(100)
+  })
+})
+
+describe('displayToolName', () => {
+  it('shows a Codex call titled with its own command line as Shell', () => {
+    expect(displayToolName('ls -la', { command: 'ls -la', cwd: '/a' })).toBe('Shell')
+    expect(displayToolName('git status…', { command: 'git status --short' })).toBe('Shell')
+    expect(buildToolStepPreview({ call: { toolName: 'ls', toolInput: { command: 'ls' } } }).toolName).toBe('Shell')
+  })
+
+  it('keeps every real tool name', () => {
+    expect(displayToolName('Bash', { command: 'ls' })).toBe('Bash')
+    expect(displayToolName("Read file 'a.ts'", { path: 'a.ts' })).toBe("Read file 'a.ts'")
+    expect(displayToolName(undefined, { command: 'ls' })).toBeUndefined()
+  })
+})
+
+describe('narrationRestatesInput', () => {
+  it('drops only the driver\'s own name: input line', () => {
+    expect(narrationRestatesInput('ls -la: ls -la', 'ls -la', { command: 'ls -la' })).toBe(true)
+    expect(narrationRestatesInput('Bash: ls -la', 'Bash', { command: 'ls -la' })).toBe(true)
+    expect(narrationRestatesInput('ls -la', 'Bash', { command: 'ls -la' })).toBe(true)
+  })
+
+  it('keeps a sentence that merely contains the input', () => {
+    expect(narrationRestatesInput('Check the tools folder', 'Bash', { command: 'ls' })).toBe(false)
+    expect(narrationRestatesInput('Checking whether `ls -la` shows .env', 'Bash', { command: 'ls -la' })).toBe(false)
+    expect(narrationRestatesInput('Look here.', 'Read', { path: '.' })).toBe(false)
   })
 })

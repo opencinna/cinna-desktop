@@ -78,6 +78,7 @@ import { focusChatComposer, useChatSearchStore } from '../../stores/chatSearch.s
 import { ChatSearchInChat } from './search/ChatSearchInChat'
 import { jumpToMessage } from './search/jumpToMessage'
 import {
+  type CollapsibleGroupItem,
   type RenderNode,
   groupConsecutiveCollapsibles
 } from './CollapsibleGroup'
@@ -998,6 +999,33 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
     }
     return null
   }, [isOpenRequest, isStreaming, settledInputRequestIds, answerPermission, answerQuestion, chatId])
+  /**
+   * An allowed permission ask in a finished turn, as a dot among the steps
+   * around it.
+   *
+   * Codex asks before most commands, so a turn read call dot, permission card,
+   * output dot, card, dot… — the card split every step's dots apart. An ask
+   * that was allowed is routine once its turn is over: it folds into the group
+   * like the call it belongs to, and its hover preview is the card.
+   *
+   * - **Never on the live stream.** A card the user just answered stays where
+   *   it is for the rest of the turn: folding it as "Allowed…" landed pulled
+   *   the transcript up under the pointer, and Codex's next ask could slide its
+   *   Allow button under a click (ux_rules §1). Only persisted turns fold.
+   * - **Only an allow.** A denial, an expiry or an ask nobody answered is why
+   *   a command did not run, and stays a card that says so.
+   * - Verbose mode keeps every card.
+   */
+  const allowedPermissionItem = useCallback((
+    key: string,
+    part: { toolName?: string; toolId?: string; toolInput?: Record<string, unknown> },
+    decision: string | undefined
+  ): CollapsibleGroupItem | null => {
+    if (verboseMode || !decision?.startsWith('Allowed') || !isPermissionRequestTool(part.toolName) || isOpenRequest(part.toolId)) return null
+    const node = renderRequestBlock(key, part, false, decision)
+    if (!node) return null
+    return { key, kind: 'permission', status: 'done', preview: () => ({ card: node }), node }
+  }, [verboseMode, isOpenRequest, renderRequestBlock])
   /** What a subagent group needs from the transcript to show its asks answerable. */
   const subagentRender = useCallback((verbose: boolean, live = false): SubagentGroupRender => ({
     verbose,
@@ -1447,8 +1475,16 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
               p.kind === 'tool' &&
               (isAskUserQuestionTool(p.toolName) || isPermissionRequestTool(p.toolName))
             ) {
-              // Interactive prompt — never collapse it into a dots group;
-              // the user must be able to act on it directly.
+              // Interactive prompt — never collapse it into a dots group
+              // while open; the user must be able to act on it directly.
+              const decision = pairResultIdx.get(idx) !== undefined
+                ? parts[pairResultIdx.get(idx) as number].text
+                : undefined
+              const folded = allowedPermissionItem(k, p, decision)
+              if (folded) {
+                renderNodes.push({ slot: 'collapsible', item: folded })
+                return
+              }
               renderNodes.push({
                 slot: 'plain',
                 key: k,
@@ -1610,7 +1646,7 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
       tail: renderNodes.slice(tailStart)
     }
   }, [messages, verboseMode, chatId, rootAgentId, agentNameById, artifactCardsByMessage, artifactsSupport.instanceName,
-    activeBriefKey, activeQuestionMsgId, animateMessageId, fileRefScopeFor, renderRequestBlock, subagentRender])
+    activeBriefKey, activeQuestionMsgId, animateMessageId, fileRefScopeFor, renderRequestBlock, allowedPermissionItem, subagentRender])
   const persistedUserCount = useMemo(
     () => messages.reduce((n, m) => (m.role === 'user' ? n + 1 : n), 0),
     [messages]

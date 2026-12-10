@@ -1,3 +1,4 @@
+import { expandPermissionDots } from '../fixtures/stepsGroup'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { existsSync, realpathSync } from 'node:fs'
@@ -283,6 +284,7 @@ test('the starred OpenCode runtime starts an unattached workspace chat whose Alw
 
   await test.step('Always allow answers the ask and says it is kept for this chat', async () => {
     await always.click()
+    await expandPermissionDots(page)
     await expect(page.getByText('Allowed, and remembered for this chat.', { exact: true })).toBeVisible()
     await expect(replies).toHaveCount(1)
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
@@ -328,6 +330,7 @@ test('the starred OpenCode runtime starts an unattached workspace chat whose Alw
     expect(acp.received('session/new').map((entry) => realpathSync(String(entry.params?.cwd))))
       .toEqual([firstChatId, second.id].map((id) => realpathSync(join(cinna.sandbox.userData, 'chat-conductors', id))))
     await allowOnce.click()
+    await expandPermissionDots(page)
     await expect(page.getByText('Allowed once.', { exact: true })).toBeVisible()
     await expect(replies).toHaveCount(1)
     expect(acp.answers('session/request_permission')).toHaveLength(3)

@@ -12,7 +12,7 @@ import {
 import { formatRelativeFromDate } from '../../../utils/cinnaTime'
 import { unwrapIpcError } from '../../../utils/ipcError'
 import { DESKTOP_STATE_FILE } from '../../../../../shared/kit/manifest'
-import { describePermissionAction } from '../../../../../shared/localAgentRequests'
+import { describePermissionAction, describePermissionResource, describePermissionResourceLine } from '../../../../../shared/localAgentRequests'
 import {
   bareInstructionsFileList,
   type BareInstructionsFile,
@@ -54,6 +54,12 @@ const ERROR_SLOT = 'mt-1 h-[1lh] truncate text-[13px] text-[var(--color-danger)]
 
 /** The key `revoking` holds while "Forget all" is the button in flight. */
 const ALL = '\u0000all'
+
+/** A remembered command's folder and extra scope, the muted line under it in the permission card too. */
+function grantWhere(action: string, pattern: string): string | undefined {
+  const shown = describePermissionResource(action, pattern)
+  return [shown.cwd && `in ${shown.cwd}`, shown.note].filter(Boolean).join(' · ') || undefined
+}
 
 /**
  * When a rule was granted, in the form that reads at that distance.
@@ -301,10 +307,15 @@ export function PermissionsCard({ agent }: { agent: LocalAgentDto }): React.JSX.
                       </span>
                     ) : (
                       <span className="ml-1.5 font-mono text-[12px] text-[var(--color-text-secondary)] break-all">
-                        {grant.pattern}
+                        {describePermissionResource(grant.action, grant.pattern).text}
                       </span>
                     )}
                   </div>
+                  {grant.pattern !== '*' && grantWhere(grant.action, grant.pattern) && (
+                    <div className="text-[12px] text-[var(--color-text-muted)] break-all">
+                      {grantWhere(grant.action, grant.pattern)}
+                    </div>
+                  )}
                   {grant.decidedAt > 0 && (
                     <div className="text-[12px] text-[var(--color-text-muted)]">
                       Allowed {whenGranted(grant.decidedAt, now)}
@@ -315,7 +326,7 @@ export function PermissionsCard({ agent }: { agent: LocalAgentDto }): React.JSX.
                   disabled={forget.isPending}
                   onClick={() => revoke(grant.key)}
                   aria-label={`Forget permission to ${describePermissionAction(grant.action)}: ${
-                    grant.pattern === '*' ? 'anywhere' : grant.pattern
+                    grant.pattern === '*' ? 'anywhere' : describePermissionResourceLine(grant.action, grant.pattern)
                   }`}
                   title="Ask again next time"
                 >

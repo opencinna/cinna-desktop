@@ -6,6 +6,7 @@ import { installFakeAcpEngine, type FakeAcpEngine } from '../fixtures/fakeAcpEng
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import { openTaskChat } from '../fixtures/tasksView'
 import type { TaskStatus } from '../../src/shared/taskStatus'
+import { expandPermissionDots } from '../fixtures/stepsGroup'
 
 /**
  * The Inbox: a job run parks on a permission ask, the user walks away from the
@@ -356,6 +357,7 @@ test('a job parks on a permission ask, the user answers it in the Inbox, and the
     await expect(page.locator('[role="status"]:not([data-task-composer] *)')).toHaveCount(0)
 
     await openTaskChat(page)
+    await expandPermissionDots(page)
     await expect(page.getByText('Permission to run a command', { exact: true })).toBeVisible()
     await expect(page.getByText('rm -rf build', { exact: true })).toBeVisible()
     await expect(page.getByText('Allowed once.', { exact: true })).toBeVisible()

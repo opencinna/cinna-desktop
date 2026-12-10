@@ -6,6 +6,7 @@ import { useUIStore } from '../../stores/ui.store'
 import { ToolCallSummary } from './ToolCallSummary'
 import { ApplyPatchBlock } from './ApplyPatchBlock'
 import { parsePatch } from '../../utils/applyPatch'
+import { displayToolName, narrationRestatesInput } from '../../utils/toolStepPairs'
 import { DisclosureBlock } from './DisclosureBlock'
 
 interface ToolNarrationBlockProps {
@@ -37,6 +38,8 @@ export function ToolNarrationBlock({
 }: ToolNarrationBlockProps): React.JSX.Element {
   const verboseMode = useUIStore((s) => s.verboseMode)
   const hasStructured = !!(toolName && toolInput)
+  // `Shell` for a Codex call named after its own command line.
+  const shownName = displayToolName(toolName, toolInput)
 
   // OpenCode / Codex `apply_patch` gets a dedicated git-diff view instead of
   // the generic key:value tool renderer. The single parse doubles as the guard:
@@ -68,11 +71,11 @@ export function ToolNarrationBlock({
       icon={<Wrench size={11} className="shrink-0" />}
       header={
         showStructuredHeader ? (
-          <ToolCallSummary name={toolName!} input={toolInput} variant="inline" />
+          <ToolCallSummary name={shownName!} input={toolInput} variant="inline" />
         ) : toolName ? (
           <>
             <span className="font-medium">Tool: </span>
-            <span className="font-mono">{toolName}</span>
+            <span className="font-mono">{shownName}</span>
           </>
         ) : (
           <span className="font-medium">Tool</span>
@@ -90,12 +93,13 @@ export function ToolNarrationBlock({
       >
         {hasStructured && (
           <div className="rounded border border-[var(--color-border)]/60 bg-[var(--color-bg)] p-2">
-            <ToolCallSummary name={toolName!} input={toolInput} variant="block" />
+            <ToolCallSummary name={shownName!} input={toolInput} variant="block" />
           </div>
         )}
         {/* Keep the model's narration text below the structured summary so
             the user can still read any surrounding prose. */}
-        {!!content && !isSlashCommandEcho() && (
+        {/* A narration that only restates the call (`Shell: ls`) under its own summary says nothing new. */}
+        {!!content && !isSlashCommandEcho() && !(hasStructured && narrationRestatesInput(content, toolName, toolInput)) && (
           <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{content}</Markdown>
         )}
       </div>

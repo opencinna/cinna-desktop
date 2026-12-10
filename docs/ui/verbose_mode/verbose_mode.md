@@ -47,7 +47,7 @@ A global UI preference that toggles between a **compact** (default) chat view �
 ### Tool narration headers (A2A structured tool input)
 
 1. The Cinna backend tags `tool`-kind parts with `cinna.tool_name` and (optionally) `cinna.tool_input` — see [A2A Streaming Pipeline](../../agents/agents/streaming_pipeline.md)
-2. **Compact mode**: the always-visible `ToolNarrationBlock` header reads `Tool: <toolName>` — same minimal label used when structured input is unavailable. Clicking to expand still reveals the full structured input block underneath the narration text.
+2. **Compact mode**: the always-visible `ToolNarrationBlock` header reads `Tool: <toolName>` — same minimal label used when structured input is unavailable. A Codex shell call, whose tool name is its own command line, reads `Tool: Shell` (`displayToolName`). Clicking to expand still reveals the full structured input block underneath the narration text.
 3. **Verbose mode**: the header replaces the minimal label with a compact one-line tool-call summary (`name(arg: value, …)`) rendered by `ToolCallSummary`. Expanded body is identical to compact mode.
 4. Toggling verbose updates already-mounted headers immediately (the component subscribes to the store directly).
 

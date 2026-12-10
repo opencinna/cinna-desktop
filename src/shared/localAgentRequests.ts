@@ -298,6 +298,81 @@ export function isPermissionGranted(
 }
 
 /**
+ * A permission resource as a person reads it: the thing asked about, and where.
+ *
+ * **Display only.** Codex and Antigravity commands are stored as one JSON
+ * resource on purpose (`acpPermissions.ts`): the command, its folder and any
+ * extra privileges are one indivisible grant scope, so the string itself must
+ * stay what is matched and remembered. Showing that string put
+ * `{"rawInput":{"command":…}}` in the transcript. This reads the command and
+ * folder back out of it; anything it does not recognise is returned verbatim,
+ * so an unknown shape still shows everything the grant covers.
+ */
+export function describePermissionResource(
+  action: string,
+  resource: string
+): { text: string; cwd?: string; note?: string } {
+  if ((action !== 'codex:execute' && action !== 'antigravity:execute') || !resource.startsWith('{')) {
+    return { text: resource }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(resource)
+  } catch {
+    return { text: resource }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { text: resource }
+  const outer = parsed as Record<string, unknown>
+  const input = action === 'codex:execute' ? outer.rawInput : outer
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return { text: resource }
+  const fields = input as Record<string, unknown>
+  const raw = fields.command ?? fields.cmd
+  const command = typeof raw === 'string'
+    ? raw
+    : Array.isArray(raw) && raw.every((part) => typeof part === 'string') ? raw.join(' ') : undefined
+  const title = typeof outer.title === 'string' && outer.title.trim() !== '' ? outer.title.trim() : undefined
+  const text = command?.trim() || title
+  if (!text) return { text: resource }
+  const cwd = typeof fields.cwd === 'string' && fields.cwd !== '' ? fields.cwd : undefined
+  // Codex's title is "Run command" for a plain command; anything else (a
+  // network host, extra privileges) is the part of the scope the command line
+  // does not show, so it stays visible.
+  const note = title && title !== text && title !== 'Run command'
+    ? wordCodexTitle(title)
+    : extraScope(fields)
+  return { text, ...(cwd ? { cwd } : {}), ...(note ? { note } : {}) }
+}
+
+/** {@link describePermissionResource} as one line: `ls · in /a · with extra permissions: network`. */
+export function describePermissionResourceLine(action: string, resource: string): string {
+  const { text, cwd, note } = describePermissionResource(action, resource)
+  return [text, cwd && `in ${cwd}`, note].filter(Boolean).join(' · ')
+}
+
+/** `socks5Tcp network access to host` → `network access to host (TCP)`; any other title as it is. */
+function wordCodexTitle(title: string): string {
+  const socks = /^socks5(tcp|udp) (network access to .+)$/i.exec(title)
+  return socks ? `${socks[2]} (${socks[1].toUpperCase()})` : title
+}
+
+/** What a command asks for beyond running, in words: `with extra permissions: network`. */
+function extraScope(fields: Record<string, unknown>): string | undefined {
+  const words: string[] = []
+  for (const [key, value] of Object.entries(fields)) {
+    if (['command', 'cmd', 'cwd'].includes(key)) continue
+    if (key === 'additionalPermissions' && value && typeof value === 'object' && !Array.isArray(value)) {
+      const kinds = Object.keys(value)
+      words.push(...(kinds.length > 0 ? kinds : ['extra']))
+    } else if (typeof value === 'string' && value !== '') {
+      words.push(`${key} ${value}`)
+    } else {
+      words.push(key)
+    }
+  }
+  return words.length > 0 ? `with extra permissions: ${words.join(', ')}` : undefined
+}
+
+/**
  * The engine's coarse action name as a phrase a person can read.
  *
  * `action` is OpenCode's vocabulary — `bash`, `webfetch`, `external_directory`

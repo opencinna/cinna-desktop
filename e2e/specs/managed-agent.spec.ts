@@ -1,3 +1,4 @@
+import { expandPermissionDots } from '../fixtures/stepsGroup'
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import { serveManaged, MANAGED_NAME, MANAGED_KEY, MANAGED_REMOTE_ID, MANAGED_ENVIRONMENT,
   MANAGED_WORKSPACE, FIRST_PROMPT, SECOND_PROMPT, BUDGET_PROMPT, UNCERTAIN_PROMPT,
@@ -101,6 +102,7 @@ test('Managed setup needs no folder; permission waits for acknowledgment, then t
   remote.releaseConfirmation(session().id)
   await expect(cinna.page.getByText(AFTER_PERMISSION, { exact: true })).toBeVisible()
   await expect(cinna.page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+  await expandPermissionDots(cinna.page)
   await expect(cinna.page.getByText('Allowed once.', { exact: true })).toBeVisible()
   const saved = await durable(cinna)
   expect(saved).toMatchObject({ asks: [{ status: 'answered', resolution: { kind: 'permission', reply: 'once' } }], checkpoint: { session_id: session().id, state: 'ready' } })

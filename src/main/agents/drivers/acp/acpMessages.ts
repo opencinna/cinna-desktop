@@ -87,6 +87,7 @@
 
 import {
   describePermissionAction,
+  describePermissionResource,
   PERMISSION_TOOL_NAME,
   QUESTION_TOOL_NAME,
   type LocalPermissionRequest
@@ -1191,6 +1192,11 @@ export function describeAcpToolCall(name: string, input?: Record<string, unknown
  * bridge, and the two must not be able to disagree.
  */
 export function describeAcpPermission(request: LocalPermissionRequest): string {
-  const what = request.resources.length > 0 ? request.resources.join(', ') : request.action
+  const what = request.resources.length > 0
+    ? request.resources.map((resource) => {
+      const shown = describePermissionResource(request.action, resource)
+      return shown.note ? `${shown.text} (${shown.note})` : shown.text
+    }).join(', ')
+    : request.action
   return `Permission needed to ${describePermissionAction(request.action)}: ${what}`
 }

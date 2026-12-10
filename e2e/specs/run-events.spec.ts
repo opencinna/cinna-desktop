@@ -7,6 +7,7 @@ import type { FakeAcpScript } from '../../src/main/agents/drivers/acp/testSuppor
 import { answerAgentsFolder, test, expect, type CinnaApp } from '../fixtures/app'
 import { installFakeAcpEngine, type FakeAcpEngine } from '../fixtures/fakeAcpEngine'
 import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
+import { expandPermissionDots } from '../fixtures/stepsGroup'
 
 /**
  * A folder agent that stops mid-turn to ask — permission, then a question —
@@ -339,6 +340,9 @@ test('a folder agent asks permission mid-turn, the user allows it, and the trans
 
   await test.step('Allow once reaches the agent as ACP’s own outcome, and the turn finishes', async () => {
     await allowOnce.click()
+    // The fake agent finishes at once, so the turn is persisted by the time the
+    // decision shows: it is a dot in the steps group, its card behind Expand.
+    await expandPermissionDots(page)
     await expect(page.getByText('Allowed once.', { exact: true })).toBeVisible()
     await expect(allowOnce).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Deny', exact: true })).toHaveCount(0)
@@ -352,6 +356,7 @@ test('a folder agent asks permission mid-turn, the user allows it, and the trans
     await expect.poll(() => decisions(cinna)).toEqual([{ text: 'Allowed once.', id: 'per_acp_*' }])
     await reopenChat(cinna, PERMISSION_PROMPT)
     const replay = cinna.page
+    await expandPermissionDots(replay)
     await expect(replay.getByText('Permission to run a command', { exact: true })).toBeVisible()
     await expect(replay.getByText('rm -rf build', { exact: true })).toBeVisible()
     await expect(replay.getByText('Allowed once.', { exact: true })).toBeVisible()
@@ -371,6 +376,7 @@ test('Always allow sends ACP once, saves the grant and durable answer before imm
   await expect.poll(() => acp.answers('session/request_permission').map(entry => entry.result))
     .toEqual([{ outcome: { outcome: 'selected', optionId: 'once' } }])
   await expect(cinna.page.getByText('Done, the folder is gone.', { exact: true })).toBeVisible()
+  await expandPermissionDots(cinna.page)
   await expect(cinna.page.getByText('Allowed, and remembered for this agent.', { exact: true })).toBeVisible()
   await expect(cinna.page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
   await expect.poll(() => decisions(cinna))
@@ -382,6 +388,7 @@ test('Always allow sends ACP once, saves the grant and durable answer before imm
   expect(rows).toEqual([{ id: expect.stringMatching(/^per_acp_/), status: 'answered',
     resolution: { kind: 'permission', reply: 'once', remembered: true } }])
   await reopenChat(cinna, PERMISSION_PROMPT)
+  await expandPermissionDots(cinna.page)
   await expect(cinna.page.getByText('Allowed, and remembered for this agent.', { exact: true })).toBeVisible()
   await expect(cinna.page.getByText('Done, the folder is gone.', { exact: true })).toBeVisible()
   await expect(cinna.page.getByRole('button', { name: 'Always allow', exact: true })).toHaveCount(0)

@@ -5,6 +5,7 @@ import { rememberReplyUncertainty, useReplyUncertainty } from '../../hooks/useRe
 import {
   describeGrantScope,
   describePermissionAction,
+  describePermissionResource,
   permissionGrantPatterns,
   type LocalPermissionRequest
 } from '../../../../shared/localAgentRequests'
@@ -154,14 +155,23 @@ export function PermissionRequestBlock({
           </div>
           {request.resources.length > 0 && (
             <ul className="mt-1 space-y-0.5">
-              {request.resources.map((resource, i) => (
-                <li
-                  key={i}
-                  className="text-[12px] font-mono text-[var(--color-text-secondary)] break-all"
-                >
-                  {resource}
-                </li>
-              ))}
+              {request.resources.map((resource, i) => {
+                // A command ask's resource is the grant's scope as JSON; the
+                // card shows the command and its folder, not the key.
+                const shown = describePermissionResource(request.action, resource)
+                return (
+                  <li key={i} className="min-w-0">
+                    <div className="text-[12px] font-mono text-[var(--color-text-secondary)] break-all">
+                      {shown.text}
+                    </div>
+                    {(shown.cwd || shown.note) && (
+                      <div className="text-[11px] text-[var(--color-text-muted)] break-all">
+                        {[shown.cwd && `in ${shown.cwd}`, shown.note].filter(Boolean).join(' · ')}
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
           )}
 

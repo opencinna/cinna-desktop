@@ -6,7 +6,7 @@ import { useAuthStore } from '../../stores/auth.store'
 import { useUIStore } from '../../stores/ui.store'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { parseCustomAgentConfig, type CustomAgentTestResult } from '../../../../shared/customAgents'
-import type { StoredPermissionGrant } from '../../../../shared/localAgentRequests'
+import { describePermissionResourceLine, type StoredPermissionGrant } from '../../../../shared/localAgentRequests'
 
 const FIELD = 'mt-1 w-full min-w-0 rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-2 text-xs text-[var(--color-text)] focus:outline-none focus:border-[var(--color-accent)] disabled:opacity-50'
 const BUTTON = 'min-w-28 rounded-md border border-[var(--color-border)] px-3 py-1.5 text-xs text-[var(--color-text)] hover:bg-[var(--color-bg-hover)] disabled:opacity-50'
@@ -110,7 +110,7 @@ export function CustomAgentModal({ agentId, remote = false, onClose }: { agentId
         </div>
         <div role="alert" className="h-12 overflow-y-auto [overflow-wrap:anywhere] text-[11px] leading-4 text-[var(--color-danger)]">{error}</div>
         <div className="flex justify-end gap-2">{agentId && <button type="button" className={BUTTON} disabled={!!busy} onClick={() => startChat(agentId)}>Start chat</button>}<button type="submit" className={`${BUTTON} bg-[var(--color-accent)] text-white`} disabled={!!busy || !result}>{busy === 'saving' ? 'Saving…' : agentId ? 'Save' : 'Add agent'}</button></div>
-        {agentId && <details className="border-t border-[var(--color-border)] pt-3 text-xs"><summary className="cursor-pointer font-medium text-[var(--color-accent)]">Remembered permissions ({grants.length})</summary><div className="mt-2 max-h-36 space-y-2 overflow-y-auto">{grants.length ? grants.map((grant) => <div key={grant.key} className="flex items-start gap-2"><span className="min-w-0 flex-1 break-all text-[11px]">{grant.action}: {grant.pattern}</span><button type="button" className="shrink-0 text-[11px] text-[var(--color-accent)] disabled:opacity-50" disabled={!!busy} onClick={() => void revoke(grant.key)}>Revoke</button></div>) : <p className="text-[11px] text-[var(--color-text-muted)]">No remembered permissions for this configuration.</p>}</div></details>}
+        {agentId && <details className="border-t border-[var(--color-border)] pt-3 text-xs"><summary className="cursor-pointer font-medium text-[var(--color-accent)]">Remembered permissions ({grants.length})</summary><div className="mt-2 max-h-36 space-y-2 overflow-y-auto">{grants.length ? grants.map((grant) => <div key={grant.key} className="flex items-start gap-2"><span className="min-w-0 flex-1 break-all text-[11px]">{grant.action}: {describePermissionResourceLine(grant.action, grant.pattern)}</span><button type="button" className="shrink-0 text-[11px] text-[var(--color-accent)] disabled:opacity-50" disabled={!!busy} onClick={() => void revoke(grant.key)}>Revoke</button></div>) : <p className="text-[11px] text-[var(--color-text-muted)]">No remembered permissions for this configuration.</p>}</div></details>}
       </form>
     </div>
   </div>, document.body)
