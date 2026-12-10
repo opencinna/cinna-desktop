@@ -37,6 +37,8 @@ e2e/playwright-report
 /build/vault-guest/
 /build/vault-dev-electron/
 /build/vault-guest-release/
+# make vault-release: the pinned guest downloaded for the release helper.
+/build/vault-release-guest/
 # make vault-upgrade-smoke: the previous release's worktree and its downloaded guest.
 /build/vault-upgrade/
 

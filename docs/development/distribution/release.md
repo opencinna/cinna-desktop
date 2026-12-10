@@ -19,7 +19,7 @@ Three independent things have to happen, in order:
 
 1. **Code signing** — every binary inside the `.app` is signed with your Apple **Developer ID Application** certificate. Proves the app came from you and hasn't been tampered with.
 2. **Notarization** — Apple scans your signed app for malware and returns a "ticket." Without this, macOS 10.15+ shows the "cannot be opened" dialog on first launch.
-3. **Stapling** — the notarization ticket is attached to the DMG so Gatekeeper can verify offline. `electron-builder` does this automatically after a successful notarization.
+3. **Stapling** — the notarization ticket is attached to the `.app` and to the DMG so Gatekeeper can verify offline. `electron-builder` does it for the `.app` only; the DMGs go through `npm run notarize:dmgs` (see [Also notarize the DMG containers](#also-notarize-the-dmg-containers)).
 
 `electron-builder` handles all three when the right credentials are present in your environment.
 
@@ -146,23 +146,23 @@ This script (defined in `package.json`) runs `electron-vite build && sh scripts/
 2. Discover ACP dependencies and prepare target-native payloads, package the app for both `x64` and `arm64`, and validate required ACP manifests and Canvas payloads in each shipped unpacked tree (hooks in `electron-builder.yml`; see [Packaged Runtime Dependencies](packaged_runtime.md)).
 3. Sign every binary with your Developer ID cert.
 4. Upload to Apple's notary service and wait (typically 2–10 min per arch).
-5. Staple the notarization ticket onto the DMG.
+5. Staple the notarization ticket onto the `.app`, then build the DMGs around it (the DMG containers themselves are not notarized — see below).
 6. Write artifacts to `dist/`.
 
 First build will be the slowest because Apple notary needs the full upload; subsequent ones are quicker.
 
-### Also notarize the DMG containers (post-build step)
+### Also notarize the DMG containers
 
-`electron-builder` with `notarize: true` only notarizes the `.app` *inside* the DMG, not the outer DMG container. The app will work fine when dragged to /Applications (the inner `.app` has its stapled ticket), but for a clean download experience — and so `xcrun stapler validate <dmg>` passes — submit each DMG for notarization separately after the build:
+`electron-builder` with `notarize: true` only notarizes the `.app` *inside* the DMG, not the outer DMG container. The app works when dragged to /Applications (the inner `.app` has its stapled ticket), but a downloaded DMG is only clean for Gatekeeper — and `xcrun stapler validate <dmg>` only passes — once the container is notarized and stapled too:
 
 ```bash
 source ~/.cinna-desktop-signing.env
 npm run notarize:dmgs
 ```
 
-The `notarize:dmgs` script (in `package.json`) loops over every `dist/cinna-desktop-*.dmg`, submits it to Apple notary with `--wait`, and staples the returned ticket. Each DMG submission takes ~2–5 min. Expect `status: Accepted` from notarytool, then `The staple and validate action worked!` from stapler.
+The `notarize:dmgs` script (in `package.json`) loops over every `dist/cinna-desktop-*.dmg`, submits it to Apple notary with `--wait`, and staples the returned ticket. Each DMG submission takes ~2–5 min. Expect `status: Accepted` from notarytool, then `The staple and validate action worked!` from stapler. The loop's exit code is the last DMG's only, so read every line.
 
-> If you want a single command that does build + DMG-notarize in one go, run: `npm run build:mac && npm run notarize:dmgs`.
+For a local build that is all. For a release it is [step 3a](#3a-notarize-and-staple-the-dmgs-before-publishing) of the runbook: `release:mac` has already uploaded the unstapled DMGs, and stapling changes their bytes, so the step also rebuilds their blockmaps and their `latest-mac.yml` entries and replaces the draft's copies.
 
 ### Voice input helper
 
@@ -286,17 +286,19 @@ Once you have signed+notarized DMGs in `dist/`:
 
 ## Releasing & auto-update
 
-Auto-update is wired up via `electron-updater` (in `src/main/host/desktop/updater.ts`) and `electron-builder`'s GitHub publish provider. Each release goes through the same 8-step runbook below.
+Auto-update is wired up via `electron-updater` (in `src/main/host/desktop/updater.ts`) and `electron-builder`'s GitHub publish provider. Each release goes through the same 9-step runbook below.
 
 At a glance:
 1. **Pre-flight** — clean tree on `main`, typecheck/build/dev sanity-checks pass.
 2. **Bump version** — `npm version patch|minor|major` commits + tags.
 3. **Build, sign, notarize, upload** — `npm run release:mac` produces a GitHub **draft** release with both DMGs + manifest.
+   3a. **Notarize the DMGs** — `npm run notarize:dmgs`, rebuild the DMG blockmaps and manifest entries, replace them on the draft.
 4. **Push** the version-bump commit **and the tag** — `git push --follow-tags`. This is what triggers...
 5. **Linux build (automated)** — GitHub Actions runs on `ubuntu-latest`, appends `.AppImage` + `.deb` to the same release.
 6. **Verify the draft** — `gh release view`, isolated packaged runtime checks on compatible hosts, optional download-and-launch smoke test.
 7. **(Optional) Test auto-update** before users see it.
 8. **Write notes & publish** — `gh release edit ... --draft=false`.
+9. **Clean up** — local build output, vault leftovers, stray drafts.
 
 ### One-time setup: GitHub token
 
@@ -392,6 +394,41 @@ Watch the log for `notarization successful` (twice — once per arch) and final 
 
 > ⚠️ **electron-builder does NOT push the git tag.** A *draft* release only reserves the tag name on GitHub — no git ref is created until the release is published. So nothing is watching for `v*` yet, and the Linux workflow stays idle until you push the tag yourself in step 4. (Verify with `git ls-remote --tags origin v${version}` — empty at this point is expected.)
 
+#### 3a. Notarize and staple the DMGs before publishing
+
+`release:mac` notarizes the `.app`s but not the DMG containers around them (see [Also notarize the DMG containers](#also-notarize-the-dmg-containers)), and it has already uploaded those DMGs, their `.blockmap`s and `latest-mac.yml` to the draft. Notarize the local copies, then replace all three on the draft — the draft must never be published with the unstapled DMGs:
+
+```bash
+# Same shell as step 3 (signing env sourced). Both DMGs must print status: Accepted
+# and "The staple and validate action worked!"
+npm run notarize:dmgs
+for f in dist/cinna-desktop-*.dmg; do xcrun stapler validate "$f" || echo "NOT STAPLED: $f"; done
+
+# Stapling appended the ticket to each DMG, so its .blockmap and its sha512/size in
+# dist/latest-mac.yml describe the old bytes. Rebuild both with electron-builder's own
+# blockmap code; the zip entries and the top-level path/sha512 (the zip) stay as they are.
+node -e '
+const fs = require("fs"), yaml = require("js-yaml")
+const { buildBlockMap } = require("app-builder-lib/out/targets/blockmap/blockmap")
+;(async () => {
+  const y = yaml.load(fs.readFileSync("dist/latest-mac.yml", "utf8"))
+  for (const f of y.files.filter((f) => f.url.endsWith(".dmg"))) {
+    const p = "dist/" + f.url
+    const r = await buildBlockMap(p, "gzip", p + ".blockmap")
+    Object.assign(f, { sha512: r.sha512, size: r.size })
+    console.log(f.url, r.size)
+  }
+  fs.writeFileSync("dist/latest-mac.yml", yaml.dump(y, { lineWidth: -1 }))
+})()'
+
+# Replace the draft's DMGs, DMG blockmaps and manifest with the stapled set
+VERSION="v$(node -p "require('./package.json').version")"
+gh release upload "$VERSION" dist/cinna-desktop-*.dmg dist/cinna-desktop-*.dmg.blockmap dist/latest-mac.yml \
+  --repo opencinna/cinna-desktop --clobber
+```
+
+The Mac updater downloads the zip, never the DMG (electron-updater's `MacUpdater` picks the `zip` entry), so a stale DMG hash would not break auto-update — but the manifest and blockmaps describe the published files, and step 6 checks that they do. Step 6 also adds `minimumSystemVersion` to the uploaded manifest; nothing here writes it.
+
 #### 4. Push the version commit and tag
 
 `npm version` (step 2) committed and tagged locally. Push both now — **this is what triggers the Linux build**, and Linux needs to finish before you publish the draft in step 8:
@@ -447,6 +484,21 @@ grep -q '\.zip$' latest-mac.yml || echo "WARNING: latest-mac.yml has no zip entr
 grep -q '^minimumSystemVersion:' latest-mac.yml || printf 'minimumSystemVersion: 22.0.0\n' >> latest-mac.yml
 gh release upload "$VERSION" latest-mac.yml --repo opencinna/cinna-desktop --clobber
 ```
+
+Check the DMGs as users download them: notarized and stapled containers, and the hashes the manifest names:
+
+```bash
+mkdir -p /tmp/release-dmgs && cd /tmp/release-dmgs
+gh release download "$VERSION" --repo opencinna/cinna-desktop --pattern "*.dmg" --pattern "latest-mac.yml" --clobber
+for f in cinna-desktop-*.dmg; do
+  xcrun stapler validate "$f"                                       # Expect: The validate action worked!
+  spctl -a -t open --context context:primary-signature -v "$f"       # Expect: accepted, source=Notarized Developer ID
+  grep -qF "$(openssl dgst -sha512 -binary "$f" | base64)" latest-mac.yml || echo "HASH MISMATCH: $f"
+done
+cd -
+```
+
+A DMG that fails here was uploaded before step 3a, or step 3a's upload did not run: redo step 3a, never publish.
 
 Darwin ↔ macOS: 21 = 12 Monterey, 22 = 13 Ventura, 23 = 14 Sonoma, 24 = 15 Sequoia. Raise the line with the minimum when an Electron major drops another macOS (check `LSMinimumSystemVersion` in `node_modules/electron/dist/Electron.app/Contents/Info.plist`). The manifest's SHA512 entries cover the zips and DMGs, not the manifest itself, so editing it does not invalidate them.
 
@@ -559,9 +611,7 @@ After Linux finishes uploading, the draft will contain both macOS and Linux asse
 
 ---
 
-> ⚠️ **Do NOT run `notarize:dmgs` between `release:mac` and publishing the draft.** electron-builder generates `latest-mac.yml` with the SHA512 of the un-DMG-stapled DMG. Stapling the DMG container changes its bytes, breaking the hash. `electron-updater` would then reject the update with a hash-mismatch error. The `.app` *inside* the DMG IS stapled by `release:mac` — that's what Gatekeeper checks when the user launches the app.
->
-> The `notarize:dmgs` script remains useful for non-auto-update channels (e.g., when you distribute the DMG via a separate download page and never publish a manifest).
+> **`notarize:dmgs` in a release runs as [step 3a](#3a-notarize-and-staple-the-dmgs-before-publishing), never alone.** Stapling changes each DMG's bytes, so running it without that step's blockmap and manifest rebuild and re-upload leaves the draft with unstapled DMGs, or with a `latest-mac.yml` whose DMG hashes no longer match.
 
 ### Recovery: things that can go wrong
 
@@ -703,7 +753,7 @@ After publishing release `0.1.1` while running `0.1.0`:
 | Notary returns `Invalid` | Run `xcrun notarytool log <submission-id> --apple-id ... --team-id ... --password ...` — usually a missing entitlement or an unsigned helper binary in `node_modules`. |
 | App launches but crashes immediately when downloaded | Hardened runtime is on but an entitlement is missing. Edit `build/entitlements.mac.plist`. |
 | `spctl` says "source=Unnotarized Developer ID" | Signing worked, notarization didn't — check env vars (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`) are present in the build shell. |
-| `xcrun stapler validate <dmg>` says "does not have a ticket stapled to it" but the `.app` inside is fine | electron-builder didn't submit the DMG for notarization (only the `.app`). Run the DMG-notarization loop in "Also notarize the DMG containers" above. |
+| `xcrun stapler validate <dmg>` says "does not have a ticket stapled to it" but the `.app` inside is fine | electron-builder didn't submit the DMG for notarization (only the `.app`). Run [step 3a](#3a-notarize-and-staple-the-dmgs-before-publishing) (for a local build, `npm run notarize:dmgs` alone). |
 | `xcrun stapler staple <dmg>` fails with "CloudKit query ... Record not found" | The DMG itself has never been submitted to Apple notary. You can't staple a ticket that doesn't exist — submit via `xcrun notarytool submit` first. |
 
 ### electron-builder packaging problems
@@ -750,7 +800,7 @@ A clean re-run will redownload Electron (~120 MB per arch from GitHub Releases) 
 - `package.json`:
   - `author`, `homepage`, `description` populated (electron-builder uses these for app metadata / copyright / linux package metadata)
   - `build:mac`, `build:mac:unsigned` — local macOS builds (no upload)
-  - `notarize:dmgs` — standalone DMG notarization (NOT for auto-update release flow)
+  - `notarize:dmgs` — notarize and staple the DMG containers in `dist/`; in a release it runs as [step 3a](#3a-notarize-and-staple-the-dmgs-before-publishing), with the blockmap/manifest rebuild and re-upload
   - `release:mac` — local macOS build + sign + notarize + upload draft. Needs Apple env vars + `GH_TOKEN`.
   - `release:mac`, `release:linux` and `release:all` first run `scripts/release-draft.cjs`, which creates the version's draft (or reuses the only one) so electron-builder cannot split the upload across two drafts — see [step 3](#3-build-sign-notarize-upload).
   - `release:linux` — Linux AppImage + deb build + upload draft. Designed for CI; can also run locally on Linux/Docker.
