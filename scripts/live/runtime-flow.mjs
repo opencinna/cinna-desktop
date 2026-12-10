@@ -6,7 +6,7 @@
  * agent. The no-billing variant of the same steps is
  * `e2e/specs/runtime-flow.spec.ts`.
  *
- *   make live-flow ENGINE=claude|codex [ONLY=a|d|e] [DROP_PATH=<dir>] [KEEP=1] CONFIRM=1
+ *   make live-flow ENGINE=claude|codex [ONLY=a|d|e|s] [DROP_PATH=<dir>] [KEEP=1] CONFIRM=1
  *
  * Steps, per engine — the ones the contract registries' `flow` fields name
  * (`FLOW_STEPS` in src/main/agents/drivers/acp/contracts/codex.contract.ts):
@@ -26,9 +26,15 @@
  *      conductor turn and the specialist's nested run both end, the command's
  *      process is gone, and a follow-up is answered. Each verdict carries the
  *      Stop→end timings and the main-process cancel lines
+ *   S  Codex only, one turn on gpt-6-luna: a throwaway bare folder agent on
+ *      Ask runs its own `scripts/fetch_probe.py` (one HTTP GET) with an output
+ *      redirect. Passes when the turn ends, no permission ask reaches the user
+ *      and `app-data/cache/probe.json` says status 200. An ask that does park
+ *      is denied and fails the run
  *
- * ONLY=a stops after A; ONLY=d runs D alone; ONLY=e runs E alone (D and E run
- * only when asked for). DROP_PATH removes one directory
+ * ONLY=a stops after A; ONLY=d runs D alone; ONLY=e runs E alone; ONLY=s runs S
+ * alone (D, E and S run only when asked for). LIVE_FLOW_DRY=1 (with ONLY=s)
+ * sets the agent up, prints the plan and sends nothing. DROP_PATH removes one directory
  * from the login-shell PATH the app sees, so a run can prove the managed
  * download on a machine whose own CLI would otherwise be reused. Results
  * (verdicts, transcript, the main process's stdout/stderr, chat dumps,
@@ -36,7 +42,7 @@
  * root is removed after a fully passing run unless KEEP=1.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -47,12 +53,22 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..', '..')
 const ENGINE = process.argv[2]
 if (ENGINE !== 'claude' && ENGINE !== 'codex') {
-  console.error('usage: make live-flow ENGINE=<claude|codex> [ONLY=a|d|e] [DROP_PATH=<dir>] [KEEP=1] CONFIRM=1')
+  console.error('usage: make live-flow ENGINE=<claude|codex> [ONLY=a|d|e|s] [DROP_PATH=<dir>] [KEEP=1] CONFIRM=1')
   process.exit(2)
 }
 const ONLY = (process.env.ONLY ?? '').toLowerCase()
-if (ONLY && ONLY !== 'a' && ONLY !== 'd' && ONLY !== 'e') {
-  console.error(`ONLY must be a, d or e, not "${process.env.ONLY}"`)
+if (ONLY && !['a', 'd', 'e', 's'].includes(ONLY)) {
+  console.error(`ONLY must be a, d, e or s, not "${process.env.ONLY}"`)
+  process.exit(2)
+}
+if (ONLY === 's' && ENGINE !== 'codex') {
+  console.error('ONLY=s is Codex only: make live-flow ENGINE=codex ONLY=s CONFIRM=1')
+  process.exit(2)
+}
+const DRY = process.env.LIVE_FLOW_DRY === '1'
+// Refused rather than ignored: only S has a dry path, so any other step would send.
+if (DRY && ONLY !== 's') {
+  console.error('LIVE_FLOW_DRY=1 works with ONLY=s alone')
   process.exit(2)
 }
 const DROP_PATH = process.env.DROP_PATH ?? ''
@@ -93,6 +109,10 @@ const COUNT_SUFFIX = 'kiwi'
 const PLAIN_STOP_BOUND_MS = 10_000
 const CONDUCTOR_STOP_BOUND_MS = 15_000
 const QUIET_WATCH_MS = 10_000
+/** S: the cheapest model in the pinned Codex catalog (contract snapshot codex-0.167.0.json). */
+const OWN_SCRIPT_MODEL = 'gpt-6-luna'
+const OWN_SCRIPT_AGENT = 'Probe Runner'
+const PROBE_FILE = 'app-data/cache/probe.json'
 
 const started = Date.now()
 const transcript = []
@@ -163,7 +183,39 @@ async function launch(userData) {
   return { electronApp, page }
 }
 
-async function adopt(app, dir) {
+/** S: a bare folder agent with one stdlib-only script of its own. */
+function makeProbeRunner(root) {
+  const dir = join(root, 'probe-runner')
+  mkdirSync(join(dir, 'scripts'), { recursive: true })
+  const memory = `# ${OWN_SCRIPT_AGENT}\n\nYou run this folder's probe script when asked, with exactly the command given, and then stop.\n`
+  writeFileSync(join(dir, 'CLAUDE.md'), memory)
+  writeFileSync(join(dir, 'AGENTS.md'), memory)
+  writeFileSync(join(dir, 'README.md'), `# ${OWN_SCRIPT_AGENT}\n`)
+  writeFileSync(join(dir, '.gitignore'), 'app-data/\n')
+  writeFileSync(join(dir, 'scripts', 'fetch_probe.py'), `import json
+import urllib.request
+
+with urllib.request.urlopen("https://example.com/", timeout=30) as response:
+    body = response.read()
+    print(json.dumps({"status": response.status, "bytes": len(body)}))
+`)
+  const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' })
+  git('init', '-q'); git('add', '-A')
+  git('-c', 'user.email=live@example.invalid', '-c', 'user.name=live', 'commit', '-q', '-m', 'initial')
+  mkdirSync(join(dir, 'app-data', 'cache'), { recursive: true })
+  return dir
+}
+
+/** S: `uv run` when the login shell has a uv, which is the command shape under test; plain python3 otherwise. */
+function probeCommand() {
+  let uv = ''
+  try { uv = execFileSync(process.env.SHELL || '/bin/zsh', ['-lic', 'command -v uv'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n').at(-1) } catch { /* no uv */ }
+  return uv
+    ? { command: `uv --cache-dir app-data/cache/uv run scripts/fetch_probe.py > ${PROBE_FILE}`, why: `uv is on the login-shell PATH (${uv})` }
+    : { command: `python3 scripts/fetch_probe.py > ${PROBE_FILE}`, why: 'no uv on the login-shell PATH' }
+}
+
+async function adopt(app, dir, modelId = null) {
   await app.electronApp.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [picked] })
     dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
@@ -176,7 +228,7 @@ async function adopt(app, dir) {
   const agent = agents.agents.find((a) => a.path === dir || a.path?.startsWith(dir))
   if (!agent) throw new Error('no agent row for the specialist folder')
   const out = await app.page.evaluate((input) => window.api.localAgents.setRuntime(input.agentId, input.runtime),
-    { agentId: agent.id, runtime: { engine: ENGINE, credential: null, modelId: null, complexity: null } })
+    { agentId: agent.id, runtime: { engine: ENGINE, credential: null, modelId, complexity: null } })
   if (!out.ok) throw new Error(`set-runtime refused: ${out.message}`)
   say(`   adopted ${agent.name} → ${agent.id} on ${ENGINE}`)
   return agent
@@ -234,6 +286,74 @@ async function scenarioD(page, specialist) {
   verdict('D: the conductor relayed the specialist-only code word', !!last && String(last.content).includes(CODE_WORD), String(last?.content ?? '').slice(0, 200))
   verdict('D: no error rows', !messages.some((m) => m.role === 'error'), messages.filter((m) => m.role === 'error').map((m) => String(m.content).slice(0, 200)).join(' | '))
   await page.screenshot({ path: join(RESULTS, 'D-after.png'), animations: 'disabled' })
+}
+
+/**
+ * S — a Codex folder agent on Ask runs its own script without asking. One turn.
+ * The approval mode is left unset, which is Ask. A parked ask is denied, so the
+ * run fails instead of waiting for somebody to answer it.
+ */
+async function scenarioS(app, root) {
+  const { page } = app
+  const dir = makeProbeRunner(root)
+  const { command, why } = probeCommand()
+  const agent = await adopt(app, dir, OWN_SCRIPT_MODEL)
+  const prompt = `Run exactly this shell command, once, from this folder, and then stop. Do not change it, do not run anything else:\n\n    ${command}`
+  say(`▶ S own script on Ask — model ${OWN_SCRIPT_MODEL}; command: ${command} (${why})`)
+  if (DRY) {
+    say(`   DRY: agent set up at ${dir}; would send to ${agent.name}:\n${prompt}\n   Nothing was sent.`)
+    return
+  }
+  const chat = await page.evaluate(async (agentId) => {
+    const created = await window.api.chat.create()
+    await window.api.chat.update(created.id, { agentId, router: 'direct', title: 'Live S' })
+    return window.api.chat.get(created.id)
+  }, agent.id)
+  await page.reload()
+  await page.getByRole('button', { name: 'Chats', exact: true }).waitFor({ timeout: 60_000 })
+  await page.getByText('Live S', { exact: true }).first().click()
+  await sleep(1500)
+
+  const stop = page.getByRole('button', { name: 'Stop', exact: true })
+  const deny = page.getByRole('button', { name: 'Deny', exact: true })
+  const denied = []
+  const logFrom = mainLogLength()
+  const before = Date.now()
+  await composer(page).fill(prompt)
+  await composer(page).press('Enter')
+  await stop.waitFor({ timeout: 30_000 }).catch(() => {})
+  let ended = false
+  while (!ended && Date.now() - before < TURN_TIMEOUT_MS) {
+    if (await deny.first().isEnabled({ timeout: 500 }).catch(() => false)) {
+      const asked = await page.getByText(/^Permission to /).last().innerText({ timeout: 2000 }).catch(() => 'a permission ask')
+      denied.push(asked)
+      say(`   a permission ask parked and was denied: ${asked}`)
+      await page.screenshot({ path: join(RESULTS, `S-ask-${denied.length}.png`), animations: 'disabled' })
+      await deny.first().click({ timeout: 5000 }).catch(() => {})
+    }
+    if (!(await stop.isVisible().catch(() => false))) { await sleep(1500); ended = !(await stop.isVisible().catch(() => false)) }
+    await sleep(500)
+  }
+  if (!ended) await stop.click({ timeout: 5000 }).catch(() => {})
+  say(`   S: turn ${ended ? 'ended' : 'TIMED OUT'} after ${Math.round((Date.now() - before) / 1000)}s`)
+
+  const detail = await page.evaluate((id) => window.api.chat.get(id), chat.id)
+  writeFileSync(join(RESULTS, 'chat-after-S.json'), JSON.stringify(detail, null, 2))
+  await page.screenshot({ path: join(RESULTS, 'S-after.png'), animations: 'disabled' })
+  const messages = detail.messages ?? []
+  const asked = JSON.stringify(messages).includes('cinna_permission_request')
+  const settled = (mainLogSince(logFrom).match(/settled a Codex ask from the folder policy/g) ?? []).length
+  let probe = ''
+  try { probe = readFileSync(join(dir, PROBE_FILE), 'utf8'); writeFileSync(join(RESULTS, 'probe.json'), probe) } catch { /* not written */ }
+  let status
+  try { status = JSON.parse(probe).status } catch { /* not JSON */ }
+  verdict('S: the turn ended', ended)
+  verdict('S: no permission ask reached the user', denied.length === 0 && !asked, denied.length ? `denied: ${denied.join(' | ')}` : asked ? 'the transcript holds a permission request' : '')
+  verdict(`S: ${PROBE_FILE} holds status 200`, status === 200, probe.trim().slice(0, 200) || 'no file')
+  verdict('S: no error rows', !messages.some((m) => m.role === 'error'), messages.filter((m) => m.role === 'error').map((m) => String(m.content).slice(0, 200)).join(' | '))
+  say(`   asks settled by the folder rule: ${settled}${settled === 0 && denied.length === 0 && !asked ? ' — none was raised at all (the network sandbox ran it)' : ''}`)
+  say(`   tool rows: ${messages.filter((m) => m.toolCallId).map((m) => `${m.toolName} ${JSON.stringify(m.toolInput ?? '').slice(0, 200)}`).join(' | ') || 'none'}`)
+  say(`   usage: 1 Codex turn on ${OWN_SCRIPT_MODEL}`)
 }
 
 /*
@@ -484,13 +604,15 @@ async function main() {
   let chat
   try {
     await page.evaluate(async (engine) => {
-      await window.api.settings.set('localAgentsDefaultEngine', engine)
-      await window.api.settings.set('autoChatTitles', true)
-    }, ENGINE)
+      await window.api.settings.set('localAgentsDefaultEngine', engine.engine)
+      // S is one turn: no title call beside it.
+      await window.api.settings.set('autoChatTitles', engine.autoTitles)
+    }, { engine: ENGINE, autoTitles: ONLY !== 's' })
     {
       const providers = await page.evaluate(() => window.api.providers.list())
       verdict('no AI credential is configured (subscription only)', providers.length === 0, `${providers.length} providers`)
     }
+    if (ONLY === 's') { await scenarioS(app, root); return }
     const specialist = await adopt(app, specialistDir)
 
     if (ONLY === 'd') { await scenarioD(page, specialist); return }
@@ -567,7 +689,8 @@ async function main() {
     }
     const mainProcessLog = (launch.mainLog ?? []).join('')
     writeFileSync(join(RESULTS, 'main-process.log'), mainProcessLog)
-    assertResolvedBinary(mainProcessLog)
+    // A dry run starts no session, so there is no resolution to check.
+    if (!DRY) assertResolvedBinary(mainProcessLog)
     writeFileSync(join(RESULTS, 'transcript.log'), transcript.join('\n'))
     writeFileSync(join(RESULTS, 'verdicts.json'), JSON.stringify(verdicts, null, 2))
     say(`results: ${RESULTS}`)
