@@ -8,6 +8,7 @@
 - `link.ts` — main ↔ renderer shapes: `ExternalControllerStatus`, link messages, `EXTERNAL_CONTROLLER_LINK_CHANNEL`, `EXTERNAL_CONTROLLER_SERIAL_ENV`.
 - `src/shared/appSettings.ts` — the `experimentalControllerApi` field.
 - `protocol.ts` also holds the `gauge` / `where` screens (`GaugeRing`, `GaugeAct`, `WhereDot`), `V1_SCREEN_KINDS` and `controllerScreenKinds(caps)`.
+- `protocol.ts:controllerHasClock()` / `controllerTimeMessage()` — the `time` message; `session.ts:ControllerLink` owns its sends and hourly timer.
 - `src/shared/liveSessions.ts` — `LiveSession`, `LiveActivity`, `PlanUsage` / `PlanWindow`, `LiveSessionsSnapshot`, `LIVE_SESSIONS_CHANGED_CHANNEL`, `LIVE_SESSION_ENDED_MS` (3 s).
 - `src/shared/planUsage.ts` — pure, no clock: `readRateLimitEvent()` (pushed), `readPlanUsageResponse()` (pulled), `mergePlanUsage()`, `storedPlanUsage()`, `planWindowView()`, `weeklyWindowFor()`, `PLAN_USAGE_STALE_MS` (30 min).
 

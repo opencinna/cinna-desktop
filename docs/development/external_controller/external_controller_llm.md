@@ -31,7 +31,7 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 
 | `t` | Fields | Notes |
 |---|---|---|
-| `hello` | `proto` int, `dev`, `fw`, `id` strings (required), `caps?` (`events`, `screens[{w,h,round?}]`, `mic{rate,fmt,ch}`, `speaker`) | Repeated by the device until a `welcome`; each one restarts the session. `caps.events` containing `"scroll"` marks a scroll-capable controller (`controllerCanScroll`, re-read on every hello); `caps.kinds` (string list) names the screen kinds it draws, absent = `list status rec text` (`controllerScreenKinds`, re-read on every hello); the rest of `caps` is parsed but not acted on. |
+| `hello` | `proto` int, `dev`, `fw`, `id` strings (required), `caps?` (`events`, `screens[{w,h,round?}]`, `mic{rate,fmt,ch}`, `speaker`, `clock`) | Repeated by the device until a `welcome`; each one restarts the session. `caps.events` containing `"scroll"` marks a scroll-capable controller (`controllerCanScroll`, re-read on every hello); `caps.kinds` (string list) names the screen kinds it draws, absent = `list status rec text` (`controllerScreenKinds`, re-read on every hello); `caps.clock: true` marks a controller whose clock the host sets (`controllerHasClock`, re-read on every hello); the rest of `caps` is parsed but not acted on. |
 | `ev` | `ev`, `rep?` | Ignored unless the session is live. |
 | `mic` | `state: on \| off \| error`, `msg?` | `error` while recording discards the dictation and plays the error cue. `off` releases the wait after `mic stop`. |
 | `ev` (scroll) | `ev: "scroll"`, `v` −1..1 | Streamed speed, `v > 0` towards older messages, about 30 Hz while non-zero, then one `v: 0`. Only while the host has scroll on; dropped on a non-primary link. |
@@ -50,6 +50,7 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 | `mic` | `cmd: start \| stop \| cancel` | The device never records on its own. `start` is sent when dictation began; `stop` on click; `cancel` on long click, a mic error or a dictation ended elsewhere. |
 | `snd` | `cue: done \| error \| attention \| cancel \| edge` | `edge` at a list end, `done`/`error` after a send, `cancel` after a cancel, `error` for voice unavailable. |
 | `scroll` | `on: true \| false` | Only to a link whose latest hello caps include `scroll`. `on` when a session is open and Quick Navigation closed (voice phases and an unfocused window included), `off` on leaving; `on` again after every welcome (the device resets to off on `welcome` and `bye`); re-sent to a new primary. |
+| `time` | `epoch` (whole Unix seconds, UTC), `tz` (current UTC offset in minutes **east**, DST included, within ±840) | Only to a link whose latest hello has `caps.clock: true`: after every welcome, once more on that session's first pong (a starting controller can be slow to take the first), then every 60 min. Both are computed at each send. Cleared whenever the link closes; a new hello restarts it. Not re-sent on wake from sleep. |
 | `ping` | `n` | Every 2 s while live. |
 
 `scr` kinds (`eye` is named from the device's point of view; eye 1 is on the viewer's right). v1 puts the list or main view on eye 1 and the status on eye 2:
@@ -66,7 +67,7 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 
 1. **hello** → proto check: a different `proto` gets `bye proto` and the link is listed `unsupported`, nothing else is sent.
 2. **welcome** (`proto`, `host`, `ver`).
-3. **mode**, then **scr** eye 1 and eye 2 (the publisher's current state), then `scroll on` if wanted and announced. Status becomes `ok`; the primary may change.
+3. **mode**, then **scr** eye 1 and eye 2 (the publisher's current state), then `scroll on` if wanted and announced. Status becomes `ok`; the primary may change. `time` follows when `caps.clock` is true (every link, primary or not).
 4. **ping** every 2 s; the host drops the link when three pings went unanswered and a fourth tick arrives (about 8 s of silence). On serial the port is then closed and probed again.
 5. A link lost while recording discards the dictation and sends nothing.
 6. Switch off → `bye off` on every link (loopback: main; serial: renderer), ports closed. App or window quit → `bye quit`.

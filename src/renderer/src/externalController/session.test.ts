@@ -290,3 +290,107 @@ describe('ControllerLink screen kinds', () => {
     expect(seen).toEqual([['list', 'gauge', 'where'], ['list', 'status', 'rec', 'text']])
   })
 })
+
+describe('ControllerLink clock', () => {
+  const CLOCK_HELLO = { ...HELLO, caps: { clock: true } }
+  const HOUR = 60 * 60 * 1000
+  const times = (t: FakeTransport): HostMessage[] => t.sent.filter((m) => m.t === 'time')
+
+  /** A link that answers its pings, so it outlives an hour. */
+  function answering(t: FakeTransport): void {
+    const send = t.send.bind(t)
+    t.send = (message) => {
+      send(message)
+      if (message.t === 'ping') t.device({ t: 'pong', n: message.n })
+    }
+  }
+
+  function connect(hello: Record<string, unknown> = CLOCK_HELLO): { t: FakeTransport; link: ControllerLink } {
+    const t = new FakeTransport('ws')
+    const link = new ControllerLink({ transport: t, hostVersion: '1' })
+    t.device(hello)
+    return { t, link }
+  }
+
+  beforeEach(() => {
+    vi.stubEnv('TZ', 'Europe/Berlin')
+    vi.setSystemTime(new Date('2026-01-15T12:00:00.900Z'))
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('sends whole seconds and the offset east of UTC after welcome', () => {
+    const { t } = connect()
+    expect(t.types()).toEqual(['welcome', 'mode', 'scr', 'scr', 'time'])
+    expect(times(t)).toEqual([{ t: 'time', epoch: Date.UTC(2026, 0, 15, 12) / 1000, tz: 60 }])
+  })
+
+  it('sends once more after the first pong only', () => {
+    const { t } = connect()
+    t.device({ t: 'pong', n: 1 })
+    expect(times(t)).toHaveLength(2)
+    t.device({ t: 'pong', n: 2 })
+    expect(times(t)).toHaveLength(2)
+  })
+
+  it('a fresh hello sends again, then once more on its first pong, with one hourly timer', async () => {
+    const { t } = connect()
+    answering(t)
+    t.device(CLOCK_HELLO)
+    expect(times(t)).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(times(t)).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(HOUR - 2000)
+    expect(times(t)).toHaveLength(4)
+  })
+
+  it('sends hourly, reading the time and offset at each send', async () => {
+    vi.setSystemTime(new Date('2026-03-29T00:30:00Z'))
+    const { t } = connect()
+    answering(t)
+    await vi.advanceTimersByTimeAsync(HOUR - 1)
+    expect(times(t)).toHaveLength(2) // welcome, first pong
+    await vi.advanceTimersByTimeAsync(1)
+    expect(times(t).at(-1)).toEqual({ t: 'time', epoch: Date.UTC(2026, 2, 29, 1, 30) / 1000, tz: 120 })
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(times(t)).toHaveLength(4)
+  })
+
+  it.each([undefined, {}, { clock: false }, { clock: 'yes' }])('never without caps.clock true (%o)', async (caps) => {
+    const { t } = connect({ ...HELLO, ...(caps ? { caps } : {}) })
+    answering(t)
+    await vi.advanceTimersByTimeAsync(2 * HOUR)
+    expect(times(t)).toEqual([])
+  })
+
+  it.each([
+    ['bye', (_t: FakeTransport, link: ControllerLink) => link.close('quit')],
+    ['link loss', (t: FakeTransport) => t.close()],
+    ['an unsupported hello', (t: FakeTransport) => t.device({ ...CLOCK_HELLO, proto: 2 })]
+  ])('stops on %s', async (_name, end) => {
+    const { t, link } = connect()
+    end(t, link)
+    t.device({ t: 'pong', n: 1 })
+    await vi.advanceTimersByTimeAsync(2 * HOUR)
+    expect(times(t)).toHaveLength(1)
+  })
+
+  it.each(['handshake', 'ok'])('starts no timer when a listener closes the link on %s', (status) => {
+    const t = new FakeTransport('ws')
+    const link = new ControllerLink({ transport: t, hostVersion: '1' })
+    link.onMeta((meta) => {
+      if (meta.status === status) link.close()
+    })
+    t.device(CLOCK_HELLO)
+    expect(link.closed).toBe(true)
+    expect(times(t)).toEqual([])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('stops when the pings go unanswered', async () => {
+    const { t, link } = connect()
+    await vi.advanceTimersByTimeAsync(2 * HOUR)
+    expect(link.closed).toBe(true)
+    expect(times(t)).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})

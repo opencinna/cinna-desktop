@@ -75,7 +75,7 @@ class FakeController {
       dev: 'fake',
       fw: '0.1.0',
       id: 'E2E-1',
-      caps: { events: ['click'], screens: [{ w: 240, h: 240, round: true }], mic: { rate: 16000, fmt: 's16le', ch: 1 }, speaker: true },
+      caps: { events: ['click'], screens: [{ w: 240, h: 240, round: true }], mic: { rate: 16000, fmt: 's16le', ch: 1 }, speaker: true, clock: true },
       ...hello
     })
   }
@@ -263,6 +263,10 @@ test.describe('external controller', () => {
       await expect.poll(() => fake.of('welcome').length).toBe(1)
       expect(fake.of('welcome')[0]).toMatchObject({ t: 'welcome', proto: 1, host: 'desktop' })
       expect(typeof fake.of('welcome')[0].ver).toBe('string')
+      // After welcome, then once more on the first pong.
+      await expect.poll(() => fake.of('time').length).toBe(2)
+      expect(Math.abs(Number(fake.of('time')[0].epoch) - Date.now() / 1000)).toBeLessThan(60)
+      expect(fake.of('time')[0].tz).toBe(0 - new Date().getTimezoneOffset())
       await expect.poll(() => fake.has({ t: 'mode', mode: 'idle' })).toBe(true)
       await expect.poll(() => fake.of('scr').length).toBeGreaterThanOrEqual(2)
       await expect(cinna.page.getByRole('button', { name: 'Controller Active', exact: true })).toBeVisible()

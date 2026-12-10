@@ -2,7 +2,9 @@ import type { DecodedItem } from '../../../shared/externalController/framing'
 import {
   AUDIO_TYPE_PCM,
   controllerCanScroll,
+  controllerHasClock,
   controllerScreenKinds,
+  controllerTimeMessage,
   parseDeviceMessage,
   PROTO_VERSION,
   type ByeReason,
@@ -63,6 +65,9 @@ export interface ControllerLog {
   warn(message: string, data?: unknown): void
 }
 
+/** How often a controller's clock is set again; this also picks up DST changes. */
+const TIME_INTERVAL_MS = 60 * 60 * 1000
+
 const NO_LOG: ControllerLog = { info: () => {}, warn: () => {} }
 
 export interface ControllerSessionOptions {
@@ -96,6 +101,9 @@ export class ControllerLink {
   private pingTimer: ReturnType<typeof setInterval> | null = null
   private pingN = 0
   private missed = 0
+  private timeTimer: ReturnType<typeof setInterval> | null = null
+  /** The time goes out once more on this session's first pong. */
+  private timeAfterPong = false
   private closeReason: ControllerCloseReason | null = null
   private readonly unsubscribe: (() => void)[] = []
 
@@ -196,6 +204,11 @@ export class ControllerLink {
         return
       case 'pong':
         this.missed = 0
+        // A controller still starting up can be slow to take the first `time`.
+        if (this.timeAfterPong && this._meta.status === 'ok') {
+          this.timeAfterPong = false
+          this.sendTime()
+        }
         return
       case 'ev':
         if (this._meta.status !== 'ok') return
@@ -213,6 +226,7 @@ export class ControllerLink {
 
   private startSession(hello: HelloMessage): void {
     this.stopPing()
+    this.stopClock()
     const identity = { dev: hello.dev, fw: hello.fw, id: hello.id, proto: hello.proto, canScroll: controllerCanScroll(hello.caps), kinds: controllerScreenKinds(hello.caps) }
     if (hello.proto !== PROTO_VERSION) {
       this.transport.send({ t: 'bye', reason: 'proto' })
@@ -221,6 +235,8 @@ export class ControllerLink {
       return
     }
     this.setMeta({ ...identity, status: 'handshake' })
+    // A meta listener may close the link; nothing may start on a closed one.
+    if (this.closeReason) return
     this.transport.send({ t: 'welcome', proto: PROTO_VERSION, host: 'desktop', ver: this.options.hostVersion })
 
     const fresh = this.options.freshState(this._meta.kinds)
@@ -230,7 +246,9 @@ export class ControllerLink {
     // `welcome` already reset the device to scroll off, so only on is ever sent here.
     if (fresh.scroll && this._meta.canScroll) this.transport.send({ t: 'scroll', on: true })
     this.setMeta({ status: 'ok' })
+    if (this.closeReason) return
     this.options.log.info('controller session', { label: this._meta.label, dev: hello.dev, fw: hello.fw })
+    if (controllerHasClock(hello.caps)) this.startClock()
     this.startPing()
   }
 
@@ -252,10 +270,27 @@ export class ControllerLink {
     this.pingTimer = null
   }
 
+  private startClock(): void {
+    this.sendTime()
+    this.timeAfterPong = true
+    this.timeTimer = setInterval(() => this.sendTime(), TIME_INTERVAL_MS)
+  }
+
+  private stopClock(): void {
+    if (this.timeTimer) clearInterval(this.timeTimer)
+    this.timeTimer = null
+    this.timeAfterPong = false
+  }
+
+  private sendTime(): void {
+    this.transport.send(controllerTimeMessage())
+  }
+
   private finish(reason: ControllerCloseReason): void {
     if (this.closeReason) return
     this.closeReason = reason
     this.stopPing()
+    this.stopClock()
     for (const off of this.unsubscribe) off()
     this.transport.close()
     this.setMeta({ status: 'closed' })

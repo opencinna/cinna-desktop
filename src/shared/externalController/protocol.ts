@@ -38,6 +38,17 @@ export function controllerScreenKinds(caps: { kinds?: string[] } | undefined | n
   return [...(caps?.kinds ?? V1_SCREEN_KINDS)]
 }
 
+/** Whether a controller's `hello` caps announce a clock the host has to set (`caps.clock`). */
+export function controllerHasClock(caps: { clock?: boolean } | undefined | null): boolean {
+  return caps?.clock === true
+}
+
+/** The host's time at `now`: whole Unix seconds and the UTC offset in minutes east, DST included. */
+export function controllerTimeMessage(now: Date = new Date()): TimeMessage {
+  // `0 - x`, not `-x`: UTC must be 0, not -0.
+  return { t: 'time', epoch: Math.floor(now.getTime() / 1000), tz: 0 - now.getTimezoneOffset() }
+}
+
 /** The one serial rate, 8N1, from the start (audio needs 32 KB/s of 16 kHz s16le). */
 export const SERIAL_BAUD_RATE = 2_000_000
 
@@ -73,6 +84,8 @@ export interface ControllerCaps {
   screens?: ControllerScreenCaps[]
   mic?: { rate?: number; fmt?: string; ch?: number }
   speaker?: boolean
+  /** It keeps time for its own screens and takes `{t:'time'}`. */
+  clock?: boolean
   /** The screen kinds it draws; absent = {@link V1_SCREEN_KINDS}. */
   kinds?: string[]
 }
@@ -190,6 +203,14 @@ export interface ScrollModeMessage {
   t: 'scroll'
   on: boolean
 }
+/** Sets the controller's clock; only to one with `caps.clock`. */
+export interface TimeMessage {
+  t: 'time'
+  /** Unix time in whole seconds. */
+  epoch: number
+  /** The UTC offset in minutes east, DST included. */
+  tz: number
+}
 export interface PingMessage {
   t: 'ping'
   n: number
@@ -203,6 +224,7 @@ export type HostMessage =
   | MicCommandMessage
   | SoundMessage
   | ScrollModeMessage
+  | TimeMessage
   | PingMessage
 
 /** What a feature (router, publisher) may send to a live controller; the session owns the rest. */
@@ -233,6 +255,7 @@ function parseCaps(value: unknown): ControllerCaps | undefined {
   }
   if (Array.isArray(value.kinds)) caps.kinds = value.kinds.filter((k): k is string => typeof k === 'string')
   if (typeof value.speaker === 'boolean') caps.speaker = value.speaker
+  if (typeof value.clock === 'boolean') caps.clock = value.clock
   return caps
 }
 
