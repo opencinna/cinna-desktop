@@ -18,7 +18,7 @@
 import { BUILD_BRIEF_TOOL } from '../../../shared/buildBrief'
 
 /** What the kit's scaffold puts in `scripts/`. Anything else is something built. */
-export const SCAFFOLD_SCRIPT_FILES: readonly string[] = ['README.md', 'update_status.py', 'cinna_credentials.py']
+export const SCAFFOLD_SCRIPT_FILES: readonly string[] = ['README.md', 'update_status.py', 'cinna_credentials.py', 'cinna_repos.py']
 
 /** What the kit's scaffold puts in `skills/`. */
 export const SCAFFOLD_SKILL_FILES: readonly string[] = ['README.md']

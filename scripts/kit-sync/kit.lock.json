@@ -1,11 +1,11 @@
 {
   "comment": "Written by `make kit-sync` (scripts/kit-sync/sync.mjs). Never edit this or resources/cinna-agent-kit/ by hand.",
-  "core_commit": "c06d3ef028a1728d0845234559e0fd338aedcd90",
+  "core_commit": "9c043f12d99bdaf227bf727f656295f214562313",
   "core_source": "working-tree",
   "core_dirty": false,
-  "contract_version": "1.39.1",
-  "kit_version": "0c17ab1ff16835cd",
-  "file_count": 285,
-  "tree_hash": "e6f75de6def820e377bd37518b6e200196262b1092c0b3a69067de3da62ddcd2",
+  "contract_version": "1.40.0",
+  "kit_version": "06461c1a5c75db5f",
+  "file_count": 288,
+  "tree_hash": "5e644a3943279ee842841587002fba8578366eafd33a563600da27a4f107a82f",
   "tree_hash_algorithm": "sha256 over \"<path>\\0<sha256 hex of file>\\n\" per file, paths relative and POSIX, sorted by UTF-8 bytes (src/main/kit/contractTreeHash.ts)"
 }

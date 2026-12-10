@@ -1106,6 +1106,14 @@ function checkMarketplacePlugins(report: Report, manifest: CinnaAgentManifest): 
         report.error(`manifest.marketplace_plugins.${key}`, `\`${label}.${key}\` must be a string or null.`, MANIFEST_FILE)
       }
     }
+    const repositories = raw.repositories
+    if (repositories !== undefined && !(isRecord(repositories) && Object.values(repositories).every((url) => typeof url === 'string'))) {
+      report.error(
+        'manifest.marketplace_plugins.repositories',
+        `\`${label}.repositories\` must be an object of repository roles and URLs.`,
+        MANIFEST_FILE
+      )
+    }
     const disabled = raw.disabled
     if (disabled === undefined || disabled === null) return
     if (!isRecord(disabled)) {
@@ -1734,7 +1742,8 @@ function checkFiles(
 
   // 4. Every script is catalogued, or the agent tells users to run what is gone.
   const scripts = listFilesRecursively(join(agentDir, 'scripts')).filter((rel) =>
-    rel.endsWith('.py') && basename(rel) !== '__init__.py'
+    // `cinna_repos.py` may have been put there by Cinna (an agent made before it existed), not by the author.
+    rel.endsWith('.py') && basename(rel) !== '__init__.py' && rel !== 'cinna_repos.py'
   )
   if (scripts.length > 0) {
     let catalog: string | null = null

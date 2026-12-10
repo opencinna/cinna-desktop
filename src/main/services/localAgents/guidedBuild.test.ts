@@ -10,7 +10,7 @@ import {
 
 /** Exactly what the kit's scaffold leaves behind. */
 const scaffold: UnbuiltInput = {
-  scripts: ['README.md', 'update_status.py', 'cinna_credentials.py'],
+  scripts: ['README.md', 'update_status.py', 'cinna_credentials.py', 'cinna_repos.py'],
   skills: ['README.md'],
   credentials: [],
   schedules: [],

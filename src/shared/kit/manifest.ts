@@ -198,6 +198,11 @@ export interface MarketplacePluginPin {
   commit_hash?: string | null
   /** Components the user turned off. Absent means everything is on. */
   disabled?: MarketplacePluginDisabled
+  /**
+   * The repositories the user chose for the plugin's roles whose manifest url is null: role ->
+   * https URL (contract 1.40.0). Hand-editable, so read it defensively.
+   */
+  repositories?: Record<string, string>
   [key: string]: unknown
 }
 

@@ -497,6 +497,16 @@ describe('validateAgentFolder — file-level checks', () => {
     expect(codes(report.warnings)).toContain('scripts.uncatalogued')
   })
 
+  it('does not ask for cinna_repos.py, which Cinna may have put there', () => {
+    // A catalog from before the helper existed, and no catalog at all.
+    writeFileSync(join(agentDir, 'scripts/README.md'), '- cinna_credentials.py\n- update_status.py\n')
+    writeFileSync(join(agentDir, 'scripts/cinna_repos.py'), 'print(1)\n')
+    expect(codes(validateAgentFolder(agentDir, OPTIONS).warnings)).not.toContain('scripts.uncatalogued')
+    mkdirSync(join(agentDir, 'scripts/sub'))
+    writeFileSync(join(agentDir, 'scripts/sub/cinna_repos.py'), 'print(1)\n')
+    expect(codes(validateAgentFolder(agentDir, OPTIONS).warnings)).toContain('scripts.uncatalogued')
+  })
+
   it('accepts a script once it is catalogued', () => {
     writeFileSync(join(agentDir, 'scripts/fetch_invoices.py'), 'print(1)\n')
     writeFileSync(
@@ -1039,6 +1049,9 @@ describe('marketplace plugins and MCP servers (contract 1.17.0, kit.py validate 
     const check = (pins: unknown): string[] =>
       codes(validateManifest({ ...readManifest(agentDir), marketplace_plugins: pins }, OPTIONS).errors)
     expect(check('nope')).toEqual(['manifest.marketplace_plugins.type'])
+    const pin = { entry_uuid: '3c9a7e21-5b4d-4f60-8e12-7a9b0c1d2e3f', marketplace_uuid: '8d2f4a6b-1c3e-4a5b-9c7d-0e1f2a3b4c5d', marketplace_name: 'Official', name: 'writer', archive_sha256: 'a'.repeat(64) }
+    expect(check([{ ...pin, repositories: { specs: 'https://github.com/a/b' } }])).toEqual([])
+    for (const repositories of [[], 'x', { specs: 5 }, null]) expect(check([{ ...pin, repositories }])).toEqual(['manifest.marketplace_plugins.repositories'])
     expect(check([7])).toEqual(['manifest.marketplace_plugins.item'])
     expect(check([{ ...PLUGIN, disabled: null }])).toEqual([])
     expect(check([{ ...PLUGIN, disabled: { hooks: null } }])).toEqual(['manifest.marketplace_plugins.disabled.hooks'])

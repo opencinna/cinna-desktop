@@ -370,7 +370,7 @@ describe('assembleAgentPrompt', () => {
       writeFileSync(join(agentDir, 'docs', 'WORKFLOW_PROMPT.md'), '# A\n\nreal text')
       const header = '- Before you change anything, read each kit guide whose trigger matches the request:'
       const details = '  - The user asks for a Details page for the agent → `../../.cinna-kit/guides/16-agent-details.md`'
-      const github = '  - The user wants to work on a GitHub repository → `../../.cinna-kit/guides/15-github-repos.md`'
+      const github = '  - The user wants to work on a GitHub repository, or a plugin needs one → `../../.cinna-kit/guides/15-github-repos.md`'
 
       // No workshop kit: nothing to point at.
       expect(assembleAgentPrompt(agentDir, manifest(), CONTEXT)).not.toContain(header)

@@ -56,6 +56,7 @@ describe('the bundled contract', () => {
       'templates/agent/docs/WORKFLOW_PROMPT.md',
       'templates/agent/docs/CLI_COMMANDS.yaml',
       'templates/agent/scripts/cinna_credentials.py',
+      'templates/agent/scripts/cinna_repos.py',
       'templates/agent/scripts/update_status.py',
       'templates/agent/credentials/.gitignore',
       'templates/agent/app-data/cache/gitignore'
