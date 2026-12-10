@@ -15,6 +15,8 @@
  * stored: they change with the clock and are computed where they are shown.
  */
 
+import type { PlanUsage } from './liveSessions'
+
 export type AuthKind = 'subscription' | 'api_key' | 'gateway' | 'cloud' | 'none' | 'unknown'
 
 /**
@@ -58,6 +60,12 @@ export const CACHE_WRITES_REPORTED: Readonly<Record<TelemetryEngine, boolean>> =
  * `_cinna/contextUsage`. Codex answers `unsupported`.
  */
 export const CONTEXT_CATEGORIES_KNOWN: Readonly<Record<TelemetryEngine, boolean>> = Object.freeze({ claude: true, codex: false, antigravity: false, opencode: false })
+
+/**
+ * Whether the engine's login reports its plan usage limits (`planUsage.ts`):
+ * Claude's, on a subscription. Codex has windows of its own, not read yet.
+ */
+export const PLAN_USAGE_KNOWN: Readonly<Record<TelemetryEngine, boolean>> = Object.freeze({ claude: true, codex: false, antigravity: false, opencode: false })
 
 export interface TokenTally {
   /** Uncached input. */
@@ -237,7 +245,12 @@ export interface SessionTelemetry {
     /** `off`, `cooldown` or `on`. */
     fastMode?: string
   }
-  rateLimit?: unknown
+  /**
+   * The plan usage limits as this chat's runtime last reported them, per
+   * window. A row written before they were kept apart holds the last raw
+   * report instead: read it through `storedPlanUsage` (`planUsage.ts`).
+   */
+  rateLimit?: PlanUsage | Record<string, unknown>
   updatedAt: number
 }
 
@@ -273,6 +286,7 @@ export interface SessionTelemetryContextChange {
   size?: number
   /** The reading came with a cost: the adapter's size is authoritative from here. */
   costed: boolean
+  /** The runtime's rate limit report, raw (`readRateLimitEvent`). */
   rateLimit?: unknown
   at: number
   /**

@@ -215,6 +215,7 @@ import {
   type SessionTelemetryMeasureResult
 } from '../shared/sessionTelemetry'
 import type { MessageTelemetry } from '../shared/sessionTelemetry'
+import { LIVE_SESSIONS_CHANGED_CHANNEL, type LiveSessionsSnapshot } from '../shared/liveSessions'
 import type { ChatRouter } from '../shared/chatRouting'
 import { isRunEvent, type RunEvent } from '../shared/runEvents'
 import type { MessageAttachment, PendingAttachment } from '../shared/attachments'
@@ -1551,6 +1552,20 @@ const api = {
       const listener = (_event: IpcRendererEvent, payload: SessionTelemetryChangedPayload): void => handler(payload)
       ipcRenderer.on(SESSION_TELEMETRY_CHANGED_CHANNEL, listener)
       return () => ipcRenderer.off(SESSION_TELEMETRY_CHANGED_CHANNEL, listener)
+    }
+  },
+
+  /** Which chats work right now and the plan usage limits, for the external controller. */
+  liveSessions: {
+    /** Empty while the experimental controller API is off. */
+    get: (): Promise<LiveSessionsSnapshot> => ipcRenderer.invoke('liveSessions:get'),
+    /** Ask for the plan usage limits (at most once a minute); what came of it arrives through `onChanged`. */
+    refreshPlan: (): Promise<void> => ipcRenderer.invoke('liveSessions:refreshPlan'),
+    /** Fires with the new state, only while the experimental controller API is on. Returns an unsubscribe function. */
+    onChanged: (handler: (snapshot: LiveSessionsSnapshot) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, snapshot: LiveSessionsSnapshot): void => handler(snapshot)
+      ipcRenderer.on(LIVE_SESSIONS_CHANGED_CHANNEL, listener)
+      return () => ipcRenderer.off(LIVE_SESSIONS_CHANGED_CHANNEL, listener)
     }
   },
 

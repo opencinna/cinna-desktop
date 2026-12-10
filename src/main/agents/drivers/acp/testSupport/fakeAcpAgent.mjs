@@ -352,6 +352,12 @@ const app = agent({ name: 'fake-acp' })
     (params) => params,
     handler('contextUsage', '_cinna/contextUsage', () => ({ categories: [], totalTokens: 0, maxTokens: 200000, rawMaxTokens: 200000, percentage: 0, model: 'fake', memoryFiles: [], mcpTools: [], agents: [], systemTools: [], systemPromptSections: [] }))
   )
+  // The patched Claude adapter's plan usage; null unless scripted (`planUsage.response`).
+  .onRequest(
+    '_cinna/planUsage',
+    (params) => params,
+    handler('planUsage', '_cinna/planUsage', () => null)
+  )
   .onNotification('session/cancel', (ctx) => {
     log({ dir: 'in', kind: 'notification', method: 'session/cancel', params: ctx.params })
     noteCancel(ctx.params?.sessionId)

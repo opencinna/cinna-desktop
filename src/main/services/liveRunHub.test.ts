@@ -25,6 +25,25 @@ describe('live run hub', () => {
     hub.watch('u', 'c', (m) => replay.push(m))
     expect(replay[0]).toMatchObject({ events: [{ type: 'request-id', requestId: 'req' }, delta('Hello! Still running')] })
   })
+  it('tells an observer of every run’s start, events and end, and survives one that fails', () => {
+    const hub = createLiveRunHub()
+    const seen: string[] = []
+    hub.observe({ begin: () => { throw new Error('x') }, event: () => { throw new Error('x') }, close: () => { throw new Error('x') } })
+    const stop = hub.observe({
+      begin: (u, c) => seen.push(`begin ${u} ${c}`),
+      event: (u, c, event) => seen.push(`${event.type} ${u} ${c}`),
+      close: (u, c) => seen.push(`close ${u} ${c}`)
+    })
+    const run = hub.begin('u', 'c', 'r', [])
+    run.push(delta('x'))
+    run.close()
+    run.push(delta('late'))
+    run.close()
+    expect(seen).toEqual(['begin u c', 'delta u c', 'close u c'])
+    stop()
+    hub.begin('u', 'c', 'r2', [])
+    expect(seen).toHaveLength(3)
+  })
   it('keeps a subagent’s text out of the agent’s own when replaying', () => {
     // Mutation: drop the lane check in `continuesPart` → the child's words join the parent's delta.
     const hub = createLiveRunHub()

@@ -98,7 +98,7 @@ import {
   type TurnTelemetryOptions,
   type ConnectionAuth
 } from './acpTelemetry'
-import { CONTEXT_CATEGORIES_KNOWN, type ContextMeasurement, type SessionTelemetryReporter } from '../../../../shared/sessionTelemetry'
+import { CONTEXT_CATEGORIES_KNOWN, PLAN_USAGE_KNOWN, type ContextMeasurement, type SessionTelemetryReporter } from '../../../../shared/sessionTelemetry'
 import { isRefusal, newSessionParams, type AcpLaunchPlan, type AcpLauncher } from './acpLaunchers'
 import type { VaultEngine } from '../../../../shared/vault/protocol'
 import { antigravityAutoApproves } from './antigravityAutoApproval'
@@ -108,6 +108,8 @@ import { permissionAsQuestion, permissionQuestionAnswer, toElicitationContent, t
 import type { AcpConnection, AcpLauncherId, AcpProcessPool, AcpSessionHandlers, AcpWaitReason } from './types'
 import { withoutStderrTail } from './vaultAcpConnection'
 import { backgroundTaskIds, createSessionActivityRegistry, spawnedSubagent, subagentTaskId, SubagentFrames, type SessionActivityRegistry } from './acpActivity'
+import type { LiveActivity } from '../../../../shared/liveSessions'
+import { createLiveActivityWatch } from './acpLiveActivity'
 import type { SessionActivityReporter } from '../../../../shared/sessionActivity'
 import { childUpdateOf, opencodeChildrenFor, trackedOpencodeChildren } from './opencodeChildren'
 import type { SessionActivityStopper } from '../../../services/sessionActivityStop'
@@ -303,6 +305,13 @@ export interface AcpDriverDeps {
    */
   telemetry?: SessionTelemetryReporter
   /**
+   * Told what a root turn's tool call is (a command, an edit, a subagent…),
+   * before the turn's own events for it, for whoever shows what a chat is
+   * doing now (`services/liveSessionsService.ts`). Beside the transcript on
+   * purpose: nothing here is kept or sent to a view. Absent: not read.
+   */
+  liveActivity?: (chatId: string, toolId: string, activity: LiveActivity) => void
+  /**
    * Where the title a chat's root session gives itself goes (see
    * `acpSessionTitle.ts`: Codex only, placeholder dropped). Absent: titles are
    * not read.
@@ -336,10 +345,15 @@ export interface AcpDriverDeps {
   cancelGraceMs?: number
   /** Override the wait for a context measurement ({@link ACP_CONTEXT_USAGE_TIMEOUT_MS}). Tests only. */
   contextUsageTimeoutMs?: number
+  /** Override the wait for the plan usage ({@link ACP_PLAN_USAGE_TIMEOUT_MS}). Tests only. */
+  planUsageTimeoutMs?: number
 }
 
 /** How long a context measurement may take before it is given up as `failed`. */
 export const ACP_CONTEXT_USAGE_TIMEOUT_MS = 30_000
+
+/** How long the plan usage limits may take before the pull is given up. */
+export const ACP_PLAN_USAGE_TIMEOUT_MS = 15_000
 
 /**
  * A chat's root session as its last turn left it, for measuring its context
@@ -674,6 +688,14 @@ export interface AcpDriver extends AgentDriver {
    * no prompt has been answered on in this process.
    */
   measureContext(chatId: string): Promise<ContextMeasurement>
+  /**
+   * The plan usage limits of a Claude login, asked of the first live session
+   * `accepts` lets through, on {@link measureContext}'s terms: between turns,
+   * never starting anything, never a vault's or a remote agent. The runtime's
+   * answer, unchecked; null when there was nobody to ask or it failed. Never
+   * throws.
+   */
+  planUsage(accepts: (chatId: string) => boolean): Promise<unknown | null>
   /**
    * Whether a message sent now would replace the folder or vault agent's live
    * process because its settings moved since it started. Read only; false when
@@ -1066,12 +1088,67 @@ export function createAcpDriver(deps: AcpDriverDeps): AcpDriver {
         return { ok: false, code: 'failed' }
       }
       return { ok: true, engine: 'claude', sessionId: current, categories }
+    },
+
+    async planUsage(accepts): Promise<unknown | null> {
+      // The most recently answered session first: its runtime is the likeliest to answer.
+      for (const [chatId, known] of [...measurable].reverse()) {
+        let agentId = ''
+        try {
+          const { connection } = known
+          // A message sent while the runtime answers waits for it, so a chat mid-turn is not asked.
+          const engine = telemetryEngineOf(known.launcherId)
+          if (!engine || !PLAN_USAGE_KNOWN[engine] || running.has(chatId) || !connection.alive || !connection.planUsage) continue
+          if (deps.pool.peek?.(known.agentId, known.specKey) !== connection) continue
+          const current = known.runtime.readSession(chatId)
+          if (!current || current !== known.sessionId || !known.answered || !isSessionLive(connection, current, known.fingerprint)) continue
+          if (!accepts(chatId)) continue
+          agentId = known.agentId
+          return await withinMs(deps.planUsageTimeoutMs ?? ACP_PLAN_USAGE_TIMEOUT_MS, connection.planUsage({ sessionId: current }))
+        } catch (err) {
+          // The code only, as for a context measurement.
+          logger.info('the plan usage limits could not be read', {
+            agentId,
+            chatId,
+            code: err instanceof PlanUsageTimeout ? 'timeout' : err instanceof RequestError ? err.code : 'error'
+          })
+          // An immediate refusal is that session's: the next may answer. A runtime that takes too long is not asked again.
+          if (err instanceof RequestError) continue
+          return null
+        }
+      }
+      return null
     }
   }
   return driver
 }
 
 class ContextUsageTimeout extends Error {}
+class PlanUsageTimeout extends Error {}
+
+/** `work`, or a {@link PlanUsageTimeout} after `ms`. */
+async function withinMs<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new PlanUsageTimeout()), ms)
+      timer.unref?.()
+    })])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+/** The turn's tool calls, named for whoever shows what its chat is doing; nothing without a listener. */
+function liveActivityWatch(deps: AcpDriverDeps, chatId: string): (frame: SessionNotification) => void {
+  const report = deps.liveActivity
+  if (!report) return () => {}
+  const observe = createLiveActivityWatch((toolId, activity) => report(chatId, toolId, activity))
+  return (frame) => {
+    // A status shown on the side never costs a turn.
+    try { observe(frame) } catch (err) { logger.debug('a tool call’s activity was not told', { chatId, error: String(err) }) }
+  }
+}
 
 /**
  * Why the patched adapter refused a measurement (`data.reason`): `busy` while
@@ -1870,6 +1947,8 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
 
     const live = connection
     const frames = new SubagentFrames((id) => ctx.activity.lookup(live, id))
+    // A nested turn's chat is doing one thing, running an agent, and its own run says so.
+    const tellActivity = input.nested ? () => {} : liveActivityWatch(deps, chatId)
     /**
      * The load replay's own subagent sessions (Claude names them
      * `<session>:replay-subagent:<call>`), routed to the bound session for the
@@ -1913,6 +1992,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
             toolCallsSeen.add(frame.update.toolCallId)
           }
           trackToolCall(frame)
+          tellActivity(frame)
           const update = stream.apply(frame)
           if (update.modeId) reportedMode = update.modeId
           ctx.telemetry?.model(update.selectedModel)
@@ -2234,6 +2314,8 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
         drainOpencodeChildren(true)
         ctx.telemetry?.answered(reply)
         noteSessionLive(on, session, fingerprint)
+        // Re-inserted, so the map runs oldest answer first (`planUsage` asks the newest first).
+        ctx.measurable?.delete(chatId)
         ctx.measurable?.set(chatId, {
           connection: on, sessionId: session, fingerprint, agentId: agent.id, launcherId: ctx.launcherId, specKey: plan.spec.key, runtime, answered: true
         })
@@ -2821,6 +2903,7 @@ async function runFollowUp(deps: AcpDriverDeps, world: FollowUpWorld, io: TurnIO
   })
 
   const frames = new SubagentFrames((id) => world.activity.lookup(connection, id))
+  const tellActivity = liveActivityWatch(deps, chatId)
   const handlers: AcpSessionHandlers = {
     onUpdate: (notification) => {
       if (ended) return
@@ -2847,6 +2930,7 @@ async function runFollowUp(deps: AcpDriverDeps, world: FollowUpWorld, io: TurnIO
             toolsOpen.add(id)
           }
         }
+        tellActivity(frame)
         const folded = stream.apply(frame)
         ctx.telemetry?.model(folded.selectedModel)
         // No prompt response here: the costed reading is all a follow-up has.

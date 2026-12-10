@@ -4066,6 +4066,144 @@ describe('measuring a chat’s context between turns', () => {
   })
 })
 
+describe('the plan usage limits of a Claude login', () => {
+  const LIMITS = { subscription_type: 'max', rate_limits_available: true, rate_limits: { five_hour: { utilization: 3, resets_at: null } } }
+  const pull = (w: World, accepts: (chatId: string) => boolean = () => true) => (w.driver as AcpDriver).planUsage(accepts)
+  const asked = (w: World) => w.fake.received('_cinna/planUsage')
+
+  it('are asked once, of the most recently answered live session let through', async () => {
+    const w = world({ launcher: 'claude', script: { prompt: SAYS_HELLO.prompt, planUsage: { response: LIMITS } } })
+    await w.run()
+    await w.run({ chatId: 'chat-2' })
+    const offered: string[] = []
+    await expect(pull(w, (chatId) => { offered.push(chatId); return chatId === 'chat-2' })).resolves.toEqual(LIMITS)
+    expect(offered).toEqual(['chat-2'])
+    await w.run()
+    offered.length = 0
+    await pull(w, (chatId) => { offered.push(chatId); return false })
+    expect(offered).toEqual([CHAT_ID, 'chat-2'])
+    expect(asked(w)).toHaveLength(1)
+  })
+
+  it('are not asked: no turn yet, nobody let through, another engine, another session, or the process gone', async () => {
+    const w = world({ launcher: 'claude', script: { prompt: SAYS_HELLO.prompt } })
+    await expect(pull(w)).resolves.toBeNull()
+    await w.run()
+    await expect(pull(w, () => false)).resolves.toBeNull()
+    w.sessions.set(CHAT_ID, 'ses_elsewhere')
+    await expect(pull(w)).resolves.toBeNull()
+    expect(asked(w)).toEqual([])
+    const codex = world({ launcher: 'codex', script: { prompt: SAYS_HELLO.prompt } })
+    await codex.run()
+    await expect(pull(codex)).resolves.toBeNull()
+    expect(asked(codex)).toEqual([])
+    const retired = world({ launcher: 'claude', script: { prompt: SAYS_HELLO.prompt } })
+    await retired.run()
+    retired.pool.retire(AGENT_ID)
+    await waitFor(() => retired.pool.status(AGENT_ID).state !== 'running', 'the process to stop')
+    await expect(pull(retired)).resolves.toBeNull()
+    expect(asked(retired)).toEqual([])
+  })
+
+  it('are not asked of a chat mid-turn', async () => {
+    const controller = new AbortController()
+    const busy = world({ launcher: 'claude', script: { prompt: { emit: [{ kind: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Wor' } } }, { kind: 'awaitCancel' }], response: { stopReason: 'cancelled' } } } })
+    const stopped = new AbortController()
+    const first = busy.run({ signal: stopped.signal })
+    await waitFor(() => busy.events.some((event) => event.type === 'delta'), 'the first delta')
+    stopped.abort()
+    await first
+    // The session has answered a prompt, so only the running turn refuses it.
+    busy.events.length = 0
+    const second = busy.run({ signal: controller.signal })
+    await waitFor(() => busy.events.some((event) => event.type === 'delta'), 'the second delta')
+    await expect(pull(busy)).resolves.toBeNull()
+    expect(asked(busy)).toEqual([])
+    controller.abort()
+    await second
+  })
+
+  it('are not asked while a follow-up turn runs in the chat', async () => {
+    const w = followUpWorld({ script: thenOnItsOwn([say('Background', 'background')]), launcher: 'claude', costedEnd: true })
+    await w.run({ runScope: RUN_SCOPE })
+    const request = await waitFor(() => w.requests[0], 'the follow-up request')
+    const io = followUpIo()
+    const following = request.run(io.io)
+    await expect(pull(w)).resolves.toBeNull()
+    expect(asked(w)).toEqual([])
+    io.controller.abort()
+    await following
+  })
+
+  it('are null when the adapter refuses or takes too long', async () => {
+    const refused = world({ launcher: 'claude', script: { prompt: SAYS_HELLO.prompt, planUsage: { error: { code: -32603, message: 'busy', data: { reason: 'busy' } } } } })
+    await refused.run()
+    await expect(pull(refused)).resolves.toBeNull()
+    expect(asked(refused)).toHaveLength(1)
+    const slow = world({ launcher: 'claude', deps: { planUsageTimeoutMs: 100 }, script: { prompt: SAYS_HELLO.prompt, planUsage: { hang: true } } })
+    await slow.run()
+    await expect(pull(slow)).resolves.toBeNull()
+    expect(asked(slow)).toHaveLength(1)
+  })
+
+  it('go on to the next session after an immediate refusal, but not after a timeout', async () => {
+    const busy = { error: { code: -32603, message: 'busy', data: { reason: 'busy' } } }
+    const w = world({ launcher: 'claude', script: { prompt: SAYS_HELLO.prompt, planUsage: { sequence: [busy, { response: LIMITS }] } } })
+    await w.run()
+    await w.run({ chatId: 'chat-2' })
+    await expect(pull(w)).resolves.toEqual(LIMITS)
+    expect(asked(w)).toHaveLength(2)
+    const slow = world({ launcher: 'claude', deps: { planUsageTimeoutMs: 100 }, script: { prompt: SAYS_HELLO.prompt, planUsage: { sequence: [{ hang: true }, { response: LIMITS }] } } })
+    await slow.run()
+    await slow.run({ chatId: 'chat-2' })
+    await expect(pull(slow)).resolves.toBeNull()
+    expect(asked(slow)).toHaveLength(1)
+  })
+
+  it('are never asked of a connection that has no way to (a vault’s)', async () => {
+    const pool = createAcpProcessPool({
+      start: async (...args: Parameters<typeof startAcpConnection>) => {
+        const connection = await startAcpConnection(...args)
+        delete connection.planUsage
+        return connection
+      }
+    })
+    const w = world({ launcher: 'claude', deps: { pool }, script: { prompt: SAYS_HELLO.prompt, planUsage: { response: LIMITS } } })
+    await w.run()
+    await expect(pull(w)).resolves.toBeNull()
+    expect(asked(w)).toEqual([])
+  })
+})
+
+describe('what a turn’s tool calls are', () => {
+  const call = { kind: 'update' as const, update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'ls', kind: 'execute', status: 'in_progress' } }
+
+  it('is told before the turn’s own event for the call, and only for a root turn', async () => {
+    const log: string[] = []
+    const liveActivity = (chatId: string, toolId: string, activity: string): void => void log.push(`${chatId} ${toolId} ${activity}`)
+    const w = world({ launcher: 'claude', deps: { liveActivity }, script: { prompt: { emit: [call] } } })
+    await w.run({ onEvent: (event) => { if (event.type === 'delta') log.push(`delta ${event.toolId}`) } })
+    expect(log.slice(0, 2)).toEqual([`${CHAT_ID} t1 bash`, 'delta t1'])
+    log.length = 0
+    await w.driver.run(USER_ID, ROW, { chatId: CHAT_ID, wireContent: 'hello', signal: new AbortController().signal, nested: { toolCallId: 'call_1' } })
+    expect(log).toEqual([])
+  })
+
+  it('costs the turn nothing when whoever is told fails', async () => {
+    const w = world({ launcher: 'claude', deps: { liveActivity: () => { throw new Error('x') } }, script: { prompt: { emit: [call, ...(SAYS_HELLO.prompt?.emit ?? [])] } } })
+    expect((await w.run()).error).toBeUndefined()
+  })
+
+  it('is told in a follow-up turn too', async () => {
+    const log: string[] = []
+    const w = followUpWorld({ script: thenOnItsOwn([call, ...FOLLOW_UP_STEPS]), launcher: 'claude', deps: { followUpQuietMs: 50, liveActivity: (_chatId, toolId, activity) => log.push(`${toolId} ${activity}`) } })
+    await w.run({ runScope: RUN_SCOPE })
+    const request = await waitFor(() => w.requests[0], 'the follow-up request')
+    await request.run(followUpIo().io)
+    expect(log).toContain('t1 bash')
+  })
+})
+
 describe('a stop', () => {
   it.each([
     ['runtime restoration', 'resolve'],

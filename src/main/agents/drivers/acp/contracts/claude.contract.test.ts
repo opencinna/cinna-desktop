@@ -1475,6 +1475,8 @@ describe.skipIf(!binaryRef)('Claude interface contract', () => {
 
   it.skip(entry('claude.limits.subscription-limit'), () => undefined)
 
+  it.skip(entry('claude.session.plan-usage'), () => undefined)
+
   it(entry('claude.permission.write-outside-cwd'), () => {
     expect(seen.handover?.writes).toHaveLength(2)
     expect(seen.handover?.writes[0]).toMatchObject({ mode: 'default', accepted: true, permissionCount: 1, kinds: ['edit'], wrote: true, promptError: null })

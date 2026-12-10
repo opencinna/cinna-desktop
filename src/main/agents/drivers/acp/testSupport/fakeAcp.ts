@@ -99,6 +99,8 @@ export interface FakeAcpScript {
   asyncTaskStop?: FakeAcpHandlerScript
   /** `_cinna/contextUsage` (the patched Claude adapter); answers an empty measurement unless `response` overrides it. */
   contextUsage?: FakeAcpHandlerScript
+  /** `_cinna/planUsage` (the patched Claude adapter); answers null unless `response` overrides it. */
+  planUsage?: FakeAcpHandlerScript
 }
 
 export interface FakeAcpHandlerScript {

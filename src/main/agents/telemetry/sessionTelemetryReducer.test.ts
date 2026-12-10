@@ -41,6 +41,24 @@ describe('the session telemetry reducer', () => {
     expect(state.model).toEqual({ resolved: 'claude-sonnet-5[1m]', source: 'quota' })
   })
 
+  it('keeps the plan usage limits per window, each with its own latest report', () => {
+    const limited = (rateLimit: unknown, at: number): SessionTelemetryChange => ({ type: 'context', engine: 'claude', sessionId: 's1', costed: false, rateLimit, at })
+    const state = fold([
+      limited({ unifiedWindows: { five_hour: { utilization: 0.5 }, seven_day: { utilization: 0.2 } } }, 10),
+      limited({ status: 'allowed_warning', rateLimitType: 'seven_day', utilization: 0.8 }, 20),
+      limited({ status: 'something else' }, 30),
+      context(5, 200_000)
+    ])
+    expect(state.rateLimit).toEqual({ engine: 'claude', fiveHour: { used: 50, at: 10 }, sevenDay: { used: 80, status: 'allowed_warning', at: 20 }, modelWeekly: [] })
+  })
+
+  it('folds a report into a row that still holds a raw one, read as of the row', () => {
+    const legacy: SessionTelemetry = { ...fold([context(5, 200_000)]), updatedAt: 7, rateLimit: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.3 } } } }
+    const next = applyTelemetryChange(legacy, 'chat', { type: 'context', engine: 'claude', sessionId: 's1', costed: false, rateLimit: { rateLimitType: 'seven_day', utilization: 0.4 }, at: 9 }, 9)
+    expect(next.rateLimit).toEqual({ engine: 'claude', fiveHour: { used: 30, at: 7 }, sevenDay: { used: 40, at: 9 }, modelWeekly: [] })
+    expect(applyTelemetryChange({ ...legacy, rateLimit: { odd: 1 } }, 'chat', context(6, 200_000), 9).rateLimit).toEqual({ odd: 1 })
+  })
+
   it('counts subagents in the totals without letting them name the model or the context', () => {
     const state = fold([
       context(16_000, 1_000_000, true),

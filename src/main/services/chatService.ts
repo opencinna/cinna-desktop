@@ -21,6 +21,7 @@ import { taskRunnersByChat } from './taskRunnerState'
 import { activeChatRunId as activeRunId, chatHardDeleted } from './chatRemoval'
 import { sessionActivityHub } from './sessionActivityHub'
 import { liveRunHub } from './liveRunHub'
+import { liveSessionsService } from './liveSessionsService'
 import { sessionTelemetryService } from '../agents/telemetry/sessionTelemetryService'
 import { forgetChatSessions, releaseChatSessions } from './chatSessionRelease'
 import { userCommandService } from './userCommands'
@@ -311,6 +312,7 @@ export const chatService = {
     sessionActivityHub.clear(chatId)
     // Its sessions are forgotten, so their telemetry goes with them.
     sessionTelemetryService.forget(chatId)
+    liveSessionsService.forget(chatId)
     logger.info('chat moved to trash', { chatId })
   },
 

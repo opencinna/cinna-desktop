@@ -4,6 +4,7 @@ import { taskRunnersByChat } from './taskRunnerState'
 import { activeRunsByChat } from './runExecutionState'
 import { sessionActivityHub } from './sessionActivityHub'
 import { sessionTelemetryService } from '../agents/telemetry/sessionTelemetryService'
+import { liveSessionsService } from './liveSessionsService'
 import { forgetChatSessions } from './chatSessionRelease'
 import { userCommandService } from './userCommands'
 
@@ -36,5 +37,6 @@ export function chatHardDeleted(userId: string, chatId: string, ownerUserId = us
   userCommandService.chatRemoved(chatId)
   sessionActivityHub.clear(chatId)
   sessionTelemetryService.forget(chatId)
+  liveSessionsService.forget(chatId)
   chatConductorService.remove(ownerUserId, chatId)
 }

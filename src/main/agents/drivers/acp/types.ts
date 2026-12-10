@@ -248,6 +248,18 @@ export interface AcpContextUsageRequest {
   sessionId: string
 }
 
+/**
+ * Cinna's own extension on the patched Claude adapter, beside
+ * {@link ACP_CONTEXT_USAGE_METHOD} and on the same terms: the login's plan
+ * usage limits, or null when the CLI's answer could not be read. Refused
+ * mid-turn: a message sent while the CLI answers waits for it.
+ */
+export const ACP_PLAN_USAGE_METHOD = '_cinna/planUsage'
+
+export interface AcpPlanUsageRequest {
+  sessionId: string
+}
+
 export interface AcpConnection {
   readonly pid: number | undefined
   /** The agent's `initialize` answer. */
@@ -277,6 +289,12 @@ export interface AcpConnection {
    * the adapter's, unchecked. Optional: a test double may not implement it.
    */
   contextUsage?(params: AcpContextUsageRequest): Promise<unknown>
+  /**
+   * `_cinna/planUsage` ({@link ACP_PLAN_USAGE_METHOD}). The answer is the
+   * adapter's, unchecked. Only on an agent process of this computer: an agent
+   * in a vault or behind a web socket is never asked.
+   */
+  planUsage?(params: AcpPlanUsageRequest): Promise<unknown>
 
   /**
    * Route one session's traffic to `handlers` until the returned function runs.

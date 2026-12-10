@@ -43,6 +43,7 @@ Implementation reference for [Session Telemetry](session_telemetry.md). The turn
 
 ### Adapter patches (postinstall, verified at packaging)
 - `scripts/patch-claude-agent-acp.cjs` — `patchClaudeAgentAcp`, `verifyClaudeAgentAcpPatch`: adds the `_cinna/contextUsage` request route and handler to adapter 0.101.0's `dist/acp-agent.js`, as the last link of `v1AgentApp`'s request chain (after the goal route, whose `;` moves to it); it asks the SDK with `{ detail: "full" }`, the breakdown by category, which costs provider `count_tokens` calls
+- `scripts/patch-claude-agent-acp.cjs` also adds `_cinna/planUsage {sessionId}` (`PLAN_USAGE_METHOD`), the plan usage limits of the login: the SDK's experimental usage call with `skipBehaviors: true` (the per-day report reads the user's transcripts), which the CLI answers from `GET /api/oauth/usage` on the login's token — no model request. The adapter's `parseUsageResponse` checks it; the reply is trimmed to `subscription_type`, `rate_limits_available` and each window's `utilization` (percent) and `resets_at`, or null when the check fails. Refused as `busy` / `closed` on the same terms as the context request. A checkout carrying the patch from before it (digest `b009fefc…`) is restored and patched again (`earlierPatches`).
 - `scripts/patch-codex-acp.cjs` — touches nothing telemetry reads: its hunks are the MCP merge, session instructions, `isAirClient` forced false and the whole command output ([Runtime Pins](../../development/runtime_pins/runtime_pins_llm.md)). The quota hunk that added the running total (`total_token_count`) went with codex-acp 2.x, which answers each prompt with that prompt's own usage
 
 ### Main process — persistence, services, IPC, logging
@@ -108,6 +109,11 @@ Implementation reference for [Session Telemetry](session_telemetry.md). The turn
 - `context_categories` — ignored when `context.sessionId` names another session; else kept with `categoriesMeasuredAt` / `categoriesSessionId`
 - `runtime` — merges the runtime block; resolved model with `source: 'init'`; `authHint` only over an `unknown` login
 - `turn` — totals, `byModel` tokens and `byModelCost`, `costSource: 'estimated'` once an estimated turn counts, `lastTurn`, `bySession` (dropping a legacy `lastTokenTotal`), resolved model with `source: 'quota'`, `contextWindow` → authoritative size, `maxOutputTokens` → `context.maxOutput`
+
+### Plan usage (`acpDriver.planUsage`, `shared/planUsage.ts`)
+- `reducer` `rateLimit` change: `readRateLimitEvent()` reads `unifiedWindows` (fractions, epoch seconds), the top-level fields filling only what it lacks; `mergePlanUsage()` folds it per window into `SessionTelemetry.rateLimit` (a `PlanUsage`). `storedPlanUsage()` also reads a row written before as the raw report.
+- `acpDriver.planUsage(accepts)` asks one session: the newest that answered a prompt in this process, whose engine is `PLAN_USAGE_KNOWN`, not running, on a live pooled connection, accepted by the caller (subscription login, active profile, not a vault). It never starts anything; a failure or the 15 s `ACP_PLAN_USAGE_TIMEOUT_MS` logs the code and returns null. `liveSessionsService.refreshPlan` reads the answer with `readPlanUsageResponse()` and merges it. Both feed the external controller's rings ([External Controller](../../development/external_controller/external_controller_tech.md#live-session-eyes)); nothing else reads them.
+- `PLAN_USAGE_KNOWN` (`shared/sessionTelemetry.ts`): Claude only.
 
 ### Context measurement (`acpDriver.measureContext`)
 - `measurable` holds, per chat, the root session its last turn answered on (`MeasurableSession`: connection, session, fingerprint, agent, launcher, spec key, runtime view, `answered`). Set when a prompt answers; `answered` cleared right after `pool.acquire` of the next turn; entry dropped by `forgetChatSessions`. Nested turns never write it

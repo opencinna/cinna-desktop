@@ -91,6 +91,7 @@ import { acpProcessPool } from './acp/acpPool'
 import { sessionActivityHub } from '../../services/sessionActivityHub'
 import { AGENT_PROCESS_KINDS } from '../../../shared/sessionActivity'
 import { agentUploadsDir, chatUploadsDir } from '../../services/agentUploads'
+import { liveSessionsService } from '../../services/liveSessionsService'
 import { sessionTelemetryService } from '../telemetry/sessionTelemetryService'
 import { installChatSessionForgetter } from '../../services/chatSessionRelease'
 import { installSessionActivityStopper } from '../../services/sessionActivityStop'
@@ -1626,6 +1627,8 @@ export const acpDriver = createAcpDriver({
   activity: sessionActivityHub,
   // Tokens, cost, context and login a session reports, for the mode badge's popover.
   telemetry: sessionTelemetryService,
+  // What a turn's tool calls are, for the list of sessions working now.
+  liveActivity: (chatId, toolId, activity) => liveSessionsService.toolActivity(chatId, toolId, activity),
   // A turn the agent starts between the user's turns becomes a run of the
   // chat. Imported when first needed: the service reaches this module back
   // through the run service.
@@ -1644,6 +1647,9 @@ installChatSessionForgetter((chatId, agentId) => acpDriver.forgetChatSessions(ch
 installSessionActivityStopper('acp', acpDriver.activityStopper)
 // Measure a chat's context by category on demand (Claude; the telemetry popover asks).
 sessionTelemetryService.installContextMeasurer((chatId) => acpDriver.measureContext(chatId))
+
+// Read the plan usage limits of a Claude login (only while an external controller is connected).
+liveSessionsService.installPlanPuller((accepts) => acpDriver.planUsage(accepts))
 
 /** Relaunch recovery of `a2a` turns, with the driver's own credential resolution. */
 export const a2aTurnRecoverer = createA2aTurnRecoverer({

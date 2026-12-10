@@ -7,6 +7,7 @@ import { registerLlmHandlers } from './llm.ipc'
 import { registerRunHandlers } from './run.ipc'
 import { registerSessionActivityHandlers } from './session_activity.ipc'
 import { registerUserCommandHandlers } from './user_commands.ipc'
+import { registerLiveSessionsHandlers } from './live_sessions.ipc'
 import { registerSessionTelemetryHandlers } from './session_telemetry.ipc'
 import { registerChatModeHandlers } from './chatmode.ipc'
 import { registerAgentHandlers } from './agent.ipc'
@@ -70,6 +71,8 @@ export function registerAllIpcHandlers(): void {
   // Commands the user runs from a message, in the agent's folder.
   registerUserCommandHandlers()
   registerSessionTelemetryHandlers()
+  // Which sessions work right now, for the external controller.
+  registerLiveSessionsHandlers()
   registerChatModeHandlers()
   registerAgentHandlers()
   registerAgentStatusHandlers()

@@ -7,6 +7,16 @@ import { createLogger } from '../logger/logger'
 
 const logger = createLogger('live-run')
 
+/**
+ * Follows every chat's runs, whoever watches them. `event` gets the run's own
+ * event, not redacted: read it, never keep or publish it.
+ */
+export interface LiveRunObserver {
+  begin(userId: string, chatId: string): void
+  event(userId: string, chatId: string, event: RunEvent): void
+  close(userId: string, chatId: string): void
+}
+
 type Sink = (message: RunWatchMessage) => void
 interface LiveRecord {
   id: string
@@ -132,6 +142,14 @@ export function createLiveRunHub(maxBytes = 8 * 1024 * 1024, maxEvents = 5_000) 
   const watchers = new Map<string, Set<Sink>>()
   /** The key each watch currently sits under; `moveChat` changes it. */
   const homes = new Map<Sink, string>()
+  const observers = new Set<LiveRunObserver>()
+  const tell = (what: (observer: LiveRunObserver) => void): void => {
+    for (const observer of [...observers]) {
+      try { what(observer) } catch (error) {
+        try { logger.warn('a live run observer failed', { error: String(error) }) } catch { /* Logging cannot stop the producer. */ }
+      }
+    }
+  }
   const keyOf = (userId: string, chatId: string): string => JSON.stringify([userId, chatId])
   const snapshot = (run?: LiveRecord): RunWatchMessage => ({
     type: 'snapshot', runId: run?.id ?? null, sequence: run?.sequence ?? 0,
@@ -193,6 +211,11 @@ export function createLiveRunHub(maxBytes = 8 * 1024 * 1024, maxEvents = 5_000) 
     }
   }
   return {
+    /** Follow every run. Answers the unsubscribe. */
+    observe(observer: LiveRunObserver): () => void {
+      observers.add(observer)
+      return () => { observers.delete(observer) }
+    },
     watch(userId: string, chatId: string, sink: Sink): () => void {
       // One wrapper per watch, so the same sink watched twice stays two
       // entries, and `moveChat` can carry this one to another key.
@@ -244,6 +267,7 @@ export function createLiveRunHub(maxBytes = 8 * 1024 * 1024, maxEvents = 5_000) 
       if (bytes > maxBytes) unavailable(run, 'baseline')
       runs.set(key, run)
       publish(key, snapshot(run))
+      tell((observer) => observer.begin(userId, chatId))
       const redactor = createCredentialEventStream()
       const current = (): boolean => runs.get(key) === run
       return {
@@ -253,6 +277,7 @@ export function createLiveRunHub(maxBytes = 8 * 1024 * 1024, maxEvents = 5_000) 
         },
         push(rawEvent: RunEvent): void {
           if (!current()) return
+          tell((observer) => observer.event(userId, chatId, rawEvent))
           for (const event of redactor.push(rawEvent)) {
             try {
               // Bytes track what is retained: a merged fragment adds only its
@@ -273,6 +298,7 @@ export function createLiveRunHub(maxBytes = 8 * 1024 * 1024, maxEvents = 5_000) 
           for (const event of redactor.finish()) publish(key, { type: 'event', runId: id, sequence: ++run.sequence, agentId: run.agentId, event })
           runs.delete(key)
           publish(key, { type: 'closed', runId: id, sequence: ++run.sequence, agentId: run.agentId })
+          tell((observer) => observer.close(userId, chatId))
         }
       }
     }

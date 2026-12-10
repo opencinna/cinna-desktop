@@ -238,6 +238,14 @@ export const CLAUDE_CONTRACT: readonly ContractEntry[] = [
     flow: { steps: ['none'], note: 'asked on demand by the telemetry popover, which no step opens' }
   },
   {
+    id: 'claude.session.plan-usage', area: 'session lifecycle', surface: 'adapter patch', name: '_cinna/planUsage',
+    expectation: 'With the patched adapter, between turns, `_cinna/planUsage {sessionId}` answers `{ subscription_type, rate_limits_available, rate_limits }` with each window’s `utilization` (0–100) and `resets_at` (ISO), or null when the SDK’s experimental answer changed shape, and sends no Messages request.',
+    owners: ['scripts/patch-claude-agent-acp.cjs#PLAN_METHOD', `${DRIVER}#planUsage`, 'src/shared/planUsage.ts#readPlanUsageResponse'],
+    feature: 'The external controller’s plan usage limits are refreshed only by the rate-limit reports a running turn carries, so they go stale while idle.',
+    flow: { steps: ['none'], note: 'asked only while an external controller is connected' },
+    live: 'The plan usage limits exist only for a subscription login; a fake endpoint with an API key has none to report.'
+  },
+  {
     id: 'claude.session.air-activity', area: 'session lifecycle', surface: '_meta key', name: '_meta.jetbrains.air capabilities (asyncTasks, nativeSubagentSessions)',
     expectation: 'Declared at `initialize` as the desktop does, and with the adapter patch keeping the adapter off its AIR UI shapes, the two capabilities are still honoured: a `run_in_background` Bash reports `async_task_spawned` with an `asyncTaskId` and later `async_task_state_update`, and an `Agent` call reports `subagent_spawned` with a `subagentSessionId` and `subagent_state_update`.',
     owners: [`${LAUNCHERS}#airClientMeta`, 'src/main/agents/drivers/acp/acpActivity.ts#async_task_spawned', 'src/main/agents/drivers/acp/acpActivity.ts#subagent_spawned', 'scripts/patch-claude-agent-acp.cjs#airClientOff'],

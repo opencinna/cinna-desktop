@@ -98,7 +98,9 @@ import {
   ACP_STEER_METHOD,
   ACP_ASYNC_TASK_STOP_METHOD,
   ACP_CONTEXT_USAGE_METHOD,
+  ACP_PLAN_USAGE_METHOD,
   type AcpContextUsageRequest,
+  type AcpPlanUsageRequest,
   type AcpAsyncTaskStopRequest,
   type AcpAsyncTaskStopResponse,
   type AcpSteerRequest,
@@ -514,6 +516,8 @@ async function startAcpProcess(
       call.request<AcpAsyncTaskStopResponse, AcpAsyncTaskStopRequest>(ACP_ASYNC_TASK_STOP_METHOD, params),
     contextUsage: (params: AcpContextUsageRequest): Promise<unknown> =>
       call.request<unknown, AcpContextUsageRequest>(ACP_CONTEXT_USAGE_METHOD, params),
+    planUsage: (params: AcpPlanUsageRequest): Promise<unknown> =>
+      call.request<unknown, AcpPlanUsageRequest>(ACP_PLAN_USAGE_METHOD, params),
     bindSession,
     observeSession,
     aliasSession,

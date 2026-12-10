@@ -182,6 +182,13 @@ Without it the runtime's usage reports were thrown away on arrival. `usage_updat
 - **The latest report wins**
 - **A login that is not the install's own subscription is also said in the transcript**, once per chat per process and login, not on every turn. See [The Claude Engine](../local_agents/claude_engine.md#a-turn-that-did-not-run-on-the-users-own-login-says-so-where-the-user-is)
 
+### Plan usage limits
+- **Kept per window, not as the last report.** A Claude subscription's `_claude/rateLimit` report names one window and carries both in `unifiedWindows`; `rateLimit` holds the five-hour, seven-day and model-scoped weekly windows, each with its share used, status, reset time and report time, the newer report of a window winning. Reason: latest-wins stored whichever window spoke last and lost the other.
+- **Shares are normalised.** The pushed report gives a fraction (it may exceed 1), the pull a percentage; both are kept as 0–100, and epoch seconds and ISO dates as epoch ms.
+- **A pull fills the gaps between turns** (`_cinna/planUsage`, see the tech doc). It names no status, so it never ends a warning or a limit the same period of the window is still under.
+- **No account identity.** The windows are cached per profile and engine; which login they belong to is not known or stored.
+- **Not for a vault chat**, and not for an API key, a gateway or another engine's login.
+
 ### What is never kept
 - **Raw frames are read into numbers and ids**; their content, which repeats the turn, reaches the transcript the usual way and nowhere else
 - **A session's setup params are kept only as a digest**: the cwd and MCP servers can hold secrets (server env and headers), and only the fact that they changed matters
@@ -201,7 +208,7 @@ Without it the runtime's usage reports were thrown away on arrival. `usage_updat
 - **Claude's cost handling rests on the readings being running totals of the adapter's query**, observed live on one pinned version. If a pinned adapter starts reporting per-result cost, or starts restoring its totals on resume, `costDelta` and `TurnTelemetry.session` are the places to change; the contract does not watch it, because the fake provider reports no cost
 - **A fresh query the adapter starts without being seen to** (a signed-out query, a provider update) is caught only when a reading drops. If the new query's total has already passed the old reading, that turn's cost and API time are undercounted by the old reading
 - **The price table goes stale with the vendors' pages**; the calibration log catches Claude drift, nothing catches OpenAI drift
-- **The rate-limit payload is shown only raw**, in verbose mode's runtime block; per-session totals are kept and not shown
+- **The plan usage limits are shown only on the external controller's screens** (and raw, in verbose mode's runtime block); they are not in the telemetry popover. Only Claude subscriptions have them; Codex's windows are not read
 - **An OpenCode cost can be missing or high.** The first turn after a fresh process has none, and the title request is in the cost and not in the tokens. A model OpenCode has no price for has no cost at all
 - **An OpenCode chat has no cache TTL, no Cache section and no Measure**, and its notice thresholds are the documented provider bounds
 - **Command-line agents, remote A2A agents and Managed sessions report nothing**

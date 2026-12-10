@@ -978,7 +978,7 @@ export class AcpMessageStream {
 }
 
 /** The Agent call a child-session frame runs under, when it is one. */
-function laneOf(update: Record<string, unknown>): string | undefined {
+export function laneOf(update: Record<string, unknown>): string | undefined {
   const meta = record(update._meta)
   return str(record(meta?.claudeCode)?.parentToolUseId) ?? str(record(meta?.[CINNA_FRAME_META])?.parentToolCallId)
 }

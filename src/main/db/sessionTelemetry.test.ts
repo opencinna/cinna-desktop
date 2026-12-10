@@ -46,6 +46,16 @@ describe('the session telemetry row', () => {
     expect(sessionTelemetryRepo.get('c1')).toBeNull()
   })
 
+  it('lists the newest rows of the chats the given users own', () => {
+    holder.current!.raw.exec(`INSERT INTO chats (id,user_id,title,created_at,updated_at) VALUES ('c2','__default__','Chat',1,1), ('c3','u3','Chat',1,1)`)
+    for (const [chatId, updatedAt] of [['c1', 1_000], ['c2', 3_000], ['c3', 2_000]] as const) {
+      sessionTelemetryRepo.save({ ...telemetry(chatId), updatedAt })
+    }
+    expect(sessionTelemetryRepo.listRecent(['__default__'], 5).map((row) => row.chatId)).toEqual(['c2', 'c1'])
+    expect(sessionTelemetryRepo.listRecent(['__default__', 'u3'], 2).map((row) => row.chatId)).toEqual(['c2', 'c3'])
+    expect(sessionTelemetryRepo.listRecent([], 5)).toEqual([])
+  })
+
   it('refuses a chat that does not exist', () => {
     expect(() => sessionTelemetryRepo.save(telemetry('gone'))).toThrow(/FOREIGN KEY/)
   })

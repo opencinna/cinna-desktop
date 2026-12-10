@@ -11,6 +11,7 @@ import { credentialsSealing } from '../services/credentialsLock/sealing'
 import { autoProtect } from '../services/credentialsLock/autoProtect'
 import { runtimeHost } from '../host/runtimeHost'
 import { stopPeriodicSync } from '../agents/remote-sync'
+import { liveSessionsService } from '../services/liveSessionsService'
 import { libraryService } from '../services/libraryService'
 import { stopAccountConfigPeriodicSync } from '../services/account-config-sync'
 import { initDatabase } from '../db/client'
@@ -100,6 +101,9 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
   } catch (err) {
     createLogger('chatmode').warn('could not create the runtime modes at startup', { error: err instanceof Error ? err.message : String(err) })
   }
+  // Which sessions work right now; leaving a profile forgets what was held for it.
+  liveSessionsService.start()
+  userActivation.onProfileClosing(() => liveSessionsService.reset())
   installCommandCredentialPreparation(id => serviceCredentialService.prepare(id))
   serviceCredentialService.installUnlockCheck((userId) => userActivation.isUnlocked(userId))
   // A refused refresh clears the profile's tokens mid-session: its account stops being eligible now,

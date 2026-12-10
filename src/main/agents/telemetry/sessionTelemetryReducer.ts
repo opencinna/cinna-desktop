@@ -45,6 +45,7 @@ import {
   type TelemetryEngine,
   type TokenTally
 } from '../../../shared/sessionTelemetry'
+import { mergePlanUsage, readRateLimitEvent, storedPlanUsage } from '../../../shared/planUsage'
 
 export function emptySessionTelemetry(chatId: string, engine: TelemetryEngine, now: number): SessionTelemetry {
   return {
@@ -211,7 +212,14 @@ export function applyTelemetryChange(
           next.cache.expiresAt = change.at + ttlMs
         }
       }
-      if (change.rateLimit !== undefined) next.rateLimit = change.rateLimit
+      if (change.rateLimit !== undefined) {
+        // Per window: a report that names one window must not drop the others.
+        const reading = readRateLimitEvent(change.rateLimit, change.at)
+        if (reading) {
+          const stored = storedPlanUsage(base.rateLimit, base.updatedAt)
+          next.rateLimit = mergePlanUsage(stored && { engine: change.engine, ...stored }, reading, change.engine)
+        }
+      }
       return next
     }
     case 'runtime': {
