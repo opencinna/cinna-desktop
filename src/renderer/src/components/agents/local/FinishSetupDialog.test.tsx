@@ -258,9 +258,25 @@ describe('Finish setup', () => {
     fireEvent.click(screen.getByText('open'))
     await screen.findByTestId('finish-setup-slot-vendor')
     expect(field('vendor', 'Region').value).toBe('eu')
+    // Save is not offered for defaults alone, and Enter in the field does nothing either.
+    expect((within(row('vendor')).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.keyDown(field('vendor', 'Region'), { key: 'Enter' })
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Done' }))
     await new Promise((r) => setTimeout(r, 50))
     expect(setEnvValues).not.toHaveBeenCalled()
+  })
+
+  it('Done after typing in a slot writes its declared defaults with what was typed', async () => {
+    setup = { oauthAccount: true, setupNeeded: true, skillSlots: [], slots: [slot({
+      name: 'vendor', envPrefix: 'VENDOR_', expectedKeys: ['VENDOR_API_TOKEN'], presentKeys: [],
+      apiToken: { auth: null, declaredFields: [{ key: 'region', label: 'Region', required: false, secret: false, default: 'eu' }] }
+    })] }
+    renderHarness()
+    fireEvent.click(screen.getByText('open'))
+    await screen.findByTestId('finish-setup-slot-vendor')
+    fireEvent.change(field('vendor', 'API token'), { target: { value: 'tok' } })
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(setEnvValues).toHaveBeenCalledWith(AGENT, { VENDOR_API_TOKEN: 'tok', VENDOR_PARAM_REGION: 'eu' }))
   })
 
   it('keeps a refusal in the dialog, with the reason main gave', async () => {

@@ -249,14 +249,13 @@ export const credentialsLockApi = {
       const base = sealed && shape ? { declared_fields: shape.declaredFields, params: shape.params.map((p) => ({ key: p.key, value: '', secret: p.secret })) } : stored
       const schemeKept = type !== 'api_token' || apiTokenHeader(flat)
       // Sealed, the stored scheme is unread: a Replace that names none would save the record as bearer.
-      if (sealed && type === 'api_token' && shape && shape.scheme !== 'bearer' && flat.api_token_type === undefined) {
-        return { ok: false, code: 'record_sealed', message: `Unlock ${row.name} first, or enter every field it needs.` }
-      }
+      // Metadata from before 1.39.0 has no shape, so its scheme is unknown and may not be bearer either.
+      const schemeUnread = sealed && type === 'api_token' && flat.api_token_type === undefined && (!shape || shape.scheme !== 'bearer')
       const merged = recordValuesOfLock(type, flat, base)
       // Only a param that held a value is lost when left out; one saved blank stays blank (`filled: false`; older metadata has no bit: filled).
       const blankKeys = new Set((shape?.params ?? []).filter((p) => p.filled === false).map((p) => p.key))
       const lost = sealed && Array.isArray(merged.params) && merged.params.some((p: { key?: string; value?: unknown }) => p.value === '' && !blankKeys.has(String(p.key)))
-      if (!schemeKept || lost || !localComplete(type, merged)) {
+      if (!schemeKept || schemeUnread || lost || !localComplete(type, merged)) {
         // Another build's key sealed it: no unlock here opens it, so the whole record is entered again.
         if (sealed && credentialsSealing.stateNow() === 'other-build') {
           return { ok: false, code: 'invalid_input', message: `${row.name} was sealed by another build: enter every field it needs.` }

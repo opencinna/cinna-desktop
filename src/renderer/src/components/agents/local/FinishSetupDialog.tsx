@@ -693,6 +693,7 @@ export function FinishSetupDialog({
             another={!!another[slot.name]}
             onAnother={() => toggleAnother(slot)}
             drafts={shownDrafts}
+            typed={drafts}
             onDraft={onDraft}
             busy={busy}
             attachingKey={attachingKey}
@@ -726,6 +727,7 @@ export function FinishSetupDialog({
                 another={!!another[`skill:${skillSlot.slot}`]}
                 onAnother={() => setAnother((current) => ({ ...current, [`skill:${skillSlot.slot}`]: !current[`skill:${skillSlot.slot}`] }))}
                 drafts={shownDrafts}
+                typed={drafts}
                 onDraft={onDraft}
                 busy={busy}
                 attachingKey={attachingKey}
@@ -970,6 +972,7 @@ function SlotRow({
   another = false,
   onAnother,
   drafts,
+  typed,
   onDraft,
   busy,
   attachingKey,
@@ -1009,6 +1012,8 @@ function SlotRow({
   another?: boolean
   onAnother?: () => void
   drafts: Record<string, string>
+  /** What the user typed, without the declared defaults `drafts` shows: Save needs something typed, so defaults alone write nothing. */
+  typed: Record<string, string>
   onDraft: (key: string, value: string) => void
   busy: boolean
   attachingKey: string | null
@@ -1059,7 +1064,7 @@ function SlotRow({
     }
   }
   const editable = keys.filter((key) => !slot.presentKeys.includes(key) || replacing.includes(key))
-  const canSave = editable.some((key) => (drafts[key] ?? '').trim() !== '')
+  const canSave = editable.some((key) => (typed[key] ?? '').trim() !== '')
 
   useEffect(() => {
     if (saved === 0 || !rowRef.current) return

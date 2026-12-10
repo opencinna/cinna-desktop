@@ -43,7 +43,7 @@ vi.mock('../localAgents/scannerService', () => ({ markAllRootsDirty() {} }))
 vi.mock('../../shell/env', () => ({ getShellEnv: async () => process.env, usableTool: async (bin: string) => bin }))
 vi.mock('../serviceCredentials/cloud', () => ({ serviceCredentialCloud: { list: async () => ({ items: [] }), materialize: async () => ({ items: [], refused: [] }), provisionLocal: async () => ({ slots: [] }) } }))
 import { credentialsLockApi } from './credentialsLockApi'
-import { SealedRecordError } from './sealing'
+import { credentialsSealing, SealedRecordError } from './sealing'
 import { credentialsLockService } from './credentialsLockService'
 import { autoProtect, autoProtectTiming } from './autoProtect'
 import { serviceCredentialService as service } from '../serviceCredentials/service'
@@ -230,6 +230,17 @@ describe('Protected values', () => {
     const seal = vi.spyOn(service, 'localFields').mockRejectedValue(new SealedRecordError())
     try {
       expect(await credentialsLockApi.replace(U, a.id, own.id, { api_token: 'new-token' })).toMatchObject({ ok: false, code: 'record_sealed' })
+      // Sealed by another build: no unlock here opens it, so the answer is to enter every field.
+      const other = vi.spyOn(credentialsSealing, 'stateNow').mockReturnValue('other-build')
+      try {
+        expect(await credentialsLockApi.replace(U, a.id, own.id, { api_token: 'new-token' })).toMatchObject({ ok: false, code: 'invalid_input', message: expect.stringContaining('sealed by another build') })
+      } finally { other.mockRestore() }
+      // Metadata from before 1.39.0 has no shape: the scheme is unknown, so a token-only Replace is refused too.
+      const row = world.rows.get(own.id)!
+      const meta = JSON.parse(row.metadata); delete meta.apiToken; row.metadata = JSON.stringify(meta)
+      expect(await credentialsLockApi.replace(U, a.id, own.id, { api_token: 'new-token' })).toMatchObject({ ok: false, code: 'record_sealed' })
+      // Naming the scheme makes the Replace whole on its own.
+      expect(await credentialsLockApi.replace(U, a.id, own.id, { api_token: 'new-token', api_token_type: 'custom', api_token_template: 'X {token}' })).toEqual({ ok: true })
     } finally { seal.mockRestore() }
   })
 
