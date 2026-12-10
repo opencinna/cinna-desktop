@@ -1,7 +1,7 @@
 import { useAuthStore } from '../stores/auth.store'
 import { useChatStore } from '../stores/chat.store'
 import { NEW_CHAT_DRAFT_SURFACE, composerDraftKey, useComposerDraftStore } from '../stores/composerDraft.store'
-import { useUIStore } from '../stores/ui.store'
+import { useUIStore, navigate } from '../stores/ui.store'
 import { mergePathRefs, type ComposerPathRef, type PathMentionAgentMatch } from '../../../shared/pathMentions'
 import type { ShortcutAgent } from './appShortcuts'
 
@@ -25,15 +25,19 @@ export function startAgentChat(
   requestedAgentId: string | null,
   options: { draft?: string; pathRefs?: readonly ComposerPathRef[]; agentMatch?: PathMentionAgentMatch } = {}
 ): void {
-  const agentId = agentToApply(requestedAgentId, options.agentMatch)
-  addToNewChatDraft(options)
-  const ui = useUIStore.getState()
-  ui.setActiveJobId(null)
-  if (agentId) ui.setPendingAgentId(agentId)
-  // `ChatWorkspace` leaves the open chat for a pending agent; with none, this does.
-  else useChatStore.getState().setActiveChatId(null)
-  ui.setActiveView('chat')
-  ui.setSidebarTab('chats')
+  // One navigation, so a page's leave guard holds all of it: Keep editing
+  // leaves the draft, the pending agent and the open chat as they were.
+  navigate(() => {
+    const agentId = agentToApply(requestedAgentId, options.agentMatch)
+    addToNewChatDraft(options)
+    const ui = useUIStore.getState()
+    ui.setActiveJobId(null)
+    if (agentId) ui.setPendingAgentId(agentId)
+    // `ChatWorkspace` leaves the open chat for a pending agent; with none, this does.
+    else useChatStore.getState().setActiveChatId(null)
+    ui.setActiveView('chat')
+    ui.setSidebarTab('chats')
+  })
 }
 
 function newChatDraftKey(): string {

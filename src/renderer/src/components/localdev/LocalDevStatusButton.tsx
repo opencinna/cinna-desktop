@@ -4,7 +4,7 @@ import { Loader2, Square, TerminalSquare } from 'lucide-react'
 import type { SyncOverview, SyncOverviewGroup, SyncSessionRow } from '../../../../shared/syncOverview'
 import { useLocalDev } from '../../hooks/useLocalDev'
 import { refreshSyncOverview, useSyncOverview } from '../../hooks/useSyncOverview'
-import { useUIStore } from '../../stores/ui.store'
+import { useUIStore, navigate as navigateGuarded } from '../../stores/ui.store'
 import { useChatStore } from '../../stores/chat.store'
 import { useLocalDevStore } from '../../stores/localDev.store'
 import { unwrapIpcError } from '../../utils/ipcError'
@@ -231,8 +231,10 @@ function BuildRow({ title, opens, onOpened }: { title: string; opens: string | n
       type="button"
       onClick={() => {
         onOpened()
-        useChatStore.getState().setActiveChatId(opens)
-        useUIStore.getState().setActiveView('chat')
+        navigateGuarded(() => {
+          useChatStore.getState().setActiveChatId(opens)
+          useUIStore.getState().setActiveView('chat')
+        })
       }}
       className="w-full px-3 py-1.5 flex items-center gap-2 text-left hover:bg-[var(--color-bg-hover)] focus-visible:outline-none focus-visible:bg-[var(--color-bg-hover)] transition-colors"
     >

@@ -4,7 +4,7 @@ import { useChatList } from '../hooks/useChat'
 import { useOpenTask } from '../hooks/useTasks'
 import { taskListKey } from '../hooks/useTaskList'
 import { useChatStore } from '../stores/chat.store'
-import { useUIStore } from '../stores/ui.store'
+import { useUIStore, navigate } from '../stores/ui.store'
 import type { TaskListSnapshot } from '../../../shared/tasks'
 import { sessionItems, taskItems, type QuickNavColumns } from './quickNavModel'
 import { createPublisher, derive, type PublisherInput } from './publisher'
@@ -136,10 +136,10 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
       getState,
       setQuickNavOpen: (open) => ui().setQuickNavOpen(open),
       setQuickNavFocus: (column, index) => ui().setQuickNavFocus(column, index),
-      openSession: (chatId) => {
+      openSession: (chatId) => navigate(() => {
         useChatStore.getState().setActiveChatId(chatId)
         ui().setActiveView('chat')
-      },
+      }),
       openTask: (taskId) => openTaskRef.current(taskId),
       // The default dashboard: whatever the dashboard view opens on.
       goDashboard: () => ui().setActiveView('dashboard'),

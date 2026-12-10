@@ -8,7 +8,7 @@ import { useAgents } from '../../../hooks/useAgents'
 import { useChatModes } from '../../../hooks/useChatModes'
 import { useChatSearchStore } from '../../../stores/chatSearch.store'
 import { useChatStore } from '../../../stores/chat.store'
-import { useUIStore } from '../../../stores/ui.store'
+import { useUIStore, navigate } from '../../../stores/ui.store'
 import { AgentColorsContext, agentInk, useAgentColor, type AgentChipColors } from '../../../utils/agentColors'
 import { getPreset } from '../../../constants/chatModeColors'
 import { chatWho } from '../chatGroups'
@@ -153,10 +153,13 @@ function AllChatsOverlay(): React.JSX.Element {
   const openChat = (chatId: string, messageId: string | null): void => {
     // Focus goes to the opened chat's composer once it has scrolled there, not back here.
     closeForPick()
-    useUIStore.getState().setActiveJobId(null)
-    useChatStore.getState().setActiveChatId(chatId)
-    useUIStore.getState().setActiveView('chat')
-    requestJump({ chatId, messageId, query: resultQuery })
+    // One navigation, so a page's leave guard holds the chat with the view.
+    navigate(() => {
+      useUIStore.getState().setActiveJobId(null)
+      useChatStore.getState().setActiveChatId(chatId)
+      useUIStore.getState().setActiveView('chat')
+      requestJump({ chatId, messageId, query: resultQuery })
+    })
   }
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>): void => {

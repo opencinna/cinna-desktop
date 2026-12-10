@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useChatStore } from '../stores/chat.store'
-import { useUIStore } from '../stores/ui.store'
+import { useUIStore, navigate } from '../stores/ui.store'
 
 /**
  * Answers a click on an OS desktop notification: main has raised the window
@@ -18,12 +18,15 @@ export function useNotificationOpenChat(): void {
 
   useEffect(() => {
     const open = (chatId: string): void => {
-      // Clear any open overlay so the chat is not left hidden underneath.
-      setLogsOpen(false)
-      setAgentStatusOpen(false)
-      setAgentStatusDetailId(null)
-      setActiveChatId(chatId)
-      setActiveView('chat')
+      // Clear any open overlay so the chat is not left hidden underneath. One
+      // navigation, so a page's leave guard holds the chat with the view.
+      navigate(() => {
+        setLogsOpen(false)
+        setAgentStatusOpen(false)
+        setAgentStatusDetailId(null)
+        setActiveChatId(chatId)
+        setActiveView('chat')
+      })
     }
     // Main keeps a clicked chat until a renderer takes it: a click that
     // recreated the window, or landed before this shell mounted, was pushed to

@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import { useChatStore } from '../stores/chat.store'
-import { useUIStore } from '../stores/ui.store'
+import { useUIStore, navigate } from '../stores/ui.store'
 
 /**
  * Returns a stable callback that lands the user on the new-chat screen
@@ -14,9 +14,13 @@ export function useStartNewChat(): () => void {
   return useCallback(() => {
     // Starting a new chat from the top-bar `+` always leaves any jobs
     // context behind — the user is creating an ad-hoc chat, not running a
-    // job, so the job sidebar highlight must drop.
-    setActiveJobId(null)
-    setActiveChatId(null)
-    setActiveView('chat')
+    // job, so the job sidebar highlight must drop. One navigation: a page's
+    // leave guard holds all three, or the chat would be cleared behind a
+    // form the user then chose to keep editing.
+    navigate(() => {
+      setActiveJobId(null)
+      setActiveChatId(null)
+      setActiveView('chat')
+    })
   }, [setActiveChatId, setActiveView, setActiveJobId])
 }
