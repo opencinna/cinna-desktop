@@ -310,6 +310,13 @@ export const CODEX_CONTRACT: readonly ContractEntry[] = [
     flow: { steps: ['B', 'D'] }
   },
   {
+    id: 'codex.permission.escalated-exec-raw-input', area: 'permissions & questions', surface: 'ACP field', name: 'session/request_permission toolCall.rawInput (escalated exec)',
+    expectation: 'In `workspace-write`, an `exec_command` the model escalates (`sandbox_permissions: "require_escalated"`) running the agent’s own script with one output redirect in the workspace asks with `toolCall.kind: "execute"` and `rawInput: { command, cwd }`: `command` the line the model wrote with Codex’s `<shell> -lc \'…\'` wrapper stripped, `cwd` the workspace, no `url` or `additionalPermissions` key, no content and a title that names no network access. Cinna’s Codex rule settles that ask allow-once and the command runs, its redirect included.',
+    owners: ['src/main/agents/drivers/acp/codexAutoApproval.ts#codexAutoApproves', `${DRIVER}#codexAutoApproves`, 'src/main/agents/drivers/acp/codexLauncher.ts#autoApprove'],
+    feature: 'A Codex folder agent on Ask for approval asks about its own scripts on every run again (Codex grants are exact, so a new argument or output file asks anew); were the shell wrapper to come back unstripped, or the cwd to go missing, the rule would refuse every command, failing closed.',
+    flow: { steps: ['none'], note: 'the whole flow runs no escalated command' }
+  },
+  {
     id: 'codex.permission.deny-ends-prompt', area: 'permissions & questions', surface: 'ACP method', name: 'reject_once (cancel) → session/prompt stopReason',
     expectation: 'In `workspace-write`, an escalated `exec_command` and an `apply_patch` outside the workspace each ask with `allow_once`, an `allow_always` and `cancel` as the only `reject_once`, with no `decline` option. Cinna’s Deny sends `cancel`: nothing is written, the prompt ends `stopReason: "cancelled"`, and no further model request is made in it.',
     owners: [`${DRIVER}#DENIAL_CONTINUE_PROMPT`, 'src/main/agents/drivers/acp/acpPermissions.ts#pickPermissionOption'],

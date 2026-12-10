@@ -17,6 +17,7 @@ import { airClientMeta, createAcpActivityState, translateActivity } from '../acp
 import { parsePromptTelemetry } from '../acpTelemetry'
 import { AcpMessageStream } from '../acpMessages'
 import { pickPermissionOption } from '../acpPermissions'
+import { codexAutoApproves, type CodexAskedCall } from '../codexAutoApproval'
 import { placeTurnContext } from '../acpDriver'
 import { buildAcpPrompt } from '../../../../services/acpAttachments'
 import type { AcpConnection as DriverConnection } from '../types'
@@ -155,6 +156,8 @@ const seen = {
   /** Scenario L: which `git` a model command reaches with a marker `git` first on PATH, with and without the launcher's shell config. */
   loginShell: { error: null as unknown, variants: {} as Record<string, { outputs: string[] }> },
   deny: [] as { name: string; asks: AdapterMessage[]; sent: (string | null)[]; answer: Json | null; requests: number; written: boolean }[],
+  /** Scenario E: an escalated own-script command in the workspace — the ask's toolCall, whether Cinna's Codex rule settled it, and whether it ran. */
+  escalated: { error: null as unknown, asks: [] as Json[], settled: [] as boolean[], written: false, cwdIsWorkspace: false },
   /** Scenario F: two `workspace` chats on one process, its cwd profile-owned, each session in its chat folder. */
   workspace: { error: null as unknown, prepared: null as AcpLaunchPlan | null, chats: [] as string[], processDir: '',
     steps: {} as Record<string, { asks: number; outputs: string[]; tools: string[]; systemText: string; wrote: boolean | null }>, mcpCalls: 0 },
@@ -642,6 +645,63 @@ async function denyScenario(binary: string): Promise<void> {
   }
 }
 
+/* -------------------------------------------------------------- scenario E */
+
+/**
+ * An escalated `exec_command` that is the agent's own script with one output
+ * redirect into the folder, in `workspace-write`: the ask's `toolCall` as the
+ * real adapter renders it, answered by Cinna's Codex rule
+ * (`codexAutoApproves`) — allow once when it settles, else cancel.
+ */
+async function escalatedScriptScenario(binary: string): Promise<void> {
+  const scratch = makeScratch('cinna-contract-escalated-')
+  let provider: FakeProvider | undefined
+  let connection: AdapterConnection | undefined
+  try {
+    mkdirSync(join(scratch.cwd, 'scripts'))
+    writeFileSync(join(scratch.cwd, 'scripts', 'own.sh'), 'printf ESCALATED_OWN_SCRIPT\n')
+    let script: ProviderReply[] = [{ kind: 'tool', name: 'exec_command', args: JSON.stringify({
+      cmd: 'sh scripts/own.sh > summary.json', yield_time_ms: 1000, max_output_tokens: 1000,
+      sandbox_permissions: 'require_escalated', justification: 'Run the agent script.' }) }]
+    provider = await startFakeProvider((turn): ProviderReply =>
+      turn.kind !== 'conversation' ? ownRequestReply(turn) : (script.shift() ?? { kind: 'text', text: 'AFTER_SCRIPT' }))
+    writeProviderConfig(scratch.codexHome, provider.port, MODEL)
+    connection = spawnAdapter({
+      adapterPath: adapter, cwd: scratch.cwd,
+      answer: (request) => {
+        if (request.method !== 'session/request_permission') return undefined
+        const toolCall = (request.params?.toolCall ?? {}) as Json
+        seen.escalated.asks.push(toolCall)
+        const settled = codexAutoApproves({ folder: scratch.cwd, scriptRoots: [] }, toolCall as CodexAskedCall)
+        seen.escalated.settled.push(settled)
+        const optionId = pickPermissionOption((request.params?.options ?? []) as PermissionOption[], settled ? 'allow' : 'reject')
+        return optionId ? { outcome: { outcome: 'selected', optionId } } : undefined
+      },
+      env: { ...scratch.env, CODEX_PATH: binary, INITIAL_AGENT_MODE: 'workspace-write', MODEL_PROVIDER: 'probe',
+        CODEX_CONFIG: JSON.stringify({ model: MODEL, model_provider: 'probe', ...CODEX_SHELL_CONFIG, ...codexSandboxConfig(true) }) }
+    })
+    await connection.rpc('initialize', { protocolVersion: 1,
+      clientCapabilities: { elicitation: { form: {} }, _meta: airClientMeta(['asyncTasks']) }, clientInfo: { name: 'cinna-desktop', version: '1' } })
+    const created = await connection.rpc('session/new', { cwd: scratch.cwd, mcpServers: [] }, 60_000)
+    const sessionId = String(created.result?.sessionId ?? '')
+    if (!sessionId) throw new Error(`session/new failed: ${JSON.stringify(created.error ?? null)}`)
+    await connection.rpc('session/set_mode', { sessionId, modeId: 'workspace-write' })
+    await connection.rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'Run the agent script.' }] }, 90_000)
+    await sleep(1000)
+    const askedCwd = (seen.escalated.asks[0]?.rawInput as Json | undefined)?.cwd
+    seen.escalated.cwdIsWorkspace = typeof askedCwd === 'string' && realpathSync(askedCwd) === realpathSync(scratch.cwd)
+    seen.escalated.written = existsSync(join(scratch.cwd, 'summary.json')) &&
+      readFileSync(join(scratch.cwd, 'summary.json'), 'utf8').includes('ESCALATED_OWN_SCRIPT')
+    script = []
+  } catch (error) {
+    seen.escalated.error = error
+  } finally {
+    await connection?.close()
+    await provider?.close()
+    scratch.dispose()
+  }
+}
+
 /* -------------------------------------------------------------- scenario N */
 
 /**
@@ -1015,6 +1075,7 @@ describe.skipIf(!binaryRef)('Codex interface contract', () => {
     await subagentScenario(binary)
     await subagentScenario(binary, 'v1')
     await denyScenario(binary)
+    await escalatedScriptScenario(binary)
     await networkScenario(binary)
     await loginShellScenario(binary)
     await workspaceScenario(binary)
@@ -1276,6 +1337,21 @@ describe.skipIf(!binaryRef)('Codex interface contract', () => {
       expect(observed.requests, observed.name).toBe(1)
       expect(observed.written, `${observed.name}: the refused write happened`).toBe(false)
     }
+  })
+
+  it(entry('codex.permission.escalated-exec-raw-input'), () => {
+    expect(seen.escalated.error).toBeNull()
+    expect(seen.escalated.asks.length, 'no approval was asked').toBe(1)
+    const [toolCall] = seen.escalated.asks
+    expect(toolCall.kind).toBe('execute')
+    // The shell wrapper (`<shell> -lc '…'`) stripped: the line the model wrote, and the cwd it runs in.
+    expect(toolCall.rawInput).toEqual({ command: 'sh scripts/own.sh > summary.json', cwd: expect.any(String) })
+    expect(seen.escalated.cwdIsWorkspace).toBe(true)
+    expect(toolCall.title).not.toMatch(/network access/i)
+    expect(toolCall.content ?? []).toEqual([])
+    // Cinna's Codex rule settles it, and the approved command runs with its redirect.
+    expect(seen.escalated.settled).toEqual([true])
+    expect(seen.escalated.written).toBe(true)
   })
 
   it(entry('codex.permission.mcp-call-asks'), () => {
