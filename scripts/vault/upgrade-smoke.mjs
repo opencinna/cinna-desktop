@@ -601,8 +601,11 @@ try {
         const exeNow = { version: c.cli, sha256: c.assets[GUEST_PLATFORM]?.sha256 }
         const adNow = { version: `${c.adapter}-${c.adapterPatchedSha256.slice(0, 8)}`, sha256: c.vaultAdapterTarSha256 }
         const last = (adapter) => [...st.runtimes].reverse().find((r) => r.engine === 'claude' && (r.kind === 'adapter') === adapter)
-        const same = last(false)?.version === exeNow.version && last(false)?.sha256 === exeNow.sha256 && last(true)?.version === adNow.version && last(true)?.sha256 === adNow.sha256
-        say(same ? `  this checkout pins the same Claude runtime and adapter: the vault runs without Update dependencies`
+        // The launch gate also runs the one earlier adapter the pin accepts (`vaultAdapterEarlier`).
+        const adapters = [adNow, ...(c.vaultAdapterEarlier ? [{ version: `${c.adapter}-${c.vaultAdapterEarlier.patchedSha256.slice(0, 8)}`, sha256: c.vaultAdapterEarlier.tarSha256 }] : [])]
+        const accepted = adapters.some((a) => last(true)?.version === a.version && last(true)?.sha256 === a.sha256)
+        const same = last(false)?.version === exeNow.version && last(false)?.sha256 === exeNow.sha256 && accepted
+        say(same ? `  this checkout runs the seeded Claude runtime and adapter: the vault runs without Update dependencies`
           : `  NOTE this checkout pins Claude ${exeNow.version} / adapter ${adNow.version}: the app would ask for Update dependencies (expected after a pin bump)`)
       })
       await step('engine.spawn claude → ACP initialize', async () => {

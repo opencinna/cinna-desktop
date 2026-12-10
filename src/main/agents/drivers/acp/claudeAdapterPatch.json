@@ -1,7 +1,7 @@
 {
   "version": "0.101.0",
   "originalSha256": "aa7681b597fc44748ae57877c1eb92dae9e701bc02d6594cbb718540a9217b50",
-  "patchedSha256": "b009fefc2ae0a0ccb57136e29fcc28483d5e9dc8653358b93ba09dc7f0d801cb",
+  "patchedSha256": "4f3876e5995d91740fb34e597b747d953b66e610bebafb607730c01526a670b3",
   "subagentsOriginalSha256": "4417e917642de18b63d2c3de2ddfc849b4995bbdd3de93b18786a9db7e11835f",
   "subagentsPatchedSha256": "1820e3cabc76e20878ece2a2f33d911f79813cbc6204608ba77ff41c415807c8"
 }

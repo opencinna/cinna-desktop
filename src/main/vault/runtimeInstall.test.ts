@@ -346,6 +346,34 @@ describe('vault runtime install (D28)', () => {
 })
 
 /*
+ * A Claude vault set up on v0.15.0 holds the adapter patch from before
+ * `_cinna/planUsage`, which the app never asks a vault for.
+ */
+describe('the Claude vault adapter gate accepts the one earlier reviewed patch', () => {
+  const executable = { engine: 'claude' as const, kind: 'executable' as const, version: RUNTIME_PINS.claude.cli, sha256: RUNTIME_PINS.claude.assets['linux-arm64']!.sha256 }
+  const adapterRow = (version: string, sha256: string) => ({ engine: 'claude' as const, kind: 'adapter' as const, version, sha256 })
+  const current = adapterRow(claudeAdapterVersionLabel(), RUNTIME_PINS.claude.vaultAdapterTarSha256)
+  const earlier = adapterRow('0.101.0-b009fefc', '0c38d69e8476d78d476c20d6c59e823dd744b5569463338733b68e7ae0aea8f0')
+
+  it('runs the current adapter and the v0.15.0 one, and refuses anything else', () => {
+    const pins = pinnedVaultRuntimes('claude')
+    expect(installedRuntime([executable, current], 'claude', pins)).toMatchObject({ adapter: current })
+    expect(installedRuntime([executable, earlier], 'claude', pins)).toMatchObject({ adapter: earlier })
+    for (const row of [
+      adapterRow(earlier.version, 'ab'.repeat(32)),
+      adapterRow('0.101.0-deadbeef', earlier.sha256),
+      adapterRow(current.version, earlier.sha256)
+    ]) expect(installedRuntime([executable, row], 'claude', pins), JSON.stringify(row)).toBe('not_pinned')
+  })
+
+  it('still installs the current adapter over the earlier one on Update dependencies', () => {
+    const pin = pinnedVaultRuntimes('claude').find((each) => each.kind === 'adapter')!
+    expect(matchesPin(earlier, pin)).toBe(false)
+    expect(matchesPin(current, pin)).toBe(true)
+  })
+})
+
+/*
  * A Codex vault set up on v0.12.0 holds the five-edit adapter patch. The launch
  * gate still runs it (vaults never set the network key the sixth edit reads),
  * and only that one earlier row: any other version or bytes are refused.

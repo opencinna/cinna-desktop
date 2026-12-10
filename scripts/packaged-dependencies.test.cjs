@@ -114,7 +114,7 @@ test('build hooks preserve resource patterns and reject a broken shipped tree', 
   // A shipped Claude adapter without the reviewed patch is refused.
   copyClaudeAdapter(shippedClaude)
   writeFileSync(join(shippedClaude, 'dist/acp-agent.js'), '// pristine adapter\n')
-  assert.throws(() => afterPack(context), /Claude ACP patch \(context usage, AIR client off\) is missing or changed/)
+  assert.throws(() => afterPack(context), /Claude ACP patch \(context usage, plan usage, AIR client off\) is missing or changed/)
   copyClaudeAdapter(shippedClaude)
   writeFileSync(join(shippedClaude, 'dist/native-subagents.js'), '// pristine adapter\n')
   assert.throws(() => afterPack(context), /Claude ACP patch \(subagent routing\) is missing or changed/)

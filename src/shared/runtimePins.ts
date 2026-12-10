@@ -261,8 +261,8 @@ export const RUNTIME_PINS = {
     adapter: '0.101.0',
     /** `@agentclientprotocol/claude-agent-acp/dist/acp-agent.js` as published (checked against the locked npm tarball). */
     adapterOriginalSha256: 'aa7681b597fc44748ae57877c1eb92dae9e701bc02d6594cbb718540a9217b50',
-    /** The same file after `scripts/patch-claude-agent-acp.cjs` (the `_cinna/contextUsage` request, and `air.client` forced off). */
-    adapterPatchedSha256: 'b009fefc2ae0a0ccb57136e29fcc28483d5e9dc8653358b93ba09dc7f0d801cb',
+    /** The same file after `scripts/patch-claude-agent-acp.cjs` (the `_cinna/contextUsage` and `_cinna/planUsage` requests, and `air.client` forced off). */
+    adapterPatchedSha256: '4f3876e5995d91740fb34e597b747d953b66e610bebafb607730c01526a670b3',
     /** `dist/native-subagents.js` as published, from the same tarball. */
     adapterSubagentsOriginalSha256: '4417e917642de18b63d2c3de2ddfc849b4995bbdd3de93b18786a9db7e11835f',
     /** The same file after `scripts/patch-claude-agent-acp.cjs` (a SendMessage-resumed subagent keyed by the Agent call its frames name, and not ended by that call's late notification; `subagent_spawned` names the Agent call the child runs under). */
@@ -277,7 +277,19 @@ export const RUNTIME_PINS = {
      * `npm run vault:pin-adapter` prints the value for this checkout, and
      * `runtimeInstall.test.ts` fails until it is updated here.
      */
-    vaultAdapterTarSha256: '0c38d69e8476d78d476c20d6c59e823dd744b5569463338733b68e7ae0aea8f0',
+    vaultAdapterTarSha256: '65e42894e9270169e29e3a0ea9a840d54bf281c7755553012db4f5aba28b086a',
+    /**
+     * Agent Vault: the one earlier reviewed adapter a vault may still run — the
+     * 0.101.0 patch shipped in v0.15.0, before the `_cinna/planUsage` request.
+     * The app never asks a vault's adapter for the plan usage, so it behaves as
+     * the current one there, and a vault set up on 0.15.0 keeps running without
+     * Update dependencies (which still installs the current pin). Only the vault
+     * launch gate reads it; drop it with the next adapter bump.
+     */
+    vaultAdapterEarlier: {
+      patchedSha256: 'b009fefc2ae0a0ccb57136e29fcc28483d5e9dc8653358b93ba09dc7f0d801cb',
+      tarSha256: '0c38d69e8476d78d476c20d6c59e823dd744b5569463338733b68e7ae0aea8f0'
+    },
     /**
      * Anthropic's own release bucket — the one `claude`'s installer and updater
      * read. `<release>/manifest.json` lists `platforms.<key>.{binary, checksum,

@@ -17,10 +17,22 @@ const policy = require('../src/main/agents/drivers/acp/claudeAdapterPatch.json')
 // already been answered on in this process: before that the SDK stalls on the
 // control request. The user's Claude Code executable is never modified.
 const METHOD = '_cinna/contextUsage'
+// The login's plan usage limits, asked of the running CLI (the SDK call behind
+// `/usage`, whose result the adapter only ever renders as Markdown). On the
+// same terms: between turns only, since the CLI makes a message sent meanwhile
+// wait for the answer. The method name is the SDK's own warning; the answer is
+// checked by the adapter's `parseUsageResponse` and is null when that fails.
+// `skipBehaviors` leaves out the per-day behaviour report, which reads the
+// user's transcripts. Only the windows and the plan name go out.
+const PLAN_METHOD = '_cinna/planUsage'
 // The goal route ends the chain, so its `;` moves to the end of ours.
 const routeAnchor = '        .onRequest(GOAL_CONTROL_METHOD, { parse: parseGoalRequest }, (ctx) => agent.goal(ctx.params));\n'
-const route = `        .onRequest(GOAL_CONTROL_METHOD, { parse: parseGoalRequest }, (ctx) => agent.goal(ctx.params))
-        .onRequest("${METHOD}", { parse: cinnaContextUsageParams }, (ctx) => cinnaContextUsage(agent, ctx.params));\n`
+const contextRoute = `        .onRequest(GOAL_CONTROL_METHOD, { parse: parseGoalRequest }, (ctx) => agent.goal(ctx.params))
+        .onRequest("${METHOD}", { parse: cinnaContextUsageParams }, (ctx) => cinnaContextUsage(agent, ctx.params))`
+// The route as the patch before `_cinna/planUsage` wrote it.
+const contextOnlyRoute = `${contextRoute};\n`
+const route = `${contextRoute}
+        .onRequest("${PLAN_METHOD}", { parse: cinnaPlanUsageParams }, (ctx) => cinnaPlanUsage(agent, ctx.params));\n`
 const handlerAnchor = 'export function runAcp(logger) {\n'
 
 // Cinna declares `_meta.jetbrains.air` (acpActivity.ts `airClientMeta`) only to
@@ -94,6 +106,44 @@ function cinnaTrimContextUsage(usage) {
         trimmed.slashCommands = { totalCommands: u.slashCommands.totalCommands, includedCommands: u.slashCommands.includedCommands, tokens: u.slashCommands.tokens };
     }
     return trimmed;
+}
+`
+const planHandler = `/** Cinna Desktop: \`${PLAN_METHOD}\` (scripts/patch-claude-agent-acp.cjs). */
+function cinnaPlanUsageParams(params) {
+    if (!params || typeof params !== "object" || typeof params.sessionId !== "string" || params.sessionId.length === 0) {
+        throw RequestError.invalidParams(undefined, "${PLAN_METHOD} params require a non-empty sessionId");
+    }
+    return { sessionId: params.sessionId };
+}
+async function cinnaPlanUsage(agent, params) {
+    const session = agent.sessions[params.sessionId];
+    if (!session) {
+        throw RequestError.invalidParams({ sessionId: params.sessionId }, "unknown session");
+    }
+    if (session.queryClosed) {
+        throw RequestError.internalError({ reason: "closed" }, "closed: this session's query has ended");
+    }
+    // The same test as \`cinnaContextUsage\`.
+    if (session.activeTurn || (session.turnQueue ?? []).some((turn) => !turn.settled)) {
+        throw RequestError.internalError({ reason: "busy" }, "busy: a turn is in progress on this session");
+    }
+    const usage = parseUsageResponse(await session.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }));
+    if (!usage) {
+        return null;
+    }
+    const limits = usage.rate_limits;
+    const reading = (w) => (w ? { utilization: w.utilization, resets_at: w.resets_at } : null);
+    return {
+        subscription_type: usage.subscription_type,
+        rate_limits_available: usage.rate_limits_available,
+        rate_limits: limits ? {
+            five_hour: reading(limits.five_hour),
+            seven_day: reading(limits.seven_day),
+            seven_day_opus: reading(limits.seven_day_opus),
+            seven_day_sonnet: reading(limits.seven_day_sonnet),
+            model_scoped: (limits.model_scoped ?? []).map((w) => ({ display_name: w.display_name, ...reading(w) })),
+        } : null,
+    };
 }
 `
 
@@ -176,10 +226,18 @@ const undo = (edits) => (content) => {
 const FILES = [
   {
     file: 'dist/acp-agent.js',
-    label: 'context usage, AIR client off',
+    label: 'context usage, plan usage, AIR client off',
     originalSha256: policy.originalSha256,
     patchedSha256: policy.patchedSha256,
-    edits: [[routeAnchor, route], [handlerAnchor, handler + handlerAnchor], [airClientAnchor, airClientOff]]
+    edits: [[routeAnchor, route], [handlerAnchor, handler + planHandler + handlerAnchor], [airClientAnchor, airClientOff]],
+    // Earlier reviewed patches of this file at this adapter version, by the digest of the file they produced, each
+    // with the exact reversal of its edits (`undo`). A checkout carrying one is restored to the original (verified by
+    // digest) and patched again. Drop them at the next adapter bump, which installs the pristine file.
+    earlierPatches: {
+      // Before `_cinna/planUsage` (shipped in v0.15.0).
+      b009fefc2ae0a0ccb57136e29fcc28483d5e9dc8653358b93ba09dc7f0d801cb:
+        undo([[routeAnchor, contextOnlyRoute], [handlerAnchor, handler + handlerAnchor], [airClientAnchor, airClientOff]])
+    }
   },
   {
     file: 'dist/native-subagents.js',
@@ -187,9 +245,7 @@ const FILES = [
     originalSha256: policy.subagentsOriginalSha256,
     patchedSha256: policy.subagentsPatchedSha256,
     edits: [[resumeKeyAnchor, resumeKey], [resumeAliasAnchor, resumeAlias], [resumeFinishAnchor, resumeFinish], [spawnCallAnchor, spawnCall]],
-    // Earlier reviewed patches of this file at this adapter version, by the digest of the file they produced, each
-    // with the exact reversal of its edits (`undo`). A checkout carrying one is restored to the original (verified by
-    // digest) and patched again. None at 0.101.0: the three-edit patch was reviewed on 0.89.1 only, and a version
+    // As above. None at 0.101.0: the three-edit patch was reviewed on 0.89.1 only, and a version
     // bump installs the pristine file.
     earlierPatches: {}
   }
@@ -245,6 +301,6 @@ function patchClaudeAgentAcp(root) {
   verifyClaudeAgentAcpPatch(root)
 }
 
-module.exports = { patchClaudeAgentAcp, verifyClaudeAgentAcpPatch, CONTEXT_USAGE_METHOD: METHOD, contextUsageHandlerSource: handler, contextUsageRouteAnchor: routeAnchor, contextUsageRoute: route,
+module.exports = { patchClaudeAgentAcp, verifyClaudeAgentAcpPatch, CONTEXT_USAGE_METHOD: METHOD, PLAN_USAGE_METHOD: PLAN_METHOD, contextUsageHandlerSource: handler, planUsageHandlerSource: planHandler, contextUsageRouteAnchor: routeAnchor, contextUsageRoute: route, contextOnlyRoute, handlerAnchor,
   airClientAnchor, airClientOff, resumeKeyAnchor, resumeKey, resumeAliasAnchor, resumeAlias, resumeFinishAnchor, resumeFinish, spawnCallAnchor, spawnCall }
 if (require.main === module) patchClaudeAgentAcp(resolve(__dirname, '..'))

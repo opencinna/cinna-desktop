@@ -7,6 +7,7 @@ const { tmpdir } = require('node:os')
 const { createHash } = require('node:crypto')
 const {
   patchClaudeAgentAcp, verifyClaudeAgentAcpPatch, CONTEXT_USAGE_METHOD, contextUsageHandlerSource, contextUsageRoute, contextUsageRouteAnchor,
+  PLAN_USAGE_METHOD, planUsageHandlerSource, contextOnlyRoute, handlerAnchor,
   airClientAnchor, airClientOff, resumeKeyAnchor, resumeKey, resumeAliasAnchor, resumeAlias, resumeFinishAnchor, resumeFinish,
   spawnCallAnchor, spawnCall
 } = require('./patch-claude-agent-acp.cjs')
@@ -24,7 +25,7 @@ function fixture(t) {
   const path = join(directory, 'dist/acp-agent.js')
   // The installed copy is patched by postinstall; take the patch back out.
   const installed = readFileSync(join(__dirname, '../node_modules/@agentclientprotocol/claude-agent-acp/dist/acp-agent.js'), 'utf8')
-  const original = installed.replace(contextUsageRoute, () => contextUsageRouteAnchor).replace(contextUsageHandlerSource, '')
+  const original = installed.replace(contextUsageRoute, () => contextUsageRouteAnchor).replace(contextUsageHandlerSource + planUsageHandlerSource, '')
     .replace(airClientOff, () => airClientAnchor)
   assert.equal(sha(original), policy.originalSha256)
   writeFileSync(path, original)
@@ -51,8 +52,12 @@ test('patches the exact pinned adapter once and packaging rejects the pristine a
   assert.equal(text.split(`.onRequest("${CONTEXT_USAGE_METHOD}"`).length, 2)
   assert.match(text, /\.onRequest\(GOAL_CONTROL_METHOD, [^\n]+\n\s+\.onRequest\("_cinna\/contextUsage"/)
   // The goal route ended the chain; ours ends it now, so the chain stays one statement.
-  assert.match(text, /agent\.goal\(ctx\.params\)\)\n\s+\.onRequest\("_cinna\/contextUsage", [^\n]+\)\);\n\s+return sessionIndex\.onSessionIndexRequests\(app, \(\) => agent\);\n/)
+  assert.match(text, /agent\.goal\(ctx\.params\)\)\n\s+\.onRequest\("_cinna\/contextUsage", [^\n]+\)\)\n\s+\.onRequest\("_cinna\/planUsage", [^\n]+\)\);\n\s+return sessionIndex\.onSessionIndexRequests\(app, \(\) => agent\);\n/)
   assert.equal(text.split('async function cinnaContextUsage(agent, params)').length, 2)
+  assert.equal(text.split(`.onRequest("${PLAN_USAGE_METHOD}"`).length, 2)
+  assert.equal(text.split('async function cinnaPlanUsage(agent, params)').length, 2)
+  // The adapter's own validator, which the injected handler calls by name.
+  assert.match(text, /^import \{[^}]*\bparseUsageResponse\b[^}]*\} from "\.\/usage-markdown\.js";$/m)
   // `air.client` is forced off once, directly after `initialize` decides it, and nothing else assigns the capabilities.
   assert.equal(text.split('this.toolCallCapabilities.air = { ...this.toolCallCapabilities.air, client: false };').length, 2)
   assert.match(text, /this\.toolCallCapabilities = ToolCallClientCapabilities\.from\(request\.clientCapabilities, \{\n\s+v2: this\.v2,\n\s+\}\);\n\s+\/\/ Cinna Desktop[^\n]*\n\s+this\.toolCallCapabilities\.air = \{ \.\.\.this\.toolCallCapabilities\.air, client: false \};\n\s+this\.sessionIndex\.negotiate\(/)
@@ -67,6 +72,20 @@ test('patches the exact pinned adapter once and packaging rejects the pristine a
   // The spawn call: once, on the live announcement in announceNativeSubagent.
   assert.equal(subagentsText.split('_meta: { claudeCode: { toolUseId: child.parentToolUseId } }').length, 2)
   assert.match(subagentsText, /export async function announceNativeSubagent\(child, publish, form, cwd\) \{[\s\S]*?capabilities: \{\},\n[^\n]*Cinna Desktop[^\n]*\n\s+\.\.\.\(child\.parentToolUseId \? \{ _meta: \{ claudeCode: \{ toolUseId: child\.parentToolUseId \} \} \} : \{\}\),\n\s+\},\n\s+\}\);\n\s+child\.announced = true;/)
+})
+
+test('a checkout carrying the v0.15.0 patch is restored and patched again; anything near it is refused', (t) => {
+  const f = fixture(t)
+  const previous = f.original.replace(contextUsageRouteAnchor, () => contextOnlyRoute)
+    .replace(handlerAnchor, () => contextUsageHandlerSource + handlerAnchor).replace(airClientAnchor, () => airClientOff)
+  assert.equal(sha(previous), 'b009fefc2ae0a0ccb57136e29fcc28483d5e9dc8653358b93ba09dc7f0d801cb')
+  writeFileSync(f.path, previous)
+  assert.throws(() => verifyClaudeAgentAcpPatch(f.root), /plan usage[^\n]*missing or changed/)
+  patchClaudeAgentAcp(f.root)
+  assert.equal(sha(readFileSync(f.path)), policy.patchedSha256)
+  writeFileSync(f.path, `${previous}\n`)
+  assert.throws(() => patchClaudeAgentAcp(f.root), /acp-agent\.js\) differs/)
+  assert.equal(readFileSync(f.path, 'utf8'), `${previous}\n`)
 })
 
 test('packaging rejects either file unpatched, and a refusal of one file leaves the other unwritten', (t) => {
@@ -265,4 +284,56 @@ test('a resumed subagent is routed by the Agent call its frames name, outlives t
     ['a1:generation:2', 'b1', 'completed'],
     ['root', 'a1:generation:2', 'completed']
   ])
+})
+
+const WINDOW = { utilization: 12, resets_at: '2026-12-10T12:00:00Z' }
+const USAGE = {
+  session: { total_cost_usd: 1, total_api_duration_ms: 1, total_duration_ms: 1, model_usage: {} },
+  subscription_type: 'max', rate_limits_available: true,
+  rate_limits: { five_hour: { ...WINDOW, limit: 5 }, seven_day: null, seven_day_oauth_apps: WINDOW, seven_day_opus: WINDOW,
+    model_scoped: [{ display_name: 'Opus', ...WINDOW, scope_id: 'x' }], extra_usage: { is_enabled: true, monthly_limit: 10, used_credits: 1, utilization: 1 } },
+  behaviors: null
+}
+async function planHandlers() {
+  const { parseUsageResponse } = await import(pathToFileURL(join(__dirname, '../node_modules/@agentclientprotocol/claude-agent-acp/dist/usage-markdown.js')).href)
+  return new Function('RequestError', 'parseUsageResponse', `${planUsageHandlerSource}\nreturn { cinnaPlanUsage, cinnaPlanUsageParams }`)(RequestError, parseUsageResponse)
+}
+const usageQuery = (answer, asked = []) => ({ usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (options) => { asked.push(options); return answer } })
+
+test('the plan usage handler answers the windows and the plan only', async () => {
+  const { cinnaPlanUsage, cinnaPlanUsageParams } = await planHandlers()
+  const asked = []
+  const agent = { sessions: { s1: { activeTurn: null, query: usageQuery(USAGE, asked) } } }
+  assert.deepEqual(await cinnaPlanUsage(agent, cinnaPlanUsageParams({ sessionId: 's1', extra: 1 })), {
+    subscription_type: 'max', rate_limits_available: true,
+    rate_limits: { five_hour: WINDOW, seven_day: null, seven_day_opus: WINDOW, seven_day_sonnet: null, model_scoped: [{ display_name: 'Opus', ...WINDOW }] }
+  })
+  assert.deepEqual(asked, [{ skipBehaviors: true }])
+  const none = { sessions: { s1: { query: usageQuery({ ...USAGE, subscription_type: null, rate_limits_available: false, rate_limits: null }) } } }
+  assert.deepEqual(await cinnaPlanUsage(none, { sessionId: 's1' }), { subscription_type: null, rate_limits_available: false, rate_limits: null })
+})
+
+test('the plan usage handler answers null for a response of another shape', async () => {
+  const { cinnaPlanUsage } = await planHandlers()
+  for (const answer of [undefined, {}, { ...USAGE, rate_limits_available: 'yes' }]) {
+    assert.equal(await cinnaPlanUsage({ sessions: { s1: { query: usageQuery(answer) } } }, { sessionId: 's1' }), null)
+  }
+})
+
+test('the plan usage handler refuses a bad request, an unknown, busy, queued or closed session without asking', async () => {
+  const { cinnaPlanUsage, cinnaPlanUsageParams } = await planHandlers()
+  const asked = []
+  const query = usageQuery(USAGE, asked)
+  const agent = { sessions: {
+    busy: { activeTurn: { promptUuid: 'p' }, query },
+    queued: { activeTurn: null, turnQueue: [{ promptUuid: 'p', settled: false }], query },
+    closed: { activeTurn: null, queryClosed: true, query }
+  } }
+  assert.throws(() => cinnaPlanUsageParams(null), (err) => err.code === -32602)
+  assert.throws(() => cinnaPlanUsageParams({ sessionId: '' }), (err) => err.code === -32602)
+  await assert.rejects(cinnaPlanUsage(agent, { sessionId: 'nope' }), (err) => err.code === -32602)
+  await assert.rejects(cinnaPlanUsage(agent, { sessionId: 'busy' }), (err) => err.data?.reason === 'busy')
+  await assert.rejects(cinnaPlanUsage(agent, { sessionId: 'queued' }), (err) => err.data?.reason === 'busy')
+  await assert.rejects(cinnaPlanUsage(agent, { sessionId: 'closed' }), (err) => err.data?.reason === 'closed')
+  assert.deepEqual(asked, [])
 })

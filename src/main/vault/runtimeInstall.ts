@@ -235,8 +235,8 @@ export function pinnedVaultVersions(engine: VaultEngine): { executable: string; 
 }
 
 /** `<adapter version>-<first 8 of the patched entry's sha>`: a patch change is a new version in the vault. */
-export function claudeAdapterVersionLabel(): string {
-  return `${RUNTIME_PINS.claude.adapter}-${RUNTIME_PINS.claude.adapterPatchedSha256.slice(0, 8)}`
+export function claudeAdapterVersionLabel(patchedSha256: string = RUNTIME_PINS.claude.adapterPatchedSha256): string {
+  return `${RUNTIME_PINS.claude.adapter}-${patchedSha256.slice(0, 8)}`
 }
 
 /** The Codex adapter's version in a vault, labelled like Claude's. */
@@ -494,7 +494,9 @@ export function pinnedVaultRuntimes(engine: VaultEngine): RuntimePin[] {
     case 'claude':
       return [
         { engine, kind: 'executable', version: RUNTIME_PINS.claude.cli, sha256: RUNTIME_PINS.claude.assets[GUEST_PLATFORM]?.sha256 ?? '' },
-        { engine, kind: 'adapter', version: claudeAdapterVersionLabel(), sha256: RUNTIME_PINS.claude.vaultAdapterTarSha256 }
+        { engine, kind: 'adapter', version: claudeAdapterVersionLabel(), sha256: RUNTIME_PINS.claude.vaultAdapterTarSha256,
+          // A vault set up on 0.15.0 runs the patch before `_cinna/planUsage`, which a vault is never asked for (RUNTIME_PINS.claude.vaultAdapterEarlier).
+          accepted: [{ version: claudeAdapterVersionLabel(RUNTIME_PINS.claude.vaultAdapterEarlier.patchedSha256), sha256: RUNTIME_PINS.claude.vaultAdapterEarlier.tarSha256 }] }
       ]
     case 'codex':
       return [
