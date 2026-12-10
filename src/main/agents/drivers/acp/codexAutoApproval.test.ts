@@ -48,6 +48,14 @@ describe('codexAutoApproves', () => {
     expect(codexAutoApproves(policy, ask({ command: 'ls -la scripts', cwd: folder }))).toBe(true)
   })
 
+  it('reads the opening call\'s kind only when the ask carries none', () => {
+    const retry = ask({ command: SCREENSHOT, cwd: folder }, { kind: undefined })
+    expect(codexAutoApproves(policy, retry, 'execute')).toBe(true)
+    expect(codexAutoApproves(policy, retry, 'edit')).toBe(false)
+    expect(codexAutoApproves(policy, retry, null)).toBe(false)
+    expect(codexAutoApproves(policy, { ...retry, kind: 'edit' }, 'execute')).toBe(false)
+  })
+
   it.each([
     ['a cwd outside the folder', () => ask({ command: SCREENSHOT, cwd: join(base, 'other') })],
     ['a relative cwd', () => ask({ command: SCREENSHOT, cwd: 'agent' })],
@@ -61,8 +69,7 @@ describe('codexAutoApproves', () => {
     ['a quoted argument', () => ask({ command: "uv run scripts/legal_helpdesk.py --q 'a b'", cwd: folder })],
     ['a redirect to credentials/', () => ask({ command: 'uv run scripts/legal_helpdesk.py > credentials/out', cwd: folder })],
     ['a redirect to home', () => ask({ command: 'uv run scripts/legal_helpdesk.py > ~/x.json', cwd: folder })],
-    // codex-acp leaves `kind` out of an ask for a command that already started (a retry outside the sandbox).
-    ['an ask with no kind', () => ask({ command: SCREENSHOT, cwd: folder }, { kind: undefined })],
+    ['an ask with no kind and no opening call', () => ask({ command: SCREENSHOT, cwd: folder }, { kind: undefined })],
     ['a redirect through a dangling symlink', () => ask({ command: 'uv run scripts/legal_helpdesk.py > notes/dangling', cwd: folder })],
     ['a redirect through a symlink out of the folder', () => ask({ command: 'uv run scripts/legal_helpdesk.py > notes/out-link/x.json', cwd: folder })],
     ['a stderr redirect', () => ask({ command: 'uv run scripts/legal_helpdesk.py 2> err.log', cwd: folder })],

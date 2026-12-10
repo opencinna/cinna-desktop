@@ -533,6 +533,16 @@ export class AcpMessageStream {
   }
 
   /**
+   * The kind the call was **opened** with: its first sighting, when that was a
+   * `tool_call`. Null for an unknown id, and for a call first met as an update.
+   * Codex's ask about a command that already started carries no kind of its
+   * own, so `codexAutoApproval` reads this one.
+   */
+  openingKind(toolCallId: string): string | null {
+    return this.toolEvidence.get(toolCallId)?.firstKind ?? null
+  }
+
+  /**
    * Whether an Antigravity call is an MCP call, in either shape: `_meta.mcp`
    * (an asked call), or `Running <name>` of kind `other` where the name is no
    * built-in's (an unasked one — `Running edit_file` is a built-in's).

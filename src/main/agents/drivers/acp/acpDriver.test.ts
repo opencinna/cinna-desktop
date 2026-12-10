@@ -5730,6 +5730,51 @@ describe('a Codex folder agent’s escalated commands under its folder policy', 
     await parks(world({ launcher: 'codex', script: commandAsk({ command: SCREENSHOT, cwd: folder }) }))
   })
 
+  /**
+   * codex-acp's ask about a command that already started: the call's opening
+   * `tool_call` under the same id, then an ask with no `kind` or `status`.
+   */
+  const retryAsk = (opening: Record<string, unknown> | null, rawInput: Record<string, unknown> = { command: SCREENSHOT, cwd: folder }, extra: Record<string, unknown> = {}): FakeAcpScript => ({ prompt: { emit: [
+    ...(opening ? [{ kind: 'update' as const, update: { sessionUpdate: 'tool_call' as const, toolCallId: 'c1', title: SCREENSHOT, status: 'in_progress' as const, ...opening } }] : []),
+    { kind: 'permission', options: OPTIONS, toolCall: { toolCallId: 'c1', title: SCREENSHOT, rawInput, locations: [], ...extra } }
+  ] } })
+
+  it('allows the retry of a command whose call was opened as execute', async () => {
+    // Mutation: stop passing `openingKind` to the rule and this ask parks.
+    const w = world({ launcher: 'codex', script: retryAsk({ kind: 'execute' }), autoApprove: { folder, scriptRoots: [] } })
+    const result = await w.run()
+    expect(result.error).toBeUndefined()
+    expect(w.events.filter((event) => event.type === 'needs_input')).toEqual([])
+    expect(w.grants).toEqual([])
+    expect(w.fake.answers('session/request_permission')[0].result).toEqual({ outcome: { outcome: 'selected', optionId: 'accept' } })
+  })
+
+  it('judges the retry ask\'s own command, not the one the call opened with', async () => {
+    await parks(world({ launcher: 'codex', script: retryAsk({ kind: 'execute', rawInput: { command: SCREENSHOT, cwd: folder } }, { command: 'rm -rf scripts', cwd: folder }), autoApprove: { folder, scriptRoots: [] } }))
+  })
+
+  it('still parks a kind-less ask for a call opened as an edit', async () => {
+    await parks(world({ launcher: 'codex', script: retryAsk({ kind: 'edit' }), autoApprove: { folder, scriptRoots: [] } }))
+  })
+
+  it('still parks a kind-less ask for an unknown call', async () => {
+    await parks(world({ launcher: 'codex', script: retryAsk(null), autoApprove: { folder, scriptRoots: [] } }))
+  })
+
+  it('still parks a kind-less ask for a call first seen as an update', async () => {
+    const script: FakeAcpScript = { prompt: { emit: [
+      { kind: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: 'c1', kind: 'execute', status: 'in_progress' } },
+      { kind: 'permission', options: OPTIONS, toolCall: { toolCallId: 'c1', title: SCREENSHOT, rawInput: { command: SCREENSHOT, cwd: folder }, locations: [] } }
+    ] } }
+    await parks(world({ launcher: 'codex', script, autoApprove: { folder, scriptRoots: [] } }))
+  })
+
+  it('still parks the network retry of a started command', async () => {
+    const network = retryAsk({ kind: 'execute' }, { command: SCREENSHOT, cwd: folder, url: 'https://api.example.com' },
+      { title: 'https network access to api.example.com', content: [{ type: 'content', content: { type: 'text', text: 'https access to api.example.com' } }] })
+    await parks(world({ launcher: 'codex', script: network, autoApprove: { folder, scriptRoots: [] } }))
+  })
+
   it('reads the Codex rule only for Codex', async () => {
     await parks(world({ launcher: 'claude', script: commandAsk({ command: SCREENSHOT, cwd: folder }), autoApprove: { folder, scriptRoots: [] } }))
   })

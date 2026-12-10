@@ -3667,7 +3667,7 @@ async function answerPermission(
   // network host, is settled the same way, by the same rule — allow once,
   // nothing written. Edits are not: the sandbox already writes in the folder.
   if (ctx.launcherId === 'codex' && ctx.plan.autoApprove &&
-    codexAutoApproves(ctx.plan.autoApprove, params.toolCall)) {
+    codexAutoApproves(ctx.plan.autoApprove, params.toolCall, world.stream.openingKind(params.toolCall.toolCallId))) {
     logger.debug('settled a Codex ask from the folder policy', { agentId: agent.id, kind: params.toolCall.kind ?? null })
     return selected('allow')
   }

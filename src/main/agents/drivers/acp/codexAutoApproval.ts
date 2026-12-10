@@ -9,7 +9,11 @@
  * neutral own-command rule (`services/localAgents/ownCommandPolicy.ts`) accepts,
  * silently and allow-once, like Antigravity's (`antigravityAutoApproval.ts`).
  *
- * Only an `execute` ask, and only when **all** of these hold:
+ * Only an `execute` ask, and only when **all** of these hold. codex-acp leaves
+ * `kind` out of the ask about a command that already started (a retry), so a
+ * kind-less ask counts as `execute` only when the call's own opening
+ * `tool_call` was `execute` (`openingKind`); what is judged is still the ask's
+ * command and cwd, never the earlier call's.
  * - `rawInput.command` is a string with no `'` (the adapter strips Codex's
  *   `<shell> -lc '…'` wrapper, `CommandReporter.permission` in codex-acp, but
  *   not the `'\''` / `'"'"'` escapes inside it, so a line holding a quote may
@@ -53,10 +57,11 @@ const WIDER_KEYS = ['additionalPermissions', 'url'] as const
 export function codexAutoApproves(
   policy: OwnCommandPolicy,
   call: CodexAskedCall,
+  openingKind: string | null = null,
   fs: OwnCommandFs = nodeOwnCommandFs
 ): boolean {
   try {
-    if (call.kind !== 'execute') return false
+    if ((call.kind ?? openingKind) !== 'execute') return false
     if (Array.isArray(call.content) && call.content.length > 0) return false
     if (typeof call.title === 'string' && /network access/i.test(call.title)) return false
     const input = call.rawInput
