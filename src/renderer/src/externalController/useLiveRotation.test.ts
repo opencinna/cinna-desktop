@@ -69,4 +69,19 @@ describe('useLiveRotation', () => {
     pass(1)
     expect(result.current).toBe('c')
   })
+
+  it('keeps the shown one through any change of the set it stays in', () => {
+    const { result, rerender } = run({ ids: ['a', 'b'], open: 'a' })
+    // It ends while shown and open: from the active ones to the end of the set.
+    rerender({ ids: ['b', 'a'], open: 'a' })
+    expect(result.current).toBe('a')
+    rerender({ ids: ['b', 'c', 'a'], open: 'a' })
+    expect(result.current).toBe('a')
+  })
+
+  it('goes to the newly opened chat when the shown one was the open one and left', () => {
+    const { result, rerender } = run({ ids: ['a'], open: 'a' })
+    rerender({ ids: ['x', 'y', 'b'], open: 'b' })
+    expect(result.current).toBe('b')
+  })
 })

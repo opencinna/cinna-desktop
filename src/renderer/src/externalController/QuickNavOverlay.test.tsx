@@ -29,11 +29,13 @@ const taskList = vi.fn(async (_query: unknown) => tasks)
 const agentStatusList = vi.fn(async () => ({ success: true, items: [] }))
 const liveGet = vi.fn(async (): Promise<LiveSessionsSnapshot> => ({ sessions: [], plan: null }))
 const refreshPlan = vi.fn(async () => undefined)
+const telemetryGet = vi.fn(async (_chatId: string) => ({ ok: true, telemetry: null }))
 let pushLive: ((s: LiveSessionsSnapshot) => void) | null = null
 ;(window as unknown as { api: Record<string, unknown> }).api = {
   app: { setTheme: async () => undefined },
   chat: { list: chatList, onTitleUpdated: () => () => {} },
   tasks: { list: taskList },
+  sessionTelemetry: { get: telemetryGet, onChanged: () => () => {} },
   agents: { list: async () => [], onRemoteSyncComplete: () => () => {}, onReadinessChanged: () => () => {} },
   agentStatus: { list: agentStatusList },
   liveSessions: {
@@ -252,18 +254,24 @@ describe('Quick Navigation driven by a live controller link', () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
     expect(liveGet).not.toHaveBeenCalled()
     expect(agentStatusList).not.toHaveBeenCalled()
+    expect(telemetryGet).not.toHaveBeenCalled()
     expect(refreshPlan).not.toHaveBeenCalled()
 
     const device = connect()
     act(() => device.say({ t: 'hello', proto: 1, dev: 'kind', fw: '0.1.0', id: 'abc', caps: { kinds: ['list', 'status', 'rec', 'text', 'gauge', 'where'] } }))
     expect(device.sent.slice(2, 4)).toEqual([
       expect.objectContaining({ eye: 1, kind: 'gauge', act: 'status', sev: 'unknown' }),
-      { t: 'scr', eye: 2, kind: 'where', title: 'Old chat', dots: [], cur: null }
+      { t: 'scr', eye: 2, kind: 'where', title: 'Old chat', dots: ['idle'], cur: 0 }
     ])
     await waitFor(() => expect(liveGet).toHaveBeenCalled())
     expect(refreshPlan).toHaveBeenCalledTimes(1)
     const session: LiveSession = { chatId: 'c-new', since: 1, activity: 'bash', waiting: false, ended: false, telemetry: null }
+    // The open chat's stored telemetry is read; a session starting elsewhere does not take its place.
+    await waitFor(() => expect(telemetryGet).toHaveBeenCalledWith('c-old'))
     act(() => pushLive!({ sessions: [session, { ...session, chatId: 'not-in-the-list' }], plan: null }))
+    await waitFor(() => expect(device.sent.filter((m) => m.kind === 'where').at(-1))
+      .toEqual({ t: 'scr', eye: 2, kind: 'where', title: 'Old chat', dots: ['run', 'idle'], cur: 1 }))
+    act(() => useChatStore.setState({ activeChatId: null }))
     await waitFor(() => expect(device.sent.filter((m) => m.kind === 'where').at(-1))
       .toEqual({ t: 'scr', eye: 2, kind: 'where', title: 'New chat', dots: ['run'], cur: 0 }))
     expect(device.sent.filter((m) => m.kind === 'gauge').at(-1)).toMatchObject({ act: 'bash' })

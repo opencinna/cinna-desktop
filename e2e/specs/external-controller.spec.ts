@@ -699,6 +699,21 @@ test.describe('external controller', () => {
         expect(e2.cur).toBeNull()
       })
 
+      const brightA = [
+        { id: 'week', v: 40, st: 'ok' },
+        { id: '5h', v: 20, st: 'ok' },
+        { id: 'ctx', v: 50, bands: [60, 80] }
+      ]
+
+      await test.step('a finished chat that is open: its own bright rings from stored telemetry, status, an idle dot', async () => {
+        await openFromList(PROMPT_A)
+        await expect.poll(() => eye(fake, 2)?.dots).toEqual(['idle'])
+        await expect.poll(() => ringsOf(eye(fake, 1))).toEqual(brightA)
+        expect(eye(fake, 1)).toMatchObject({ kind: 'gauge', act: 'status' })
+        expect(eye(fake, 2)).toMatchObject({ title: PROMPT_A, cur: 0 })
+        await dump('selected-idle', eye(fake, 1), eye(fake, 2))
+      })
+
       await test.step('one chat running: gauge with three rings and an activity, where with the title, run dot, cur 0', async () => {
         await openFromList(PROMPT_A)
         await sendIn('Alpha follow-up', 3)
@@ -720,7 +735,10 @@ test.describe('external controller', () => {
 
       await test.step('a second running chat: both eyes rotate together after about 5 s', async () => {
         await openFromList(PROMPT_B)
+        // Opened, not yet running: the running one and the open, idle one.
+        await expect.poll(() => eye(fake, 2)?.dots).toEqual(['run', 'idle'])
         await sendIn('Bravo follow-up', 4)
+        await expect.poll(() => eye(fake, 2)?.dots).toEqual(['run', 'run'])
         await expect.poll(() => (eye(fake, 2)?.dots as string[] | undefined)?.length).toBe(2)
         await expect.poll(() => eye(fake, 2)?.cur).toBe(0)
         expect(eye(fake, 2)?.title).toBe(PROMPT_A)
@@ -752,33 +770,60 @@ test.describe('external controller', () => {
         await expect.poll(() => fake.hasSince(mark, { t: 'scr', eye: 2, kind: 'where' })).toBe(true)
       })
 
-      await test.step('a chat that finishes unopened leaves a done-unseen dot; opening it removes it', async () => {
+      await test.step('a chat that finishes unopened joins as unseen, rotates, and turns idle on opening', async () => {
         engine.calls[2].release('Alpha done.')
         await expect.poll(() => eye(fake, 2)?.dots, { timeout: 15_000 }).toEqual(['run', 'unseen'])
+        const mark = fake.mark()
+        // The rotation reaches it, with its own bright rings and how it ended.
+        await expect.poll(() => fake.messages.slice(mark).some((m) => m.kind === 'where' && m.title === PROMPT_A && m.cur === 1), { timeout: 15_000 }).toBe(true)
+        await expect.poll(() => ringsOf(eye(fake, 1)), { timeout: 15_000 }).toEqual(brightA)
+        expect(eye(fake, 1)?.act).toBe('done')
         await openFromList(PROMPT_A)
-        await expect.poll(() => eye(fake, 2)?.dots).toEqual(['run'])
+        await expect.poll(() => eye(fake, 2)?.dots).toEqual(['run', 'idle'])
       })
 
-      await test.step('all ended: cur null and act status', async () => {
+      await test.step('a run finishing in the open chat: it stays bright with the same rings, status, an idle dot', async () => {
         engine.calls[3].release('Bravo done.')
-        await expect.poll(() => eye(fake, 2)?.cur, { timeout: 15_000 }).toBeNull()
+        await openFromList(PROMPT_B)
+        await expect.poll(() => eye(fake, 2)?.dots, { timeout: 15_000 }).toEqual(['idle'])
+        await sendIn('Bravo again', 5)
+        await expect.poll(() => eye(fake, 2)?.dots).toEqual(['run'])
+        await openFromList(PROMPT_A)
+        await expect.poll(() => eye(fake, 2)?.dots).toEqual(['run', 'idle'])
+        engine.calls[4].release('Bravo again done.')
+        await expect.poll(() => eye(fake, 2)?.dots, { timeout: 15_000 }).toEqual(['unseen', 'idle'])
+        await openFromList(PROMPT_B)
+        await expect.poll(() => eye(fake, 2)?.dots).toEqual(['idle'])
+        await sendIn('Bravo once more', 6)
+        await expect.poll(() => eye(fake, 2)?.dots).toEqual(['run'])
+        await expect.poll(() => ringsOf(eye(fake, 1)).map((r) => r.id)).toEqual(['week', '5h', 'ctx'])
+        const running = ringsOf(eye(fake, 1))
+        const mark = fake.mark()
+        engine.calls[5].release('Once more done.')
+        await expect.poll(() => eye(fake, 2)?.dots, { timeout: 15_000 }).toEqual(['idle'])
         await expect.poll(() => eye(fake, 1)?.act).toBe('status')
-        await dump('idle-after', eye(fake, 1), eye(fake, 2))
+        expect(eye(fake, 2)).toMatchObject({ title: PROMPT_B, cur: 0 })
+        expect(ringsOf(eye(fake, 1))).toEqual(running)
+        // Never the dim screen, nor another session, on the way.
+        const since = fake.messages.slice(mark)
+        expect(since.filter((m) => m.kind === 'gauge' && ringsOf(m).some((r) => r.dim))).toEqual([])
+        expect(since.filter((m) => m.kind === 'where' && m.title !== PROMPT_B)).toEqual([])
+        await dump('selected-idle-after-run', eye(fake, 1), eye(fake, 2))
       })
 
       await test.step('a controller without kinds gets status screens and never a gauge or where', async () => {
         fake.close()
         await expect.poll(() => fake.closed !== null).toBe(true)
         fake = await connectWhenReady(cinna, caps())
-        await sendIn('Plain follow-up', 5)
+        await sendIn('Plain follow-up', 7)
         await expect.poll(() => eye(fake, 2)?.sub).toBe('1 active')
         const e1 = eye(fake, 1)!
         const e2 = eye(fake, 2)!
         await dump('status-fallback', e1, e2)
         expect(e1.kind).toBe('status')
         expect(typeof e1.title).toBe('string')
-        expect(e2).toMatchObject({ kind: 'status', title: PROMPT_A, sub: '1 active' })
-        engine.calls[4].release('Plain done.')
+        expect(e2).toMatchObject({ kind: 'status', title: PROMPT_B, sub: '1 active' })
+        engine.calls[6].release('Plain done.')
         expect(fake.messages.filter((m) => m.t === 'scr' && (m.kind === 'gauge' || m.kind === 'where'))).toEqual([])
       })
       fake.close()

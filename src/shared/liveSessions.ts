@@ -6,7 +6,8 @@
  *
  * Plan usage carries no account identity: which login it is, nobody here knows.
  */
-import type { AuthKind, TelemetryEngine } from './sessionTelemetry'
+import { storedPlanUsage } from './planUsage'
+import { PLAN_USAGE_KNOWN, type AuthKind, type SessionTelemetry, type TelemetryEngine } from './sessionTelemetry'
 
 /**
  * What a session is doing, as the external controller's `act` tokens name it
@@ -75,6 +76,31 @@ export interface PlanUsage {
   fiveHour: PlanWindow | null
   sevenDay: PlanWindow | null
   modelWeekly: PlanModelWindow[]
+}
+
+/**
+ * The chat's login. A chat's first turn reports plan limits before its login
+ * kind arrives, at the turn's end; only a subscription has such limits, so
+ * until then they name it.
+ */
+export function loginOf(telemetry: SessionTelemetry): AuthKind {
+  const { kind } = telemetry.auth
+  if (kind !== 'unknown' || !PLAN_USAGE_KNOWN[telemetry.engine]) return kind
+  return storedPlanUsage(telemetry.rateLimit, telemetry.updatedAt) ? 'subscription' : kind
+}
+
+/**
+ * A chat's session telemetry as the screens read it. An Agent Vault's login is
+ * its own, so such a chat's is `unknown`: the profile's plan rings say nothing
+ * of it.
+ */
+export function liveTelemetryOf(telemetry: SessionTelemetry | null, inVault: boolean): LiveSession['telemetry'] {
+  return telemetry && {
+    engine: telemetry.engine,
+    auth: inVault ? 'unknown' : loginOf(telemetry),
+    model: telemetry.model.resolved ?? telemetry.model.selected ?? null,
+    context: { used: telemetry.context.used, size: telemetry.context.size, sizeAuthoritative: telemetry.context.sizeAuthoritative }
+  }
 }
 
 export interface LiveSessionsSnapshot {

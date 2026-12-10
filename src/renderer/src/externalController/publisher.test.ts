@@ -107,14 +107,14 @@ describe('derive: the scroll context', () => {
 
 describe('derive: the live sessions', () => {
   const LIVE_KINDS = [...V1_SCREEN_KINDS, 'gauge', 'where']
-  const active = { chatId: 'a', title: 'Session A', agent: 'Agent A', waiting: false, activity: 'bash' as const, telemetry: null }
+  const active = { kind: 'active' as const, chatId: 'a', title: 'Session A', agent: 'Agent A', waiting: false, activity: 'bash' as const, telemetry: null }
   const live: LiveView = {
-    active: [active],
+    sessions: [active],
     shown: active,
     gauge: { rings: [{ id: 'week', v: 62, st: 'ok' }, { id: '5h', v: 91, st: 'warn' }, { id: 'ctx', v: null }], act: 'bash' },
     where: { title: 'Session A', sub: 'Agent A', dots: ['run'], cur: 0 }
   }
-  const idle: LiveView = { active: [], shown: null, gauge: { rings: [], act: 'status', sev: 'ok' }, where: { title: '', dots: [], cur: null } }
+  const idle: LiveView = { sessions: [], shown: null, gauge: { rings: [], act: 'status', sev: 'ok' }, where: { title: '', dots: [], cur: null } }
   const kinds = (over: Partial<PublisherInput> = {}): string[] =>
     derive(input({ live, kinds: LIVE_KINDS, ...over })).screens.map((s) => s.kind)
 

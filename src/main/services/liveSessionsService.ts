@@ -8,11 +8,11 @@ import { taskInputRequestRepo } from '../db/taskInputRequests'
 import { taskRepo } from '../db/tasks'
 import { syncRepo } from '../db/sync'
 import { createLogger } from '../logger/logger'
-import { LIVE_SESSION_ENDED_MS, type LiveActivity, type LiveSession, type LiveSessionsSnapshot, type PlanUsage } from '../../shared/liveSessions'
+import { LIVE_SESSION_ENDED_MS, liveTelemetryOf, loginOf, type LiveActivity, type LiveSession, type LiveSessionsSnapshot, type PlanUsage } from '../../shared/liveSessions'
 import { mergePlanUsage, readPlanUsageResponse, storedPlanUsage } from '../../shared/planUsage'
 import { taskRunsHere } from '../../shared/tasks'
 import type { SessionActivitySnapshot } from '../../shared/sessionActivity'
-import { PLAN_USAGE_KNOWN, type AuthKind, type SessionTelemetry } from '../../shared/sessionTelemetry'
+import { PLAN_USAGE_KNOWN, type SessionTelemetry } from '../../shared/sessionTelemetry'
 import type { RunEvent } from '../../shared/runEvents'
 
 const logger = createLogger('live-sessions')
@@ -109,17 +109,6 @@ function trackAsk(asks: Map<string, string | null>, event: RunEvent, via: string
 
 const touchesAsks = (event: RunEvent): boolean =>
   event.type === 'child' ? touchesAsks(event.event) : ['needs_input', 'input_resolved', 'tool_result', 'tool_error'].includes(event.type)
-
-/**
- * The chat's login. A chat's first turn reports plan limits before its login
- * kind arrives, at the turn's end; only a subscription has such limits, so
- * until then they name it.
- */
-function loginOf(telemetry: SessionTelemetry): AuthKind {
-  const { kind } = telemetry.auth
-  if (kind !== 'unknown' || !PLAN_USAGE_KNOWN[telemetry.engine]) return kind
-  return storedPlanUsage(telemetry.rateLimit, telemetry.updatedAt) ? 'subscription' : kind
-}
 
 const isSubscription = (telemetry: SessionTelemetry | null): boolean =>
   !!telemetry && PLAN_USAGE_KNOWN[telemetry.engine] && loginOf(telemetry) === 'subscription'
@@ -261,16 +250,8 @@ export function createLiveSessionsService(deps: LiveSessionsDeps) {
     return asks
   }
 
-  const telemetryOf = (chatId: string): LiveSession['telemetry'] => {
-    const telemetry = deps.telemetry.get(chatId)
-    return telemetry && {
-      engine: telemetry.engine,
-      // A vault's login is its own: this profile's plan rings say nothing of it.
-      auth: deps.inVault(chatId) ? 'unknown' : loginOf(telemetry),
-      model: telemetry.model.resolved ?? telemetry.model.selected ?? null,
-      context: { used: telemetry.context.used, size: telemetry.context.size, sizeAuthoritative: telemetry.context.sizeAuthoritative }
-    }
-  }
+  const telemetryOf = (chatId: string): LiveSession['telemetry'] =>
+    liveTelemetryOf(deps.telemetry.get(chatId), deps.inVault(chatId))
 
   return {
     /** Follow the app's sessions. Once; answers nothing until then. */

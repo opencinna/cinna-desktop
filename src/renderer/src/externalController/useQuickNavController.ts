@@ -8,7 +8,9 @@ import { useUIStore, navigate } from '../stores/ui.store'
 import type { TaskListSnapshot } from '../../../shared/tasks'
 import { sessionItems, taskItems, type QuickNavColumns } from './quickNavModel'
 import { createPublisher, derive, type PublisherInput } from './publisher'
-import { activeLiveSessions, buildLiveView } from './liveEyes'
+import { liveTelemetryOf } from '../../../shared/liveSessions'
+import { useSessionTelemetries } from '../hooks/useSessionTelemetry'
+import { buildLiveView, rotationSessions, type RotationInput } from './liveEyes'
 import { useLiveFeedStore } from './liveFeed'
 import { useLiveRotation } from './useLiveRotation'
 import { inScrollContext, startControllerRouter, type ControllerRouter, type RouterState } from './router'
@@ -174,23 +176,36 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
   const kinds = useExternalControllerStore(primaryControllerKinds)
   const feed = useLiveFeedStore((s) => s.feed)
   const openChatId = activeView === 'chat' ? activeChatId : null
-  const active = useMemo(() => activeLiveSessions(feed?.live, chats, feed?.agents), [feed, chats])
-  const shownChatId = useLiveRotation(
-    active.map((s) => s.chatId),
+  // With no link yet the kinds are a default: a first handshake must not be built from it.
+  const linked = useExternalControllerStore((s) => s.primaryId !== null)
+  const activeOnly = linked && !(kinds.includes('gauge') && kinds.includes('where'))
+  const rotationInput = useMemo<RotationInput>(
+    () => ({ live: feed?.live, chats, agents: feed?.agents, openChatId, limited: feed?.limited, activeOnly }),
+    [feed, chats, openChatId, activeOnly]
+  )
+  const rotation = useMemo(() => rotationSessions(rotationInput), [rotationInput])
+  // The active ones' too, so that it is there when one ends. Nothing is read without a controller.
+  const telemetry = useSessionTelemetries(feed && !activeOnly ? rotation.map((s) => s.chatId) : [])
+  const stored = useMemo(
+    () => new Map(Object.entries(telemetry).map(([id, each]) => [id, liveTelemetryOf(each, !!chats?.find((c) => c.id === id)?.vaultId)])),
+    [telemetry, chats]
+  )
+  // Without a controller nothing turns; a first handshake shows the open chat.
+  const rotated = useLiveRotation(
+    feed ? rotation.map((s) => s.chatId) : [],
     openChatId,
     scrollPosition !== null || quickNavOpen || voice.phase !== 'idle'
   )
+  const shownChatId = rotated ?? openChatId
   const live = useMemo(
     () => buildLiveView({
-      live: feed?.live,
-      chats,
-      agents: feed?.agents,
+      ...rotationInput,
+      stored,
       statuses: feed?.statuses,
-      openChatId,
       shownChatId,
       now: feed?.now ?? Date.now()
     }),
-    [feed, chats, openChatId, shownChatId]
+    [feed, chats, rotationInput, stored, shownChatId]
   )
 
   const input: PublisherInput = {

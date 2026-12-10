@@ -8,9 +8,10 @@ import { planWindowView, weeklyWindowFor } from '../../../shared/planUsage'
 import { unreadResultIndicator } from '../components/ui/runResultIndicators'
 
 /**
- * The live sessions as the controller's two screens show them: eye 1 is what
- * the shown session does and how much of its limits is used, eye 2 which
- * session that is and how many there are. Pure.
+ * The sessions the controller's two screens rotate through (active, finished
+ * and not seen yet, and the open one) as they show them: eye 1 is what the
+ * shown session does and how much of its limits is used, eye 2 which session
+ * that is and how many there are. Pure.
  */
 
 /** At most this many dots fit eye 2. */
@@ -24,6 +25,8 @@ export interface LiveChat {
   hiddenFromList?: boolean
   activeRunId?: string | null
   lastRunResult?: ChatRunResult | null
+  /** Set for a chat of an Agent Vault. */
+  vaultId?: string | null
   updatedAt: Date | string | number
 }
 
@@ -52,23 +55,46 @@ export interface ActiveLiveSession {
   telemetry: LiveSession['telemetry']
 }
 
+/** One session of the rotation. */
+export interface RotationSession {
+  chatId: string
+  title: string
+  agent: string | null
+  /** `idle`: the open chat when it is neither active nor unseen. */
+  kind: 'active' | 'unseen' | 'idle'
+  waiting: boolean
+  /** `status` for an `idle` one: eye 1 shows the agent status. */
+  activity: GaugeAct
+  /** From the live snapshot; null for the others, whose stored one the view is given. */
+  telemetry: LiveSession['telemetry']
+}
+
+export interface RotationInput {
+  live: LiveSessionsSnapshot | undefined
+  chats: readonly LiveChat[] | undefined
+  agents: readonly LiveAgent[] | undefined
+  /** The chat on the desktop's screen, or null. */
+  openChatId: string | null
+  /** Chats whose last turn was seen to end on a usage limit, which a run result does not say. */
+  limited?: ReadonlySet<string>
+  /** Only the active ones: for a controller that draws no `gauge` / `where`. */
+  activeOnly?: boolean
+}
+
 export interface LiveView {
   /** In rotation order. */
-  active: ActiveLiveSession[]
-  /** The one on both screens; null when none is active. */
-  shown: ActiveLiveSession | null
+  sessions: RotationSession[]
+  /** The one on both screens; null when the rotation is empty. */
+  shown: RotationSession | null
   gauge: { rings: GaugeRing[]; act: GaugeAct; sev?: AgentStatusSeverity; title?: string }
   where: { title: string; sub?: string; dots: WhereDot[]; cur: number | null }
 }
 
-export interface LiveViewInput {
-  live: LiveSessionsSnapshot | undefined
-  chats: readonly LiveChat[] | undefined
-  agents: readonly LiveAgent[] | undefined
+export interface LiveViewInput extends RotationInput {
+  /** Stored telemetry of the rotation's chats that are not active. */
+  stored?: ReadonlyMap<string, LiveSession['telemetry']>
   statuses: readonly LiveAgentStatus[] | undefined
-  /** The chat on the desktop's screen, or null. */
-  openChatId: string | null
-  /** Which active session the screens show (the rotation's). */
+  /** Which session the screens show (the rotation's). */
   shownChatId: string | null
   now: number
 }
@@ -99,6 +125,45 @@ export function activeLiveSessions(
     })
 }
 
+const UNSEEN_ACTIVITY = { completed: 'done', failed: 'error', needs_input: 'input' } as const
+
+/**
+ * The rotation: the active sessions (oldest first), the finished ones not seen
+ * yet (latest first), then the open chat when it is neither. At most
+ * {@link MAX_DOTS}; the open and the active ones are the last to be cut.
+ */
+export function rotationSessions(input: RotationInput): RotationSession[] {
+  const { chats = [], agents = [], openChatId, limited } = input
+  const active = activeLiveSessions(input.live, chats, agents).map((s): RotationSession => ({ ...s, kind: 'active' }))
+  if (input.activeOnly) return active.slice(0, MAX_DOTS)
+  const ids = new Set(active.map((s) => s.chatId))
+  const row = (chat: LiveChat, kind: 'unseen' | 'idle', activity: GaugeAct): RotationSession => ({
+    chatId: chat.id,
+    title: titleOf(chat),
+    agent: agentOf(chat, agents),
+    kind,
+    waiting: false,
+    activity,
+    telemetry: null
+  })
+  const unseen = chats
+    .filter((c) => !c.hiddenFromList && !ids.has(c.id) && unreadResultIndicator(c.lastRunResult, !!c.activeRunId) !== null)
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .map((c) => {
+      const status = c.lastRunResult!.status as keyof typeof UNSEEN_ACTIVITY
+      return row(c, 'unseen', status === 'failed' && limited?.has(c.id) ? 'limit' : UNSEEN_ACTIVITY[status])
+    })
+  const all = [...active, ...unseen]
+  // A chat kept out of the list is shown while it is open, unless it runs: nothing says what it does.
+  const open = openChatId ? chats.find((c) => c.id === openChatId) : undefined
+  if (open && !all.some((s) => s.chatId === open.id) && !(open.hiddenFromList && open.activeRunId)) {
+    all.push(row(open, 'idle', 'status'))
+  }
+  const rank = (s: RotationSession): number => (s.chatId === openChatId ? 0 : s.kind === 'active' ? 1 : 2)
+  const kept = new Set([...all].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_DOTS))
+  return all.filter((s) => kept.has(s))
+}
+
 function contextRing(telemetry: LiveSession['telemetry']): GaugeRing {
   const context = telemetry?.context
   if (!context || !context.sizeAuthoritative || !(context.size > 0)) return { id: 'ctx', v: null }
@@ -110,7 +175,7 @@ function contextRing(telemetry: LiveSession['telemetry']): GaugeRing {
   }
 }
 
-function activeRings(session: ActiveLiveSession, plan: LiveSessionsSnapshot['plan'], now: number): GaugeRing[] {
+function sessionRings(session: Pick<RotationSession, 'telemetry'>, plan: LiveSessionsSnapshot['plan'], now: number): GaugeRing[] {
   const { telemetry } = session
   // Only a Claude subscription's limits are known; any other login's are not these.
   const own = telemetry && PLAN_USAGE_KNOWN[telemetry.engine] && telemetry.auth === 'subscription' ? plan : null
@@ -149,42 +214,38 @@ function idleStatus(
   return { sev: own?.severity ?? 'unknown' }
 }
 
+const dotOf = (session: RotationSession): WhereDot =>
+  session.kind === 'active' ? (session.waiting ? 'input' : 'run') : session.kind
+
 export function buildLiveView(input: LiveViewInput): LiveView {
   const { chats = [], agents = [], statuses = [], openChatId, now } = input
   const plan = input.live?.plan ?? null
-  const active = activeLiveSessions(input.live, chats, agents)
-  const ids = new Set(active.map((s) => s.chatId))
-  const unseen = chats
-    .filter((c) => !c.hiddenFromList && !ids.has(c.id) && unreadResultIndicator(c.lastRunResult, !!c.activeRunId) !== null)
-    .length
-  // Unseen dots look alike, so only how many there are matters, not their order.
-  const dots = [
-    ...active.map((s): WhereDot => (s.waiting ? 'input' : 'run')),
-    ...Array<WhereDot>(unseen).fill('unseen')
-  ].slice(0, MAX_DOTS)
+  const sessions = rotationSessions(input)
+  const open = openChatId ? chats.find((c) => c.id === openChatId) : undefined
+  const status = (): ReturnType<typeof idleStatus> => idleStatus(statuses, agents, open?.agentId ?? null)
 
-  if (active.length > 0) {
-    const index = Math.max(0, active.findIndex((s) => s.chatId === input.shownChatId))
-    const shown = active[index]
+  if (sessions.length > 0) {
+    const index = Math.max(0, sessions.findIndex((s) => s.chatId === input.shownChatId))
+    const picked = sessions[index]
+    const shown = picked.kind === 'active' ? picked : { ...picked, telemetry: input.stored?.get(picked.chatId) ?? null }
     return {
-      active,
+      sessions,
       shown,
-      gauge: { rings: activeRings(shown, plan, now), act: shown.activity },
+      gauge: { rings: sessionRings(shown, plan, now), act: shown.activity, ...(shown.kind === 'idle' ? status() : {}) },
       where: {
         title: shown.title,
         ...(shown.agent ? { sub: shown.agent } : {}),
-        dots,
-        cur: Math.min(index, MAX_DOTS - 1)
+        dots: sessions.map(dotOf),
+        cur: index
       }
     }
   }
-  const open = openChatId ? chats.find((c) => c.id === openChatId) : undefined
   const agent = open ? agentOf(open, agents) : null
   return {
-    active,
+    sessions,
     shown: null,
-    gauge: { rings: idleRings(plan, now), act: 'status', ...idleStatus(statuses, agents, open?.agentId ?? null) },
-    where: { title: open ? titleOf(open) : '', ...(agent ? { sub: agent } : {}), dots, cur: null }
+    gauge: { rings: idleRings(plan, now), act: 'status', ...status() },
+    where: { title: open ? titleOf(open) : '', ...(agent ? { sub: agent } : {}), dots: [], cur: null }
   }
 }
 
@@ -207,15 +268,20 @@ const ACTIVITY_WORD: Record<LiveActivity, string> = {
   work: 'Working'
 }
 
-function stateOf(session: ActiveLiveSession): 'running' | 'held' | 'error' {
+function stateOf(session: RotationSession): 'running' | 'held' | 'error' {
   if (session.waiting) return 'held'
   return session.activity === 'error' || session.activity === 'limit' ? 'error' : 'running'
 }
 
+/** The `status` screens are of active sessions only. */
+const activeShown = (view: LiveView): (RotationSession & { activity: LiveActivity }) | null =>
+  view.shown?.kind === 'active' ? (view.shown as RotationSession & { activity: LiveActivity }) : null
+
 /** Eye 1; null when a controller that draws no `gauge` keeps the screen it has without live sessions. */
 export function liveEye1(view: LiveView, kinds: readonly string[]): ScreenMessage | null {
-  const { gauge, shown } = view
+  const { gauge } = view
   if (kinds.includes('gauge')) return { t: 'scr', eye: 1, kind: 'gauge', ...gauge }
+  const shown = activeShown(view)
   if (!shown) return null
   const known = gauge.rings.flatMap((ring) => (ring.v === null ? [] : [ring.v]))
   return {
@@ -230,8 +296,9 @@ export function liveEye1(view: LiveView, kinds: readonly string[]): ScreenMessag
 
 /** Eye 2; null when a controller that draws no `where` keeps the screen it has without live sessions. */
 export function liveEye2(view: LiveView, kinds: readonly string[]): ScreenMessage | null {
-  const { where, shown, active } = view
+  const { where, sessions } = view
   if (kinds.includes('where')) return { t: 'scr', eye: 2, kind: 'where', ...where }
+  const shown = activeShown(view)
   if (!shown) return null
-  return { t: 'scr', eye: 2, kind: 'status', title: shown.title, sub: `${active.length} active`, state: stateOf(shown) }
+  return { t: 'scr', eye: 2, kind: 'status', title: shown.title, sub: `${sessions.filter((s) => s.kind === 'active').length} active`, state: stateOf(shown) }
 }

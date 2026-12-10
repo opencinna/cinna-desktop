@@ -156,8 +156,11 @@ export type GaugeRing =
 /** What the `gauge` screen's centre shows: a session's activity, or the agent status. */
 export type GaugeAct = LiveActivity | 'status'
 
-/** One dot of the `where` screen: an active session, one waiting for the user, a finished one not seen yet. */
-export type WhereDot = 'run' | 'input' | 'unseen'
+/**
+ * One dot of the `where` screen: an active session, one waiting for the user,
+ * a finished one not seen yet, or the open one when it is neither.
+ */
+export type WhereDot = 'run' | 'input' | 'unseen' | 'idle'
 
 export type ScreenContent =
   | { kind: 'list'; title: string; items: string[]; sel?: number }

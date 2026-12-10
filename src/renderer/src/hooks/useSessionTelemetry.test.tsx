@@ -24,7 +24,7 @@ const measureContext = vi.fn<(chatId: string) => Promise<SessionTelemetryMeasure
   }
 }
 
-const { useSessionTelemetry } = await import('./useSessionTelemetry')
+const { useSessionTelemetry, useSessionTelemetries } = await import('./useSessionTelemetry')
 
 const telemetry = (model: string): SessionTelemetry => ({ chatId: 'c1', model: { resolved: model } }) as unknown as SessionTelemetry
 
@@ -58,5 +58,23 @@ describe('useSessionTelemetry', () => {
 
     await expect(result.current.measureContext()).resolves.toEqual({ ok: true })
     expect(measureContext).toHaveBeenCalledWith('c1')
+  })
+})
+
+describe('useSessionTelemetries', () => {
+  it('reads each chat and keeps them current through one listener, dropped on unmount', async () => {
+    get.mockImplementation(async (chatId) => ({ ok: true, telemetry: telemetry(`read-${chatId}`) }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }): React.JSX.Element =>
+      createElement(QueryClientProvider, { client }, children)
+    const { result, rerender, unmount } = renderHook(({ ids }) => useSessionTelemetries(ids), { wrapper, initialProps: { ids: ['a', 'b'] } })
+    await waitFor(() => expect(result.current).toEqual({ a: telemetry('read-a'), b: telemetry('read-b') }))
+    rerender({ ids: ['b', 'c'] })
+    expect(listeners).toHaveLength(1)
+    act(() => listeners[0]({ chatId: 'b', telemetry: telemetry('pushed') }))
+    await waitFor(() => expect(result.current.b).toEqual(telemetry('pushed')))
+    expect(Object.keys(result.current)).toEqual(['b', 'c'])
+    unmount()
+    expect(listeners).toHaveLength(0)
   })
 })

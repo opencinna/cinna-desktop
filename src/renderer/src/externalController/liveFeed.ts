@@ -27,6 +27,8 @@ export interface LiveFeed {
   live: LiveSessionsSnapshot
   agents: readonly LiveAgent[] | undefined
   statuses: readonly LiveAgentStatus[]
+  /** Chats whose last turn was seen to end on a usage limit. */
+  limited: ReadonlySet<string>
   now: number
 }
 
@@ -114,8 +116,13 @@ export function LiveSessionsFeed(): null {
     const timer = setInterval(() => setTick((n) => n + 1), CLOCK_MS)
     return () => clearInterval(timer)
   }, [])
+  const limited = useRef(new Set<string>())
   useEffect(() => {
-    useLiveFeedStore.setState({ feed: { live, agents, statuses, now: Date.now() } })
+    for (const { chatId, activity } of live.sessions) {
+      if (activity === 'limit') limited.current.add(chatId)
+      else limited.current.delete(chatId)
+    }
+    useLiveFeedStore.setState({ feed: { live, agents, statuses, limited: limited.current, now: Date.now() } })
   }, [live, agents, statuses, tick])
   useEffect(() => () => useLiveFeedStore.setState({ feed: null }), [])
   return null

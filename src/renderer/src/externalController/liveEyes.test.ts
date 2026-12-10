@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { V1_SCREEN_KINDS } from '../../../shared/externalController/protocol'
-import type { LiveActivity, LiveSession, LiveSessionsSnapshot, PlanUsage } from '../../../shared/liveSessions'
+import { liveTelemetryOf, type LiveActivity, type LiveSession, type LiveSessionsSnapshot, type PlanUsage } from '../../../shared/liveSessions'
+import type { SessionTelemetry } from '../../../shared/sessionTelemetry'
 import { buildLiveView, liveEye1, liveEye2, type LiveAgent, type LiveAgentStatus, type LiveChat, type LiveViewInput } from './liveEyes'
 
 const NOW = 1_800_000_000_000
@@ -24,6 +25,9 @@ const plan: PlanUsage = {
 }
 const agents: LiveAgent[] = [{ id: 'ag-a', name: 'Alpha' }, { id: 'ag-b', name: 'Beta' }, { id: 'ag-c', name: 'Hidden one', conductor: true }]
 const live = (...sessions: LiveSession[]): LiveSessionsSnapshot => ({ sessions, plan })
+
+const telemetryRecord = (): SessionTelemetry =>
+  ({ engine: 'claude', auth: { kind: 'subscription' }, model: { resolved: 'claude-opus-5' }, context: { used: 1, size: 200_000, sizeAuthoritative: true }, updatedAt: NOW }) as SessionTelemetry
 
 function view(over: Partial<LiveViewInput> = {}) {
   return buildLiveView({ live: live(), chats: [], agents, statuses: [], openChatId: null, shownChatId: null, now: NOW, ...over })
@@ -78,7 +82,7 @@ describe('where', () => {
       shownChatId: 'b',
       openChatId: 'a'
     })
-    expect(v.active.map((s) => s.chatId)).toEqual(['a', 'b'])
+    expect(v.sessions.map((s) => s.chatId)).toEqual(['a', 'b', 'c'])
     expect(v.where).toEqual({ title: 'New Chat', sub: 'Beta', dots: ['run', 'input', 'unseen'], cur: 1 })
     expect(v.gauge.act).toBe('input')
   })
@@ -91,17 +95,16 @@ describe('where', () => {
 
   it('at most 12 dots, and cur among them', () => {
     const ids = Array.from({ length: 14 }, (_, i) => `s${i}`)
-    const many = view({ live: live(...ids.map((id, i) => session(id, i))), chats: [...ids.map((id) => chat(id)), chat('u', unread())], shownChatId: 's13' })
+    const many = view({ live: live(...ids.map((id, i) => session(id, i))), chats: [...ids.map((id) => chat(id)), chat('u', unread())], shownChatId: 's11' })
+    expect(many.where).toMatchObject({ title: 'Chat s11', cur: 11 })
     expect(many.where.dots).toEqual(Array(12).fill('run'))
-    expect(many.where).toMatchObject({ title: 'Chat s13', cur: 11 })
+    expect(many.sessions.map((s) => s.chatId)).toEqual(ids.slice(0, 12))
     const mixed = view({ live: live(...ids.slice(0, 10).map((id, i) => session(id, i))), chats: ids.slice(0, 10).map((id) => chat(id)).concat(ids.map((id) => chat(`u-${id}`, unread()))), shownChatId: 's0' })
     expect(mixed.where.dots).toEqual([...Array(10).fill('run'), 'unseen', 'unseen'])
   })
 
-  it('idle: the open chat and its agent, unseen dots, no cur', () => {
-    const chats = [chat('a', { agentId: 'ag-a' }), chat('b', unread())]
-    expect(view({ chats, openChatId: 'a' }).where).toEqual({ title: 'Chat a', sub: 'Alpha', dots: ['unseen'], cur: null })
-    expect(view({ chats }).where).toEqual({ title: '', dots: ['unseen'], cur: null })
+  it('with nothing open, active or unseen: no title, no dots, no cur', () => {
+    expect(view({ chats: [chat('a')] }).where).toEqual({ title: '', dots: [], cur: null })
   })
 })
 
@@ -156,5 +159,96 @@ describe('a controller without gauge and where', () => {
     expect(liveEye1(one({ telemetry: null }), V1_SCREEN_KINDS)).toEqual({ t: 'scr', eye: 1, kind: 'status', title: 'Running command', state: 'running' })
     expect(liveEye1(view(), V1_SCREEN_KINDS)).toBeNull()
     expect(liveEye2(view(), V1_SCREEN_KINDS)).toBeNull()
+  })
+})
+
+describe('the rotation (active, unseen, the open chat)', () => {
+  const ids = (v: ReturnType<typeof view>): string[] => v.sessions.map((s) => s.chatId)
+  const own = claude({ context: { used: 100_000, size: 200_000, sizeAuthoritative: true } })
+  const stored = new Map([['a', own]])
+  const bright = [
+    { id: 'week', v: 62, st: 'ok' },
+    { id: '5h', v: 91, st: 'warn' },
+    { id: 'ctx', v: 50, bands: [60, 80] }
+  ]
+
+  it('active oldest first, then unseen latest first, then the open one; each once', () => {
+    const v = view({
+      live: live(session('b', 2), session('a', 1)),
+      chats: [chat('a'), chat('b'), chat('old', { ...unread(), updatedAt: 1 }), chat('new', { ...unread(), updatedAt: 9 }), chat('open')],
+      openChatId: 'open'
+    })
+    expect(ids(v)).toEqual(['a', 'b', 'new', 'old', 'open'])
+    expect(v.where.dots).toEqual(['run', 'run', 'unseen', 'unseen', 'idle'])
+    expect(ids(view({ live: live(session('a', 1)), chats: [chat('a', unread())], openChatId: 'a' }))).toEqual(['a'])
+    expect(view({ chats: [chat('a', unread())], openChatId: 'a' }).where.dots).toEqual(['unseen'])
+  })
+
+  it('at most 12: unseen are cut first, never the open or an active one', () => {
+    const run = Array.from({ length: 5 }, (_, i) => `r${i}`)
+    const done = Array.from({ length: 10 }, (_, i) => `u${i}`)
+    const chats = [...run.map((id) => chat(id)), ...done.map((id, i) => chat(id, { ...unread(), updatedAt: 100 - i })), chat('open')]
+    const v = view({ live: live(...run.map((id, i) => session(id, i))), chats, openChatId: 'open' })
+    expect(ids(v)).toEqual([...run, ...done.slice(0, 6), 'open'])
+    const many = Array.from({ length: 14 }, (_, i) => `s${i}`)
+    const all = view({ live: live(...many.map((id, i) => session(id, i))), chats: many.map((id) => chat(id)), openChatId: 's13' })
+    expect(ids(all)).toEqual([...many.slice(0, 11), 's13'])
+  })
+
+  it('the open chat, idle: its own rings at full brightness, the agent status, an idle dot', () => {
+    const v = view({
+      chats: [chat('a', { agentId: 'ag-a' })],
+      openChatId: 'a',
+      shownChatId: 'a',
+      stored,
+      statuses: [{ agentId: 'ag-a', name: 'x', severity: 'warning' }]
+    })
+    expect(v.gauge).toEqual({ rings: bright, act: 'status', sev: 'warning', title: 'Alpha' })
+    expect(v.where).toEqual({ title: 'Chat a', sub: 'Alpha', dots: ['idle'], cur: 0 })
+  })
+
+  it('without telemetry yet the rings are null, not dim', () => {
+    expect(view({ live: { sessions: [], plan: null }, chats: [chat('a')], openChatId: 'a' }).gauge.rings).toEqual([
+      { id: 'week', v: null, st: 'ok' },
+      { id: '5h', v: null, st: 'ok' },
+      { id: 'ctx', v: null }
+    ])
+  })
+
+  it('a vault chat that is not running shows no plan rings', () => {
+    const vault = new Map([['a', liveTelemetryOf(telemetryRecord(), true)]])
+    const rings = view({ chats: [chat('a', { vaultId: 'v' })], openChatId: 'a', stored: vault }).gauge.rings
+    expect(rings.slice(0, 2)).toEqual([{ id: 'week', v: null, st: 'ok' }, { id: '5h', v: null, st: 'ok' }])
+    expect(view({ chats: [chat('a')], openChatId: 'a', stored: new Map([['a', liveTelemetryOf(telemetryRecord(), false)]]) }).gauge.rings[0]).toMatchObject({ v: 62 })
+  })
+
+  it.each([
+    ['completed', [], 'done'],
+    ['failed', [], 'error'],
+    ['failed', ['a'], 'limit'],
+    ['completed', ['a'], 'done'],
+    ['needs_input', [], 'input']
+  ])('unseen after %s (limited %j): %s, its own bright rings', (status, limited, act) => {
+    const v = view({ chats: [chat('a', unread(status))], stored, limited: new Set(limited), statuses: [{ agentId: 'x', name: 'X', severity: 'error' }] })
+    expect(v.gauge).toEqual({ rings: bright, act })
+    expect(v.where.dots).toEqual(['unseen'])
+  })
+
+  it('the dim idle screen only when the set is empty; a deleted chat leaves it', () => {
+    const v = view({ chats: [chat('a')] })
+    expect(v.shown).toBeNull()
+    expect(v.gauge.rings).toHaveLength(2)
+    expect(v.gauge.rings.every((r) => 'dim' in r && r.dim)).toBe(true)
+    expect(view({ chats: [], openChatId: 'gone' }).sessions).toEqual([])
+  })
+
+  it('a hidden chat is in it only while open and not running', () => {
+    expect(ids(view({ chats: [chat('h', { hiddenFromList: true })], openChatId: 'h' }))).toEqual(['h'])
+    expect(ids(view({ chats: [chat('h', { hiddenFromList: true, activeRunId: 'r' })], openChatId: 'h' }))).toEqual([])
+  })
+
+  it('a controller without the kinds rotates the active ones only', () => {
+    const v = view({ live: live(session('a', 1)), chats: [chat('a'), chat('u', unread()), chat('o')], openChatId: 'o', activeOnly: true })
+    expect(ids(v)).toEqual(['a'])
   })
 })
