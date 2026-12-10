@@ -287,6 +287,18 @@ interface Recall {
   queuedId?: string
 }
 
+/**
+ * Grows the composer to its text, up to 180px. A hidden composer (the agent page keeps its
+ * chat view mounted under `hidden` while settings are open) measures a scrollHeight of 0, and
+ * writing that would leave the box a sliver once shown — so it is skipped, and the width
+ * observer below refits when the box is laid out again.
+ */
+function fitComposerHeight(el: HTMLTextAreaElement): void {
+  if (el.getClientRects().length === 0) return
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+}
+
 /** Whether the draft's chips are exactly `ids`, in order. */
 function samePasteIds(pastes: readonly ComposerPaste[], ids: readonly string[]): boolean {
   return pastes.length === ids.length && pastes.every((paste, at) => paste.id === ids[at])
@@ -599,9 +611,22 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
-    el.style.height = 'auto'
-    el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+    fitComposerHeight(el)
   }, [textValue, draftKey])
+  // Refit on a width change: shown again after being hidden, or rewrapped by a window resize.
+  useLayoutEffect(() => {
+    const el = textareaRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let width = el.getBoundingClientRect().width
+    const observer = new ResizeObserver(() => {
+      const next = el.getBoundingClientRect().width
+      if (next === width) return
+      width = next
+      fitComposerHeight(el)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
   const { cancel: cancelStream } = useChatStream()
   // The store holds one port stream: the chat last on screen's. These read it
   // only when it is this composer's chat's — a new-chat composer (on the agent
@@ -697,8 +722,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         requestAnimationFrame(() => {
           const el = textareaRef.current
           if (!el || draftKeyRef.current !== key) return
-          el.style.height = 'auto'
-          el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+          fitComposerHeight(el)
           if (document.activeElement === document.body) el.focus()
           el.setSelectionRange(el.value.length, el.value.length)
           el.scrollTop = el.scrollHeight
@@ -857,8 +881,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     requestAnimationFrame(() => {
       const el = textareaRef.current
       if (!el) return
-      el.style.height = 'auto'
-      el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+      fitComposerHeight(el)
       el.setSelectionRange(el.value.length, el.value.length)
     })
     return true
@@ -1659,8 +1682,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         const el = textareaRef.current
         if (!el) return
         el.focus()
-        el.style.height = 'auto'
-        el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+        fitComposerHeight(el)
       }, 0)
     },
     [input, triggerStart, triggerFilter, closeTrigger, setInput]
@@ -1818,8 +1840,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           if (!el) return
           el.focus()
           el.setSelectionRange(next.length, next.length)
-          el.style.height = 'auto'
-          el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+          fitComposerHeight(el)
         })
         return
       }
@@ -1841,8 +1862,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         el.focus()
         const caret = before.length + inserted.length
         el.setSelectionRange(caret, caret)
-        el.style.height = 'auto'
-        el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+        fitComposerHeight(el)
       })
     },
     [commandForm, input, setInput, tellAgent]
@@ -1926,8 +1946,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         const el = textareaRef.current
         if (!el) return
         el.focus()
-        el.style.height = 'auto'
-        el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+        fitComposerHeight(el)
         el.setSelectionRange(paste.text.length, paste.text.length)
       })
     },
@@ -2012,8 +2031,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           const el = textareaRef.current
           if (!el) return
           el.focus()
-          el.style.height = 'auto'
-          el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+          fitComposerHeight(el)
           el.setSelectionRange(note.body.length, note.body.length)
         })
       } catch (err) {
@@ -2405,8 +2423,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     }
 
     const el = e.target
-    el.style.height = 'auto'
-    el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+    fitComposerHeight(el)
 
     // User is typing — they're no longer in the "just picked a note" beat,
     // so the next Enter should send normally with the note as a `.md`
