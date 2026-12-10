@@ -72,9 +72,7 @@ test('a name alone creates an agent, and Delete agent moves its folder to the Tr
   let folder = ''
   await test.step('the new agent’s page and sidebar row', async () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(NAME)
-    await expect(
-      page.getByRole('button', { name: 'No description yet — add one under Overview.' })
-    ).toBeVisible()
+    await expect(page.getByText('A new agent — tell it what it should do to get started.', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     const tabs = page.getByRole('tablist', { name: 'Agent details' })
     // Two tabs wear count badges: the scaffold ships one command, and a fresh

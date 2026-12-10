@@ -675,7 +675,7 @@ export const scannerService = {
       slug: basename(agentDir),
       name,
       // A bare folder states no description anywhere the desktop can trust.
-      // The header says "No description yet" rather than repeating the name.
+      // The header shows no description rather than repeating the name.
       description: '',
       enabled: true,
       readiness: readinessState,

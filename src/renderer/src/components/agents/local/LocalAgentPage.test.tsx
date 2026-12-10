@@ -272,8 +272,8 @@ describe('LocalAgentPage — an agent in a vault', () => {
     renderPage(agent({ path: '', description: '', vault: { vaultId: 'v1', state: 'locked', engine: 'claude' } } as Partial<LocalAgentDto>))
     expect(screen.getByText('vault-overview')).toBeTruthy()
     for (const card of ['status-card', 'description-card', 'prompts-card', 'doc-workflow']) expect(screen.queryByText(card)).toBeNull()
-    // Its Overview is read-only, so the header does not invite adding a description there.
-    expect(screen.queryByText(/No description yet/)).toBeNull()
+    // Its Overview is read-only, so the header carries no new-agent nudge either.
+    expect(screen.queryByText(/A new agent — tell it/)).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: 'Credentials' }))
     expect(screen.getByText('vault-credentials-tab')).toBeTruthy()
     expect(screen.queryByText('credentials-tab')).toBeNull()
@@ -628,6 +628,6 @@ describe('LocalAgentPage — layout', () => {
     // — the kit schema demands one — and repeating it under the heading would
     // read as a description rather than as the absence of one.
     renderPage(agent({ description: 'Alpha' }))
-    expect(screen.getByText(/no description yet/i)).toBeTruthy()
+    expect(screen.getByText('A new agent — tell it what it should do to get started.')).toBeTruthy()
   })
 })

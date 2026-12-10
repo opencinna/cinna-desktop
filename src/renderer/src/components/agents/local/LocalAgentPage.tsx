@@ -355,19 +355,16 @@ export function LocalAgentPage(): React.JSX.Element {
                 {description}
               </p>
             ) : (
-              // The invitation only where there is somewhere to accept it. A
-              // bare folder states no description anywhere the desktop can
-              // write one, so "add one under Overview" would send the user to a
-              // tab with no such field (ux_rules rule 7).
-              // Nor for a vault agent: its Overview is read-only.
+              // A name-only kit agent is one nobody has told what it does yet,
+              // and nobody writes that description by hand: the chat below is
+              // where it gets defined, so the header says so instead of
+              // pointing at an Overview field. Withheld for a bare folder,
+              // which states no description a chat could fill in, and for a
+              // vault agent, whose Overview is read-only.
               agent.kind !== 'bare' && !inVault && (
-                <button
-                  type="button"
-                  onClick={() => { setMode('settings'); setTab('overview') }}
-                  className="mt-0.5 text-xs text-[var(--color-text-muted)] transition-colors hover:text-[var(--color-text-secondary)]"
-                >
-                  No description yet — add one under Overview.
-                </button>
+                <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
+                  A new agent — tell it what it should do to get started.
+                </p>
               )
             )}
             {/* A vault agent's folder is inside its vault; there is nothing here to reveal. */}
