@@ -31,7 +31,7 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 
 | `t` | Fields | Notes |
 |---|---|---|
-| `hello` | `proto` int, `dev`, `fw`, `id` strings (required), `caps?` (`events`, `screens[{w,h,round?}]`, `mic{rate,fmt,ch}`, `speaker`) | Repeated by the device until a `welcome`; each one restarts the session. `caps.events` containing `"scroll"` marks a scroll-capable controller (`controllerCanScroll`, re-read on every hello); the rest of `caps` is parsed but not acted on. |
+| `hello` | `proto` int, `dev`, `fw`, `id` strings (required), `caps?` (`events`, `screens[{w,h,round?}]`, `mic{rate,fmt,ch}`, `speaker`) | Repeated by the device until a `welcome`; each one restarts the session. `caps.events` containing `"scroll"` marks a scroll-capable controller (`controllerCanScroll`, re-read on every hello); `caps.kinds` (string list) names the screen kinds it draws, absent = `list status rec text` (`controllerScreenKinds`, re-read on every hello); the rest of `caps` is parsed but not acted on. |
 | `ev` | `ev`, `rep?` | Ignored unless the session is live. |
 | `mic` | `state: on \| off \| error`, `msg?` | `error` while recording discards the dictation and plays the error cue. `off` releases the wait after `mic stop`. |
 | `ev` (scroll) | `ev: "scroll"`, `v` −1..1 | Streamed speed, `v > 0` towards older messages, about 30 Hz while non-zero, then one `v: 0`. Only while the host has scroll on; dropped on a non-primary link. |
@@ -57,6 +57,10 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 - `status` — `title`, `sub?`, `value?` (0–100), `unit?`, `state?` (`running | held | idle | error`). The host sets `title`, `sub`, `state` only.
 - `rec` — `secs`, `level` (0–1), updated at most once a second.
 - `text` — `title`, `sub?`.
+- `gauge` (eye 1, only to a controller whose `caps.kinds` has it) — `rings` (`{id: "week" | "5h", v, st: ok | warn | limit | stale, dim?}` for plan usage; `{id: "ctx", v, bands?: [eco, mid]}` for the session's context; `v` 0–100 or `null` = unknown, draw dim and dotted; `bands` are percent of the window), `act` (the activity token, or `status` when no session is live), `sev?` (agent status severity, with `act: "status"`), `title?` (the agent's name on a warning or error). Idle: only `week` and `5h`, `dim: true`.
+- `where` (eye 2, only to a controller whose `caps.kinds` has it) — `title` (session name, empty when none), `sub?` (agent), `dots` (`run | input | unseen`, at most 12), `cur` (index of the shown dot, `null` when none is live).
+- Activity tokens (`act`): `thinking typing bash read edit search web agent compact input limit error done work`; draw an unknown one as `work`. The device owns the glyphs and a hold of at least 400 ms so quick tool calls do not flicker.
+- A controller that does not list `gauge` / `where` is sent `status` instead (eye 1: activity word, highest known ring as `value` with `unit: "%"`; eye 2: session name, `sub` "N active"), and nothing while no session is live. Live screens are sent at most 5 times a second, both eyes together; the host rotates the shown session every 5 s (display pacing, not input timing).
 
 ## Lifecycle
 
@@ -79,6 +83,14 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 Scroll context = chat view, an active chat, Quick Navigation closed; the up/down rule applies first, in every voice phase. A scroll-capable controller scrolls by streamed speed (host: 3000 px/s at |v| = 1 per animation frame; 250 ms watchdog without an update; halt on a link or primary change and on leaving the context; one `edge` cue per push, re-armed by `v: 0`, a change of direction or the watchdog). Moving up inside the 64 px bottom band only suspends sticking like an upward wheel; past it, it leaves the bottom; reaching the bottom re-pins. Eye 2 shows `status` with `value` 0–100 (100 = latest), `unit: "%"`, at most 5 Hz, lingering 1.5 s; voice screens and notices win.
 
 "Open session" means the chat view with an active chat. Quick Navigation opens with focus on the first recent session; Recent sessions are Chats-list chats (hidden ones excluded), latest first; Tasks are root tasks, latest first; at most 20 rows each, tasks refreshed every 5 s while the overlay is open.
+
+## Live session eyes
+
+- **Eye precedence while idle (no Quick Navigation, no voice phase):** a notice ("Sent", "Voice unavailable") > the transcript scroll gauge (eye 2) > the live screens > the session title and status. Quick Navigation and recording own both eyes.
+- **Live** = a turn running (a follow-up, a subagent), or an ask waiting for the user; an ended turn stays 3 s as `done`/`error`/`limit`. Only chats in the Chats list; main computes it (`liveSessionsService`), the renderer adds names and the unseen dots (a finished run whose result the user has not opened, the chat list's unread tick).
+- **Several live:** rotate every 5 s, both eyes together, held while Quick Navigation, scrolling or voice is active; the shown one stays while it lives.
+- **Plan usage:** Claude subscription only; any other login, an API key, an unknown login or a vault chat draws `v: null`. `week` = the fullest of the weekly window and the model-scoped weekly window for the session's model. Older than 30 min = `stale`; reset time passed = 0; `rejected` = 100 and `limit`. Sources: pushed `_claude/rateLimit` reports (`unifiedWindows` fraction, `resetsAt` epoch seconds) and the pulled `_cinna/planUsage` (percent, ISO), merged per window, newer wins. The pull is the SDK `get_usage` control request; the CLI answers it from `GET /api/oauth/usage` on the login's token, no model request, absent for an API key. Asked on connect, 10 s after a turn ends (cancelled by new work) and every 5 min; an actual ask at most once a minute per profile.
+- Never run a live session to test this; see the tech doc.
 
 ## Transports
 

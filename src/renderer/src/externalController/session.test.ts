@@ -270,3 +270,23 @@ describe('ControllerLink messages', () => {
   })
 })
 
+
+describe('ControllerLink screen kinds', () => {
+  it('come from hello, for the link and for its fresh state; the v1 four without them', () => {
+    const t = new FakeTransport('ws')
+    const seen: string[][] = []
+    const link = new ControllerLink({
+      transport: t,
+      hostVersion: '1',
+      freshState: (kinds) => {
+        seen.push(kinds)
+        return PLACEHOLDER_SESSION_STATE
+      }
+    })
+    t.device({ ...HELLO, caps: { kinds: ['list', 'gauge', 'where'] } })
+    expect(link.meta.kinds).toEqual(['list', 'gauge', 'where'])
+    t.device(HELLO)
+    expect(link.meta.kinds).toEqual(['list', 'status', 'rec', 'text'])
+    expect(seen).toEqual([['list', 'gauge', 'where'], ['list', 'status', 'rec', 'text']])
+  })
+})

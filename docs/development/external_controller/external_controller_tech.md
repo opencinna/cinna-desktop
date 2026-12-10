@@ -7,18 +7,23 @@
 - `framing.ts` — `SerialDecoder`, `encodeLine()`, `encodeAudioFrame()`, `crc8()`, `encodeWsAudio()`, `decodeWsBinary()`.
 - `link.ts` — main ↔ renderer shapes: `ExternalControllerStatus`, link messages, `EXTERNAL_CONTROLLER_LINK_CHANNEL`, `EXTERNAL_CONTROLLER_SERIAL_ENV`.
 - `src/shared/appSettings.ts` — the `experimentalControllerApi` field.
+- `protocol.ts` also holds the `gauge` / `where` screens (`GaugeRing`, `GaugeAct`, `WhereDot`), `V1_SCREEN_KINDS` and `controllerScreenKinds(caps)`.
+- `src/shared/liveSessions.ts` — `LiveSession`, `LiveActivity`, `PlanUsage` / `PlanWindow`, `LiveSessionsSnapshot`, `LIVE_SESSIONS_CHANGED_CHANNEL`, `LIVE_SESSION_ENDED_MS` (3 s).
+- `src/shared/planUsage.ts` — pure, no clock: `readRateLimitEvent()` (pushed), `readPlanUsageResponse()` (pulled), `mergePlanUsage()`, `storedPlanUsage()`, `planWindowView()`, `weeklyWindowFor()`, `PLAN_USAGE_STALE_MS` (30 min).
 
 **Main** — `src/main/host/desktop/externalController/` (desktop UI input, not Hub core)
 - `index.ts` — setting sync, serial permission install, status, renderer-ready gate, link relay over `MessageChannelMain`.
 - `loopbackServer.ts` — `ExternalControllerLoopbackServer`, the discovery file.
 - `serialPermission.ts` — `decideDevicePermission()`, `serialEnabledFromEnv()`.
 - `rendererReadiness.ts` — `RendererReadiness`.
+- `src/main/services/liveSessionsService.ts` — the live sessions and the plan usage; `src/main/ipc/live_sessions.ipc.ts` — the channels below. Hub core (it reads runs, subagents, telemetry and open asks), started in `hub/core.ts`.
+- `src/main/agents/drivers/acp/acpLiveActivity.ts` — `createLiveActivityWatch()`: names each tool call from its ACP `kind`.
 - `src/main/ipc/external_controller.ipc.ts` — `external-controller:status`, `external-controller:ready`.
 - `src/main/ipc/settings.ipc.ts` — calls `syncExternalControllerFromSettings()` on a write of the setting.
 - `src/main/index.ts` — installs the permission handler and renderer watch in `createWindow()`, syncs at startup, `stopExternalControllerForQuit()` on quit.
 - `src/main/db/appSettings.ts` — default `false`.
 
-**Preload** — `src/preload/index.ts`: `window.api.externalController.{status, onLink}`.
+**Preload** — `src/preload/index.ts`: `window.api.externalController.{status, onLink}` and `window.api.liveSessions.{get, refreshPlan, onChanged}`.
 
 **Renderer** — `src/renderer/src/externalController/`
 - `bootstrap.ts` — `startExternalController()`, wires loopback links and the serial probe.
@@ -26,6 +31,9 @@
 - `serialTransport.ts` — `SerialPortTransport`, `startSerialProbe()`.
 - `wsTransport.ts` — the relayed socket as a transport.
 - `transports.ts` — `ControllerTransport` interface, `Listeners`.
+- `liveEyes.ts` — `buildLiveView()` and `liveEye1()` / `liveEye2()`, pure: the live view and the screens made of it.
+- `liveFeed.ts` — `LiveSessionsFeed` (mounted by `QuickNavOverlay` while a link is primary), `useLiveFeedStore`, `usePlanRefresh()`.
+- `useLiveRotation.ts` — `resolveShown()`, `useLiveRotation()`, `ROTATE_MS` (5 s).
 - `session.ts` — `ControllerLink`: handshake, ping, events.
 - `store.ts` — links, primary selection, the primary-only listener API.
 - `router.ts` — `decide()` (pure) and `startControllerRouter()`.
@@ -51,6 +59,7 @@ None. One app setting, `experimentalControllerApi` (boolean, default false), in 
 - `external-controller:status` (invoke) — `ExternalControllerStatus`: `enabled`, `serialEnabled`, `loopback` (`{ port }` or null), `hostVersion`. Requires an activated user. The loopback token is never in it.
 - `external-controller:ready` (invoke, `boolean`) — the renderer's `onLink` subscription went live or away. Only the main window's sender counts.
 - `external-controller:link` (main → renderer, `webContents.postMessage` with one port) — meta `{ transport: 'ws', label }` plus a `MessagePort` per authorised socket. Link messages on the port: `text` (JSON), `binary` (`type` + payload), `close`.
+- `liveSessions:get` (invoke) — `LiveSessionsSnapshot` of the active profile; empty while the setting is off. `liveSessions:refreshPlan` (invoke) — asks for the plan usage limits (throttled in main). `live-sessions:changed` (push, main → renderer) — the whole snapshot, coalesced to 100 ms, sent only while the setting is on, the profile activated, and when it differs from the last push. All require an activated user.
 - The preload wraps the port into `ExternalControllerLinkPort` because a port cannot cross the context bridge.
 
 ## Services & Key Methods
@@ -88,6 +97,26 @@ None. One app setting, `experimentalControllerApi` (boolean, default false), in 
 - **Gauge.** `transcriptPosition()` is 0–100, 100 at the latest message (also when nothing scrolls). Reported at most every 200 ms (the last value always delivered, including the settling of a smooth step) and lingering 1.5 s after the last movement. The publisher puts it on eye 2 as `status` with `value`, `unit: "%"`; voice screens and a notice ("Sent", "Voice unavailable") win over it.
 - **Halts.** Link change of primary, leaving the context (a session no longer open or Quick Navigation opening), a different active chat, unmount: speed 0, no frame, no watchdog, gauge cleared.
 
+## Live session eyes
+
+- **Sources, all already in the app.** `liveSessionsService` observes each chat's run events (`liveRunHub`), the subagent hub, session telemetry and the open input asks. It stores only what these cannot answer later, in memory. A chat is live while it has a run, a running subagent or an open ask; its turn's end keeps it listed 3 s as `done` / `error` / `limit` (a Stop leaves at once). `since` (when it became live) is stable across a run, its subagents and its asks, and orders the rotation.
+- **Activity tokens.** `agent_thought_chunk` → `thinking`, `agent_message_chunk` → `typing`, a tool call by its ACP `kind` (`execute` → `bash`, `read`, `edit`/`delete`/`move` → `edit`, `search`, `fetch` → `web`), a subagent → `agent`, compaction → `compact`, an open ask → `input`, a rate-limit stop → `limit`, an error → `error`, anything else → `work`. The driver names each call once through `acpLiveActivity.ts` (told again only when a call turns out to be something else; a vaguer later word never replaces what it was first seen to be). The device owns the glyphs and a minimum hold; unknown tokens draw as `work`.
+- **Chats shown.** Only chats in the Chats list (hidden and trashed excluded). An ask nobody is parked on is re-checked every 15 s while listed.
+- **Plan usage, two sources merged per window** (`planUsage.ts`; the newer report of a window wins, and a window's reset time passing clears its old share):
+  - *Pushed:* every turn's `usage_update._meta["_claude/rateLimit"]`, kept per window in `SessionTelemetry.rateLimit` (typed `PlanUsage`; a row written before holds the last raw report, read through `storedPlanUsage()`). `unifiedWindows` (undocumented, but in every report) carries both windows: `utilization` is a **fraction** (it may pass 1; shown 0–100, clamped), `resetsAt` epoch seconds. The top-level fields, which name one window, only fill what it lacks. `rejected` forces the ring full and red, `allowed_warning` amber.
+  - *Pulled:* `_cinna/planUsage` on the patched adapter, the SDK's `get_usage` control request with `skipBehaviors` (no per-day behaviour report, which reads the user's transcripts). The CLI answers it with `GET /api/oauth/usage` on the login's own token: no model request. The reply has `utilization` as a percentage, `resets_at` as ISO text and no status, and adds the model-scoped weekly windows. It is absent for an API-key session. The adapter refuses it while a turn runs (`busy`), so it goes only between turns. A pull must not end a warning or a limit its report still stands under, unless the share dropped by more than 5 points.
+  - Cinna never calls the usage endpoint itself.
+- **Weekly ring** = the fullest of the plan's weekly window and the model-scoped one whose name is found in the shown session's model id.
+- **When it is asked** (`liveSessionsService.refreshPlan`, via the renderer's `usePlanRefresh` while a controller is connected): on connect, 10 s after a turn ends, and every 5 min while a live subscription session exists. Main lets only an actual ask through at most once a minute per profile; a call that found no session to ask does not count. The newest session that answered a prompt is asked first, through one that is a subscription login, in the active profile's list, not in a vault, idle and not mid-turn; the wait is cancelled by new work, so a user message is never held up by it. The driver gives up after 15 s. A failure keeps the last known limits and logs the code only.
+- **A first turn reads as a subscription.** A Claude chat's login kind arrives at the turn's end; until then it counts as a subscription once it reported plan limits (only a subscription has them). Reason: the first session's rings would otherwise stay "unknown" for its whole first turn.
+- **A repeated report keeps its time.** An identical report within 60 s keeps its original `at`, so repeats do not renew staleness and do not re-push.
+- **Asks.** A nested agent's ask is dropped when its tool call resolves; a `next_message` ask parks nothing and is read from its stored row.
+- **Rotation** (`useLiveRotation`): `resolveShown()` keeps the shown session while it lives, else takes the one at its place (first after the last), and starts at the open chat's when it is live. A timer moves on every 5 s while more than one is live and not paused (Quick Navigation open, scrolling, voice).
+- **The view** (`buildLiveView`). Eye 1 `gauge`: `rings` `week`, `5h`, `ctx` with `v` 0–100 or `null` (unknown, drawn dim and dotted) and for plan rings `st` `ok | warn | limit | stale`; the context ring has `bands` `[eco, mid]` as a percent of the window, from `contextBudget()` in `aiSpendingLevel.ts`, and is unknown unless the window size is authoritative. `act` is the activity, or `status` when idle with `sev` (the `AgentStatusSeverity`, an error then a warning wins, naming the agent in `title`). Idle plan rings carry `dim`. Eye 2 `where`: `title`, `sub` (agent name), `dots` (`run | input | unseen`, at most 12; unseen ones are the chats whose run result is unread, counted, not ordered) and `cur`, the shown dot (null idle).
+- **Kinds and fallback.** `caps.kinds` of the hello is parsed into the link's meta (`controllerScreenKinds`), re-read on every hello, and passed to `derive()` and the fresh session's `freshState(kinds)`. Without `gauge` / `where`, `liveEye1` / `liveEye2` return a `status` screen instead, or null (keep what the device has) when no session is live.
+- **Pacing.** `derive()` marks the live screens `paced`; `createPublisher` holds them to one send per `PACED_SCREEN_MS` (200 ms) for both eyes together, sending the latest of each when the gate opens. Any other screen goes at once and drops what waited; `reset()` and `dispose()` drop too. A fresh session's handshake of a non-primary link does not mark the primary's screens as sent.
+- **Not live-tested in CI.** Never run a live Claude session in a test; unit tests feed fixtures, and the E2E spec scripts an ACP engine. The pinned adapter patch is covered by contract entry `claude.session.plan-usage` (live only).
+
 ## Configuration
 
 - Setting `experimentalControllerApi` — Settings → Development → Testing → Enable experimental API.
@@ -106,7 +135,7 @@ None. One app setting, `experimentalControllerApi` (boolean, default false), in 
 
 - Unit tests sit beside the modules; the voice-side ones are in `components/chat/voice/`. Run the whole group with `npx vitest run src/shared/externalController src/main/host/desktop/externalController src/renderer/src/externalController`.
 - **Never open a real serial port in a test.** The serial code takes `SerialLike`/`SerialPortLike`, so tests pass fakes; the E2E suite sets `CINNA_EXTERNAL_CONTROLLER_SERIAL=0`.
-- E2E: `make e2e-one SPEC=e2e/specs/external-controller.spec.ts` (build first). A fake controller on the loopback socket covers off by default, token refusal, handshake, icon and modal, Quick Navigation by events and keys, dashboard, dictation send and discard, unknown messages, protocol mismatch and switching off. It does not cover Web Serial, real timing, real speech or the ping timeout. Writing rules: [e2e_llm.md](../e2e/e2e_llm.md).
+- E2E: `make e2e-one SPEC=e2e/specs/external-controller.spec.ts` (build first). A fake controller on the loopback socket covers off by default, token refusal, handshake, icon and modal, Quick Navigation by events and keys, dashboard, dictation send and discard, unknown messages, protocol mismatch and switching off. The `live session eyes` test scripts an ACP engine and walks idle, one running session, rotation with Quick Navigation, unseen dots and the `status` fallback. It does not cover Web Serial, real timing, real speech or the ping timeout. Writing rules: [e2e_llm.md](../e2e/e2e_llm.md).
 - **Manual, real device:** build and start the app, enable the switch, plug the controller in. Watch the logger overlay for scope `external-controller` ("no controller hello on port" means a known id answered nothing). Check the port really is open or closed with `lsof -c Cinna | grep usbmodem` (on macOS the device appears as a `usbmodem` node): with the switch off it must be empty, with it on and a controller linked it shows the port. Unplug and re-plug to check the icon leaves and returns.
 
 ## Known limits
@@ -115,4 +144,6 @@ None. One app setting, `experimentalControllerApi` (boolean, default false), in 
 - **Opening the port resets the board.** The device side reports that opening a port resets it and closing does not. The host therefore opens once and never reopens to change anything; the reopen after a ping timeout resets it again, and the session starts from the fresh hello.
 - The probe's no-hello opens also reset a board; accepted for an experimental, off-by-default switch.
 - **Scroll for a non-primary link.** A scroll-capable link that is not primary is sent `scroll on` at its own handshake (the fresh-session state is global, not per primary); it is corrected only when it becomes primary and the publisher resets. Its stream is ignored meanwhile.
+- **Plan usage is Claude subscription only**, rests on an undocumented `unifiedWindows` field and an experimental SDK call, and parses both defensively; if the call changes shape only the pushed reports remain. Codex's windows are not read.
+- **A vault chat neither feeds nor shows the plan usage**, and the vault adapter is never asked.
 - Several controllers: the modal lists all, only the primary drives.

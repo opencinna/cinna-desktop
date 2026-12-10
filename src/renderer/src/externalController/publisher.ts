@@ -1,5 +1,6 @@
 import type { ControllerMode, ControllerOutput, ScreenMessage } from '../../../shared/externalController/protocol'
 import type { QuickNavColumn } from '../stores/ui.store'
+import { liveEye1, liveEye2, type LiveView } from './liveEyes'
 import { QUICK_NAV_COLUMN_SHORT_TITLE, type QuickNavColumns, type QuickNavItem } from './quickNavModel'
 import type { FreshSessionState } from './session'
 import type { ControllerVoicePhase } from './voiceBridge'
@@ -24,6 +25,10 @@ export interface PublisherInput {
   scrollContext: boolean
   /** The transcript position gauge (0–100, 100 = latest) while scrolling, else null. */
   scrollPosition: number | null
+  /** The live sessions for both screens; null when nothing is known of them. */
+  live: LiveView | null
+  /** The screen kinds the controller draws. */
+  kinds: readonly string[]
 }
 
 /** Up to {@link SCREEN_LIST_ROWS} rows around the focus, and the focus's place among them. */
@@ -73,16 +78,23 @@ export function derive(input: PublisherInput): FreshSessionState {
     return { mode: 'quicknav', screens: [list, focused ? statusOf(2, focused) : text(2, column === 'recent' ? 'No sessions' : 'No tasks')], scroll }
   }
   // Idle (and the moment a voice start waits for its composer). A notice
-  // ("Sent", "Voice unavailable") outranks the scroll gauge.
+  // ("Sent", "Voice unavailable") outranks the scroll gauge, which outranks
+  // the live sessions.
+  const { live } = input
+  const gauged = live ? liveEye1(live, input.kinds) : null
+  const where = live ? liveEye2(live, input.kinds) : null
+  const covered = voice.notice !== null || (session !== null && input.scrollPosition !== null)
   const eye2 = voice.notice
     ? text(2, voice.notice)
-    : session
-      ? input.scrollPosition !== null
-        ? gauge(session, input.scrollPosition)
-        : statusOf(2, session)
-      : text(2, 'No session')
-  return { mode: 'idle', screens: [text(1, sessionTitle), eye2], scroll }
+    : session && input.scrollPosition !== null
+      ? gauge(session, input.scrollPosition)
+      : (where ?? (session ? statusOf(2, session) : text(2, 'No session')))
+  const paced: [boolean, boolean] = [gauged !== null, where !== null && !covered]
+  return { mode: 'idle', screens: [gauged ?? text(1, sessionTitle), eye2], scroll, ...(paced[0] || paced[1] ? { paced } : {}) }
 }
+
+/** The live screens change at most this often (5 Hz). */
+export const PACED_SCREEN_MS = 200
 
 /**
  * Sends a state to the primary link, only the parts that changed. `reset`
@@ -90,6 +102,10 @@ export function derive(input: PublisherInput): FreshSessionState {
  * everything itself, so `markSent` records it. The scroll switch goes only to
  * a primary that announced the stream (`canScroll`); to any other it counts
  * as sent, since such a device is always off.
+ *
+ * Paced screens share one gate, so both eyes move to the next session
+ * together: one that comes too soon waits, and the latest of each eye goes
+ * when the gate opens. Any other screen goes at once and drops what waited.
  */
 export function createPublisher(
   send: (output: ControllerOutput) => boolean,
@@ -98,30 +114,69 @@ export function createPublisher(
   publish(state: FreshSessionState): void
   markSent(state: FreshSessionState): void
   reset(): void
+  /** Drops what waits; nothing is sent after it unless published again. */
+  dispose(): void
 } {
   let mode: ControllerMode | null = null
   const eyes: [string | null, string | null] = [null, null]
   let scroll: boolean | null = null
+  const waiting: [ScreenMessage | null, ScreenMessage | null] = [null, null]
+  let lastPaced = -Infinity
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const sendScreen = (i: 0 | 1, screen: ScreenMessage): void => {
+    if (send(screen)) eyes[i] = JSON.stringify(screen)
+  }
+  const flush = (): void => {
+    timer = null
+    if (!waiting[0] && !waiting[1]) return
+    lastPaced = Date.now()
+    for (const i of [0, 1] as const) {
+      const screen = waiting[i]
+      waiting[i] = null
+      if (screen) sendScreen(i, screen)
+    }
+  }
+  const drop = (): void => {
+    if (timer) clearTimeout(timer)
+    timer = null
+    waiting[0] = null
+    waiting[1] = null
+  }
+
   return {
     publish: (state) => {
       if (state.mode !== mode && send({ t: 'mode', mode: state.mode })) mode = state.mode
-      state.screens.forEach((screen, i) => {
-        const key = JSON.stringify(screen)
-        if (key !== eyes[i] && send(screen)) eyes[i] = key
-      })
+      for (const i of [0, 1] as const) {
+        const screen = state.screens[i]
+        const changed = JSON.stringify(screen) !== eyes[i]
+        const paced = state.paced?.[i] ?? false
+        waiting[i] = changed && paced ? screen : null
+        if (changed && !paced) sendScreen(i, screen)
+      }
+      if (!timer && (waiting[0] || waiting[1])) {
+        const wait = lastPaced + PACED_SCREEN_MS - Date.now()
+        if (wait <= 0) flush()
+        else timer = setTimeout(flush, Math.min(wait, PACED_SCREEN_MS))
+      }
       if (state.scroll !== scroll && (!canScroll() || send({ t: 'scroll', on: state.scroll }))) scroll = state.scroll
     },
     markSent: (state) => {
+      drop()
       mode = state.mode
       scroll = state.scroll
       eyes[0] = JSON.stringify(state.screens[0])
       eyes[1] = JSON.stringify(state.screens[1])
+      if (state.paced) lastPaced = Date.now()
     },
     reset: () => {
+      drop()
+      lastPaced = -Infinity
       mode = null
       eyes[0] = null
       eyes[1] = null
       scroll = null
-    }
+    },
+    dispose: drop
   }
 }

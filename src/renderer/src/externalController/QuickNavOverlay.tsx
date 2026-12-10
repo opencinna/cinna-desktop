@@ -4,6 +4,8 @@ import { useAppSettings } from '../hooks/useAppSettings'
 import { useUIStore, type QuickNavColumn } from '../stores/ui.store'
 import type { ControllerEvent } from '../../../shared/externalController/protocol'
 import { QUICK_NAV_COLUMN_TITLE, QUICK_NAV_COLUMNS, type QuickNavItem, type QuickNavItemState } from './quickNavModel'
+import { LiveSessionsFeed } from './liveFeed'
+import { useExternalControllerStore } from './store'
 import { useQuickNavController } from './useQuickNavController'
 
 const FADE_MS = 350
@@ -37,11 +39,17 @@ const STATE_DOT: Partial<Record<QuickNavItemState, string>> = {
 export function QuickNavOverlay(): React.JSX.Element | null {
   const { data: settings } = useAppSettings()
   const enabled = settings?.experimentalControllerApi === true
+  const primaryId = useExternalControllerStore((s) => s.primaryId)
   useEffect(() => {
     if (!enabled && useUIStore.getState().quickNavOpen) useUIStore.getState().setQuickNavOpen(false)
   }, [enabled])
   if (!enabled) return null
-  return <QuickNavHost />
+  return (
+    <>
+      <QuickNavHost />
+      {primaryId && <LiveSessionsFeed key={primaryId} />}
+    </>
+  )
 }
 
 function QuickNavHost(): React.JSX.Element | null {

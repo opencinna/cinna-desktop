@@ -8,18 +8,24 @@ import { useUIStore, navigate } from '../stores/ui.store'
 import type { TaskListSnapshot } from '../../../shared/tasks'
 import { sessionItems, taskItems, type QuickNavColumns } from './quickNavModel'
 import { createPublisher, derive, type PublisherInput } from './publisher'
+import { activeLiveSessions, buildLiveView } from './liveEyes'
+import { useLiveFeedStore } from './liveFeed'
+import { useLiveRotation } from './useLiveRotation'
 import { inScrollContext, startControllerRouter, type ControllerRouter, type RouterState } from './router'
 import { createScrollDriver, useControllerScrollStore, type ScrollDriver } from './scrollDriver'
 import { getTranscriptScroller } from '../components/chat/transcriptScroller'
 import {
+  getPrimaryControllerLink,
   onPrimaryControllerChange,
   onPrimaryControllerEvent,
   onPrimaryControllerMic,
   onPrimaryControllerScroll,
   primaryControllerCanScroll,
+  primaryControllerKinds,
   sendToPrimaryController,
   setControllerFreshSessionState,
-  subscribePrimaryControllerPcm
+  subscribePrimaryControllerPcm,
+  useExternalControllerStore
 } from './store'
 import {
   currentControllerVoiceTarget,
@@ -163,13 +169,39 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
     }
   }, [])
 
+  // The live sessions, for the controller's two screens. The feed fills them
+  // while a controller is connected; a handshake before that sees none.
+  const kinds = useExternalControllerStore(primaryControllerKinds)
+  const feed = useLiveFeedStore((s) => s.feed)
+  const openChatId = activeView === 'chat' ? activeChatId : null
+  const active = useMemo(() => activeLiveSessions(feed?.live, chats, feed?.agents), [feed, chats])
+  const shownChatId = useLiveRotation(
+    active.map((s) => s.chatId),
+    openChatId,
+    scrollPosition !== null || quickNavOpen || voice.phase !== 'idle'
+  )
+  const live = useMemo(
+    () => buildLiveView({
+      live: feed?.live,
+      chats,
+      agents: feed?.agents,
+      statuses: feed?.statuses,
+      openChatId,
+      shownChatId,
+      now: feed?.now ?? Date.now()
+    }),
+    [feed, chats, openChatId, shownChatId]
+  )
+
   const input: PublisherInput = {
     quickNav: { open: quickNavOpen, column: quickNavColumn, index: quickNavIndex },
     columns,
     voice: { phase: voice.phase, secs: voice.secs, level: voice.level, notice: voice.notice },
     session,
     scrollContext,
-    scrollPosition
+    scrollPosition,
+    live,
+    kinds
   }
   const inputRef = useRef(input)
   inputRef.current = input
@@ -183,8 +215,10 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
     // A fresh session sends the state itself; when it is the link that just
     // became primary (the same call), it already has everything.
     let freshNow = false
-    setControllerFreshSessionState(() => {
-      const fresh = derive(inputRef.current)
+    setControllerFreshSessionState((linkKinds) => {
+      const fresh = derive({ ...inputRef.current, kinds: linkKinds })
+      // Another link drives the UI: what that one was sent still stands.
+      if (getPrimaryControllerLink()) return fresh
       instance.markSent(fresh)
       freshNow = true
       queueMicrotask(() => {
@@ -194,11 +228,12 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
     })
     const offPrimary = onPrimaryControllerChange((meta) => {
       if (!freshNow) instance.reset()
-      if (meta) instance.publish(derive(inputRef.current))
+      if (meta) instance.publish(derive({ ...inputRef.current, kinds: meta.kinds }))
     })
     return () => {
       offPrimary()
       setControllerFreshSessionState(null)
+      instance.dispose()
       publisher.current = null
     }
   }, [])

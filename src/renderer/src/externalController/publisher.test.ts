@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
-import type { ControllerOutput } from '../../../shared/externalController/protocol'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { V1_SCREEN_KINDS, type ControllerOutput, type ScreenMessage } from '../../../shared/externalController/protocol'
 import { createPublisher, derive, listWindow, type PublisherInput } from './publisher'
 import type { QuickNavItem } from './quickNavModel'
+import { PACED_SCREEN_MS } from './publisher'
+import type { LiveView } from './liveEyes'
+import type { FreshSessionState } from './session'
 import { levelFromRms, pcmRms } from './voiceBridge'
 
 const item = (id: string, state: QuickNavItem['state'] = 'idle', sub = 'Idle'): QuickNavItem => ({ id, title: `Title ${id}`, state, sub })
@@ -15,6 +18,8 @@ function input(over: Partial<PublisherInput> = {}): PublisherInput {
     session: { title: 'Refactor auth', state: 'running', sub: 'Running' },
     scrollContext: false,
     scrollPosition: null,
+    live: null,
+    kinds: V1_SCREEN_KINDS,
     ...over
   }
 }
@@ -97,6 +102,155 @@ describe('derive: the scroll context', () => {
       .toEqual({ t: 'scr', eye: 2, kind: 'text', title: 'Sending' })
     expect(derive(input({ ...scrolling, voice: { phase: 'idle', secs: 0, level: 0, notice: 'Sent' } })).screens[1])
       .toEqual({ t: 'scr', eye: 2, kind: 'text', title: 'Sent' })
+  })
+})
+
+describe('derive: the live sessions', () => {
+  const LIVE_KINDS = [...V1_SCREEN_KINDS, 'gauge', 'where']
+  const active = { chatId: 'a', title: 'Session A', agent: 'Agent A', waiting: false, activity: 'bash' as const, telemetry: null }
+  const live: LiveView = {
+    active: [active],
+    shown: active,
+    gauge: { rings: [{ id: 'week', v: 62, st: 'ok' }, { id: '5h', v: 91, st: 'warn' }, { id: 'ctx', v: null }], act: 'bash' },
+    where: { title: 'Session A', sub: 'Agent A', dots: ['run'], cur: 0 }
+  }
+  const idle: LiveView = { active: [], shown: null, gauge: { rings: [], act: 'status', sev: 'ok' }, where: { title: '', dots: [], cur: null } }
+  const kinds = (over: Partial<PublisherInput> = {}): string[] =>
+    derive(input({ live, kinds: LIVE_KINDS, ...over })).screens.map((s) => s.kind)
+
+  it('gauge on eye 1 and where on eye 2, both paced', () => {
+    expect(derive(input({ live, kinds: LIVE_KINDS }))).toEqual({
+      mode: 'idle',
+      screens: [{ t: 'scr', eye: 1, kind: 'gauge', ...live.gauge }, { t: 'scr', eye: 2, kind: 'where', ...live.where }],
+      scroll: false,
+      paced: [true, true]
+    })
+    expect(kinds({ live: idle })).toEqual(['gauge', 'where'])
+  })
+
+  it('the notice, then the scroll gauge, take eye 2 and go at once; eye 1 stays', () => {
+    const scrolling = derive(input({ live, kinds: LIVE_KINDS, scrollPosition: 37 }))
+    expect(scrolling.screens[1]).toMatchObject({ kind: 'status', title: 'Refactor auth', value: 37 })
+    expect(scrolling.screens[0].kind).toBe('gauge')
+    expect(scrolling.paced).toEqual([true, false])
+    const noticed = derive(input({ live, kinds: LIVE_KINDS, scrollPosition: 37, voice: { phase: 'idle', secs: 0, level: 0, notice: 'Sent' } }))
+    expect(noticed.screens[1]).toEqual({ t: 'scr', eye: 2, kind: 'text', title: 'Sent' })
+    expect(noticed.paced).toEqual([true, false])
+  })
+
+  it('voice and Quick Navigation keep both screens, not paced', () => {
+    expect(kinds({ voice: { phase: 'recording', secs: 1, level: 0, notice: null } })).toEqual(['rec', 'text'])
+    expect(kinds({ voice: { phase: 'sending', secs: 1, level: 0, notice: null } })).toEqual(['text', 'text'])
+    const nav = { quickNav: { open: true, column: 'recent' as const, index: 0 } }
+    expect(kinds(nav)).toEqual(['list', 'status'])
+    expect(derive(input({ live, kinds: LIVE_KINDS, ...nav })).paced).toBeUndefined()
+  })
+
+  it('a controller without the kinds: words and the fullest ring while active, today’s screens when idle', () => {
+    const state = derive(input({ live }))
+    expect(state.screens).toEqual([
+      { t: 'scr', eye: 1, kind: 'status', title: 'Running command', value: 91, unit: '%', state: 'running' },
+      { t: 'scr', eye: 2, kind: 'status', title: 'Session A', sub: '1 active', state: 'running' }
+    ])
+    expect(state.paced).toEqual([true, true])
+    expect(derive(input({ live: idle }))).toEqual(derive(input()))
+    // Each eye by its own kind.
+    expect(derive(input({ live, kinds: [...V1_SCREEN_KINDS, 'where'] })).screens.map((s) => s.kind)).toEqual(['status', 'where'])
+  })
+})
+
+describe('createPublisher: pacing', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const screens = (a: string, b = 'same', paced: [boolean, boolean] | null = [true, true]): FreshSessionState => ({
+    mode: 'idle',
+    screens: [{ t: 'scr', eye: 1, kind: 'text', title: a }, { t: 'scr', eye: 2, kind: 'text', title: b }],
+    scroll: false,
+    ...(paced ? { paced } : {})
+  })
+  function start(send: (out: ControllerOutput) => boolean = () => true) {
+    const sent: string[] = []
+    const publisher = createPublisher((out) => {
+      if (!send(out)) return false
+      if (out.t === 'scr') sent.push(`${out.eye}:${(out as ScreenMessage & { title: string }).title}`)
+      return true
+    })
+    return { sent, publisher }
+  }
+
+  it('at most one a gap, the latest when it ends, and nothing more', () => {
+    const { sent, publisher } = start()
+    publisher.publish(screens('a'))
+    for (const title of ['b', 'c', 'd']) publisher.publish(screens(title))
+    vi.advanceTimersByTime(PACED_SCREEN_MS - 1)
+    expect(sent).toEqual(['1:a', '2:same'])
+    vi.advanceTimersByTime(1)
+    expect(sent).toEqual(['1:a', '2:same', '1:d'])
+    vi.advanceTimersByTime(5_000)
+    expect(sent).toHaveLength(3)
+    publisher.publish(screens('e'))
+    expect(sent.at(-1)).toBe('1:e')
+  })
+
+  it('stays within 5 Hz per eye, and both eyes move together', () => {
+    const { sent, publisher } = start()
+    for (let t = 0; t < 1_000; t += 20) {
+      publisher.publish(screens(`a${t}`, `b${t}`))
+      vi.advanceTimersByTime(20)
+    }
+    const eye = (n: number): string[] => sent.filter((s) => s.startsWith(`${n}:`)).map((s) => s.slice(3))
+    expect(eye(1).length).toBeLessThanOrEqual(6)
+    expect(eye(1).length).toBeGreaterThanOrEqual(5)
+    expect(eye(1)).toEqual(eye(2))
+    sent.length = 0
+    vi.advanceTimersByTime(1_000)
+    sent.length = 0
+    // Only eye 1 moved just now: the next session still reaches both at once.
+    publisher.publish(screens('x', 'b980'))
+    publisher.publish(screens('y', 'y'))
+    expect(sent).toEqual(['1:x'])
+    vi.advanceTimersByTime(PACED_SCREEN_MS)
+    expect(sent).toEqual(['1:x', '1:y', '2:y'])
+  })
+
+  it('back to what was sent: the one waiting is dropped', () => {
+    const { sent, publisher } = start()
+    publisher.publish(screens('a'))
+    publisher.publish(screens('b'))
+    publisher.publish(screens('a'))
+    vi.advanceTimersByTime(1_000)
+    expect(sent).toEqual(['1:a', '2:same'])
+  })
+
+  it('another screen goes at once and cancels the one waiting', () => {
+    const { sent, publisher } = start()
+    publisher.publish(screens('a'))
+    publisher.publish(screens('b'))
+    publisher.publish(screens('now', 'same', null))
+    expect(sent.at(-1)).toBe('1:now')
+    vi.advanceTimersByTime(1_000)
+    expect(sent).toEqual(['1:a', '2:same', '1:now'])
+  })
+
+  it.each(['reset', 'dispose', 'markSent'] as const)('%s drops the one waiting', (how) => {
+    const { sent, publisher } = start()
+    publisher.publish(screens('a'))
+    publisher.publish(screens('old'))
+    if (how === 'markSent') publisher.markSent(screens('fresh'))
+    else publisher[how]()
+    vi.advanceTimersByTime(1_000)
+    expect(sent).toEqual(['1:a', '2:same'])
+  })
+
+  it('one that did not go out is retried', () => {
+    let live = false
+    const { sent, publisher } = start(() => live)
+    publisher.publish(screens('a'))
+    live = true
+    vi.advanceTimersByTime(PACED_SCREEN_MS)
+    publisher.publish(screens('a'))
+    expect(sent).toEqual(['1:a', '2:same'])
   })
 })
 

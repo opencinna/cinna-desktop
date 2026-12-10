@@ -1,3 +1,6 @@
+import type { LiveActivity } from '../liveSessions'
+import type { AgentStatusSeverity } from '../agentStatus'
+
 /**
  * Experimental external controller API, protocol v1: the message vocabulary
  * both transports carry (Web Serial in the renderer, the loopback WebSocket
@@ -25,6 +28,14 @@ export const SCROLL_CAP = 'scroll'
 /** Whether a controller's `hello` caps announce the scroll stream. */
 export function controllerCanScroll(caps: { events?: string[] } | undefined | null): boolean {
   return caps?.events?.includes(SCROLL_CAP) ?? false
+}
+
+/** The screen kinds every protocol v1 controller draws: those of one whose `hello` names none. */
+export const V1_SCREEN_KINDS: readonly string[] = ['list', 'status', 'rec', 'text']
+
+/** The screen kinds a controller draws, from its `hello` caps. */
+export function controllerScreenKinds(caps: { kinds?: string[] } | undefined | null): string[] {
+  return [...(caps?.kinds ?? V1_SCREEN_KINDS)]
 }
 
 /** The one serial rate, 8N1, from the start (audio needs 32 KB/s of 16 kHz s16le). */
@@ -62,6 +73,8 @@ export interface ControllerCaps {
   screens?: ControllerScreenCaps[]
   mic?: { rate?: number; fmt?: string; ch?: number }
   speaker?: boolean
+  /** The screen kinds it draws; absent = {@link V1_SCREEN_KINDS}. */
+  kinds?: string[]
 }
 
 export interface HelloMessage {
@@ -118,6 +131,21 @@ export type SoundCue = 'done' | 'error' | 'attention' | 'cancel' | 'edge'
 export type MicCommand = 'start' | 'stop' | 'cancel'
 export type ScreenEye = 1 | 2
 
+/**
+ * One ring of the `gauge` screen. `v` is 0–100, or null when unknown (drawn
+ * dim and dotted). `week` and `5h` are the plan usage limits, `ctx` the
+ * session's context window with the eco and mid budgets as `bands` (% of it).
+ */
+export type GaugeRing =
+  | { id: 'week' | '5h'; v: number | null; st: 'ok' | 'warn' | 'limit' | 'stale'; dim?: boolean }
+  | { id: 'ctx'; v: number | null; bands?: [number, number] }
+
+/** What the `gauge` screen's centre shows: a session's activity, or the agent status. */
+export type GaugeAct = LiveActivity | 'status'
+
+/** One dot of the `where` screen: an active session, one waiting for the user, a finished one not seen yet. */
+export type WhereDot = 'run' | 'input' | 'unseen'
+
 export type ScreenContent =
   | { kind: 'list'; title: string; items: string[]; sel?: number }
   | {
@@ -130,6 +158,8 @@ export type ScreenContent =
     }
   | { kind: 'rec'; secs: number; level: number }
   | { kind: 'text'; title: string; sub?: string }
+  | { kind: 'gauge'; rings: GaugeRing[]; act: GaugeAct; sev?: AgentStatusSeverity; title?: string }
+  | { kind: 'where'; title: string; sub?: string; dots: WhereDot[]; cur: number | null }
 
 export type ScreenMessage = { t: 'scr'; eye: ScreenEye } & ScreenContent
 
@@ -201,6 +231,7 @@ function parseCaps(value: unknown): ControllerCaps | undefined {
       ...(typeof mic.ch === 'number' ? { ch: mic.ch } : {})
     }
   }
+  if (Array.isArray(value.kinds)) caps.kinds = value.kinds.filter((k): k is string => typeof k === 'string')
   if (typeof value.speaker === 'boolean') caps.speaker = value.speaker
   return caps
 }

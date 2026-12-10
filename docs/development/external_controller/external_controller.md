@@ -14,6 +14,8 @@ Lets a small physical controller (directional input and a button, optionally a m
 - **Quick Navigation** — a full-screen overlay with two columns, Recent sessions (centre, default focus) and Tasks (to its right).
 - **Event** — a finished input: `up`, `down`, `left`, `right`, `click`, `double-click`, `long-click`. Unknown events are ignored.
 - **Scroll** — an optional analog stream: a controller that announces the `scroll` capability streams a signed speed, and Cinna scrolls the open session's transcript with it. A controller without it scrolls in fixed steps with up and down.
+- **Live sessions** — the chats that work right now (a turn, a subagent, or an ask waiting for the user) and the few seconds an ended one stays listed. The controller's two screens show them: eye 1 (the viewer's right) is *what* — rings for the plan usage limits and the session's context, and an icon for what the session is doing; eye 2 (the viewer's left) is *where* — the session's name and one dot per live session.
+- **Plan usage limits** — how much of the login's 5-hour and weekly windows is used. Known only for a Claude subscription login.
 - **Main dashboard** — the dashboard view (what the dashboard view opens on by default), not a specific dashboard.
 
 ## User Stories / Flows
@@ -26,7 +28,9 @@ Lets a small physical controller (directional input and a button, optionally a m
 6. While recording, **click** stops and sends the message once; **long click** cancels and sends nothing: only this dictation's words leave the draft, and text typed before it stays.
 7. The controller's screens follow along: the recent list or task list in Quick Navigation, the open session's title and state when idle, a recording timer and level while recording, and a short word ("Sent", "Not sent", "Voice unavailable") after an answer. The word stays until the next controller event.
 8. With a session open and Quick Navigation closed, the controller scrolls the transcript. A scroll-capable controller pushes for speed (further is faster, towards older messages or the latest); any other controller steps with up and down. Reaching the top or bottom plays the edge cue once per push. Scrolling up stops following the latest message, as a wheel does; reaching the bottom follows again. While it scrolls, the second screen shows where the transcript is, as a percentage (100 % is the latest message).
-9. Turning the switch off closes every link (the controller is told), removes the icon, closes the overlay and removes the discovery file.
+9. With nothing in the way, the screens show the live sessions. One session at a time is shown, and with several the screens move on to the next every 5 s, both eyes together; opening Quick Navigation, scrolling or recording holds the rotation. Eye 1 draws three rings (weekly and 5-hour plan usage, green to amber to red; the session's context with its eco and mid budget marks) around an icon for what the session does now (thinking, typing, command, reading, editing, searching, browsing, subagent, compacting, needs input, limit, error, done). Eye 2 names the session and its agent and draws one dot per live session, the shown one highlighted, with a distinct dot for a session waiting for the user and for each finished run the user has not opened yet.
+10. With no live session, eye 1 shows the agent status (the open chat's agent, or the agent with an error, then a warning, named) inside the two plan rings dimmed, and eye 2 the open session's name and the unseen dots.
+11. Turning the switch off closes every link (the controller is told), removes the icon, closes the overlay and removes the discovery file.
 
 ## Business Rules
 
@@ -41,6 +45,11 @@ Lets a small physical controller (directional input and a button, optionally a m
 - **Scroll is on only where it can act.** Cinna tells a scroll-capable controller `scroll on` when a session is open and Quick Navigation is closed, and `scroll off` otherwise, so a device never streams into nothing. It stops at once when the context is left, the session changes or the primary changes. Reason: a push that outlives its context would scroll a transcript the user is no longer looking at.
 - **A lost `v: 0` cannot run away.** A speed not renewed within 250 ms stops the scroll. Reason: a dropped line must not leave a transcript scrolling.
 - **Scrolling does not fight following.** A slow push inside the bottom band only holds off sticking to new text, so the jump-to-latest pill does not flicker and the view does not snap back; past the band it leaves follow-latest like a wheel.
+- **Screens by precedence.** A notice ("Sent", "Voice unavailable") beats the scroll gauge on eye 2, which beats the live sessions; Quick Navigation and recording own both eyes. Reason: what answers the user's last gesture must not be overwritten by a background session.
+- **A controller is sent only screens it draws.** Its `hello` lists the screen kinds it draws; one that lists none draws the original four. The new `gauge` and `where` screens go only to one that names them; any other gets the same facts on a plain `status` screen (the activity as a word, the highest known ring as a percentage; the session's name and "N active"), and with no live session keeps what it has. Reason: an older controller must not be sent a screen it cannot draw.
+- **Live screens are paced.** The live screens change at most 5 times a second, both eyes together, and the latest state goes when the gate opens; every other screen goes at once. The rotation is display pacing, not input timing, so the device still owns every gesture timing. Reason: a session that flips between tools must not make the screens flicker.
+- **Plan usage is shown only where it is known.** A ring is drawn only for a Claude subscription login; an API key, a gateway, another engine or a login not yet known draws "unknown". Agent Vault chats neither feed nor show it. Reason: another login's limits are not these; a vault runs on its own sign-in.
+- **A stale or stopped limit reads honestly.** A report older than 30 minutes is dimmed; a window whose reset time has passed reads 0 without asking; a rejected window reads full and red until it resets. Reason: a ring that still reads "full" after the window restarted would send the user away from working agents.
 - **Only the primary link is heard.** Events, microphone state and audio from a non-primary link are dropped; screens and sounds go only to the primary.
 - **First run first.** The router is mounted inside the first-run gate: until onboarding is over the controller does nothing (no overlay, no dashboard jump, no voice).
 - **Voice goes into the main chat view's composer only** — not an agent page, not a dashboard panel, not the new-chat screen — and only where live dictation is available. When it is not (no speech engine, permission blocked, a cloud-offer dialog open, another dictation running) the answer is the error cue and "Voice unavailable". No microphone permission or device picker is involved: the audio comes from the controller.
@@ -53,6 +62,8 @@ Lets a small physical controller (directional input and a button, optionally a m
 
 - No pairing, no per-device settings, no remote screen of the whole app.
 - No scrolling of anything but the open session's transcript: not Quick Navigation lists, not other views.
+- No plan rings for Codex or any non-Claude login yet, and none for a vault chat.
+- Cinna never asks Anthropic's usage endpoint itself: the limits come from the Claude runtime already running, see [Session Telemetry](../../agents/session_telemetry/session_telemetry.md).
 - No quick-function grid in Quick Navigation yet, and no action for moves or clicks when nothing is open.
 - It does not open a port it does not recognise: only the known USB ids are ever opened.
 - Recognition of speech is the voice-input feature's job; the controller only supplies audio. See [Voice Input](../../chat/voice_input/voice_input.md#from-an-external-controller).
@@ -70,6 +81,7 @@ controller --WebSocket--> loopback server (main) --port--> preload --/        |
 ## Integration Points
 
 - [Voice Input](../../chat/voice_input/voice_input.md) — the controller's PCM is a dictation source; cancel is the controller's `discard`.
+- [Session Telemetry](../../agents/session_telemetry/session_telemetry.md) — the context size and the plan usage limits the rings draw.
 - [Settings](../../ui/settings/settings.md) — the Development → Testing switch.
 - [End-to-End Tests](../e2e/e2e.md) — a fake controller on the loopback socket drives the real app.
 - [Logger](../logger/logger.md) — scope `external-controller`, main and renderer.

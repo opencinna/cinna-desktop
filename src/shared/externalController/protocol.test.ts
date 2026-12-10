@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { controllerCanScroll, isKnownControllerUsbId, parseDeviceMessage, PROTO_VERSION, SCROLL_CAP } from './protocol'
+import { controllerCanScroll, controllerScreenKinds, isKnownControllerUsbId, parseDeviceMessage, PROTO_VERSION, SCROLL_CAP } from './protocol'
 
 const HELLO = {
   t: 'hello',
@@ -93,6 +93,17 @@ describe('parseDeviceMessage', () => {
 
   it('is protocol v1', () => {
     expect(PROTO_VERSION).toBe(1)
+  })
+})
+
+describe('screen kinds', () => {
+  it('are read from hello caps, strings only; the v1 four when absent', () => {
+    const hello = parseDeviceMessage('{"t":"hello","proto":1,"dev":"d","fw":"f","id":"i","caps":{"kinds":["list","gauge",3,"later"]}}')
+    expect(hello).toMatchObject({ caps: { kinds: ['list', 'gauge', 'later'] } })
+    expect(parseDeviceMessage('{"t":"hello","proto":1,"dev":"d","fw":"f","id":"i","caps":{"kinds":"gauge"}}')).toMatchObject({ caps: {} })
+    expect(controllerScreenKinds({ kinds: ['gauge'] })).toEqual(['gauge'])
+    expect(controllerScreenKinds({})).toEqual(['list', 'status', 'rec', 'text'])
+    expect(controllerScreenKinds(undefined)).toEqual(['list', 'status', 'rec', 'text'])
   })
 })
 

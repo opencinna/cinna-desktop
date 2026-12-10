@@ -2,6 +2,7 @@ import type { DecodedItem } from '../../../shared/externalController/framing'
 import {
   AUDIO_TYPE_PCM,
   controllerCanScroll,
+  controllerScreenKinds,
   parseDeviceMessage,
   PROTO_VERSION,
   type ByeReason,
@@ -30,6 +31,8 @@ export interface ControllerLinkMeta {
   proto: number | null
   /** The latest `hello` announced the scroll stream (`caps.events` has "scroll"). */
   canScroll: boolean
+  /** The screen kinds the latest `hello` announced; the v1 four when it named none. */
+  kinds: string[]
 }
 
 /** Why a link ended. `ping-timeout`: three pings went unanswered. */
@@ -41,6 +44,8 @@ export interface FreshSessionState {
   screens: [ScreenMessage, ScreenMessage]
   /** The scroll stream is wanted; sent as `scroll on` only to a link that announced it. */
   scroll: boolean
+  /** Screens (eye 1, eye 2) the publisher may hold back a moment: the live ones change often. */
+  paced?: [boolean, boolean]
 }
 
 /** Until a publisher exists: idle and two text placeholders. */
@@ -64,8 +69,8 @@ export interface ControllerSessionOptions {
   transport: ControllerTransport
   /** Sent in `welcome` as `ver`. */
   hostVersion: string
-  /** Read on every fresh session. */
-  freshState?: () => FreshSessionState
+  /** Read on every fresh session, with the screen kinds its controller draws. */
+  freshState?: (kinds: string[]) => FreshSessionState
   /** Items the transport already delivered before the session subscribed (the probe's `hello`). */
   replay?: DecodedItem[]
   pingIntervalMs?: number
@@ -119,7 +124,8 @@ export class ControllerLink {
       fw: null,
       id: null,
       proto: null,
-      canScroll: false
+      canScroll: false,
+      kinds: controllerScreenKinds(null)
     }
     this.unsubscribe.push(this.transport.onItem((item) => this.handleItem(item)))
     this.unsubscribe.push(this.transport.onClose(() => this.finish('transport')))
@@ -207,7 +213,7 @@ export class ControllerLink {
 
   private startSession(hello: HelloMessage): void {
     this.stopPing()
-    const identity = { dev: hello.dev, fw: hello.fw, id: hello.id, proto: hello.proto, canScroll: controllerCanScroll(hello.caps) }
+    const identity = { dev: hello.dev, fw: hello.fw, id: hello.id, proto: hello.proto, canScroll: controllerCanScroll(hello.caps), kinds: controllerScreenKinds(hello.caps) }
     if (hello.proto !== PROTO_VERSION) {
       this.transport.send({ t: 'bye', reason: 'proto' })
       this.options.log.warn('controller protocol not supported', { label: this._meta.label, proto: hello.proto })
@@ -217,7 +223,7 @@ export class ControllerLink {
     this.setMeta({ ...identity, status: 'handshake' })
     this.transport.send({ t: 'welcome', proto: PROTO_VERSION, host: 'desktop', ver: this.options.hostVersion })
 
-    const fresh = this.options.freshState()
+    const fresh = this.options.freshState(this._meta.kinds)
     this.transport.send({ t: 'mode', mode: fresh.mode })
     this.transport.send(fresh.screens[0])
     this.transport.send(fresh.screens[1])

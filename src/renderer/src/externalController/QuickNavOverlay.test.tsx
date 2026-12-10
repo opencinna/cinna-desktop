@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LiveSession, LiveSessionsSnapshot } from '../../../shared/liveSessions'
 
 /**
  * Quick Navigation: Recent sessions (centre, default focus) and Tasks, driven
@@ -25,10 +26,24 @@ const tasks = [
 ]
 const chatList = vi.fn(async () => chats)
 const taskList = vi.fn(async (_query: unknown) => tasks)
+const agentStatusList = vi.fn(async () => ({ success: true, items: [] }))
+const liveGet = vi.fn(async (): Promise<LiveSessionsSnapshot> => ({ sessions: [], plan: null }))
+const refreshPlan = vi.fn(async () => undefined)
+let pushLive: ((s: LiveSessionsSnapshot) => void) | null = null
 ;(window as unknown as { api: Record<string, unknown> }).api = {
   app: { setTheme: async () => undefined },
   chat: { list: chatList, onTitleUpdated: () => () => {} },
-  tasks: { list: taskList }
+  tasks: { list: taskList },
+  agents: { list: async () => [], onRemoteSyncComplete: () => () => {}, onReadinessChanged: () => () => {} },
+  agentStatus: { list: agentStatusList },
+  liveSessions: {
+    get: liveGet,
+    refreshPlan,
+    onChanged: (handler: (s: LiveSessionsSnapshot) => void) => {
+      pushLive = handler
+      return () => { pushLive = null }
+    }
+  }
 }
 
 const { QuickNavOverlay } = await import('./QuickNavOverlay')
@@ -223,6 +238,51 @@ describe('Quick Navigation driven by a live controller link', () => {
     expect(device.sent.find((m) => m.kind === 'list')).toMatchObject({ sel: 1 })
     device.ev('long-click')
     expect(useUIStore.getState().quickNavOpen).toBe(false)
+    view.unmount()
+  })
+
+  it('live sessions: nothing read without a controller; one that draws them gets gauge and where, a v1 one keeps its screens', async () => {
+    useChatStore.setState({ activeChatId: 'c-old' })
+    agentStatusList.mockClear()
+    liveGet.mockClear()
+    refreshPlan.mockClear()
+    const view = render(createElement(QuickNavOverlay), { wrapper })
+    await waitFor(() => expect(chatList).toHaveBeenCalled())
+    // Until the chat list has reached the screens.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    expect(liveGet).not.toHaveBeenCalled()
+    expect(agentStatusList).not.toHaveBeenCalled()
+    expect(refreshPlan).not.toHaveBeenCalled()
+
+    const device = connect()
+    act(() => device.say({ t: 'hello', proto: 1, dev: 'kind', fw: '0.1.0', id: 'abc', caps: { kinds: ['list', 'status', 'rec', 'text', 'gauge', 'where'] } }))
+    expect(device.sent.slice(2, 4)).toEqual([
+      expect.objectContaining({ eye: 1, kind: 'gauge', act: 'status', sev: 'unknown' }),
+      { t: 'scr', eye: 2, kind: 'where', title: 'Old chat', dots: [], cur: null }
+    ])
+    await waitFor(() => expect(liveGet).toHaveBeenCalled())
+    expect(refreshPlan).toHaveBeenCalledTimes(1)
+    const session: LiveSession = { chatId: 'c-new', since: 1, activity: 'bash', waiting: false, ended: false, telemetry: null }
+    act(() => pushLive!({ sessions: [session, { ...session, chatId: 'not-in-the-list' }], plan: null }))
+    await waitFor(() => expect(device.sent.filter((m) => m.kind === 'where').at(-1))
+      .toEqual({ t: 'scr', eye: 2, kind: 'where', title: 'New chat', dots: ['run'], cur: 0 }))
+    expect(device.sent.filter((m) => m.kind === 'gauge').at(-1)).toMatchObject({ act: 'bash' })
+
+    // A second controller's handshake takes nothing from the first.
+    const second = connect()
+    act(() => second.say({ t: 'hello', proto: 1, dev: 'kind', fw: '0.1.0', id: 'def' }))
+    expect(second.sent[2]).toEqual({ t: 'scr', eye: 1, kind: 'status', title: 'Running command', state: 'running' })
+    const before = device.sent.filter((m) => m.t === 'scr').length
+    act(() => pushLive!({ sessions: [{ ...session, activity: 'typing' }], plan: null }))
+    await waitFor(() => expect(device.sent.filter((m) => m.kind === 'gauge').at(-1)).toMatchObject({ act: 'typing' }))
+    expect(device.sent.filter((m) => m.t === 'scr')).toHaveLength(before + 1)
+
+    // The first goes: the second takes over, with the screens it draws.
+    act(() => device.link.close())
+    await waitFor(() => expect(second.sent.filter((m) => m.eye === 1).at(-1)).toMatchObject({ kind: 'status', title: 'Typing' }))
+    expect(second.sent.some((m) => m.kind === 'gauge' || m.kind === 'where')).toBe(false)
+    act(() => second.link.close())
+    await waitFor(() => expect(pushLive).toBeNull())
     view.unmount()
   })
 })

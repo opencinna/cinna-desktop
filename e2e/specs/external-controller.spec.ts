@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import WebSocket from 'ws'
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import type { SpeechStatus, SpeechStreamEvent } from '../../src/shared/speech'
+import { scriptAcpEngine, type ScriptAcpEngine } from '../fixtures/scriptAcpEngine'
 
 /**
  * The experimental external controller API (`src/main/host/desktop/externalController/`,
@@ -568,6 +569,215 @@ test.describe('external controller', () => {
       await page.waitForTimeout(300)
       expect(plain.of('scroll')).toHaveLength(0)
       plain.close()
+    })
+  })
+
+  test.describe('live session eyes', () => {
+    let engine: ScriptAcpEngine
+    test.beforeEach(async () => { engine = await scriptAcpEngine() })
+    test.afterEach(async () => {
+      await engine.close()
+      expect(engine.unexpected).toEqual([])
+    })
+
+    const AGENT = 'Eyes Worker'
+    const KINDS = ['list', 'status', 'rec', 'text', 'gauge', 'where']
+    const caps = (kinds?: string[]) => ({ caps: { events: ['click'], screens: [{ w: 240, h: 240, round: true }], mic: { rate: 16000, fmt: 's16le', ch: 1 }, speaker: true, ...(kinds ? { kinds } : {}) } })
+    const eye = (f: FakeController, n: number, mark = 0): HostMessage | undefined =>
+      f.messages.slice(mark).filter((m) => m.t === 'scr' && m.eye === n).at(-1)
+
+    /** Connect again until the host is ready (it answers 1013 until the renderer listens). */
+    async function connectWhenReady(cinna: CinnaApp, hello: Record<string, unknown>): Promise<FakeController> {
+      let fake!: FakeController
+      await expect.poll(async () => {
+        fake = new FakeController(cinna.sandbox.userData)
+        await fake.connect(hello)
+        await expect.poll(() => fake.of('welcome').length + (fake.closed ? 1 : 0)).toBeGreaterThan(0)
+        return fake.closed === null
+      }, { timeout: 30_000 }).toBe(true)
+      return fake
+    }
+
+    /** A stored Claude subscription telemetry row: context 100K of 200K, week 40 %, 5 h 20 %. */
+    async function seedTelemetry(cinna: CinnaApp, chatId: string): Promise<void> {
+      await cinna.electronApp.evaluate(({ app }, row) => {
+        if (app.getPath('userData') !== row.userData) throw new Error('Not the isolated test profile')
+        const requireFromApp = process.getBuiltinModule('node:module').createRequire(`${app.getAppPath()}/package.json`)
+        const Database = requireFromApp('better-sqlite3') as typeof import('better-sqlite3')
+        const db = new Database(`${row.userData}/cinna.db`, { fileMustExist: true })
+        const now = Date.now()
+        const tally = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        const json = {
+          chatId: row.chatId, engine: 'claude', auth: { kind: 'subscription' },
+          model: { selected: 'sonnet', resolved: 'claude-sonnet-5', source: 'init' },
+          context: { used: 100_000, size: 200_000, sizeAuthoritative: true },
+          totals: { tokens: tally, costSource: 'runtime', turns: 1, tokenScope: 'turn', byModel: {}, bySession: {} },
+          cache: { ttlSource: 'assumed' },
+          rateLimit: {
+            engine: 'claude',
+            fiveHour: { used: 20, status: 'allowed', resetsAt: now + 3 * 3_600_000, at: now },
+            sevenDay: { used: 40, status: 'allowed', resetsAt: now + 3 * 86_400_000, at: now },
+            modelWeekly: []
+          },
+          updatedAt: now
+        }
+        try {
+          db.prepare('INSERT OR REPLACE INTO session_telemetry (chat_id, json, updated_at) VALUES (?, ?, ?)').run(row.chatId, JSON.stringify(json), now)
+        } finally { db.close() }
+      }, { userData: cinna.sandbox.userData, chatId })
+    }
+
+    test('live eyes: idle, one running, rotation with Quick Navigation, unseen dots, and the status fallback', async ({ cinna }, testInfo) => {
+      test.setTimeout(300_000)
+      const PROMPT_A = 'Alpha live run'
+      const PROMPT_B = 'Bravo live run'
+      const idle = () => cinna.page.getByRole('combobox', { name: 'Type a message...', exact: true })
+      const follow = () => cinna.page.getByRole('combobox', { name: /^Send a follow-up/ })
+      const openFromList = async (title: string): Promise<void> => {
+        await cinna.page.getByRole('button', { name: 'Chats', exact: true }).click()
+        await cinna.page.getByText(title, { exact: true }).first().click()
+      }
+      const sendIn = async (text: string, calls: number): Promise<void> => {
+        const input = follow().or(idle())
+        await input.fill(text)
+        await input.press('Enter')
+        await expect.poll(() => engine.calls.length, { timeout: 20_000 }).toBe(calls)
+      }
+      const dump = (name: string, ...messages: (HostMessage | undefined)[]): Promise<void> =>
+        testInfo.attach(name, { body: JSON.stringify(messages, null, 2), contentType: 'application/json' })
+
+      // Arrange: a command-line ACP agent, two chats with a finished turn each.
+      await cinna.skipOnboarding()
+      await cinna.page.evaluate(() => window.api.settings.set('autoChatTitles', false))
+      const saved = await cinna.page.evaluate(async ({ config, name }) => {
+        const probe = await window.api.customAgents.test({ config })
+        return window.api.customAgents.save({ name, config, testToken: probe.token })
+      }, { config: engine.customConfig(cinna), name: AGENT })
+      expect(saved.id).toBeTruthy()
+      await cinna.relaunch()
+      await cinna.skipOnboarding()
+      for (const [i, prompt] of [PROMPT_A, PROMPT_B].entries()) {
+        await cinna.page.getByRole('button', { name: 'Agents', exact: true }).click()
+        await cinna.page.getByRole('button', { name: AGENT, exact: true }).click()
+        const input = idle()
+        await input.fill(prompt)
+        await input.press('Enter')
+        await expect.poll(() => engine.calls.length, { timeout: 20_000 }).toBe(i + 1)
+        engine.calls[i].release(`Answer ${i}.`)
+        await expect(cinna.page.getByText(`Answer ${i}.`, { exact: true })).toBeVisible()
+        await expect(idle()).toBeVisible()
+      }
+      const chats = await cinna.page.evaluate(() => window.api.chat.list())
+      const chatA = chats.find((c) => c.title === PROMPT_A)!
+      expect(chatA).toBeTruthy()
+      expect(chats.find((c) => c.title === PROMPT_B)).toBeTruthy()
+      await seedTelemetry(cinna, chatA.id)
+      await cinna.relaunch()
+      await cinna.skipOnboarding()
+      await cinna.page.evaluate(() => window.api.settings.set('experimentalControllerApi', true))
+      await expect.poll(() => existsSync(join(cinna.sandbox.userData, 'external-controller.json'))).toBe(true)
+
+      let fake = await connectWhenReady(cinna, caps(KINDS))
+      const ringsOf = (m: HostMessage | undefined) => m?.rings as { id: string; v: number | null; st?: string; dim?: boolean; bands?: number[] }[]
+
+      await test.step('fully idle: eye 1 gauge with act status and dim plan rings, no ctx; eye 2 where with cur null', async () => {
+        await expect.poll(() => eye(fake, 1)?.kind).toBe('gauge')
+        await expect.poll(() => eye(fake, 2)?.kind).toBe('where')
+        // The first screens go out before the snapshot of live sessions has arrived.
+        await expect.poll(() => ringsOf(eye(fake, 1)).map((r) => r.v)).toEqual([40, 20])
+        const e1 = eye(fake, 1)!
+        const e2 = eye(fake, 2)!
+        await dump('idle', e1, e2)
+        expect(e1.act).toBe('status')
+        expect(ringsOf(e1).map((r) => r.id)).toEqual(['week', '5h'])
+        expect(ringsOf(e1).every((r) => r.dim === true)).toBe(true)
+        expect(ringsOf(e1).map((r) => r.v)).toEqual([40, 20])
+        expect(e2.cur).toBeNull()
+      })
+
+      await test.step('one chat running: gauge with three rings and an activity, where with the title, run dot, cur 0', async () => {
+        await openFromList(PROMPT_A)
+        await sendIn('Alpha follow-up', 3)
+        await expect.poll(() => eye(fake, 2)?.cur).toBe(0)
+        await expect.poll(() => ringsOf(eye(fake, 1)).map((r) => r.id)).toEqual(['week', '5h', 'ctx'])
+        const e1 = eye(fake, 1)!
+        const e2 = eye(fake, 2)!
+        await dump('one-running', e1, e2)
+        expect(e1.kind).toBe('gauge')
+        expect(typeof e1.act).toBe('string')
+        expect(e1.act).not.toBe('status')
+        expect(ringsOf(e1)).toEqual([
+          { id: 'week', v: 40, st: 'ok' },
+          { id: '5h', v: 20, st: 'ok' },
+          { id: 'ctx', v: 50, bands: [60, 80] }
+        ])
+        expect(e2).toMatchObject({ kind: 'where', title: PROMPT_A, dots: ['run'], cur: 0 })
+      })
+
+      await test.step('a second running chat: both eyes rotate together after about 5 s', async () => {
+        await openFromList(PROMPT_B)
+        await sendIn('Bravo follow-up', 4)
+        await expect.poll(() => (eye(fake, 2)?.dots as string[] | undefined)?.length).toBe(2)
+        await expect.poll(() => eye(fake, 2)?.cur).toBe(0)
+        expect(eye(fake, 2)?.title).toBe(PROMPT_A)
+        const first1 = eye(fake, 1)
+        const first2 = eye(fake, 2)
+        const mark = fake.mark()
+        await expect.poll(() => eye(fake, 2, mark)?.cur, { timeout: 15_000 }).toBe(1)
+        const second2 = eye(fake, 2, mark)!
+        expect(second2).toMatchObject({ title: PROMPT_B, dots: ['run', 'run'], cur: 1 })
+        const second1 = eye(fake, 1, mark)!
+        // Chat B has no stored telemetry: no plan reading is its own, no ctx.
+        expect(ringsOf(second1).map((r) => r.v)).toEqual([null, null, null])
+        await dump('two-rotating', first1, first2, second1, second2)
+        await expect.poll(() => eye(fake, 2, fake.mark() - 1)?.cur, { timeout: 15_000 }).toBe(0)
+        await expect.poll(() => eye(fake, 2)?.title, { timeout: 15_000 }).toBe(PROMPT_A)
+      })
+
+      await test.step('Quick Navigation owns the eyes while open, then the gauge and where resume', async () => {
+        fake.ev('long-click')
+        await expect(overlay(cinna)).toBeVisible()
+        await expect.poll(() => eye(fake, 1)?.kind).toBe('list')
+        const mark = fake.mark()
+        // A negative: longer than the 5 s rotation, nothing of the live eyes may be sent.
+        await cinna.page.waitForTimeout(6_000)
+        expect(fake.messages.slice(mark).filter((m) => m.t === 'scr' && (m.kind === 'gauge' || m.kind === 'where'))).toEqual([])
+        fake.ev('long-click')
+        await expect(overlay(cinna)).toHaveCount(0)
+        await expect.poll(() => fake.hasSince(mark, { t: 'scr', eye: 1, kind: 'gauge' })).toBe(true)
+        await expect.poll(() => fake.hasSince(mark, { t: 'scr', eye: 2, kind: 'where' })).toBe(true)
+      })
+
+      await test.step('a chat that finishes unopened leaves a done-unseen dot; opening it removes it', async () => {
+        engine.calls[2].release('Alpha done.')
+        await expect.poll(() => eye(fake, 2)?.dots, { timeout: 15_000 }).toEqual(['run', 'unseen'])
+        await openFromList(PROMPT_A)
+        await expect.poll(() => eye(fake, 2)?.dots).toEqual(['run'])
+      })
+
+      await test.step('all ended: cur null and act status', async () => {
+        engine.calls[3].release('Bravo done.')
+        await expect.poll(() => eye(fake, 2)?.cur, { timeout: 15_000 }).toBeNull()
+        await expect.poll(() => eye(fake, 1)?.act).toBe('status')
+        await dump('idle-after', eye(fake, 1), eye(fake, 2))
+      })
+
+      await test.step('a controller without kinds gets status screens and never a gauge or where', async () => {
+        fake.close()
+        await expect.poll(() => fake.closed !== null).toBe(true)
+        fake = await connectWhenReady(cinna, caps())
+        await sendIn('Plain follow-up', 5)
+        await expect.poll(() => eye(fake, 2)?.sub).toBe('1 active')
+        const e1 = eye(fake, 1)!
+        const e2 = eye(fake, 2)!
+        await dump('status-fallback', e1, e2)
+        expect(e1.kind).toBe('status')
+        expect(typeof e1.title).toBe('string')
+        expect(e2).toMatchObject({ kind: 'status', title: PROMPT_A, sub: '1 active' })
+        engine.calls[4].release('Plain done.')
+        expect(fake.messages.filter((m) => m.t === 'scr' && (m.kind === 'gauge' || m.kind === 'where'))).toEqual([])
+      })
+      fake.close()
     })
   })
 })

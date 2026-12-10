@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ControllerOutput, EventMessage, MicStateMessage } from '../../../shared/externalController/protocol'
+import { V1_SCREEN_KINDS, type ControllerOutput, type EventMessage, type MicStateMessage } from '../../../shared/externalController/protocol'
 import { PLACEHOLDER_SESSION_STATE, type ControllerLink, type ControllerLinkMeta, type FreshSessionState } from './session'
 import { Listeners } from './transports'
 
@@ -21,7 +21,7 @@ const primaryScroll = new Listeners<[number]>()
 const primaryMic = new Listeners<[MicStateMessage]>()
 const primaryPcm = new Listeners<[Uint8Array]>()
 const primaryChange = new Listeners<[ControllerLinkMeta | null]>()
-let freshStateProvider: (() => FreshSessionState) | null = null
+let freshStateProvider: ((kinds: string[]) => FreshSessionState) | null = null
 
 /**
  * The primary stays while its session is live, so a second controller that
@@ -94,6 +94,11 @@ export function primaryControllerCanScroll(): boolean {
   return getPrimaryControllerLink()?.meta.canScroll ?? false
 }
 
+/** The screen kinds the primary link's controller draws; the v1 four without one. */
+export function primaryControllerKinds(state: ExternalControllerState): readonly string[] {
+  return state.links.find((l) => l.linkId === state.primaryId)?.kinds ?? V1_SCREEN_KINDS
+}
+
 /** The primary link's microphone state: on, off, error. */
 export function onPrimaryControllerMic(listener: (message: MicStateMessage) => void): () => void {
   return primaryMic.add(listener)
@@ -121,13 +126,13 @@ export function sendToPrimaryController(output: ControllerOutput): boolean {
  * Who supplies the mode and both screens of every fresh session (round B's
  * publisher). `null` restores the placeholder: idle and two text screens.
  */
-export function setControllerFreshSessionState(provider: (() => FreshSessionState) | null): void {
+export function setControllerFreshSessionState(provider: ((kinds: string[]) => FreshSessionState) | null): void {
   freshStateProvider = provider
 }
 
 /** What a fresh session sends after the handshake. */
-export function controllerFreshSessionState(): FreshSessionState {
-  return freshStateProvider?.() ?? PLACEHOLDER_SESSION_STATE
+export function controllerFreshSessionState(kinds: string[]): FreshSessionState {
+  return freshStateProvider?.(kinds) ?? PLACEHOLDER_SESSION_STATE
 }
 
 /** Tests: forget every link and listener. */
