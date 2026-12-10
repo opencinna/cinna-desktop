@@ -15,6 +15,8 @@ Key implementation areas:
 - `src/main/ipc/localSchedule.ipc.ts`, `src/preload/index.ts`, `src/renderer/src/components/agents/local/SchedulesTab.tsx`, and `src/renderer/src/components/jobs/JobSchedules.tsx`: scoped lists with the on/off switch, history, and Stop surfaces. `SchedulesTab.tsx` exports the pieces both lists share (`ScheduleSwitch`, `ScheduleTimingLine`, `ScheduleNextLine`, `scheduleRowVersion`, `ScheduleActions`); `JobSchedules.tsx` also exports `useJobScheduleCount` for the Job page's tab badge.
 - `src/renderer/src/components/agents/local/ScheduleEditor.tsx` (the one editor for both targets, with the agent type chooser, `BadgeMultiSelect`, the cron reference dialog and `scheduleTimingLabel`), `TimezonePicker.tsx` (`timezoneOptions`, `timezoneOffset`, `matchesTimezone`), `cronCheatsheet.md` (the reference text, imported with `?raw` and rendered as markdown), `scheduleClock.ts` (`scheduleTime`, `relativeTimeUntil`, `useNow`), and `ScheduleHistory.tsx`.
 - `src/renderer/src/components/jobs/JobDetail.tsx`: the **Prompt | Schedules** tabs on a schedulable Job.
+- `src/renderer/src/components/jobs/LocalJobForm.tsx` and `src/main/services/jobFormService.ts`: the form's **When** section and the transaction that writes the inline schedule (below).
+- `src/main/services/jobExecution/noAgent.ts`: the no-agent predicate the schedule save, the scheduler and the launch share.
 
 ## Timing authority and editor
 
@@ -23,6 +25,8 @@ Built-in `ScheduleTemplate` records have stable IDs, versions, labels, and struc
 The effective cron and explicit canonical IANA timezone determine execution. Optional editor metadata stays device-local; template updates cannot change saved definitions. Metadata that disagrees with an externally changed cron is discarded. Existing definitions without metadata remain valid, and rules that cannot be represented by the days/hours editor reopen in Advanced. Switching away from advanced text must make replacement explicit and retain the unsaved advanced value within the form.
 
 A new agent schedule opens on a type chooser, not the form: a `role="group"` "Schedule type" of two cards, **Prompt schedule** (`static_prompt`) and **Script schedule** (`script_trigger`). `typeChosen` starts true for an edit and for a Job schedule, so only a new agent schedule sees it. Picking a card sets `executionType` and shows the form; the form's **Back** (new agent schedules only) clears the error and returns to the cards, keeping what was typed. The title names the type once it is known — "New prompt schedule", "Edit script schedule" — and is plain "New schedule" on the chooser and for every Job schedule. Execution type is immutable after creation, so an edit has no type control, no chooser and no Back: a control that can never be used is one more thing to read on every edit.
+
+The timing half of the editor is a hook and a component, not dialog code: `useScheduleTiming(item?, command?)` (preset choice, custom days/hours, advanced cron, timezone, the main-side next-run preview, `editorMetadata`, `summary`, `nextText`, `reseed(item)`) and `ScheduleTimingFields` (`scale="dialog"` for the schedule dialog's 13px type, `"chrome"` for the job form's 12px app-chrome type; `BadgeMultiSelect` and `ScheduleDaysHours` take the matching `chrome` / `legendClassName`). Both consumers read the same state, so the form and the dialog cannot offer different choices or summaries. `scheduleTimingName(cron, editorMetadata)` (in `shared/scheduleTemplates.ts`) is the one name for a timing — template label, `Custom`, or `Cron` — used for the list's timing line and for the inline schedule's name; it compares the stored rule with the current template and says `Custom` when a template has since changed.
 
 The form shows the agent schedule's prompt or command (a Job schedule's editor has neither: the Job page behind it shows the Job), the schedule and timezone on one row (`sm:grid-cols-[minmax(0,1fr)_15rem]`), the timing summary, the next occurrence, and a script's resolved command. Every label sits in its own `mb-1.5` span above its control, and the Name input, the Schedule `<select>` and the timezone trigger are all `h-9`, so the two controls on the shared row line up top and bottom. Catch-up and per-type limits sit in a `SettingsInfoTip` beside the title. **Create schedule** / **Save schedule** uses `schedulePrimaryButtonClass`, the accent fill with `--color-accent-hover` that the page's Start chat uses.
 
@@ -105,6 +109,18 @@ The follow-up prompt includes schedule name, reviewed command, intended due time
 
 A script holds the schedule's reservation through its command and any follow-up. Release its folder turn lock before launching the agent to avoid self-deadlock. Long command execution is tracked outside the short scheduler admission pass. Profile change/shutdown must cancel or interrupt that tracked execution. Quiet checks create no empty chat or model invocation; their receipts still provide history and a Stop action while running.
 
+### Inline schedule
+
+`LocalJobScheduleDefinition.inline?: true` marks the one schedule the job form owns; `LocalScheduleItem.inline` carries it to the renderer (`jobScheduleService.list`), and `jobScheduleService.save` keeps the marker from `prior` when the tab edits it. The write path is `writeJobSchedule(scope, job, prior, input, now)`, extracted from `save` so the form and the tab validate identically; it throws if a second row would be marked inline, and it opens only the repo's own transaction, so `jobFormService`'s outer `getDb().transaction` rolls the job and the schedule back together. `inlineJobSchedule(scope, jobId)` finds the marked row and `uniqueJobScheduleName` produces `base`, `base (2)`, ….
+
+`jobFormService.saveInlineSchedule` is the form's consent (D8 of the design): it writes `enabled: true` with `jobRevision = jobScheduleRevision(job)` of the **just-saved** job, so the inline schedule is re-adopted in the same transaction as the edit that would otherwise have turned it off. It writes nothing when the prior row is enabled, current, and has the same name, cron, timezone and normalized metadata. The name follows the timing (`scheduleTimingName`) only while the stored name is one main gave (`isGivenName`: the old timing's name, with or without a ` (n)` suffix); a name the user typed in the tab is kept. `turnOffInlineSchedule` (form says *Only when I run it*) saves the row `enabled: false, reason: null` with a new revision and cursor version, keeping it and its history. Other schedules are never touched by the form: `jobScheduleService.check` turns them off through `jobProblem` because `jobScheduleRevision(job)` hashes `syncDeps` (which carries the agents' order) plus the sorted attachment ids. A pull that changes the job, a reorder-only one included, does the same to the inline schedule: nobody confirmed that change here.
+
+The form omits `schedule` for a job that runs on mobile and when its schedules failed to load, which `saveLocal` reads as "leave schedules alone".
+
+### Jobs that cannot run here
+
+`jobScheduleService.save` (which `enable` goes through) calls `refuseUnschedulable(scope, job)`: `SCHEDULE_ON_MOBILE_MESSAGE` for an Assistant job, `SCHEDULE_NO_AGENT_MESSAGE` (*"Add an agent to this job before scheduling it."*) when `jobHasNoAgent`. `check` calls `skipUnrunnableJob`, which covers both: it claims the binding to the next occurrence with no receipt, task or run and logs once per occurrence (`skipped a scheduled job that runs on mobile as the Assistant` / `… has no agent`). `prepareScheduledJob` throws `JobError('no_agent', …)` as a backstop, so a job that lost its agents between the check and admission still creates nothing. The list's summary line replaces the old chat-mode segment with the routing `jobRouting` gives (`Direct to X`, `Coordinated by X`, `Coordinated by the Default runtime`, `No agent`, or the Assistant label).
+
 ### Assistant jobs
 
 `jobScheduleService.check` calls `skipMobileOnlyJob` for each due binding before admission: it claims the binding to the next occurrence (no receipt, task or run) and logs `job-schedule` info once per occurrence. `save` (which `enable` goes through) throws `SCHEDULE_ON_MOBILE_MESSAGE` for such a job, and the list summary shows the mode as the Assistant label. `prepareScheduledJob` refuses the job again as a backstop (`runs_on_mobile`). See [Jobs — Assistant jobs](../jobs/jobs_tech.md#assistant-jobs-assistant).
@@ -138,7 +154,7 @@ shared local schedule tables; agent listing/admission must never treat a Job
 binding as a manifest declaration.
 
 The Job revision a schedule records includes its execution fields and dependency
-attachments, not only a Job timestamp: prompt, mode, router/script/budget,
+attachments, not only a Job timestamp: prompt, router/script/budget, the stored `modeId` (no longer read to run, but still hashed),
 attached agent IDs, attached MCP IDs, and portable dependency evidence all affect
 what can execute. Normalize attachment ordering for fingerprints. Re-read and
 compare that revision in main at save/enable, admission, and any asynchronous

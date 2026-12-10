@@ -110,7 +110,7 @@ The shell routes folder and external selections separately while sharing the pag
 - `src/renderer/src/components/layout/MainArea.tsx` — routes `local-agent` to `LocalAgentPage`, `external-agent` to `ExternalAgentPage`, and the new-chat screen/active chat to `ChatWorkspace`
 - `src/renderer/src/components/settings/SettingsPage.tsx` — a `sectionTitles` key and a render line
 - `src/renderer/src/App.tsx` — `useLocalAgentWatch()` mounted once in `Shell`
-- `src/renderer/src/components/chat/ChatInput.tsx`, `src/renderer/src/components/jobs/JobEditForm.tsx` — the two counterparty filters, `a.enabled` and nothing else
+- `src/renderer/src/components/chat/ChatInput.tsx`, `src/renderer/src/components/jobs/LocalJobForm.tsx` — the two counterparty filters, `a.enabled` and nothing else
 
 ## IPC Channels
 

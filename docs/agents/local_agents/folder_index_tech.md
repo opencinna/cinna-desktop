@@ -52,7 +52,7 @@ Implementation reference for [Agents Home, Scanner & Folder Index](folder_index.
 
 ### Renderer
 - `src/renderer/src/hooks/useLocalAgents.ts` — `useLocalAgents`, `useLocalAgent`, `useAgentRoots`, `useLocalAgentWatch`, `useCreateLocalAgent`, `useUpdateLocalAgentField`, `useDeleteLocalAgent`, `useRescanLocalAgents`, `useAddAgentRoot`, `useRemoveAgentRoot`, `useOpenAgentPath`, `useOpenAgentCredentials`, `useValidateLocalAgent`, plus the agents-home question's own hooks ([tech](home_access_tech.md#renderer))
-- `src/renderer/src/components/chat/ChatInput.tsx` and `src/renderer/src/components/jobs/JobEditForm.tsx` — the two counterparty pickers. Both filter on `a.enabled` alone; see [Folder Agents as Counterparties](counterparty.md)
+- `src/renderer/src/components/chat/ChatInput.tsx` and `src/renderer/src/components/jobs/LocalJobForm.tsx` — the two counterparty pickers. Both filter on `a.enabled` alone; see [Folder Agents as Counterparties](counterparty.md)
 
 ## Database Schema
 

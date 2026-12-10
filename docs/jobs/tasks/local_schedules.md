@@ -12,7 +12,7 @@ Open a local Job and choose its **Schedules** tab (beside **Prompt**; the tab
 shows how many schedules the Job has). Use **New schedule**, name it, and choose
 the same workday presets, custom days/hours, or advanced cron described below.
 The editor holds only the timing: the schedule starts the saved Job's work, and
-its prompt, routing, attached agents, tools, mode, script, and execution limits
+its prompt, routing, attached agents, tools, script, and execution limits
 remain the Job's configuration. The editor does not repeat the Job's prompt,
 summary, or script — they are on the Job page under it (the Prompt tab and the
 Details panel), and a second copy in the form is a second thing to read before
@@ -69,6 +69,49 @@ Job schedule rules, enablement, saved timezone, editor metadata, due cursor, and
 receipts are device/profile-local. They use the same single-catch-up, daylight
 saving, clock rollback, and active-profile rules as agent schedules.
 
+### A schedule set in the Job's form
+
+The local Job form's **When** section is the quick way to schedule: *Only when I
+run it* or *On a schedule*, the latter showing the same timing fields as the
+schedule editor (preset, custom days and hours, or advanced cron, the timezone
+and the next run). It reads and writes **one** schedule per Job, the *inline*
+schedule; the Schedules tab lists it with the others and may edit it like any
+other, and an edit there keeps its place as the form's schedule.
+
+- **At most one.** A Job has at most one inline schedule; more are made in the
+  tab and are ordinary. The form counts them ("2 more schedules on the
+  Schedules tab.") and never touches them.
+- **Named by its timing.** The form has no name field: the schedule is called
+  after its timing — the template's name, **Custom**, or **Cron** — with a
+  number added (`Custom (2)`) when the Job already has one by that name. A
+  later change of timing renames it, unless the user renamed it in the tab,
+  which the form then respects.
+- **Saving is consent.** **Save** (or **Create job**) with *On a schedule*
+  turns the inline schedule on and records the Job as the form now saves it, so
+  the form's own edit never leaves its schedule turned off with a "Job
+  changed" reason: the user just reviewed both on one page. A save that changes
+  neither the Job nor the timing writes nothing.
+- **Other schedules are not given that consent.** The Job's schedules made in
+  the tab are turned off by the usual "Job changed" check as soon as a save
+  changes what the Job runs (title, prompt, agents, their order, connectors).
+  The same is true of a change pulled from another device: it turns the
+  inline schedule off too, reorder-only pulls included, because nobody
+  confirmed that change on this device.
+- **Only when I run it** keeps the inline schedule and its history, turned off;
+  choosing *On a schedule* again turns the same one back on.
+- **Failure leaves nothing half-saved.** A bad cron or timezone refuses the
+  whole save: the Job's other edits and its agents are not written either, and
+  the form keeps what was typed.
+- **No agent, no schedule.** A Job with no agent cannot be scheduled (the form
+  will not save one without an agent; a legacy agentless Job shows **New
+  schedule** disabled with *"Add an agent to run this job."*). Main refuses a
+  new or re-enabled schedule for it (*"Add an agent to this job before
+  scheduling it."*). Schedules it already has stay and are not deleted, but each
+  due occurrence is skipped quietly — no task, run or history row; the cursor
+  moves to the next occurrence — until an agent is added and the switch is
+  turned on again. A Job that runs on mobile as the Assistant is skipped the
+  same way, and its form has no **When** section.
+
 ## Create and edit an agent schedule
 
 **New schedule** first asks what kind of schedule it is, on two cards: **Prompt schedule** starts new agent work using the exact prompt entered; **Script schedule** runs a shell command in the agent's folder (it can also use an existing `/run:<name>` command), and the agent starts only when the result needs it. Picking a card opens the form, titled **New prompt schedule** or **New script schedule**, where the schedule gets a unique name and its prompt or command; **Back** returns to the cards. The type is chosen before the form rather than inside it because it decides which fields the form has, and it cannot change once the schedule exists — so editing a schedule has no type control at all, and the editor is titled **Edit prompt schedule** or **Edit script schedule**. A Job schedule has no type to choose and opens straight on the form.
@@ -122,7 +165,7 @@ Truncated stdout cannot qualify as exact `OK`. Command output passed to the foll
 
 Turning a schedule off prevents future occurrences without stopping admitted work. Deleting a definition also prevents new admission; existing work retains its history and ordinary Stop/recovery lifecycle. Renaming a schedule in the editor preserves its history. Renaming it outside Cinna creates a new declaration, off on this device.
 
-A Job that Cinna Mobile runs as the Assistant (mode `@assistant`) cannot be scheduled here: New schedule is disabled with a hint and the switch cannot turn a schedule on; a save or enable is refused in main (an edit of an existing schedule shows the refusal in the editor). A pull that turns a scheduled Job into an Assistant job turns its schedules off through the usual "Job changed" check. Schedules that already exist are not deleted or turned off; each due occurrence is skipped quietly, with no task, run or history row, and the next occurrence is computed as usual. Picking a desktop mode in the Job's Edit page makes it schedulable again.
+A Job that Cinna Mobile runs as the Assistant (mode `@assistant`) cannot be scheduled here: New schedule is disabled with a hint and the switch cannot turn a schedule on; a save or enable is refused in main (an edit of an existing schedule shows the refusal in the editor). A pull that turns a scheduled Job into an Assistant job turns its schedules off through the usual "Job changed" check. Schedules that already exist are not deleted or turned off; each due occurrence is skipped quietly, with no task, run or history row, and the next occurrence is computed as usual. The desktop cannot convert it, so only mobile making it an ordinary job makes it schedulable here.
 
 ## Catch-up
 
