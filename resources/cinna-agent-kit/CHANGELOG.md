@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `3c7a2d8f3dcfe4ba`.
+Your current kit is version `0c17ab1ff16835cd`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,20 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.39.1 — OAuth application default Service URI as the slot
+
+Wording only. No manifest, schema rule, helper or folder role changes.
+
+- Every OAuth application has a unique default Service URI, a reverse-domain
+  id such as `com.example.do`. An `oauth2_app` slot equal to it selects that
+  application before the `match_uris` rule runs.
+- A credential bound to an OAuth application now carries the application's
+  default Service URI, and credentials fill a slot by exact service URI. A
+  URL slot still selects the application, but no longer finds those
+  credentials: declare the application's default Service URI as the slot.
+  Guides 04 and 08 and the `slot` description in
+  `schema/cinna-plugin.schema.json` say so.
 
 ## 1.39.0 — API token parameters and auth schemes
 
