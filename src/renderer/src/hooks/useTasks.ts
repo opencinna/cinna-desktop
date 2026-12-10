@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { useChatStore } from '../stores/chat.store'
-import { useUIStore } from '../stores/ui.store'
+import { useUIStore, navigate } from '../stores/ui.store'
 import { useChatStream } from './useChatStream'
 import { INBOX_QUERY_KEY } from './useInbox'
 import { unwrapIpcError } from '../utils/ipcError'
@@ -121,12 +121,13 @@ export function useOpenTask(): (taskId: string) => void {
   const setActiveView = useUIStore((s) => s.setActiveView)
   const setTaskOpenedFromTasks = useUIStore((s) => s.setTaskOpenedFromTasks)
   return useCallback(
-    (taskId: string) => {
+    // One navigation, so a page's leave guard holds the task with the view.
+    (taskId: string) => navigate(() => {
       const { activeView, taskOpenedFromTasks } = useUIStore.getState()
       setTaskOpenedFromTasks(activeView === 'tasks' || (activeView === 'task' && taskOpenedFromTasks))
       setActiveTaskId(taskId)
       setActiveView('task')
-    },
+    }),
     [setActiveTaskId, setActiveView, setTaskOpenedFromTasks]
   )
 }

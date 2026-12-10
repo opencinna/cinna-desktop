@@ -110,6 +110,12 @@ export function SidebarTabs(): React.JSX.Element {
   const handleSwitchTab = (target: SidebarTab): void => {
     const leavingTabless = LEAVABLE_VIEWS.includes(activeView)
     if (target === sidebarTab && !leavingTabless) return
+    // One navigation: a page's leave guard holds the tab with the center, so
+    // Keep editing leaves the sidebar on the tab the form belongs to.
+    navigate(() => switchTab(target))
+  }
+
+  const switchTab = (target: SidebarTab): void => {
     setSidebarTab(target)
     // **Coming back to the tab you were already on keeps your place.** The
     // resets below exist because a genuine tab change must not leave a job in

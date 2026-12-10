@@ -27,12 +27,20 @@ vi.mock('../../hooks/useAgents', () => ({
 vi.mock('../../hooks/useMcp', () => ({
   useMcpProviders: () => ({ data: [] })
 }))
+vi.mock('../../hooks/useCapabilities', () => ({
+  useCapabilities: () => ({ notesEnabled: true, dashboardsEnabled: true, loaded: true })
+}))
+vi.mock('../../hooks/useChat', () => ({
+  useChatList: () => ({ data: [{ id: 'chat-behind' }] })
+}))
 
 const { NewJobPage } = await import('./NewJobPage')
 const { useUIStore } = await import('../../stores/ui.store')
 const { useChatStore } = await import('../../stores/chat.store')
 const { useStartNewChat } = await import('../../hooks/useStartNewChat')
 const { startAgentChat } = await import('../../utils/startAgentChat')
+const { SidebarTabs } = await import('../layout/SidebarTabs')
+const { useOpenTask } = await import('../../hooks/useTasks')
 
 const discardDialog = (): HTMLElement => screen.getByRole('dialog', { name: 'Discard changes?' })
 const answer = (name: 'Keep editing' | 'Discard'): void => {
@@ -48,7 +56,7 @@ function openDirtyDraft(): void {
 
 beforeEach(() => {
   createLocal.mutateAsync.mockReset()
-  useUIStore.setState({ activeJobId: 'job-9', activeView: 'job-new', sidebarTab: 'jobs', pendingAgentId: null })
+  useUIStore.setState({ activeJobId: 'job-9', activeView: 'job-new', sidebarTab: 'jobs', pendingAgentId: null, activeTaskId: null, activeNoteId: null })
   useChatStore.setState({ activeChatId: 'chat-behind' })
 })
 
@@ -105,5 +113,43 @@ describe('a chat with an agent (shortcut, mention, skill link) over a typed job 
     expect(useUIStore.getState().pendingAgentId).toBe('folder:a')
     expect(useUIStore.getState().sidebarTab).toBe('chats')
     expect(useUIStore.getState().activeView).toBe('chat')
+  })
+})
+
+describe('a sidebar tab over a typed job draft', () => {
+  it('keeps the Jobs tab selected under the form until Discard', () => {
+    openDirtyDraft()
+    render(<SidebarTabs />)
+
+    act(() => screen.getByRole('button', { name: 'Notes' }).click())
+    expect(discardDialog()).toBeTruthy()
+    expect(useUIStore.getState().sidebarTab).toBe('jobs')
+
+    answer('Keep editing')
+    expect(useUIStore.getState().sidebarTab).toBe('jobs')
+    expect(useUIStore.getState().activeView).toBe('job-new')
+
+    act(() => screen.getByRole('button', { name: 'Notes' }).click())
+    answer('Discard')
+    expect(useUIStore.getState().sidebarTab).toBe('notes')
+    expect(useUIStore.getState().activeView).toBe('note-detail')
+  })
+})
+
+describe('opening a task over a typed job draft', () => {
+  it('holds the task with the view', () => {
+    const { result } = renderHook(() => useOpenTask())
+    openDirtyDraft()
+
+    act(() => result.current('task-1'))
+    expect(discardDialog()).toBeTruthy()
+    answer('Keep editing')
+    expect(useUIStore.getState().activeTaskId).toBeNull()
+    expect(useUIStore.getState().activeView).toBe('job-new')
+
+    act(() => result.current('task-1'))
+    answer('Discard')
+    expect(useUIStore.getState().activeTaskId).toBe('task-1')
+    expect(useUIStore.getState().activeView).toBe('task')
   })
 })

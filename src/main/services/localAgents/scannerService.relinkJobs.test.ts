@@ -53,7 +53,8 @@ vi.mock('../cinnaApiService', () => ({
   getCinnaServerUrl: () => null,
   cinnaApiService: {}
 }))
-vi.mock('../syncService', () => ({ syncService: { markDirty: () => undefined } }))
+const markDirty = vi.hoisted(() => vi.fn())
+vi.mock('../syncService', () => ({ syncService: { markDirty } }))
 
 const { agentRootRepo } = await import('../../db/agentRoots')
 const { jobsRepo, jobAgentRepo } = await import('../../db/jobs')
@@ -123,6 +124,7 @@ describe('scanning a root re-links a job to a folder agent that is back', () => 
     )
     expect(jobAgentRepo.listAgentIds(JOB_ID)).toEqual([`folder:${beta}`, `folder:${alpha}`])
     const before = jobsRepo.getById(USER, JOB_ID)!.updatedAt
+    markDirty.mockClear()
 
     // Beta's folder moves away: the rescan prunes the row and the link with it.
     renameSync(join(workshop, 'Local', 'beta'), join(parked, 'beta'))
@@ -134,5 +136,6 @@ describe('scanning a root re-links a job to a folder agent that is back', () => 
     scannerService.scanRoot(USER, root)
     expect(jobAgentRepo.listAgentIds(JOB_ID)).toEqual([`folder:${beta}`, `folder:${alpha}`])
     expect(jobsRepo.getById(USER, JOB_ID)!.updatedAt).toEqual(before)
+    expect(markDirty).not.toHaveBeenCalled()
   })
 })
