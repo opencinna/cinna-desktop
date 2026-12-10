@@ -1,9 +1,9 @@
 import { getDb } from '../../db/client'
 import { jobAgentRepo, jobMcpRepo, jobRunsRepo } from '../../db/jobs'
 import { agentRepo } from '../../db/agents'
-import { chatModeRepo } from '../../db/chatModes'
 import { mcpProviderRepo } from '../../db/mcpProviders'
-import { newChatRouter, routingOf } from '../../../shared/chatRouting'
+import { JOB_NO_AGENT_MESSAGE } from '../../../shared/jobRouting'
+import { routeJob } from './routing'
 import { parseTaskPriority } from '../../../shared/tasks'
 import { JobError } from '../../errors'
 import { createLogger } from '../../logger/logger'
@@ -93,9 +93,18 @@ export const desktopJobExecutor: JobExecutor = {
       )
     }
 
-    // Attached agents (multi). A missing reference is a hard dependency break,
-    // matching the single-agent contract — surfaced as an inline run error.
+    // Attached agents, in the user's order. Jobs are agents-first: a legacy
+    // mode-only or connectors-only job has nobody to answer it and is refused
+    // here, before any chat, run or task exists. (`jobHasNoAgent` is the same
+    // condition for the DTO and the scheduler; the mobile and incomplete-setup
+    // gates above have already answered for the jobs it excludes.)
     const agentIds = jobAgentRepo.listAgentIds(jobId)
+    if (agentIds.length === 0) {
+      logger.warn('refused to run a job with no agent', { jobId })
+      throw new JobError('no_agent', JOB_NO_AGENT_MESSAGE)
+    }
+    // A missing reference is a hard dependency break, surfaced as an inline
+    // run error.
     const existingAgentIds = agentIds.filter((id) => [scope.settingsUserId, userId].some((owner) => !!agentRepo.getOwned(owner, id)))
     if (existingAgentIds.length !== agentIds.length) {
       throw new JobError('missing_dependency', 'Agent referenced by job no longer exists')
@@ -104,13 +113,8 @@ export const desktopJobExecutor: JobExecutor = {
     if (existingAgentIds.some((id) => isVaultAgent(id))) {
       throw new JobError('incomplete_setup', new VaultAgentRefused('A job').message)
     }
-
-    const mode = job.modeId
-      ? chatModeRepo.getOwned(scope.settingsUserId, job.modeId)
-      : null
-    if (job.modeId && !mode) {
-      throw new JobError('missing_dependency', 'Chat mode referenced by job no longer exists')
-    }
+    // The job's `modeId` (a legacy chat-mode pick, or one resolved from a
+    // pulled manifest's `modeName`) is not read: a job runs on its agents.
 
     // Drop MCP ids that no longer exist (FK would crash the insert anyway).
     const rawMcpIds = jobMcpRepo.listProviderIds(jobId)
@@ -126,12 +130,16 @@ export const desktopJobExecutor: JobExecutor = {
       }
     }
 
-    const router = newChatRouter({ agentIds: existingAgentIds, mcpIds: filteredMcpIds })
-    const rootAgentId = router === 'direct' ? (existingAgentIds[0] ?? null) : null
-    const answerer = routingOf({ router, agentId: rootAgentId }).answerer()
-    // Who takes the first message: the root, or — in a chat the user routes —
-    // the first agent attached, matching `startNewChat`.
-    const firstAnswerer = router === 'coordinator' ? null : (existingAgentIds[0] ?? null)
+    // Unattended, so never `human`: one agent and no connectors is direct to
+    // it; anything more is coordinated by the first agent that can conduct, or
+    // by the hidden Default runtime when none can.
+    const { routing } = routeJob(scope, existingAgentIds, filteredMcpIds)
+    if (routing.router === 'none') throw new JobError('no_agent', JOB_NO_AGENT_MESSAGE)
+    const router = routing.router
+    const rootAgentId = routing.rootAgentId
+    // Who takes the first message: the root agent, or null when the Default
+    // runtime conducts — the renderer stamps the default mode only then.
+    const firstAnswerer = rootAgentId
 
     return getDb().transaction(() => {
       const { chatId, runId } = jobRunsRepo.createLocalChatAndRun({
@@ -141,18 +149,16 @@ export const desktopJobExecutor: JobExecutor = {
         prompt: job.prompt,
         rootAgentId,
         router,
-        modeId: job.modeId,
-        providerId: mode?.providerId ?? null,
-        modelId: mode?.modelId ?? null,
+        modeId: null,
+        providerId: null,
+        modelId: null,
         // The root is the chat's own counterparty, not one of its attached
         // agents; everything else is attached.
         onDemandAgentIds: existingAgentIds.filter((id) => id !== rootAgentId),
-        // The MCP servers are the **model's** tools; an agent cannot call them.
-        // So they are attached whenever the model is the one answering — which
-        // `router === 'coordinator'` does not cover: a job with connectors and no
-        // agent at all is `direct`, to the model, and dropping its servers there
-        // would run it toolless and report success.
-        onDemandMcpIds: answerer.kind === 'model' ? filteredMcpIds : []
+        // Connectors only ever ride with agents, so their chat is coordinated
+        // and the conductor — a root agent or the Default runtime — receives
+        // them as tools, as `startNewChat` flushes them for a new chat.
+        onDemandMcpIds: filteredMcpIds
     })
 
     // The task, **after** the chat and the run exist.
@@ -161,7 +167,7 @@ export const desktopJobExecutor: JobExecutor = {
     // and that inversion is right, but it belongs with step 11, where the
     // adapter turns `start` into one dispatch for both executors. Creating the
     // task first *today* would mean every refusal above (an unresolvable agent,
-    // a deleted MCP, a missing mode) left an orphan task sitting in `new` that
+    // no agent at all, a deleted agent) left an orphan task sitting in `new` that
     // nothing would ever run or clear. Those refusals are load-bearing and are
     // deliberately left untouched.
     const task = taskService.create(userId, {
@@ -200,7 +206,7 @@ export const desktopJobExecutor: JobExecutor = {
       taskId: task.id,
       prompt: job.prompt,
       agentId: firstAnswerer,
-      modeId: job.modeId
+      modeId: null
     }
     })
   }

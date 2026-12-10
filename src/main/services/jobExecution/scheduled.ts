@@ -9,6 +9,8 @@ import type { RunScope } from '../runExecutionService'
 import { desktopJobExecutor } from './desktop'
 import { canScheduleJob } from '../../../shared/localJobSchedules'
 import { refuseMobileOnlyJob } from './mobileOnly'
+import { JOB_NO_AGENT_MESSAGE, jobHasNoAgent } from './noAgent'
+import { JobError } from '../../errors'
 
 const logger = createLogger('scheduled-job')
 
@@ -42,6 +44,7 @@ export async function prepareScheduledJob(scope: RunScope, job: JobRow, current:
   if (!canScheduleJob(job.type) || job.userId !== scope.profileUserId || job.deletedAt) throw new Error('Only an available local Job can run on this device.')
   // `jobScheduleService.check` skips these before admission; this is the backstop.
   refuseMobileOnlyJob(job)
+  if (jobHasNoAgent(scope, job)) throw new JobError('no_agent', JOB_NO_AGENT_MESSAGE)
   jobRuntimeDefinition(job)
   const snapshot = () => {
     const live = jobsRepo.getById(scope.profileUserId, job.id)

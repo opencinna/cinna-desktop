@@ -13,7 +13,7 @@ import { isAssistantJobMode } from '../../../shared/jobMode'
  * does not survive IPC (`ipc/_wrap.ts`).
  */
 export const RUNS_ON_MOBILE_MESSAGE =
-  "This job runs on mobile as the Assistant, so it can't run on this device. Pick a desktop mode in Edit to run it here."
+  "This job runs on mobile as the Assistant, so it can't run on this device."
 
 export function jobRunsOnMobile(job: Pick<JobRow, 'syncDeps'>): boolean {
   return isAssistantJobMode(job.syncDeps?.modeName)

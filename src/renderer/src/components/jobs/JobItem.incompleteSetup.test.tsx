@@ -65,6 +65,7 @@ function job(over: Partial<JobData> = {}): JobData {
     incompleteSetup: false,
     lastRunResult: null,
     runsOnMobile: false,
+    noAgent: false,
     ...over
   }
 }
@@ -158,7 +159,7 @@ describe('a job mobile runs as the Assistant', () => {
     const button = screen.getByLabelText('Run this job') as HTMLButtonElement
     expect(button.disabled).toBe(true)
     expect(button.parentElement?.getAttribute('title')).toBe(
-      'Runs on mobile as the Assistant. Pick a desktop mode in Edit to run it here.'
+      "Runs on mobile as the Assistant, so it can't run on this device."
     )
     fireEvent.click(button)
     expect(executeMutate).not.toHaveBeenCalled()

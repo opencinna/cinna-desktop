@@ -53,6 +53,7 @@ function job(id: string, over: Partial<JobData> = {}): JobData {
     incompleteSetup: false,
     lastRunResult: null,
     runsOnMobile: false,
+    noAgent: false,
     ...over
   }
 }

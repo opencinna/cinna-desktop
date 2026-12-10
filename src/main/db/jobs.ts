@@ -261,6 +261,7 @@ export const jobsRepo = {
       .select({ id: jobAgents.agentId })
       .from(jobAgents)
       .where(eq(jobAgents.jobId, jobId))
+      .orderBy(asc(jobAgents.position), asc(jobAgents.agentId))
       .all()
       .map((r) => r.id)
     const mcpRefs = db
@@ -372,12 +373,14 @@ export const jobsRepo = {
     if (!owned) return
     db.delete(jobAgents).where(eq(jobAgents.jobId, jobId)).run()
     db.delete(jobMcpProviders).where(eq(jobMcpProviders.jobId, jobId)).run()
-    for (const ref of agentIds) {
+    // The manifest's order is the job's agent order (its first conducting
+    // agent coordinates), so the index in it is the row's position.
+    agentIds.forEach((ref, position) => {
       const exists = db.select({ id: agents.id }).from(agents).where(eq(agents.id, ref)).get()
       if (exists) {
-        db.insert(jobAgents).values({ jobId, agentId: ref }).onConflictDoNothing().run()
+        db.insert(jobAgents).values({ jobId, agentId: ref, position }).onConflictDoNothing().run()
       }
-    }
+    })
     for (const ref of mcpIds) {
       const exists = db
         .select({ id: mcpProviders.id })
@@ -632,21 +635,18 @@ export const jobMcpRepo = {
 
 export const jobAgentRepo = {
   /**
-   * The job's agents, in a **stable but arbitrary** order.
+   * The job's agents, in the order the user picked them.
    *
-   * `job_agents` records no order — it is a set with a composite primary key
-   * and no timestamp — so there is no "first agent the user picked" to return,
-   * and `executeLocal` addressing "the first" means the first of this list, not
-   * of anything the user did. Sorted explicitly so that at least the same job
-   * runs the same way twice; giving the table a real order belongs with phase
-   * 5, which replaces this path with a task.
+   * The order matters: a coordinated run is conducted by the first of these
+   * that can conduct (`jobRouting`). Rows written before `position` existed
+   * all read 0 and tie-break on the agent id — the order they ran in then.
    */
   listAgentIds(jobId: string): string[] {
     return getDb()
       .select({ id: jobAgents.agentId })
       .from(jobAgents)
       .where(eq(jobAgents.jobId, jobId))
-      .orderBy(asc(jobAgents.agentId))
+      .orderBy(asc(jobAgents.position), asc(jobAgents.agentId))
       .all()
       .map((r) => r.id)
   },
@@ -671,15 +671,27 @@ export const jobAgentRepo = {
       .all()
   },
 
+  /** The ids of this user's jobs that have at least one agent row — one query for the job list. */
+  jobIdsWithAgents(userId: string): Set<string> {
+    const rows = getDb()
+      .selectDistinct({ jobId: jobAgents.jobId })
+      .from(jobAgents)
+      .innerJoin(jobs, eq(jobAgents.jobId, jobs.id))
+      .where(eq(jobs.userId, userId))
+      .all()
+    return new Set(rows.map((r) => r.jobId))
+  },
+
+  /** Replace the job's agents; the index in `ids` is each row's `position`. */
   setAgentIds(jobId: string, ids: string[]): void {
     const db = getDb()
     // Dedup so a repeated id can't hit the (jobId, agentId) PK mid-txn.
     const unique = [...new Set(ids)]
     db.transaction((tx) => {
       tx.delete(jobAgents).where(eq(jobAgents.jobId, jobId)).run()
-      for (const agentId of unique) {
-        tx.insert(jobAgents).values({ jobId, agentId }).run()
-      }
+      unique.forEach((agentId, position) => {
+        tx.insert(jobAgents).values({ jobId, agentId, position }).run()
+      })
     })
   }
 }

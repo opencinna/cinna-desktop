@@ -1,6 +1,8 @@
 import { userActivation } from '../auth/activation'
 import { getProfileScopeUserId, getSettingsScopeUserId } from '../auth/scope'
 import { jobService } from '../services/jobService'
+import { jobFormService } from '../services/jobFormService'
+import type { LocalJobFormInput } from '../../shared/jobs'
 import { ipcHandle } from './_wrap'
 import type {
   JobCreateInput,
@@ -23,6 +25,25 @@ export function registerJobHandlers(): void {
   ipcHandle('job:create', async (_event, input: JobCreateInput) => {
     userActivation.requireActivated()
     return jobService.create(getProfileScopeUserId(), input)
+  })
+
+  // The local job form: job, agents, connectors and its inline schedule in one
+  // transaction. The scope matches the job-schedule handlers'.
+  ipcHandle('job:create-local', async (_event, input: LocalJobFormInput) => {
+    userActivation.requireActivated()
+    return jobFormService.createLocal(
+      { profileUserId: getProfileScopeUserId(), settingsUserId: getSettingsScopeUserId() },
+      input
+    )
+  })
+
+  ipcHandle('job:save-local', async (_event, jobId: string, input: LocalJobFormInput) => {
+    userActivation.requireActivated()
+    return jobFormService.saveLocal(
+      { profileUserId: getProfileScopeUserId(), settingsUserId: getSettingsScopeUserId() },
+      jobId,
+      input
+    )
   })
 
   ipcHandle('job:update', async (_event, jobId: string, patch: JobPatch) => {

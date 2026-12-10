@@ -24,6 +24,12 @@ export interface LocalJobScheduleDefinition {
   timezone: string
   prompt: string
   deletedAt?: number
+  /**
+   * The one schedule set in the job's own form (at most one per job). The form
+   * shows and saves it; the Schedules tab edits it like any other and keeps the
+   * marker. Local-only, like the rest of the definition.
+   */
+  inline?: true
 }
 export type LocalScheduleDefinition = LocalAgentScheduleDefinition | LocalJobScheduleDefinition
 export interface ScheduleCommandOutcome {
@@ -73,6 +79,8 @@ export interface LocalScheduleItem {
   resolvedCommand?: string
   executionType?: 'static_prompt' | 'script_trigger'
   editorMetadata?: ScheduleEditorMetadata | null
+  /** A job schedule set in the job's own form (`LocalJobScheduleDefinition.inline`). */
+  inline?: boolean
   revision: string | null
   problem: string | null
   binding: {

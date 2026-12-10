@@ -161,26 +161,40 @@ describe('main-owned scheduled Job execution', () => {
     expect(driverRun).not.toHaveBeenCalled()
   })
 
-  it('keeps the manual human routing choice for ordinary multi-agent Jobs', async () => {
+  it('coordinates an ordinary multi-agent Job, conducted by its first agent in order — never routed by hand', async () => {
     const job = jobFor('ordinary')
+    // Not id order: the user's order decides the conductor.
     jobAgentRepo.setAgentIds(job.id, ['worker', 'second'])
     const factory = await prepareScheduledJob(scope, job, () => true)
     const prepared = factory()
-    expect(chatRepo.getOwned(USER, prepared.chatId)?.router).toBe('human')
+    expect(chatRepo.getOwned(USER, prepared.chatId)).toMatchObject({ router: 'coordinator', agentId: 'worker' })
     prepared.launch()
     await vi.waitFor(() => expect(taskRepo.getById(USER, prepared.taskId)?.status).toBe('completed'))
-    expect(driverRun.mock.calls[0][1].id).toBe('second')
+    expect(driverRun.mock.calls[0][1].id).toBe('worker')
   })
 
-  it('starts an ordinary model Job through its configured chat runtime without a renderer', async () => {
+  it('starts a Job no agent of which can conduct through the hidden Default runtime, without a renderer', async () => {
+    for (const id of ['remote-a', 'remote-b']) {
+      const row = { id, name: id, driver: null, source: 'remote', enabled: true, userId: USER, cardUrl: `http://localhost/${id}` } as unknown as AgentRow
+      state.agents.push(row)
+      state.database!.raw.prepare(`INSERT INTO agents (id,user_id,name,protocol,enabled,source,card_url,created_at) VALUES (?,?,?,'a2a',1,'remote',?,1)`).run(id, USER, id, row.cardUrl)
+    }
+    const job = jobFor('ordinary')
+    jobAgentRepo.setAgentIds(job.id, ['remote-a', 'remote-b'])
+    const factory = await prepareScheduledJob(scope, jobsRepo.getById(USER, job.id)!, () => true)
+    const prepared = factory()
+    expect(chatRepo.getOwned(USER, prepared.chatId)).toMatchObject({ router: 'coordinator', agentId: null })
+    prepared.launch()
+    await vi.waitFor(() => expect(driverRun).toHaveBeenCalled())
+    expect(driverRun.mock.calls[0][1].id).toBe('runtime')
+  })
+
+  it('refuses an ordinary Job with no agent before anything is written', async () => {
     const job = jobFor('ordinary')
     jobAgentRepo.setAgentIds(job.id, [])
-    const factory = await prepareScheduledJob(scope, job, () => true)
-    const prepared = factory()
-    expect(chatRepo.getOwned(USER, prepared.chatId)?.agentId).toBeNull()
-    prepared.launch()
-    await vi.waitFor(() => expect(taskRepo.getById(USER, prepared.taskId)?.status).toBe('completed'))
-    expect(driverRun.mock.calls[0][1].id).toBe('runtime')
+    await expect(prepareScheduledJob(scope, jobsRepo.getById(USER, job.id)!, () => true)).rejects.toThrow('Add an agent to run this job.')
+    expect(taskRepo.list(USER)).toEqual([])
+    expect(jobRunsRepo.listByJob(USER, job.id)).toEqual([])
   })
 
   it('rejects a changed ordinary Job participant list between preflight and claim', async () => {

@@ -8,7 +8,7 @@ import type { FileStamp } from '../../../../../shared/localAgents'
 import type { LocalScheduleItem } from '../../../../../shared/localSchedules'
 import type { LocalJobScheduleSnapshot } from '../../../../../shared/localJobSchedules'
 import {
-  SCHEDULE_TEMPLATES, compileScheduleRule, normalizeScheduleEditorMetadata, scheduleRuleSummary,
+  SCHEDULE_TEMPLATES, compileScheduleRule, normalizeScheduleEditorMetadata, scheduleRuleSummary, scheduleTimingName,
   type ScheduleEditorMetadata, type ScheduleRule
 } from '../../../../../shared/scheduleTemplates'
 import { unwrapIpcError } from '../../../utils/ipcError'
@@ -130,10 +130,10 @@ function initialTiming(item?: LocalScheduleItem): { choice: string; rule: Schedu
  * will see selected.
  */
 export function scheduleTimingLabel(item: LocalScheduleItem): { label: string; detail?: string; mono?: boolean } {
-  const timing = initialTiming(item)
-  if (timing.choice === 'advanced') return { label: 'Cron', detail: item.cron, mono: true }
-  if (timing.choice === 'custom') return { label: 'Custom', detail: scheduleRuleSummary(timing.rule) }
-  return { label: SCHEDULE_TEMPLATES.find((entry) => entry.id === timing.choice)!.label }
+  const label = scheduleTimingName(item.cron, item.editorMetadata)
+  if (label === 'Cron') return { label, detail: item.cron, mono: true }
+  if (label === 'Custom') return { label, detail: scheduleRuleSummary(initialTiming(item).rule) }
+  return { label }
 }
 
 type ScheduleEditorProps = {

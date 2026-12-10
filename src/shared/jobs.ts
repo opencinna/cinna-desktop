@@ -1,6 +1,7 @@
 import type { TaskScript } from './taskScript'
 import type { TaskBudget } from './tasks'
 import type { ChatRunResult } from './chatRunResult'
+import type { ScheduleEditorMetadata } from './scheduleTemplates'
 
 /** Null/omitted preserves the ordinary job's derived single-turn routing. */
 export interface JobRuntimeDefinition {
@@ -94,6 +95,14 @@ export interface JobData extends JobRuntimeDefinition {
    * default one. Populated by `job:list` and `job:get`.
    */
   runsOnMobile: boolean
+  /**
+   * A local ordinary job with no agent attached here (a legacy mode-only or
+   * connectors-only job). It cannot run (`JOB_NO_AGENT_MESSAGE`) and its
+   * schedules cannot be turned on. False for a `runsOnMobile` or
+   * `incompleteSetup` job, which carry their own reason. Main refuses on the
+   * same predicate (`jobHasNoAgent`). Populated by `job:list` and `job:get`.
+   */
+  noAgent: boolean
 }
 
 /**
@@ -179,9 +188,9 @@ export interface JobRunOrigin {
 
 export interface JobDetailData extends JobData {
   /**
-   * Agents attached to the job. Replaces the legacy single `agentId`. At run
-   * time `derivePattern(agentIds, mcpProviderIds)` decides direct A2A (one
-   * agent, no MCPs) vs. an orchestrated LLM-root chat.
+   * Agents attached to the job, in the user's order. At run time `jobRouting`
+   * (`shared/jobRouting.ts`) decides direct (one agent, no MCPs) vs. a
+   * coordinated chat conducted by the first agent here that can conduct.
    */
   agentIds: string[]
   mcpProviderIds: string[]
@@ -212,4 +221,23 @@ export interface JobPatchDto extends JobRuntimeDefinition {
   cinnaPriority?: string | null
   colorPreset?: string | null
   iconName?: string | null
+}
+
+/** The one schedule a local job's form can set (`job:create-local` / `job:save-local`). */
+export interface InlineJobScheduleInput {
+  cron: string
+  timezone: string
+  editorMetadata: ScheduleEditorMetadata | null
+}
+
+/** What the local job form saves, in one transaction. */
+export interface LocalJobFormInput {
+  title: string
+  description: string | null
+  prompt: string
+  /** Ordered; the coordinator is the first of these that can conduct. */
+  agentIds: string[]
+  mcpProviderIds: string[]
+  /** null = "Only when I run it"; undefined = leave schedules untouched */
+  schedule?: InlineJobScheduleInput | null
 }

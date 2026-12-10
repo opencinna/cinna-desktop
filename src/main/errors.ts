@@ -112,6 +112,12 @@ export type JobErrorCode =
   | 'run_active'
   /** The job runs on mobile as the Assistant (`shared/jobMode.ts`), never on this device. */
   | 'runs_on_mobile'
+  /**
+   * A local ordinary job with no agent (a legacy mode-only or connectors-only
+   * job): jobs are agents-first and nothing else may answer one. Refused
+   * before any chat, run or task exists (`JOB_NO_AGENT_MESSAGE`).
+   */
+  | 'no_agent'
 
 /**
  * The task domain (agent runtime plan, phase 5). Each code separates a

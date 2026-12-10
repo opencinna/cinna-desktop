@@ -114,4 +114,11 @@ export function migrateJobs(sqlite: Database.Database): void {
       AND agent_id IN (SELECT id FROM agents);
     UPDATE jobs SET agent_id = NULL WHERE agent_id IS NOT NULL;
   `)
+
+  // The agents' order: the first that can conduct coordinates a multi-agent
+  // run. Legacy rows all read 0 and tie-break on agent id, which is the order
+  // they ran in before the column existed.
+  if (!hasColumn(sqlite, 'job_agents', 'position')) {
+    sqlite.exec(`ALTER TABLE job_agents ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
+  }
 }

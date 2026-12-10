@@ -78,3 +78,17 @@ export function scheduleRuleSummary(rule: ScheduleRule): string {
   const hourText = hours.map((hour) => `${String(hour).padStart(2, '0')}:00`).join(', ')
   return `${dayText} at ${hourText}`
 }
+
+/**
+ * The name a schedule's timing reads as: the template it was made from, `Custom`
+ * for chosen days and hours, `Cron` for an advanced expression. The schedule
+ * editor's list label and the name main gives a job's inline schedule.
+ */
+export function scheduleTimingName(cron: string, editorMetadata: unknown): string {
+  const metadata = normalizeScheduleEditorMetadata(editorMetadata, cron)
+  if (metadata?.mode !== 'custom' && metadata?.mode !== 'template') return 'Cron'
+  // Stored values remain authoritative even if a bundled template changes later.
+  const current = metadata.mode === 'template' ? SCHEDULE_TEMPLATES.find((entry) => entry.id === metadata.templateId) : undefined
+  const rule = { weekdays: metadata.weekdays!, hours: metadata.hours! }
+  return current && compileScheduleRule(current.rule) === compileScheduleRule(rule) ? current.label : 'Custom'
+}

@@ -227,7 +227,8 @@ import type {
   JobPatchDto,
   JobFolderData,
   JobFolderCreateInputDto,
-  JobFolderPatchDto
+  JobFolderPatchDto,
+  LocalJobFormInput
 } from '../shared/jobs'
 import type {
   NoteData,
@@ -1735,6 +1736,20 @@ const api = {
       ipcRenderer.invoke('job:create', input),
     update: (jobId: string, patch: JobPatchDto): Promise<JobData> =>
       ipcRenderer.invoke('job:update', jobId, patch),
+    /**
+     * Create a local job from its form — text, ordered agents, connectors and
+     * an optional inline schedule — in one transaction. Rejects with a
+     * user-ready message; nothing is written on a refusal.
+     */
+    createLocal: (input: LocalJobFormInput): Promise<JobDetailData> =>
+      ipcRenderer.invoke('job:create-local', input),
+    /**
+     * Save the form over a local job. `schedule`: an object turns the inline
+     * schedule on (adopting the job as saved), null turns it off, omitted
+     * leaves schedules alone. A mobile Assistant job takes text only.
+     */
+    saveLocal: (jobId: string, input: LocalJobFormInput): Promise<JobDetailData> =>
+      ipcRenderer.invoke('job:save-local', jobId, input),
     delete: (jobId: string): Promise<{ success: boolean }> =>
       ipcRenderer.invoke('job:delete', jobId),
     setMcpProviders: (

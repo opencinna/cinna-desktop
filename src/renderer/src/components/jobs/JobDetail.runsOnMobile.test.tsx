@@ -37,7 +37,7 @@ vi.mock('../../stores/ui.store', () => ({
 
 const { JobDetail } = await import('./JobDetail')
 
-const HINT = 'Runs on mobile as the Assistant. Pick a desktop mode in Edit to run it here.'
+const HINT = "Runs on mobile as the Assistant, so it can't run on this device."
 
 function job(over: Partial<JobDetailData> = {}): JobDetailData {
   return {

@@ -461,6 +461,9 @@ describe('job execution and refresh ownership', () => {
 
   it('refreshes a local-origin attempt from the current remote binding in every DTO path', async () => {
     makeJob({ type: 'local' })
+    // A local job runs on an agent.
+    holder.current!.raw.prepare("INSERT INTO agents (id,user_id,name,protocol,enabled,created_at) VALUES ('helper',?,'Helper','a2a',1,1)").run(USER)
+    holder.current!.raw.prepare("INSERT INTO job_agents (job_id,agent_id) VALUES (?, 'helper')").run(JOB_ID)
     const execution = jobService.executeLocal(USER, JOB_ID)
     const remote = cinna.seed({ title: 'Handed work', status: 'completed' })
     taskService.bindRemote(USER, execution.taskId, { adapter: 'cinna', id: remote.id, key: remote.short_code, url: null, state: {} })

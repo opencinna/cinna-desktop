@@ -778,9 +778,10 @@ export const jobMcpProviders = sqliteTable(
 
 /**
  * Agents attached to a job. Replaces the single `jobs.agent_id` column so a
- * job can carry multiple counterparties (the orchestration model): at run time
- * `derivePattern(agentIds, mcpIds)` decides direct A2A (one agent, no MCPs) vs.
- * an orchestrated LLM-root chat. Mirrors {@link jobMcpProviders}.
+ * job can carry multiple counterparties: at run time `jobRouting`
+ * (`src/shared/jobRouting.ts`) decides direct (one agent, no MCPs) vs. a
+ * coordinated chat whose conductor is the first agent, by `position`, that can
+ * conduct. Mirrors {@link jobMcpProviders}.
  */
 export const jobAgents = sqliteTable(
   'job_agents',
@@ -790,7 +791,9 @@ export const jobAgents = sqliteTable(
       .references(() => jobs.id, { onDelete: 'cascade' }),
     agentId: text('agent_id')
       .notNull()
-      .references(() => agents.id, { onDelete: 'cascade' })
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    /** The order the user picked; ties (legacy rows at 0) break on `agentId`. */
+    position: integer('position').notNull().default(0)
   },
   (table) => [primaryKey({ columns: [table.jobId, table.agentId] })]
 )

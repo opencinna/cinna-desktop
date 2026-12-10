@@ -53,7 +53,7 @@ vi.mock('./syncService', () => ({ syncService: { markDirty: () => undefined } })
 const { COLLECTION_MAPPERS, newResolveCache } = await import('../sync/collections')
 const { agentRepo } = await import('../db/agents')
 const { mcpProviderRepo } = await import('../db/mcpProviders')
-const { jobsRepo, jobRunsRepo } = await import('../db/jobs')
+const { jobsRepo, jobRunsRepo, jobAgentRepo } = await import('../db/jobs')
 const { chatOnDemandMcpRepo } = await import('../db/chatOnDemandMcp')
 const { chatOnDemandAgentRepo } = await import('../db/chatOnDemandAgent')
 const { chatRepo } = await import('../db/chats')
@@ -155,6 +155,11 @@ function syncRemoteAgent(): void {
 
 function run(): ReturnType<typeof jobService.executeLocal> {
   return jobService.executeLocal(USER, JOB_ID)
+}
+
+/** A plain local A2A agent: it can answer a job, but cannot conduct one. */
+function a2aAgent(name = 'Helper') {
+  return agentRepo.create(USER, { name, protocol: 'a2a', cardUrl: `https://${name.toLowerCase()}.example/.well-known/agent.json` })
 }
 
 beforeEach(() => {
@@ -274,8 +279,11 @@ describe('running a job whose dependencies do resolve', () => {
       description: null,
       prompt: 'Do the thing'
     })
+    const helper = a2aAgent()
+    jobAgentRepo.setAgentIds(job.id, [helper.id])
+    expect(jobsRepo.getById(USER, job.id)?.syncDeps).toBeNull()
     const res = jobService.executeLocal(USER, job.id)
-    expect(res.agentId).toBeNull()
+    expect(res.agentId).toBe(helper.id)
     expect(jobRunsRepo.listByJob(USER, job.id)).toHaveLength(1)
   })
 
@@ -283,7 +291,8 @@ describe('running a job whose dependencies do resolve', () => {
     // Deliberately not blocked. An MCP miss auto-creates a *disabled* shell the
     // user finishes configuring in the app, so blocking it would break the
     // ordinary sync-then-configure path this app is built around.
-    applyIncomingJob([mcpDep])
+    indexWorkshop()
+    applyIncomingJob([folderDep, mcpDep])
     const shells = mcpProviderRepo.list(USER)
     expect(shells).toHaveLength(1)
     expect(shells[0].enabled).toBe(false)
@@ -291,44 +300,66 @@ describe('running a job whose dependencies do resolve', () => {
     expect(run().runId).toBeTruthy()
   })
 
-  it('gives a connectors-only job its connectors', () => {
-    // The router for a job with no agent is `direct` — to the local model —
-    // which is *not* the same question as "does the model conduct". Reading it
-    // as one dropped the servers from `chat_on_demand_mcps` and ran the job
-    // toolless, reporting success: the same shape of silent success the rest of
-    // this file exists to prevent, one column over.
-    applyIncomingJob([mcpDep])
+  it('coordinates one agent with connectors, and hands the conductor the connectors', () => {
+    // An agent with connectors is coordinated: the conductor — here the folder
+    // agent, which can conduct — receives the servers as tools. Dropping them
+    // would run the job toolless and report success.
+    indexWorkshop()
+    applyIncomingJob([folderDep, mcpDep])
     const [mcp] = mcpProviderRepo.list(USER)
-    jobService.setMcpProviders(USER, JOB_ID, [mcp.id])
-
     const res = run()
-    expect(res.agentId).toBeNull()
+    const chat = chatRepo.getOwned(USER, res.chatId)!
+    expect(chat.router).toBe('coordinator')
+    expect(chat.agentId).toBe('folder:6f1a-uuid')
+    expect(res.agentId).toBe('folder:6f1a-uuid')
     expect(chatOnDemandMcpRepo.list(res.chatId).map((r) => r.mcpProviderId)).toEqual([mcp.id])
+    expect(chatOnDemandAgentRepo.listAgentIds(res.chatId)).toEqual([])
   })
 
-  it('spawns a chat the user routes when the job carries two agents', () => {
+  it('coordinates two agents, conducted by the first in order that can conduct, never routed by hand', () => {
     indexWorkshop()
     applyIncomingJob([folderDep])
-    const second = agentRepo.create('__default__', {
-      name: 'Second',
-      protocol: 'a2a',
-      cardUrl: 'https://second.example/.well-known/agent.json'
-    })
-    jobService.setAgents(USER, JOB_ID, ['folder:6f1a-uuid', second.id])
+    const second = a2aAgent('Second')
+    // The A2A agent is first but cannot conduct; the folder agent can.
+    jobService.setAgents(USER, JOB_ID, [second.id, 'folder:6f1a-uuid'])
 
     const res = run()
     const chat = chatRepo.getOwned(USER, res.chatId)!
-    expect(chat.router).toBe('human')
-    // Neither is the root: in a chat the user routes, the agents are peers, and
-    // a bound root would make one of them the chat's voice.
+    expect(chat.router).toBe('coordinator')
+    expect(chat.agentId).toBe('folder:6f1a-uuid')
+    expect(chatOnDemandAgentRepo.listAgentIds(res.chatId)).toEqual([second.id])
+    // The conductor takes the first message, and is the task's assignee.
+    expect(res.agentId).toBe('folder:6f1a-uuid')
+    expect(taskRepo.getById(USER, res.taskId)).toMatchObject({ router: 'coordinator', assigneeAgentId: 'folder:6f1a-uuid', assigneeKind: 'agent' })
+  })
+
+  it('lets the hidden Default runtime conduct when no agent can', () => {
+    applyIncomingJob([])
+    const first = a2aAgent('First')
+    const second = a2aAgent('Second')
+    jobService.setAgents(USER, JOB_ID, [first.id, second.id])
+
+    const res = run()
+    const chat = chatRepo.getOwned(USER, res.chatId)!
+    expect(chat.router).toBe('coordinator')
     expect(chat.agentId).toBeNull()
-    expect(chatOnDemandAgentRepo.listAgentIds(res.chatId).sort()).toEqual(
-      ['folder:6f1a-uuid', second.id].sort()
-    )
-    // The run addresses one of them — `job_agents` records no order, so which
-    // one is stable but arbitrary, and asserting a particular id here would pin
-    // an accident.
-    expect(['folder:6f1a-uuid', second.id]).toContain(res.agentId)
+    expect(chatOnDemandAgentRepo.listAgentIds(res.chatId).sort()).toEqual([first.id, second.id].sort())
+    // Null: the renderer stamps the default mode on the rootless chat.
+    expect(res.agentId).toBeNull()
+    expect(res.modeId).toBeNull()
+    expect(taskRepo.getById(USER, res.taskId)?.assigneeKind).toBe('model')
+  })
+
+  it('runs a legacy job with a chat mode on its agents, ignoring the mode', () => {
+    // The mode no longer exists here; it used to refuse the run as a missing
+    // dependency. Jobs run agents-first now, so the mode is simply not read.
+    const job = jobsRepo.create(USER, { type: 'local', title: 'Legacy', description: null, prompt: 'Do it', modeId: 'gone-mode' })
+    const helper = a2aAgent()
+    jobAgentRepo.setAgentIds(job.id, [helper.id])
+    const res = jobService.executeLocal(USER, job.id)
+    expect(res).toMatchObject({ agentId: helper.id, modeId: null })
+    const chat = chatRepo.getOwned(USER, res.chatId)!
+    expect(chat).toMatchObject({ router: 'direct', agentId: helper.id, modeId: null })
   })
 
   it('runs when the folder agent is here but the user switched it off', () => {
@@ -456,12 +487,14 @@ describe('the gate is scoped to folder and remote sources', () => {
  */
 describe('a local run produces a task', () => {
   function plainJob(title = 'Local job') {
-    return jobsRepo.create(USER, {
+    const job = jobsRepo.create(USER, {
       type: 'local',
       title,
       description: null,
       prompt: 'Do the thing'
     })
+    jobAgentRepo.setAgentIds(job.id, [a2aAgent().id])
+    return job
   }
 
   it('links the run and the task to each other', () => {
@@ -507,9 +540,9 @@ describe('a local run produces a task', () => {
   it('records the router the run actually chose', () => {
     const job = plainJob()
     const res = jobService.executeLocal(USER, job.id)
-    // No agent, no MCP → direct, to the local model.
+    // One agent, no MCP → direct, to that agent.
     expect(taskRepo.getById(USER, res.taskId)?.router).toBe('direct')
-    expect(taskRepo.getById(USER, res.taskId)?.assigneeKind).toBe('model')
+    expect(taskRepo.getById(USER, res.taskId)?.assigneeKind).toBe('agent')
   })
 
   it('names the agent that takes the first message as the assignee', () => {
@@ -535,6 +568,7 @@ describe('a local run produces a task', () => {
 
 it('rolls back the chat and run when task preparation fails', async () => {
   applyIncomingJob([])
+  jobAgentRepo.setAgentIds(JOB_ID, [a2aAgent().id])
   const { taskService } = await import('./taskService')
   const failed = vi.spyOn(taskService, 'create').mockImplementationOnce(() => { throw new Error('Task write failed') })
   const before = chatRepo.list(USER).length
@@ -543,4 +577,45 @@ it('rolls back the chat and run when task preparation fails', async () => {
   expect(jobRunsRepo.listByJob(USER, JOB_ID)).toEqual([])
   expect(taskRepo.list(USER)).toEqual([])
   failed.mockRestore()
+})
+
+/**
+ * Jobs are agents-first. A legacy mode-only or connectors-only job has nobody
+ * to answer it: it is refused before any chat, run or task is written, and the
+ * DTO says so before the click.
+ */
+describe('a job with no agent', () => {
+  it('refuses a mode-only job and writes nothing', () => {
+    const job = jobsRepo.create(USER, { type: 'local', title: 'Mode only', description: null, prompt: 'Do it', modeId: 'some-mode' })
+    const chats = chatRepo.list(USER).length
+    let error: unknown
+    try { jobService.executeLocal(USER, job.id) } catch (err) { error = err }
+    expect(error).toMatchObject({ code: 'no_agent', message: 'Add an agent to run this job.' })
+    expect(chatRepo.list(USER)).toHaveLength(chats)
+    expect(jobRunsRepo.listByJob(USER, job.id)).toEqual([])
+    expect(taskRepo.list(USER)).toEqual([])
+  })
+
+  it('refuses a connectors-only job and writes nothing', () => {
+    applyIncomingJob([mcpDep])
+    expect(() => run()).toThrow('Add an agent to run this job.')
+    expect(jobRunsRepo.listByJob(USER, JOB_ID)).toEqual([])
+    expect(taskRepo.list(USER)).toEqual([])
+  })
+
+  it('flags noAgent on list and detail, but not for a job blocked for another reason', () => {
+    applyIncomingJob([mcpDep])
+    expect(jobService.getDetail(USER, JOB_ID).noAgent).toBe(true)
+    expect(jobService.list(USER).find((j) => j.id === JOB_ID)?.noAgent).toBe(true)
+
+    // An unresolvable agent is `incompleteSetup`, its own reason.
+    applyIncomingJob([folderDep])
+    expect(jobService.getDetail(USER, JOB_ID)).toMatchObject({ incompleteSetup: true, noAgent: false })
+    expect(jobService.list(USER).find((j) => j.id === JOB_ID)).toMatchObject({ incompleteSetup: true, noAgent: false })
+
+    indexWorkshop()
+    applyIncomingJob([folderDep])
+    expect(jobService.getDetail(USER, JOB_ID).noAgent).toBe(false)
+    expect(jobService.list(USER).find((j) => j.id === JOB_ID)?.noAgent).toBe(false)
+  })
 })

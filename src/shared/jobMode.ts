@@ -18,10 +18,10 @@ export const ASSISTANT_JOB_MODE = '@assistant'
 export const ASSISTANT_JOB_MODE_LABEL = 'Assistant (runs on mobile)'
 
 /** The one-line explanation beside a disabled Run control. */
-export const ASSISTANT_JOB_RUN_HINT = 'Runs on mobile as the Assistant. Pick a desktop mode in Edit to run it here.'
+export const ASSISTANT_JOB_RUN_HINT = "Runs on mobile as the Assistant, so it can't run on this device."
 
 /** The same, beside the Job's disabled New schedule control. */
-export const ASSISTANT_JOB_SCHEDULE_HINT = 'Runs on mobile as the Assistant. Pick a desktop mode in Edit to schedule it here.'
+export const ASSISTANT_JOB_SCHEDULE_HINT = "Runs on mobile as the Assistant, so it can't be scheduled on this device."
 
 /** Trim + lowercase compare, matching mobile's `isAssistantJobMode`. */
 export function isAssistantJobMode(modeName: string | null | undefined): boolean {

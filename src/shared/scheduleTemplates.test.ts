@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compileScheduleRule, normalizeScheduleEditorMetadata, normalizeScheduleRule, SCHEDULE_TEMPLATES, scheduleRuleSummary } from './scheduleTemplates'
+import { compileScheduleRule, normalizeScheduleEditorMetadata, normalizeScheduleRule, SCHEDULE_TEMPLATES, scheduleRuleSummary, scheduleTimingName } from './scheduleTemplates'
 
 describe('schedule templates and editor rules', () => {
   it('copies stable template values with all ten hourly slots', () => {
@@ -40,5 +40,14 @@ describe('schedule templates and editor rules', () => {
   it('summarizes custom hours and uses Monday-first display order', () => {
     expect(scheduleRuleSummary({ weekdays: [0, 1, 6], hours: [23, 0] })).toBe('Mon, Sat, Sun at 00:00, 23:00')
     expect(scheduleRuleSummary(SCHEDULE_TEMPLATES[0].rule)).toBe('Monday–Friday at 08:00')
+  })
+
+  it('names a timing by its template, Custom, or Cron', () => {
+    expect(scheduleTimingName('0 8 * * 1-5', { mode: 'template', templateId: 'workday-morning', templateVersion: 1, weekdays: [1, 2, 3, 4, 5], hours: [8] })).toBe('Workday morning')
+    // A template whose hours were changed is a custom timing.
+    expect(scheduleTimingName('0 7 * * 1-5', { mode: 'template', templateId: 'workday-morning', templateVersion: 1, weekdays: [1, 2, 3, 4, 5], hours: [7] })).toBe('Custom')
+    expect(scheduleTimingName('0 8 * * 1,3', { mode: 'custom', weekdays: [1, 3], hours: [8] })).toBe('Custom')
+    expect(scheduleTimingName('15 */2 * * *', { mode: 'advanced' })).toBe('Cron')
+    expect(scheduleTimingName('15 */2 * * *', null)).toBe('Cron')
   })
 })

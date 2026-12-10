@@ -6,6 +6,7 @@ import { turnNotices } from './turnNotices'
 import type { ChatRunResult } from '../../shared/chatRunResult'
 import { executorFor } from './jobExecution'
 import { unresolvableAgentLabels } from './jobExecution/dependencies'
+import { isAgentlessJob } from './jobExecution/noAgent'
 import { jobRuntimeDefinition } from '../tasks/jobRuntimeDefinition'
 import { taskInputRequestRepo } from '../db/taskInputRequests'
 import {
@@ -91,6 +92,8 @@ export interface JobDetail extends JobRow {
   lastRunResult: ChatRunResult | null
   /** As on `JobListItem`. */
   runsOnMobile: boolean
+  /** As on `JobListItem`. */
+  noAgent: boolean
 }
 
 /**
@@ -171,6 +174,12 @@ export interface JobListItem extends JobRow {
    * it (`jobExecution/mobileOnly.ts`).
    */
   runsOnMobile: boolean
+  /**
+   * A local ordinary job with no agent (`jobExecution/noAgent.ts`): it cannot
+   * run and its schedules cannot be turned on. Not set alongside
+   * `runsOnMobile` or `incompleteSetup`.
+   */
+  noAgent: boolean
 }
 
 export const jobService = {
@@ -183,16 +192,21 @@ export const jobService = {
     // skip the work entirely.
     const index = rows.some((j) => j.syncDeps) ? buildResolveIndex(userId) : null
     const serverUrl = index ? profileServerUrl(userId) : null
-    return rows.map((j) => ({
-      ...j,
-      inProgressRunsCount: counts.get(j.id) ?? 0,
-      lastRunResult: results.get(j.id)?.result ?? null,
-      runsOnMobile: isAssistantJobMode(j.syncDeps?.modeName),
-      needsSetup: index ? manifestNeedsSetup(j.syncDeps, index) : false,
-      incompleteSetup: index
+    const withAgents = jobAgentRepo.jobIdsWithAgents(userId)
+    return rows.map((j) => {
+      const incompleteSetup = index
         ? unresolvableAgentLabels(j.syncDeps, index, serverUrl).length > 0
         : false
-    }))
+      return {
+        ...j,
+        inProgressRunsCount: counts.get(j.id) ?? 0,
+        lastRunResult: results.get(j.id)?.result ?? null,
+        runsOnMobile: isAssistantJobMode(j.syncDeps?.modeName),
+        needsSetup: index ? manifestNeedsSetup(j.syncDeps, index) : false,
+        incompleteSetup,
+        noAgent: isAgentlessJob(j, withAgents.has(j.id) ? 1 : 0, incompleteSetup)
+      }
+    })
   },
 
   getDetail(userId: string, jobId: string): JobDetail {
@@ -209,7 +223,8 @@ export const jobService = {
       : false
     const lastRunResult = jobRunsRepo.latestRunResults(userId, jobId).get(jobId)?.result ?? null
     const runsOnMobile = isAssistantJobMode(job.syncDeps?.modeName)
-    return { ...job, agentIds, mcpProviderIds, recentRuns, needsSetup, incompleteSetup, lastRunResult, runsOnMobile }
+    const noAgent = isAgentlessJob(job, agentIds.length, incompleteSetup)
+    return { ...job, agentIds, mcpProviderIds, recentRuns, needsSetup, incompleteSetup, lastRunResult, runsOnMobile, noAgent }
   },
 
   /**
@@ -438,22 +453,18 @@ export const jobService = {
    * up the persisted state so the stream-completion hook can flip the run
    * status when the first assistant turn finishes.
    *
-   * The same `newChatRouter` decision the new-chat composer makes routes the
-   * run. One agent and no MCPs binds that agent as the chat's root (`direct`);
-   * several agents make a chat the user routes by hand (`human`); agents mixed
-   * with MCP servers need the model to coordinate.
+   * Jobs are agents-first, and `jobRouting` (`shared/jobRouting.ts`) routes
+   * the run: one agent and no MCPs binds that agent as the chat's root
+   * (`direct`); several agents, or agents with MCP servers, make a coordinated
+   * chat conducted by the first agent in the job's order that can conduct, or
+   * by the hidden Default runtime when none can (all remote). A run is
+   * unattended, so the `human` router a multi-agent chat may use is never
+   * produced. A job with no agent is refused (`no_agent`) before anything is
+   * written; the job's chat mode, if a legacy one is stored, is not used.
    *
-   * A `human` run addresses **one** of the job's agents — the first of
-   * `jobAgentRepo.listAgentIds`, which is stable but arbitrary, because
-   * `job_agents` records no order (see its own docstring). That is honest
-   * rather than ideal: a run is one prompt, so it has to pick somebody, and the
-   * user routes the rest of the conversation in the chat it spawns. Phase 5
-   * replaces this with a task, which is where a job that means to address a
-   * particular agent will be able to say so.
-   *
-   * `agentId` in the return is who the **first message** goes to, null when
-   * that is the local model. Phase 5 replaces this with a task, so nothing more
-   * elaborate is attempted here.
+   * `agentId` in the return is who the **first message** goes to — the root
+   * agent, or null when the Default runtime conducts, which is the only case
+   * the renderer stamps a default mode on. `modeId` is always null.
    */
   executeLocal(
     userId: string,

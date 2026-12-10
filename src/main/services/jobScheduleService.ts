@@ -4,14 +4,14 @@ import { getDb } from '../db/client'
 import { jobsRepo, jobAgentRepo, jobMcpRepo, type JobRow } from '../db/jobs'
 import { localScheduleRepo, type ScheduleBindingRow, type ScheduleOccurrenceRow } from '../db/localSchedules'
 import { agentRepo } from '../db/agents'
-import { chatModeRepo } from '../db/chatModes'
 import { mcpProviderRepo } from '../db/mcpProviders'
 import { taskRuntimeRepo } from '../db/taskRuntimes'
 import { scriptRuntimeRepo } from '../db/scriptRuntimes'
 import { taskRepo } from '../db/tasks'
 import { jobRuntimeDefinition } from '../tasks/jobRuntimeDefinition'
 import { nextScheduleOccurrence, scheduleMinute, scheduleTimezone, parseScheduleCron } from '../tasks/scheduleCron'
-import { normalizeScheduleEditorMetadata } from '../../shared/scheduleTemplates'
+import { normalizeScheduleEditorMetadata, scheduleTimingName, type ScheduleEditorMetadata } from '../../shared/scheduleTemplates'
+import { routeJob } from './jobExecution/routing'
 import { canScheduleJob, type LocalJobScheduleSnapshot, type JobScheduleSaveInput, type JobScheduleMutationInput, type JobScheduleEnableInput } from '../../shared/localJobSchedules'
 import type { LocalJobScheduleDefinition, LocalScheduleHistoryInput, LocalScheduleStopInput } from '../../shared/localSchedules'
 import { localScheduleService, occurrenceDto, reconcileOccurrence } from './localScheduleService'
@@ -20,6 +20,7 @@ import { runExecutionService, type RunScope } from './runExecutionService'
 import { taskRuntimeService } from './taskRuntimeService'
 import { taskService } from './taskService'
 import { jobRunsOnMobile } from './jobExecution/mobileOnly'
+import { jobHasNoAgent, SCHEDULE_NO_AGENT_MESSAGE } from './jobExecution/noAgent'
 import { ASSISTANT_JOB_MODE_LABEL } from '../../shared/jobMode'
 import { createLogger } from '../logger/logger'
 
@@ -27,11 +28,11 @@ const logger = createLogger('job-schedule')
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-type JobBinding = Omit<ScheduleBindingRow, 'definition'> & { definition: LocalJobScheduleDefinition }
+export type JobBinding = Omit<ScheduleBindingRow, 'definition'> & { definition: LocalJobScheduleDefinition }
 const isJobBinding = (row: ScheduleBindingRow): row is JobBinding => row.definition.executionType === 'job'
 const pending = new Set<string>()
 /** A Job mobile runs as the Assistant never runs here, so it is not scheduled here either. */
-export const SCHEDULE_ON_MOBILE_MESSAGE = 'This Job runs on mobile as the Assistant. Pick a desktop mode in Edit to schedule it here.'
+export const SCHEDULE_ON_MOBILE_MESSAGE = "This Job runs on mobile as the Assistant, so it can't be scheduled on this device."
 
 /** Include attachments: changing tools/participants is an execution change too. */
 export function jobScheduleRevision(job: JobRow): string {
@@ -70,16 +71,86 @@ function jobProblem(scope: RunScope, binding: JobBinding): string | null {
     return null
   } catch (error) { return message(error) }
 }
+/** Who answers an ordinary job's run, as `jobRouting` decides it for the executor. */
+function ordinaryRouting(scope: RunScope, job: JobRow): string {
+  if (jobRunsOnMobile(job)) return ASSISTANT_JOB_MODE_LABEL
+  const { routing, rows } = routeJob(scope, jobAgentRepo.listAgentIds(job.id), jobMcpRepo.listProviderIds(job.id))
+  const name = (id: string | null) => (id && rows.get(id)?.name) || 'Unavailable agent'
+  if (routing.router === 'none') return 'No agent'
+  if (routing.router === 'direct') return `Direct to ${name(routing.rootAgentId)}`
+  return routing.rootAgentId ? `Coordinated by ${name(routing.rootAgentId)}` : 'Coordinated by the Default runtime'
+}
 function summary(scope: RunScope, job: JobRow): string {
   const agents = job.router === 'script' && job.script
     ? Object.entries(job.script.agents).map(([alias, descriptor]) => descriptor.name || alias)
     : jobAgentRepo.listAgentIds(job.id).map(id => (agentRepo.getOwned(scope.settingsUserId, id) ?? agentRepo.getOwned(scope.profileUserId, id))?.name ?? 'Unavailable agent')
   const tools = jobMcpRepo.listProviderIds(job.id).map(id => mcpProviderRepo.getOwned(scope.settingsUserId, id)?.name ?? 'Unavailable tool')
-  const mode = jobRunsOnMobile(job) ? ASSISTANT_JOB_MODE_LABEL
-    : job.modeId ? chatModeRepo.getOwned(scope.settingsUserId, job.modeId)?.name ?? 'Unavailable chat mode' : 'Default chat mode'
   const routing = job.router === 'script' ? 'Script Job' : job.router === 'coordinator' ? 'Coordinator Job' : 'Ordinary Job'
+  const route = job.router ? [] : [ordinaryRouting(scope, job)]
   const budget = job.router ? `${job.budget?.maxRounds ?? 20} turns / ${job.budget?.maxMinutes ?? 60} minutes` : 'Same routing and turn controls as Run'
-  return `${routing} · Agents: ${agents.join(', ') || 'none'} · Tools: ${tools.join(', ') || 'none'} · ${mode} · ${budget}`
+  return [routing, `Agents: ${agents.join(', ') || 'none'}`, `Tools: ${tools.join(', ') || 'none'}`, ...route, budget].join(' · ')
+}
+
+/** What a job schedule is set to, whoever writes it: the Schedules tab or the job form. */
+export interface JobScheduleWrite {
+  name: string
+  cron: string
+  timezone: string
+  enabled: boolean
+  editorMetadata?: ScheduleEditorMetadata | null
+  inline?: boolean
+}
+
+/**
+ * Validate and write one job schedule, opening only a savepoint of its own so
+ * the job form's transaction can roll it back with the job. The caller has
+ * checked the job is schedulable here and that `prior`, if any, is current.
+ */
+export function writeJobSchedule(scope: RunScope, job: JobRow, prior: JobBinding | undefined, input: JobScheduleWrite, now: number): string {
+  const jobRevision = jobScheduleRevision(job)
+  if (typeof input.name !== 'string' || !input.name.trim() || input.name !== input.name.trim() || input.name.length > 255) throw new Error('Enter a schedule name of 1–255 characters without surrounding spaces.')
+  if (typeof input.enabled !== 'boolean' || typeof input.cron !== 'string' || typeof input.timezone !== 'string') throw new Error('The schedule form is invalid.')
+  const cron = input.cron.trim().replace(/\s+/g, ' '), timezone = scheduleTimezone(input.timezone)
+  const nextDueAt = nextScheduleOccurrence(cron, timezone, now)
+  const editorMetadata = normalizeScheduleEditorMetadata(input.editorMetadata, cron)
+  if (input.editorMetadata && !editorMetadata) throw new Error('The selected days and hours do not match this schedule.')
+  if (rows(scope, job.id).some(row => row.name === input.name && row.id !== prior?.id)) throw new Error('Schedule names must be unique within this Job.')
+  const inline = input.inline ?? prior?.definition.inline === true
+  if (inline && rows(scope, job.id).some(row => row.definition.inline && row.id !== prior?.id)) throw new Error('This Job already has a schedule set in its form.')
+  const definition: LocalJobScheduleDefinition = { executionType: 'job', jobId: job.id, jobTitle: job.title, jobRevision, prompt: job.prompt, name: input.name, cron, timezone,
+    ...(inline ? { inline: true as const } : {}) }
+  const id = prior?.id ?? nanoid()
+  getDb().transaction(() => {
+    localScheduleRepo.save({ id, userId: scope.profileUserId, manifestId: `job:${job.id}`, name: input.name,
+      definition, revision: nanoid(), jobId: job.id, jobFingerprint: jobRevision, jobIds: [job.id], enabled: input.enabled, reason: null,
+      watermark: Math.max(prior?.watermark ?? -Infinity, Math.floor(now / 60000)), nextDueAt: input.enabled ? nextDueAt : null,
+      enabledSince: input.enabled ? now : null, lastAttemptAt: prior?.lastAttemptAt ?? null, lastCompletedAt: prior?.lastCompletedAt ?? null,
+      cursorVersion: (prior?.cursorVersion ?? 0) + 1, editorMetadata })
+  })
+  return id
+}
+
+/** The job's schedule set in its form, if it has one. */
+export function inlineJobSchedule(scope: RunScope, jobId: string): JobBinding | undefined {
+  return rows(scope, jobId).find(row => row.definition.inline === true)
+}
+
+/** A schedule name unused in this job: `base`, else `base (2)`, `base (3)`… */
+export function uniqueJobScheduleName(scope: RunScope, jobId: string, base: string, exceptId?: string): string {
+  const taken = new Set(rows(scope, jobId).filter(row => row.id !== exceptId).map(row => row.name))
+  if (!taken.has(base)) return base
+  for (let n = 2; ; n++) if (!taken.has(`${base} (${n})`)) return `${base} (${n})`
+}
+
+/** The name the form gives an inline schedule: its timing (`scheduleTimingName`). */
+export function inlineScheduleLabel(cron: string, editorMetadata: unknown): string {
+  return scheduleTimingName(cron, editorMetadata)
+}
+
+/** Refuse to schedule a job that cannot run here. Existing schedules stay; `check` skips them. */
+function refuseUnschedulable(scope: RunScope, job: JobRow): void {
+  if (jobRunsOnMobile(job)) throw new Error(SCHEDULE_ON_MOBILE_MESSAGE)
+  if (jobHasNoAgent(scope, job)) throw new Error(SCHEDULE_NO_AGENT_MESSAGE)
 }
 
 export const jobScheduleService = {
@@ -91,6 +162,7 @@ export const jobScheduleService = {
         const last = localScheduleRepo.latest(scope.profileUserId, row.id)
         return { profileUserId: scope.profileUserId, name: row.name, cron: row.definition.cron, timezone: row.definition.timezone,
           prompt: job.prompt, revision: row.revision, problem, editorMetadata: normalizeScheduleEditorMetadata(row.editorMetadata, row.definition.cron),
+          ...(row.definition.inline ? { inline: true } : {}),
           binding: { id: row.id, enabled: row.enabled && !problem, reason: problem ?? row.reason, jobId,
             nextDueAt: row.nextDueAt, last: last ? occurrenceDto(last) : null } }
       }) }
@@ -99,25 +171,12 @@ export const jobScheduleService = {
   save(scope: RunScope, input: JobScheduleSaveInput, now = Date.now()): LocalJobScheduleSnapshot {
     assertScope(scope, input)
     const job = requireJob(scope, input.jobId), jobRevision = jobScheduleRevision(job)
-    // `enable` saves through here too. Existing schedules stay; `check` skips them.
-    if (jobRunsOnMobile(job)) throw new Error(SCHEDULE_ON_MOBILE_MESSAGE)
+    // `enable` saves through here too.
+    refuseUnschedulable(scope, job)
     if (jobRevision !== input.jobRevision) throw new Error('The Job changed a moment ago. Try again.')
-    if (typeof input.name !== 'string' || !input.name.trim() || input.name !== input.name.trim() || input.name.length > 255) throw new Error('Enter a schedule name of 1–255 characters without surrounding spaces.')
-    if (typeof input.enabled !== 'boolean' || typeof input.cron !== 'string' || typeof input.timezone !== 'string') throw new Error('The schedule form is invalid.')
-    const cron = input.cron.trim().replace(/\s+/g, ' '), timezone = scheduleTimezone(input.timezone)
-    const nextDueAt = nextScheduleOccurrence(cron, timezone, now)
-    const editorMetadata = normalizeScheduleEditorMetadata(input.editorMetadata, cron)
-    if (input.editorMetadata && !editorMetadata) throw new Error('The selected days and hours do not match this schedule.')
     const prior = input.id ? reviewedBinding(scope, { ...input, id: input.id, revision: input.revision ?? null }) : undefined
-    if (rows(scope, job.id).some(row => row.name === input.name && row.id !== prior?.id)) throw new Error('Schedule names must be unique within this Job.')
-    const definition: LocalJobScheduleDefinition = { executionType: 'job', jobId: job.id, jobTitle: job.title, jobRevision, prompt: job.prompt, name: input.name, cron, timezone }
-    getDb().transaction(() => {
-      localScheduleRepo.save({ id: prior?.id ?? nanoid(), userId: scope.profileUserId, manifestId: `job:${job.id}`, name: input.name,
-        definition, revision: nanoid(), jobId: job.id, jobFingerprint: jobRevision, jobIds: [job.id], enabled: input.enabled, reason: null,
-        watermark: Math.max(prior?.watermark ?? -Infinity, Math.floor(now / 60000)), nextDueAt: input.enabled ? nextDueAt : null,
-        enabledSince: input.enabled ? now : null, lastAttemptAt: prior?.lastAttemptAt ?? null, lastCompletedAt: prior?.lastCompletedAt ?? null,
-        cursorVersion: (prior?.cursorVersion ?? 0) + 1, editorMetadata })
-    })
+    // An edit from the tab keeps the form's marker (`writeJobSchedule` carries it from `prior`).
+    writeJobSchedule(scope, job, prior, { name: input.name, cron: input.cron, timezone: input.timezone, enabled: input.enabled, editorMetadata: input.editorMetadata }, now)
     return this.list(scope, job.id)
   },
 
@@ -166,7 +225,7 @@ export const jobScheduleService = {
       if (observed <= binding.watermark) continue
       if (binding.nextDueAt == null || binding.nextDueAt > observedAt) { localScheduleRepo.observe(scope.profileUserId, binding.id, observed); continue }
       if (pending.has(binding.id)) continue
-      if (skipMobileOnlyJob(scope, binding, observedAt)) continue
+      if (skipUnrunnableJob(scope, binding, observedAt)) continue
       pending.add(binding.id)
       due.push(admit(scope, binding, current, now, observedAt).finally(() => pending.delete(binding.id)))
     }
@@ -175,18 +234,21 @@ export const jobScheduleService = {
 }
 
 /**
- * A due occurrence of a job mobile runs as the Assistant is passed over, not
- * failed: no task, run or occurrence row, just the cursor moved to the next
- * occurrence so the skip is logged once per occurrence rather than every check.
- * `prepareScheduledJob` refuses the same job as a backstop.
+ * A due occurrence of a job that cannot run here — one mobile runs as the
+ * Assistant, or a local job with no agent — is passed over, not failed: no
+ * task, run or occurrence row, just the cursor moved to the next occurrence so
+ * the skip is logged once per occurrence rather than every check.
+ * `prepareScheduledJob` refuses the same jobs as a backstop.
  */
-function skipMobileOnlyJob(scope: RunScope, binding: JobBinding, observedAt: number): boolean {
+function skipUnrunnableJob(scope: RunScope, binding: JobBinding, observedAt: number): boolean {
   const job = jobsRepo.getById(scope.profileUserId, binding.jobId)
-  if (!job || !jobRunsOnMobile(job)) return false
+  if (!job) return false
+  const why = jobRunsOnMobile(job) ? 'runs on mobile as the Assistant' : jobHasNoAgent(scope, job) ? 'has no agent' : null
+  if (!why) return false
   const minute = scheduleMinute(parseScheduleCron(binding.definition.cron), binding.definition.timezone, binding.nextDueAt!)
   const nextDueAt = nextScheduleOccurrence(binding.definition.cron, binding.definition.timezone, observedAt, minute.civilKey)
   localScheduleRepo.claim(binding, nextDueAt, observedAt)
-  logger.info('skipped a scheduled job that runs on mobile as the Assistant', { jobId: job.id, bindingId: binding.id })
+  logger.info(`skipped a scheduled job that ${why}`, { jobId: job.id, bindingId: binding.id })
   return true
 }
 

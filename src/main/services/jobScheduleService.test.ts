@@ -16,6 +16,7 @@ vi.mock('./taskRuntimeService', () => ({ taskRuntimeService: { cancel: vi.fn() }
 vi.mock('./runExecutionService', () => ({ runExecutionService: { isRunning: () => false, cancelChat: vi.fn() } }))
 vi.mock('./taskService', () => ({ taskService: { setStatus: vi.fn() } }))
 const { jobScheduleService, jobScheduleRevision, SCHEDULE_ON_MOBILE_MESSAGE } = await import('./jobScheduleService')
+const { SCHEDULE_NO_AGENT_MESSAGE } = await import('./jobExecution/noAgent')
 const { localScheduleService } = await import('./localScheduleService')
 const { localScheduleRepo } = await import('../db/localSchedules')
 const { jobsRepo, jobRunsRepo, jobAgentRepo, jobMcpRepo } = await import('../db/jobs')
@@ -50,6 +51,9 @@ const check = (at: number) => jobScheduleService.check(scope, () => true, () => 
 beforeEach(() => {
   state.database = createTestDatabase()
   const created = jobsRepo.create(USER, { type: 'local', title: 'Source job', prompt: 'Read the original {{literal}} prompt.' })
+  // Jobs are agents-first: an agentless one cannot be scheduled.
+  state.database.raw.prepare("INSERT INTO agents (id,user_id,name,protocol,enabled,created_at) VALUES ('base',?,'Base','acp',1,1)").run(USER)
+  jobAgentRepo.setAgentIds(created.id, ['base'])
   job = jobsRepo.getById(USER, created.id)!
   state.prepare.mockReset().mockImplementation(async (_scope, source) => () => prepareRows(source))
   state.launch.mockReset().mockImplementation(() => { expect(state.database!.sqlite.inTransaction).toBe(false) })
@@ -288,6 +292,7 @@ describe('device-local Job schedules', () => {
     taskRunnersByChat.clear()
     taskRepo.update(USER, receipt.taskId!, { executor: 'desktop', executorDevice: 'another-device' })
     const created = jobsRepo.create(USER, { type: 'local', title: 'Another Job', prompt: 'Independent work' })
+    jobAgentRepo.setAgentIds(created.id, ['base'])
     job = jobsRepo.getById(USER, created.id)!
     const unrelated = save()
     await check(Date.parse('2026-09-15T08:00:00Z'))
@@ -335,5 +340,56 @@ describe('device-local Job schedules', () => {
     expect(() => jobScheduleService.enable(scope, { ...mutation(saved), jobRevision: input().jobRevision }, BASE)).toThrow(SCHEDULE_ON_MOBILE_MESSAGE)
     expect(localScheduleRepo.list(USER)).toHaveLength(1)
     expect(localScheduleRepo.get(USER, saved.id)?.enabled).toBe(false)
+  })
+
+  it('refuses a new schedule or turning one on for a Job with no agent', () => {
+    const saved = save({ enabled: false })
+    jobAgentRepo.setAgentIds(job.id, [])
+    job = jobsRepo.getById(USER, job.id)!
+    expect(jobScheduleService.list(scope, job.id).jobSummary).toContain('No agent')
+    expect(() => jobScheduleService.save(scope, input({ name: 'Another' }), BASE)).toThrow(SCHEDULE_NO_AGENT_MESSAGE)
+    expect(() => jobScheduleService.enable(scope, { ...mutation(saved), jobRevision: input().jobRevision }, BASE)).toThrow(SCHEDULE_NO_AGENT_MESSAGE)
+    expect(localScheduleRepo.list(USER)).toHaveLength(1)
+    expect(localScheduleRepo.get(USER, saved.id)?.enabled).toBe(false)
+  })
+
+  it('skips a due occurrence of a Job with no agent, quietly and once, with no task or run', async () => {
+    const saved = save()
+    // A schedule from before its agent went (a legacy job), re-reviewed so the
+    // revision check does not disable it first: the skip is what is left.
+    jobAgentRepo.setAgentIds(job.id, [])
+    job = jobsRepo.getById(USER, job.id)!
+    localScheduleRepo.save({ ...saved, definition: { ...saved.definition, jobRevision: jobScheduleRevision(job) } as typeof saved.definition })
+    await check(Date.parse('2026-09-14T08:00:00Z'))
+    await check(Date.parse('2026-09-14T08:00:00Z'))
+    expect(state.prepare).not.toHaveBeenCalled()
+    expect(localScheduleRepo.occurrences(USER, saved.id)).toEqual([])
+    expect(jobRunsRepo.listByJob(USER, job.id)).toEqual([])
+    expect(taskRepo.list(USER).filter(task => task.jobId === job.id)).toEqual([])
+    expect(localScheduleRepo.get(USER, saved.id)).toMatchObject({ enabled: true, reason: null, nextDueAt: Date.parse('2026-09-15T08:00:00Z') })
+  })
+
+  it('describes routing instead of a chat mode in the summary', () => {
+    const raw = state.database!.raw
+    raw.prepare("INSERT INTO agents (id,user_id,name,protocol,enabled,source,created_at) VALUES ('remote',?,'Remote','a2a',1,'remote',1)").run(USER)
+    raw.prepare("INSERT INTO agents (id,user_id,name,protocol,enabled,source,created_at) VALUES ('folder',?,'Folder','acp',1,'folder',1)").run(USER)
+    expect(jobScheduleService.list(scope, job.id).jobSummary).toContain('Direct to Base')
+    expect(jobScheduleService.list(scope, job.id).jobSummary).not.toMatch(/chat mode/i)
+    jobAgentRepo.setAgentIds(job.id, ['remote', 'folder'])
+    expect(jobScheduleService.list(scope, job.id).jobSummary).toContain('Coordinated by Folder')
+    jobAgentRepo.setAgentIds(job.id, ['remote', 'base'])
+    expect(jobScheduleService.list(scope, job.id).jobSummary).toContain('Coordinated by the Default runtime')
+  })
+
+  it('keeps the form\'s inline marker when the Schedules tab edits that schedule', () => {
+    const saved = save()
+    localScheduleRepo.save({ ...saved, definition: { ...saved.definition, inline: true } as typeof saved.definition })
+    const marked = localScheduleRepo.get(USER, saved.id)!
+    expect(jobScheduleService.list(scope, job.id).items[0].inline).toBe(true)
+    save({ id: marked.id, revision: marked.revision, name: 'Renamed in the tab', cron: '0 9 * * 1-5' })
+    expect(localScheduleRepo.get(USER, saved.id)?.definition).toMatchObject({ inline: true, cron: '0 9 * * 1-5' })
+    // A second schedule from the tab is an ordinary one.
+    save({ name: 'Another' })
+    expect(jobScheduleService.list(scope, job.id).items.filter(item => item.inline)).toHaveLength(1)
   })
 })
