@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/app'
+import { addAgentRoot, createFolderAgent } from '../fixtures/seed'
 import type { RunEvent } from '../../src/shared/runEvents'
 
 /**
@@ -40,18 +41,26 @@ test('A1 the renderer receives a plain Error: no code, a one-line stack', async 
 
 test('A2 a fixed site shows a plain sentence with no channel or class name', async ({ cinna }) => {
   await cinna.skipOnboarding()
+  const root = await addAgentRoot(cinna)
+  const agent = await createFolderAgent(cinna, root, 'Wire Agent')
+  await cinna.relaunch()
+  await cinna.skipOnboarding()
   const { page } = cinna
-  await page.evaluate(() =>
-    window.api.jobs.create({ type: 'local', title: 'Editable', prompt: 'Do the thing.' })
-  )
   await page.getByRole('button', { name: 'Jobs', exact: true }).click()
-  await page.getByText('Editable', { exact: true }).click()
-  await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  const title = page.getByRole('textbox').first()
-  await title.fill('')
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.getByRole('button', { name: 'New job', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Editable')
+  await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('Do the thing.')
+  await page.getByRole('button', { name: 'Add agent', exact: true }).click()
+  const picker = page.getByRole('dialog', { name: 'Add agent', exact: true })
+  await picker.getByRole('button').filter({ hasText: 'Wire Agent' }).click()
+  await picker.getByRole('button', { name: 'Close', exact: true }).click()
+  // The form still lists the agent when main finds it switched off, so Create
+  // reaches main's refusal (`no_agent`) — a sentence main chose.
+  const off = await page.evaluate((id) => window.api.agents.setEnabled(id, false), agent.id)
+  expect(off.success).toBe(true)
+  await page.getByRole('button', { name: 'Create job', exact: true }).click()
   const alert = page.getByRole('alert')
-  await expect(alert).toHaveText('Title is required')
+  await expect(alert).toHaveText('Add an agent to run this job.')
   await expect(alert).not.toContainText('Error invoking remote method')
   await expect(alert).not.toContainText('JobError')
 })

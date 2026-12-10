@@ -62,20 +62,16 @@ test('D3 the job agent picker groups a folder agent under Local with the LOCAL-F
   await cinna.skipOnboarding()
   const root = await addAgentRoot(cinna)
   const agent = await createFolderAgent(cinna, root, 'Invoice Reader')
-  await cinna.page.evaluate(() =>
-    window.api.jobs.create({ type: 'local', title: 'Pick me', prompt: 'Read the invoices.' })
-  )
   // The picker reads the same agent query as the composer; seeded over IPC,
   // the agent is not in it until the renderer starts again.
   await cinna.relaunch()
   await cinna.skipOnboarding()
   const { page } = cinna
   await page.getByRole('button', { name: 'Jobs', exact: true }).click()
-  await page.getByText('Pick me', { exact: true }).click()
-  await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('button', { name: 'New job', exact: true }).click()
+  await page.getByRole('button', { name: 'Add agent', exact: true }).click()
 
-  const dialog = page.getByRole('dialog', { name: 'Agents & Connectors' })
+  const dialog = page.getByRole('dialog', { name: 'Add agent', exact: true })
   await expect(dialog).toBeVisible()
   await expect(dialog.getByText('Local', { exact: true })).toBeVisible()
   const card = dialog.getByRole('button').filter({ hasText: agent.name })
