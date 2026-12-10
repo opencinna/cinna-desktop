@@ -5,6 +5,7 @@ import {
   CAPABILITY_VIEWS,
   disabledCapabilityOnScreen,
   isSidebarTabEnabled,
+  navigate,
   type ActiveView,
   type SidebarTab
 } from '../../stores/ui.store'
@@ -100,8 +101,10 @@ export function SidebarTabs(): React.JSX.Element {
     const stash = useUIStore.getState().dashboardChatsStash
     const lastChatId = stash ? stash.chatId : useChatStore.getState().activeChatId
     const chat = chats?.find((c) => c.id === lastChatId) ?? chats?.[0]
-    setActiveView('chat')
-    setActiveChatId(chat?.id ?? null)
+    navigate(() => {
+      setActiveView('chat')
+      setActiveChatId(chat?.id ?? null)
+    })
   }
 
   const handleSwitchTab = (target: SidebarTab): void => {

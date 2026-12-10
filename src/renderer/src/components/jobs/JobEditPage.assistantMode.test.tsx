@@ -1,74 +1,99 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { JobDetailData } from '../../../../shared/jobs'
 
 /**
- * The edit page's Back and Save for a job mobile runs as the Assistant. A mode
- * pick held for its confirm must not be dropped by Back without the question.
+ * The edit page of a job mobile runs as the Assistant. Save applies its title,
+ * description and prompt only — no schedule key, so main leaves its schedules
+ * alone — and Back over an edit asks before dropping it.
  */
 
-const update = vi.hoisted(() => ({ mutate: vi.fn(), mutateAsync: vi.fn() }))
-vi.hoisted(() => { (window as unknown as { api: unknown }).api = { app: { setTheme: async () => undefined } } })
+const saveLocal = vi.hoisted(() => ({ mutateAsync: vi.fn(), isPending: false }))
+const list = vi.hoisted(() => vi.fn())
+vi.hoisted(() => {
+  ;(window as unknown as { api: unknown }).api = {
+    app: { setTheme: async () => undefined },
+    jobSchedules: { list }
+  }
+})
 
 const job = {
   id: 'job-1', title: 'Morning brief', description: null, prompt: 'Summarise my day', type: 'local',
-  modeId: null, runsOnMobile: true, needsSetup: false, incompleteSetup: false, agentIds: [], mcpProviderIds: [], recentRuns: []
+  modeId: null, runsOnMobile: true, needsSetup: false, incompleteSetup: false, noAgent: false,
+  agentIds: [], mcpProviderIds: [], recentRuns: []
 } as unknown as JobDetailData
 
 vi.mock('../../hooks/useJobs', () => ({
   useJob: () => ({ data: job, isLoading: false }),
   useDeleteJob: () => ({ mutate: vi.fn(), isPending: false }),
-  useUpdateJob: () => update,
-  useSetJobMcps: () => ({ mutate: vi.fn() }),
-  useSetJobAgents: () => ({ mutate: vi.fn() })
+  useSaveLocalJob: () => saveLocal
 }))
 vi.mock('../../hooks/useAgents', () => ({ useAgents: () => ({ data: [] }) }))
-vi.mock('../../hooks/useChatModes', () => ({
-  useChatModes: () => ({ data: [{ id: 'm2', name: 'Deep work', isDefault: false, colorPreset: 'slate' }] })
-}))
 vi.mock('../../hooks/useMcp', () => ({ useMcpProviders: () => ({ data: [] }) }))
-vi.mock('../../hooks/useCinna', () => ({ useCinnaAgents: () => ({ data: [] }) }))
 
 const { JobEditPage } = await import('./JobEditPage')
 const { useUIStore } = await import('../../stores/ui.store')
 
-const dialog = (): HTMLElement | null => screen.queryByRole('dialog', { name: 'Make this a desktop job' })
+function renderPage(): void {
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <JobEditPage />
+    </QueryClientProvider>
+  )
+}
 
 beforeEach(() => {
-  update.mutate.mockReset()
-  update.mutateAsync.mockReset().mockResolvedValue(undefined)
+  saveLocal.mutateAsync.mockReset().mockResolvedValue(job)
+  list.mockReset()
   useUIStore.setState({ activeJobId: 'job-1', activeView: 'job-edit' })
 })
 
-describe('leaving the edit page of an Assistant job', () => {
-  it('asks before Back drops a held mode pick, and Cancel stays on the page', async () => {
-    render(<JobEditPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Deep work' }))
+describe('editing a job mobile runs as the Assistant', () => {
+  it('saves only what it runs, with no schedule, and goes back to the job', async () => {
+    renderPage()
+    expect(screen.getByText('Runs on mobile as the Assistant.')).toBeTruthy()
+    fireEvent.change(screen.getByPlaceholderText('The message that will be sent at the start of each run'), {
+      target: { value: 'Summarise my day and the weather' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(useUIStore.getState().activeView).toBe('job-detail'))
+    const [{ jobId, input }] = saveLocal.mutateAsync.mock.calls[0]
+    expect(jobId).toBe('job-1')
+    expect(input).toMatchObject({ title: 'Morning brief', prompt: 'Summarise my day and the weather', description: null })
+    expect('schedule' in input).toBe(false)
+    // No When section, so its schedules are not even read.
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('leaves at once with nothing changed', () => {
+    renderPage()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    await waitFor(() => expect(dialog()).not.toBeNull())
-    // Only the confirm's own button shows progress; Save is not left spinning.
-    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(dialog()).toBeNull())
+    expect(screen.queryByRole('dialog', { name: 'Discard changes?' })).toBeNull()
+    expect(useUIStore.getState().activeView).toBe('job-detail')
+    expect(saveLocal.mutateAsync).not.toHaveBeenCalled()
+  })
+
+  it('asks before Back drops an edit, and Discard leaves without saving', () => {
+    renderPage()
+    fireEvent.change(screen.getByPlaceholderText('What does this job do?'), { target: { value: 'Evening brief' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    const dialog = screen.getByRole('dialog', { name: 'Discard changes?' })
     expect(useUIStore.getState().activeView).toBe('job-edit')
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(update.mutateAsync).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Discard' }))
+    expect(useUIStore.getState().activeView).toBe('job-detail')
+    expect(saveLocal.mutateAsync).not.toHaveBeenCalled()
   })
 
-  it('saves and leaves when the confirm is accepted', async () => {
-    render(<JobEditPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Deep work' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    await waitFor(() => expect(dialog()).not.toBeNull())
-    fireEvent.click(screen.getByRole('button', { name: 'Make desktop job' }))
-    await waitFor(() => expect(useUIStore.getState().activeView).toBe('job-detail'))
-    expect(update.mutateAsync).toHaveBeenCalledWith({ jobId: 'job-1', patch: { modeId: 'm2' } })
-  })
-
-  it('leaves at once with nothing held', async () => {
-    render(<JobEditPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    await waitFor(() => expect(useUIStore.getState().activeView).toBe('job-detail'))
-    expect(dialog()).toBeNull()
+  it('keeps the edit and says why when the save is refused', async () => {
+    saveLocal.mutateAsync.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'job:save-local': JobError: This job is no longer available.")
+    )
+    renderPage()
+    fireEvent.change(screen.getByPlaceholderText('What does this job do?'), { target: { value: 'Evening brief' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('This job is no longer available.'))
+    expect(useUIStore.getState().activeView).toBe('job-edit')
+    expect((screen.getByPlaceholderText('What does this job do?') as HTMLInputElement).value).toBe('Evening brief')
   })
 })

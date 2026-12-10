@@ -66,10 +66,12 @@ beforeEach(() => {
 })
 
 describe('the job page for a job mobile runs as the Assistant', () => {
-  it('names the Assistant as its mode, not the default mode', () => {
+  it('says it runs on mobile as the Assistant, and names no chat mode', () => {
     render(<JobDetail />)
     const details = screen.getByRole('complementary', { name: 'Details' })
-    expect(details.textContent).toContain('Assistant (runs on mobile)')
+    expect(details.textContent).toContain('Runs on')
+    expect(details.textContent).toContain('Mobile, as the Assistant')
+    expect(details.textContent).not.toContain('Chat mode')
     expect(details.textContent).not.toContain('Everyday')
   })
 
@@ -97,5 +99,29 @@ describe('the job page for a job mobile runs as the Assistant', () => {
     render(<JobDetail />)
     fireEvent.click(screen.getByRole('tab', { name: 'Schedules' }))
     expect(schedulesProps.current).toMatchObject({ jobId: 'job-1', runsOnMobile: true })
+  })
+})
+
+describe('the job page for a job with no agent', () => {
+  const NO_AGENT = 'Add an agent to run this job.'
+
+  it('disables Run and says why, beside it and in its tooltip', () => {
+    jobState.current = job({ runsOnMobile: false, noAgent: true, modeId: 'm1' })
+    render(<JobDetail />)
+    expect(runButton().disabled).toBe(true)
+    expect(runButton().parentElement?.getAttribute('title')).toBe(NO_AGENT)
+    expect(document.getElementById(runButton().getAttribute('aria-describedby')!)?.textContent).toBe(NO_AGENT)
+    expect(screen.getByRole('alert').textContent).toBe('')
+    fireEvent.click(runButton())
+    expect(exec.mutate).not.toHaveBeenCalled()
+    // No routing is claimed for a job that cannot run.
+    expect(screen.getByRole('complementary', { name: 'Details' }).textContent).not.toContain('Routing')
+  })
+
+  it('hands its Schedules tab that the job has no agent', () => {
+    jobState.current = job({ runsOnMobile: false, noAgent: true })
+    render(<JobDetail />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Schedules' }))
+    expect(schedulesProps.current).toMatchObject({ jobId: 'job-1', runsOnMobile: false, noAgent: true })
   })
 })

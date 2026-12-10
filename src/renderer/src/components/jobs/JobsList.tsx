@@ -1,7 +1,6 @@
 import { FolderPlus, Plus } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import {
-  useCreateJob,
   useCreateJobFolder,
   useJobFolders,
   useJobList,
@@ -9,6 +8,7 @@ import {
   useReorderJobs
 } from '../../hooks/useJobs'
 import { useAuthStore } from '../../stores/auth.store'
+import { useUIStore } from '../../stores/ui.store'
 import type { JobData, JobFolderData } from '../../../../shared/jobs'
 import { JobItem } from './JobItem'
 import { JobFolderRow } from './JobFolderRow'
@@ -19,7 +19,6 @@ import { JobsDragContext, type JobsDrag } from './dragContext'
 export function JobsList(): React.JSX.Element {
   const { data: jobs, isLoading } = useJobList()
   const { data: folders } = useJobFolders()
-  const createJob = useCreateJob()
   const createFolder = useCreateJobFolder()
   const reorderJobs = useReorderJobs()
   const reorderFolders = useReorderJobFolders()
@@ -31,13 +30,14 @@ export function JobsList(): React.JSX.Element {
   // user can name it right away instead of being stuck with "New folder".
   const [renamingFolder, setRenamingFolder] = useState<JobFolderData | null>(null)
 
+  const setActiveView = useUIStore((s) => s.setActiveView)
+  // A local job starts as an unsaved draft: nothing is written until Create job.
   const handlePlusClick = (): void => {
-    if (createJob.isPending) return
     if (isCinnaUser) {
       setPickingType(true)
       return
     }
-    createJob.mutate({ type: 'local' })
+    setActiveView('job-new')
   }
 
   const handleAddFolder = (): void => {
@@ -171,7 +171,6 @@ export function JobsList(): React.JSX.Element {
             </button>
             <button
               onClick={handlePlusClick}
-              disabled={createJob.isPending}
               className="p-1 rounded hover:bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors disabled:opacity-50"
               title="New job"
             >

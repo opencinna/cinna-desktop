@@ -29,7 +29,9 @@ vi.mock('../../hooks/useAgents', () => ({
   useAgents: () => ({
     data: [
       { id: 'folder:m1', name: 'Ledger Folder', source: 'folder', enabled: true },
-      { id: 'hidden', name: 'Hidden Remote', source: 'remote', enabled: false }
+      { id: 'hidden', name: 'Hidden Remote', source: 'remote', enabled: false },
+      { id: 'folder:m2', name: 'Archive Folder', source: 'folder', enabled: true },
+      { id: 'remote:1', name: 'Remote Helper', source: 'remote', enabled: true }
     ]
   })
 }))
@@ -79,17 +81,39 @@ describe('the job page’s Details panel', () => {
     expect(within(details()).queryByRole('button', { name: 'Hidden Remote' })).toBeNull()
   })
 
-  it('shows the type, the chat mode and the tools, and leaves out what is not set', () => {
+  it('shows the type and the tools, no chat mode even when one is stored, and leaves out what is not set', () => {
     jobState.current = job({ agentIds: ['folder:m1'], modeId: 'm1', mcpProviderIds: ['p1', 'p2'] })
     render(<JobDetail />)
     const panel = details()
     // "This device", not "Local": Routing's badge says "Local" about the agent.
     expect(within(panel).getByText('Type').nextElementSibling?.textContent).toBe('This device')
-    expect(panel.textContent).toContain('Careful')
+    // A job runs on its agents: a stored mode is neither shown nor read.
+    expect(panel.textContent).not.toContain('Careful')
+    expect(panel.textContent).not.toContain('Chat mode')
     expect(panel.textContent).toContain('Filesystem, Browser')
     expect(panel.textContent).not.toContain('Priority')
     // The type is in the panel, so the title stands alone.
     expect(screen.getByRole('heading', { level: 1 }).parentElement?.textContent).not.toContain('Local')
+  })
+
+  it('names the first agent that can conduct as the one that routes, in the job’s order', () => {
+    // The remote agent is first but cannot conduct; the folder agent after it does.
+    jobState.current = job({ agentIds: ['remote:1', 'folder:m1'] })
+    render(<JobDetail />)
+    expect(within(details()).getByText('Ledger Folder routes')).toBeTruthy()
+    expect(within(details()).getByRole('status', { name: 'Coordinated by Ledger Folder' })).toBeTruthy()
+  })
+
+  it('follows the job’s order when two agents can conduct', () => {
+    jobState.current = job({ agentIds: ['folder:m2', 'folder:m1'] })
+    render(<JobDetail />)
+    expect(within(details()).getByText('Archive Folder routes')).toBeTruthy()
+  })
+
+  it('says the model routes when no agent of the job can conduct', () => {
+    jobState.current = job({ agentIds: ['remote:1'], mcpProviderIds: ['p1'] })
+    render(<JobDetail />)
+    expect(within(details()).getByText('Model routes')).toBeTruthy()
   })
 
   it('shows the Cinna agent and priority for a Cinna Task job, and says when there is no agent', () => {

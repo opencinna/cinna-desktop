@@ -131,6 +131,17 @@ it('re-enables after the Job changes with the current Job revision, and says why
   fireEvent.click(toggle)
   await waitFor(() => expect(enable).toHaveBeenCalledWith({ profileUserId: 'profile', jobId: 'job-id', id: 'schedule-id', revision: 'schedule-revision', jobRevision: 'new-job-revision' }))
 })
+it('offers no new or re-enabled schedule for a Job with no agent, and says why', async () => {
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><JobSchedules jobId="job-id" noAgent /></QueryClientProvider>)
+  const toggle = await screen.findByRole('switch', { name: 'Run “Morning check” on this device' }) as HTMLButtonElement
+  expect(toggle.disabled).toBe(true)
+  const create = screen.getByRole('button', { name: 'New schedule' }) as HTMLButtonElement
+  expect(create.disabled).toBe(true)
+  expect(document.getElementById(create.getAttribute('aria-describedby')!)?.textContent).toBe('Add an agent to run this job.')
+  fireEvent.click(toggle)
+  expect(enable).not.toHaveBeenCalled()
+})
+
 it('offers no new or re-enabled schedule for a Job mobile runs as the Assistant, and says why', async () => {
   const hint = "Runs on mobile as the Assistant, so it can't be scheduled on this device."
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><JobSchedules jobId="job-id" runsOnMobile /></QueryClientProvider>)

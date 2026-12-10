@@ -165,3 +165,26 @@ describe('a job mobile runs as the Assistant', () => {
     expect(executeMutate).not.toHaveBeenCalled()
   })
 })
+
+describe('a job with no agent', () => {
+  it('wears the amber no-agent marker at rest and on hover, with no run-now button', () => {
+    render(<JobItem job={job({ noAgent: true })} />)
+    const marker = screen.getByLabelText('No agent')
+    expect(marker.getAttribute('title')).toBe('Add an agent to run this job.')
+    expect(marker.className).toContain('--color-warning')
+    fireEvent.mouseEnter(row())
+    expect(screen.getByLabelText('No agent')).toBeTruthy()
+    expect(screen.queryByLabelText('Run this job')).toBeNull()
+    expect(executeMutate).not.toHaveBeenCalled()
+  })
+
+  it('yields to the red marker and to the run spinner', () => {
+    const { unmount } = render(<JobItem job={job({ noAgent: true, incompleteSetup: true })} />)
+    expect(screen.getByLabelText('Incomplete setup')).toBeTruthy()
+    expect(screen.queryByLabelText('No agent')).toBeNull()
+    unmount()
+    render(<JobItem job={job({ noAgent: true, inProgressRunsCount: 1 })} />)
+    expect(screen.queryByLabelText('No agent')).toBeNull()
+    expect(screen.getByLabelText('Running')).toBeTruthy()
+  })
+})

@@ -11,7 +11,8 @@ const deleteMutate = vi.hoisted(() => vi.fn())
 vi.hoisted(() => { (window as unknown as { api: unknown }).api = { app: { setTheme: async () => undefined } } })
 
 vi.mock('../../hooks/useJobs', () => ({
-  useJob: () => ({ data: { id: 'job-1', title: 'Nightly check' }, isLoading: false }),
+  // A Cinna Task job: its page is the plainest host of the shared delete control.
+  useJob: () => ({ data: { id: 'job-1', title: 'Nightly check', type: 'cinna_task' }, isLoading: false }),
   useDeleteJob: () => ({ mutate: deleteMutate, isPending: false })
 }))
 vi.mock('./JobEditForm', () => ({ JobEditForm: () => null }))

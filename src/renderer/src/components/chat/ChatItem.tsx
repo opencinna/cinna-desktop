@@ -4,7 +4,7 @@ import { SafeIcon } from '../ui/SafeIcon'
 import { useChatStore } from '../../stores/chat.store'
 import { useDeleteChat, useInterruptChat, useRenameChat, useSetChatPinned } from '../../hooks/useChat'
 import { useOpenAgentPath } from '../../hooks/useLocalAgents'
-import { useUIStore } from '../../stores/ui.store'
+import { useUIStore, navigate } from '../../stores/ui.store'
 import { unwrapIpcError } from '../../utils/ipcError'
 import type { ChatRunResult } from '../../../../shared/chatRunResult'
 import type { ChatListSummary } from '../../../../shared/chatListSummary'
@@ -307,10 +307,12 @@ export function ChatItem({ chat, summary: loaded, index, folderAgentId, dragGrou
         if (renaming) return
         // Picking a chat from the main Chats list leaves any jobs-context
         // anchor behind — the user is navigating via chats now.
-        setActiveJobId(null)
-        onOpen?.()
-        setActiveChatId(chat.id)
-        setActiveView('chat')
+        navigate(() => {
+          setActiveJobId(null)
+          onOpen?.()
+          setActiveChatId(chat.id)
+          setActiveView('chat')
+        })
       }}
     >
       {acceptsDrop && dropPlace && (

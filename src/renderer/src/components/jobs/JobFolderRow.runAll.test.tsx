@@ -114,6 +114,13 @@ describe('folder menu', () => {
     expect(executeMutateAsync.mock.calls[0][0]).toEqual({ jobId: 'b', navigate: false })
   })
 
+  it('skips a job with no agent', async () => {
+    openMenu([job('a', { noAgent: true }), job('b')])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Run All Jobs' }))
+    await waitFor(() => expect(executeMutateAsync).toHaveBeenCalledTimes(1))
+    expect(executeMutateAsync.mock.calls[0][0]).toEqual({ jobId: 'b', navigate: false })
+  })
+
   it('keeps going after one job is refused', async () => {
     executeMutateAsync.mockRejectedValueOnce(new Error('refused'))
     openMenu([job('a'), job('b')])

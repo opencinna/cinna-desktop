@@ -3,9 +3,10 @@ import type {
   JobCreateInputDto,
   JobPatchDto,
   JobFolderCreateInputDto,
-  JobFolderPatchDto
+  JobFolderPatchDto,
+  LocalJobFormInput
 } from '../../../shared/jobs'
-import { useUIStore } from '../stores/ui.store'
+import { useUIStore, navigateUnguarded } from '../stores/ui.store'
 import { useChatStore } from '../stores/chat.store'
 import { useChatStream } from './useChatStream'
 import { useChatModes } from './useChatModes'
@@ -101,6 +102,40 @@ export function useCreateJob() {
   })
 }
 
+/**
+ * Create a local job from its form (`job:create-local`): the job, its ordered
+ * agents, its connectors and its inline schedule in one write. No navigation
+ * here — the page awaits `mutateAsync` and moves on itself, since a
+ * mutate-level callback is dropped if the caller unmounted.
+ */
+export function useCreateLocalJob() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (input: LocalJobFormInput) => window.api.jobs.createLocal(input),
+    onSuccess: (job) => {
+      queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      queryClient.invalidateQueries({ queryKey: ['job-schedules'] })
+      queryClient.setQueryData(['jobs', job.id], job)
+    }
+  })
+}
+
+/** Save a local job's form over it (`job:save-local`); the page navigates on resolve. */
+export function useSaveLocalJob() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ jobId, input }: { jobId: string; input: LocalJobFormInput }) =>
+      window.api.jobs.saveLocal(jobId, input),
+    onSuccess: (_data, { jobId }) => {
+      queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      queryClient.invalidateQueries({ queryKey: ['jobs', jobId] })
+      queryClient.invalidateQueries({ queryKey: ['job-run-origin'] })
+      // The Schedules tab's list: the inline schedule may have been turned on or off.
+      queryClient.invalidateQueries({ queryKey: ['job-schedules'] })
+    }
+  })
+}
+
 export function useUpdateJob() {
   const queryClient = useQueryClient()
   return useMutation({
@@ -130,10 +165,13 @@ export function useDeleteJob() {
       // and the server roundtrip resolving.
       const ui = useUIStore.getState()
       if (ui.activeJobId === jobId) {
-        ui.setActiveJobId(null)
-        if (ui.activeView === 'job-detail' || ui.activeView === 'job-edit') {
-          ui.setActiveView('chat')
-        }
+        // The job is gone: an unsaved edit of it has nothing to be saved to.
+        navigateUnguarded(() => {
+          ui.setActiveJobId(null)
+          if (ui.activeView === 'job-detail' || ui.activeView === 'job-edit') {
+            ui.setActiveView('chat')
+          }
+        })
       }
     }
   })
@@ -244,36 +282,33 @@ export function useExecuteJob() {
       }
       if (result.disposition !== 'renderer_turn') throw new Error('The job returned an unsupported execution result.')
 
-      const { chatId, prompt, agentId, modeId } = result
+      const { chatId, prompt, agentId } = result
 
-      // Resolve provider/model the way the new-chat screen does — the main
-      // process couldn't fall back to provider.defaultModelId / first
-      // provider model without duplicating that logic, so we patch it here.
-      // When the job left modeId null ("Use default chat mode"), fall back to
-      // the workspace's default chat mode like the new-chat screen does;
-      // otherwise the spawned chat starts with no provider/model and the
-      // stream layer rejects it with "Chat has no model/provider configured".
+      // A job runs on its agents; the Default runtime conducts one with no
+      // conducting agent (`agentId` null). Resolve its provider/model the way
+      // the new-chat screen does — from the workspace's default chat mode —
+      // since main couldn't fall back to provider.defaultModelId / first
+      // provider model without duplicating that logic. Otherwise the spawned
+      // chat starts with no provider/model and the stream layer rejects it
+      // with "Chat has no model/provider configured". A job's own `modeId` is
+      // no longer read (it is always null here).
       if (!agentId) {
-        const explicitMode = modeId
-          ? (chatModes ?? []).find((m) => m.id === modeId) ?? null
-          : null
         const defaultId = resolveDefaultModeId(
           chatModes ?? [],
           appSettings?.prioritizeAccountDefaults === true
         )
-        const defaultMode = defaultId
+        const mode = defaultId
           ? (chatModes ?? []).find((m) => m.id === defaultId) ?? null
           : null
-        const mode = explicitMode ?? defaultMode
         const providerId = mode?.providerId ?? null
         const resolvedModelId = resolveModel(mode, providerId, providers, allModels)
         if (providerId && resolvedModelId) {
           await window.api.chat.update(chatId, {
             providerId,
             modelId: resolvedModelId,
-            // Bind the chat to the default mode if the job didn't pin one, so
-            // the chat UI reflects the same mode the user is actually using.
-            ...(mode && !modeId ? { modeId: mode.id } : {})
+            // Bind the chat to the default mode, so the chat UI reflects the
+            // same mode the run is actually using.
+            ...(mode ? { modeId: mode.id } : {})
           })
         }
       }

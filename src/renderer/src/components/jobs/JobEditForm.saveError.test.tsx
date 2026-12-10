@@ -5,7 +5,9 @@ import type { JobDetailData } from '../../../../shared/jobs'
 import type { JobEditFormHandle } from './JobEditForm'
 
 /**
- * What a failed save tells the user.
+ * What a failed save of a Cinna Task job tells the user (a local job's form
+ * saves explicitly; its refusal is covered in `NewJobPage.test.tsx` and
+ * `JobEditPage.local.test.tsx`).
  *
  * This one is worth a note because the catch and the screen are in different
  * files. `JobEditForm.flush()` catches the rejection and hands back
@@ -21,14 +23,9 @@ import type { JobEditFormHandle } from './JobEditForm'
 
 const mutateAsync = vi.hoisted(() => vi.fn())
 
-vi.mock('../../hooks/useAgents', () => ({ useAgents: () => ({ data: [] }) }))
-vi.mock('../../hooks/useChatModes', () => ({ useChatModes: () => ({ data: [] }) }))
-vi.mock('../../hooks/useMcp', () => ({ useMcpProviders: () => ({ data: [] }) }))
 vi.mock('../../hooks/useCinna', () => ({ useCinnaAgents: () => ({ data: [] }) }))
 vi.mock('../../hooks/useJobs', () => ({
-  useUpdateJob: () => ({ mutateAsync }),
-  useSetJobMcps: () => ({ mutate: vi.fn() }),
-  useSetJobAgents: () => ({ mutate: vi.fn() })
+  useUpdateJob: () => ({ mutateAsync })
 }))
 
 const { JobEditForm } = await import('./JobEditForm')
@@ -42,7 +39,7 @@ function job(): JobDetailData {
     title: 'Nightly check',
     description: null,
     prompt: 'Check the invoices',
-    type: 'local',
+    type: 'cinna_task',
     modeId: null,
     needsSetup: false,
     incompleteSetup: false,

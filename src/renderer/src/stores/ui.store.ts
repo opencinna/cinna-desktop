@@ -22,6 +22,8 @@ export type ActiveView =
   | 'task'
   | 'job-detail'
   | 'job-edit'
+  /** An unsaved local job's form; nothing is written until Create job. */
+  | 'job-new'
   | 'cinna-task-run'
   | 'note-detail'
   | 'local-agent'
@@ -94,6 +96,55 @@ const CHAT_GROUPS_COLLAPSED_KEY = 'cinna-chat-groups-collapsed'
 // last Agents | Recent | Board | List choice.
 const TASKS_BUTTON_KEY = 'cinna-show-tasks-button'
 const TASKS_VIEW_MODE_KEY = 'cinna-tasks-view-mode'
+
+/**
+ * A page holding unsaved work registers a leave guard. While one is set,
+ * `setActiveView` / `setActiveJobId` (and anything wrapped in `navigate`) do
+ * not apply at once: the guard is asked, and everything the same click asked
+ * for is replayed together on `proceed`, or dropped on `cancel`.
+ */
+export interface LeaveGuard {
+  (decision: { proceed: () => void; cancel: () => void }): void
+}
+let leaveGuard: LeaveGuard | null = null
+let held: (() => void)[] | null = null
+let passing = false
+
+export function setLeaveGuard(guard: LeaveGuard | null): void {
+  leaveGuard = guard
+  if (!guard) held = null
+}
+
+/** Run a navigation unless a leave guard holds it. */
+export function navigate(go: () => void): void {
+  if (passing || !leaveGuard) {
+    go()
+    return
+  }
+  if (held) {
+    held.push(go)
+    return
+  }
+  const queue: (() => void)[] = [go]
+  held = queue
+  leaveGuard({
+    proceed: () => {
+      if (held === queue) held = null
+      passing = true
+      try { queue.forEach((fn) => fn()) } finally { passing = false }
+    },
+    cancel: () => {
+      if (held === queue) held = null
+    }
+  })
+}
+
+/** Navigate past the guard: the page itself is leaving (saved, deleted, discarded). */
+export function navigateUnguarded(go: () => void): void {
+  const was = passing
+  passing = true
+  try { go() } finally { passing = was }
+}
 
 /** The sidebar tabs a user can turn off, each with the one center it owns. */
 export type CapabilityTab = Extract<SidebarTab, 'notes' | 'dashboards'>
@@ -522,10 +573,10 @@ export const useUIStore = create<UIStore>((set, get) => ({
   setCatalogItemRequest: (uuid) => set({ catalogItemRequest: uuid }),
   // Minimal view belongs to the chat view: any other view (a deep link, Inbox,
   // Settings) ends it, so it is never waiting there on the way back.
-  setActiveView: (view) => set(view === 'chat' ? { activeView: view } : { activeView: view, minimalView: false }),
+  setActiveView: (view) => navigate(() => set(view === 'chat' ? { activeView: view } : { activeView: view, minimalView: false })),
   setSettingsMenu: (tab) => set({ settingsTab: tab }),
   setSidebarTab: (tab) => set({ sidebarTab: tab }),
-  setActiveJobId: (id) => set({ activeJobId: id }),
+  setActiveJobId: (id) => navigate(() => set({ activeJobId: id })),
   setActiveCinnaRunId: (id) => set({ activeCinnaRunId: id }),
   setActiveTaskId: (id) => set({ activeTaskId: id }),
   setTaskOpenedFromTasks: (taskOpenedFromTasks) => set({ taskOpenedFromTasks }),

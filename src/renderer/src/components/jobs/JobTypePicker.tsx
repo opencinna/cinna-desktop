@@ -2,6 +2,7 @@ import { MessageSquare, Briefcase, X, Sparkles } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useCreateJob } from '../../hooks/useJobs'
+import { useUIStore } from '../../stores/ui.store'
 
 interface JobTypePickerProps {
   onClose: () => void
@@ -10,8 +11,8 @@ interface JobTypePickerProps {
 /**
  * One-time job-type picker. Modal popup styled like the onboarding welcome
  * card: centered card with icon header, description, and two card buttons.
- * ESC + click-outside dismiss. After a pick, useCreateJob navigates to the
- * new job's detail view.
+ * ESC + click-outside dismiss. Local opens an unsaved draft (no row until
+ * Create job); Cinna Task creates the job and useCreateJob opens its form.
  */
 export function JobTypePicker({ onClose }: JobTypePickerProps): React.JSX.Element {
   const createJob = useCreateJob()
@@ -32,10 +33,19 @@ export function JobTypePicker({ onClose }: JobTypePickerProps): React.JSX.Elemen
     }
   }, [onClose])
 
-  const handlePick = (type: 'local' | 'cinna_task'): void => {
+  const setActiveView = useUIStore((s) => s.setActiveView)
+
+  // A local job is an unsaved draft until its form's Create job.
+  const pickLocal = (): void => {
+    if (createJob.isPending) return
+    onClose()
+    setActiveView('job-new')
+  }
+
+  const pickCinnaTask = (): void => {
     if (createJob.isPending) return
     createJob.mutate(
-      { type },
+      { type: 'cinna_task' },
       {
         onSuccess: () => onClose(),
         onError: () => onClose()
@@ -73,7 +83,7 @@ export function JobTypePicker({ onClose }: JobTypePickerProps): React.JSX.Elemen
         <div className="grid grid-cols-2 gap-3 mt-6">
           <button
             type="button"
-            onClick={() => handlePick('local')}
+            onClick={pickLocal}
             disabled={createJob.isPending}
             className="flex flex-col items-center text-center gap-2 p-4 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-bg-hover)] hover:border-[var(--color-text-muted)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
@@ -81,14 +91,14 @@ export function JobTypePicker({ onClose }: JobTypePickerProps): React.JSX.Elemen
             <div>
               <div className="text-sm font-medium text-[var(--color-text)]">Local</div>
               <div className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
-                Spawns a new chat with your agent / mode / MCPs
+                Runs on your agents and connectors on this device
               </div>
             </div>
           </button>
 
           <button
             type="button"
-            onClick={() => handlePick('cinna_task')}
+            onClick={pickCinnaTask}
             disabled={createJob.isPending}
             className="flex flex-col items-center text-center gap-2 p-4 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-bg-hover)] hover:border-[var(--color-text-muted)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >

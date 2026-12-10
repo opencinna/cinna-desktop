@@ -9,6 +9,7 @@ import { ChatTransition } from './ChatTransition'
 import { SettingsPage } from '../settings/SettingsPage'
 import { JobDetail } from '../jobs/JobDetail'
 import { JobEditPage } from '../jobs/JobEditPage'
+import { NewJobPage } from '../jobs/NewJobPage'
 import { CinnaTaskRunView } from '../jobs/CinnaTaskRunView'
 import { NoteDetail } from '../notes/NoteDetail'
 import { InboxView } from '../inbox/InboxView'
@@ -33,6 +34,7 @@ export function MainArea(): React.JSX.Element {
     case 'task': return <TaskView />
     case 'job-detail': return <JobDetail />
     case 'job-edit': return <JobEditPage />
+    case 'job-new': return <NewJobPage />
     case 'cinna-task-run': return <CinnaTaskRunView />
     case 'note-detail': return <NoteDetail />
     case 'external-agent': return <ExternalAgentPage />

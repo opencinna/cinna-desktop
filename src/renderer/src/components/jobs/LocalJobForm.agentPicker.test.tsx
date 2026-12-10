@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { JobDetailData } from '../../../../shared/jobs'
 
 /**
- * A folder agent is offered in the Jobs agent picker.
+ * A folder agent is offered in the local job form's agent picker.
  *
  * This replaces the `canBeCounterparty` suite that used to live in
  * `src/shared/localAgents.test.ts`. That function was a temporary exclusion —
@@ -26,16 +26,13 @@ const agents = vi.hoisted(() => ({ current: [] as unknown[] }))
 vi.mock('../../hooks/useAgents', () => ({
   useAgents: () => ({ data: agents.current })
 }))
-vi.mock('../../hooks/useChatModes', () => ({ useChatModes: () => ({ data: [] }) }))
 vi.mock('../../hooks/useMcp', () => ({ useMcpProviders: () => ({ data: [] }) }))
-vi.mock('../../hooks/useCinna', () => ({ useCinnaAgents: () => ({ data: [] }) }))
-vi.mock('../../hooks/useJobs', () => ({
-  useUpdateJob: () => ({ mutate: vi.fn() }),
-  useSetJobMcps: () => ({ mutate: vi.fn() }),
-  useSetJobAgents: () => ({ mutate: vi.fn() })
-}))
 
-const { JobEditForm } = await import('./JobEditForm')
+const { LocalJobForm, useLocalJobForm } = await import('./LocalJobForm')
+
+function Harness({ job }: { job: JobDetailData }): React.JSX.Element {
+  return createElement(LocalJobForm, { form: useLocalJobForm({ job, inline: null, otherSchedules: 0 }) })
+}
 
 function agent(over: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -98,14 +95,20 @@ const job: JobDetailData = {
 
 function openPicker(list: unknown[]): void {
   agents.current = list
-  render(createElement(JobEditForm, { job }))
-  fireEvent.click(screen.getByRole('button', { name: /add/i }))
+  render(createElement(Harness, { job }))
+  fireEvent.click(screen.getByRole('button', { name: 'Add agent' }))
 }
 
 describe('Jobs agent picker', () => {
   it('offers a folder agent', () => {
     openPicker([folderAgent])
     expect(screen.getByText('Invoice Checker')).toBeTruthy()
+  })
+
+  it('adds the picked agent as a chip, without saving anything', () => {
+    openPicker([folderAgent])
+    fireEvent.click(screen.getByText('Invoice Checker'))
+    expect(screen.getByRole('button', { name: 'Remove agent Invoice Checker' })).toBeTruthy()
   })
 
   it('files a folder agent under "Local", beside hand-added local agents', () => {

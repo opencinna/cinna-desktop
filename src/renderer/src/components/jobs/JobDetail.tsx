@@ -23,11 +23,10 @@ import {
 } from '../../hooks/useJobs'
 import { useCinnaRunPoll } from '../../hooks/useCinnaRunPoll'
 import { useAgents } from '../../hooks/useAgents'
-import { useChatModes } from '../../hooks/useChatModes'
 import { useMcpProviders } from '../../hooks/useMcp'
 import { useCinnaAgents } from '../../hooks/useCinna'
-import { getPreset } from '../../constants/chatModeColors'
-import { newChatRouter } from '../../../../shared/chatRouting'
+import { canConduct } from '../../../../shared/chatRouting'
+import { jobRouting, JOB_NO_AGENT_MESSAGE } from '../../../../shared/jobRouting'
 import { RouterBadge } from '../chat/RouterBadge'
 import { usePopover } from '../ui/usePopover'
 import { MENU_ITEM, MENU_SURFACE } from '../ui/menuClasses'
@@ -38,7 +37,7 @@ import { DeleteJobConfirm } from './JobItem'
 import { useTaskRowsInPlace } from '../tasks/useTaskRowsInPlace'
 import type { JobDetailData, JobRunData } from '../../../../shared/jobs'
 import { canScheduleJob } from '../../../../shared/localJobSchedules'
-import { ASSISTANT_JOB_MODE_LABEL, ASSISTANT_JOB_RUN_HINT } from '../../../../shared/jobMode'
+import { ASSISTANT_JOB_RUN_HINT } from '../../../../shared/jobMode'
 import { JobSchedules, useJobScheduleCount } from './JobSchedules'
 import type { JobDependencyStatus as JobDependencyStatusDto } from '../../../../shared/sync'
 import { isFolderAgentId } from '../../../../shared/localAgents'
@@ -162,14 +161,16 @@ export function JobDetail(): React.JSX.Element {
                   ? ASSISTANT_JOB_RUN_HINT
                   : job.incompleteSetup
                     ? "This job can't run on this device — incomplete setup"
-                    : undefined
+                    : job.noAgent
+                      ? JOB_NO_AGENT_MESSAGE
+                      : undefined
               }
             >
               <button
                 type="button"
                 onClick={handleRun}
-                disabled={running || job.incompleteSetup || job.runsOnMobile}
-                aria-describedby={job.runsOnMobile ? RUN_HINT_ID : undefined}
+                disabled={running || job.incompleteSetup || job.runsOnMobile || job.noAgent}
+                aria-describedby={job.runsOnMobile || job.noAgent ? RUN_HINT_ID : undefined}
                 className={`${HEADER_BUTTON} border-[var(--color-success)] px-3
                   bg-[var(--color-success)] hover:brightness-110 text-white
                   disabled:opacity-30 disabled:cursor-not-allowed transition-all`}
@@ -220,6 +221,16 @@ export function JobDetail(): React.JSX.Element {
               className="absolute inset-0 m-0 truncate text-[var(--color-text-muted)]"
             >
               {ASSISTANT_JOB_RUN_HINT}
+            </p>
+          )}
+          {/* A job with no agent (mode-only or connectors-only, from before jobs ran on agents) cannot run until one is added. */}
+          {!runError && !job.runsOnMobile && job.noAgent && (
+            <p
+              id={RUN_HINT_ID}
+              title={JOB_NO_AGENT_MESSAGE}
+              className="absolute inset-0 m-0 truncate text-[var(--color-text-muted)]"
+            >
+              {JOB_NO_AGENT_MESSAGE}
             </p>
           )}
         </div>
@@ -323,7 +334,7 @@ export function JobDetail(): React.JSX.Element {
                   })}
                 </nav>
                 <div role="tabpanel" className="pt-3">
-                  {tab === 'schedules' ? <JobSchedules jobId={job.id} runsOnMobile={job.runsOnMobile} /> : <JobPrompt prompt={job.prompt} />}
+                  {tab === 'schedules' ? <JobSchedules jobId={job.id} runsOnMobile={job.runsOnMobile} noAgent={job.noAgent} /> : <JobPrompt prompt={job.prompt} />}
                 </div>
               </div>
             ) : (
@@ -504,7 +515,6 @@ function JobActionsMenu({ onDelete }: { onDelete: () => void }): React.JSX.Eleme
  */
 function JobDetailsPanel({ job }: { job: JobDetailData }): React.JSX.Element {
   const { data: agents } = useAgents()
-  const { data: chatModes } = useChatModes()
   const { data: mcpProviders } = useMcpProviders()
   const { data: cinnaAgents } = useCinnaAgents()
   const openAgentPage = useOpenAgentPage()
@@ -516,10 +526,6 @@ function JobDetailsPanel({ job }: { job: JobDetailData }): React.JSX.Element {
         return { id, agent, name: agent?.name ?? 'Unknown agent' }
       }),
     [agents, job.agentIds]
-  )
-  const mode = useMemo(
-    () => (job.modeId ? (chatModes ?? []).find((m) => m.id === job.modeId) ?? null : null),
-    [chatModes, job.modeId]
   )
   const mcpNames = useMemo(
     () =>
@@ -537,24 +543,39 @@ function JobDetailsPanel({ job }: { job: JobDetailData }): React.JSX.Element {
   )
 
   const isLocal = job.type === 'local'
+  /*
+    An autonomous job keeps its explicit router; an ordinary one routes by the
+    rule main runs it by (`jobRouting`): one agent and no connectors is
+    direct, anything more is coordinated by the first agent, in the job's
+    order, that can conduct — or by the Default runtime ("Model routes") when
+    none can. A job with no agent has no routing to show.
+  */
+  const routing = jobRouting({
+    agentIds: job.agentIds,
+    mcpIds: job.mcpProviderIds,
+    canConduct: (id) => {
+      const agent = jobAgents.find((a) => a.id === id)?.agent
+      return !!agent && canConduct(agent)
+    }
+  })
   const localRouter = job.router === 'script' || job.router === 'coordinator' ? job.router
-    : newChatRouter({ agentIds: job.agentIds, mcpIds: job.mcpProviderIds })
+    : routing.router === 'none' ? null : routing.router
   /*
     A direct job talks to its one agent, and the badge names where that agent
-    runs ("Local", "Remote") the way the new-chat composer does. With no agent
-    there is nothing to name, and the composer shows no badge then either.
+    runs ("Local", "Remote") the way the new-chat composer does.
   */
   const directAgent = localRouter === 'direct' ? jobAgents[0]?.agent ?? null : null
+  const conductor = !job.router && routing.router === 'coordinator' && routing.rootAgentId
+    ? jobAgents.find((a) => a.id === routing.rootAgentId) ?? null
+    : null
   /*
-    No badge on a blocked job either. `newChatRouter` reads the same join rows,
-    so for a job whose only agent could not resolve it is called on two empty
-    arrays and answers `'direct'` — badging the job as a plain local-LLM chat
-    with no agents. That is the identical wrong answer, from the identical
-    function, on the identical empty array, that `executeLocal` refuses to
+    No badge on a blocked job either. `job.agentIds` holds the join rows, so
+    for a job whose only agent could not resolve the router would be computed
+    on two empty arrays — the same wrong answer `executeLocal` refuses to
     *record*. The honest router is unknowable here until the dependency
     resolves, so nothing is claimed.
   */
-  const showBadge = isLocal && !job.incompleteSetup && (localRouter !== 'direct' || !!directAgent)
+  const showBadge = isLocal && !job.incompleteSetup && localRouter !== null && (localRouter !== 'direct' || !!directAgent)
   /*
     `job.agentIds` holds the join rows — and the one dependency that failed to
     resolve is precisely the one with no join row. So on a blocked job the list
@@ -604,31 +625,17 @@ function JobDetailsPanel({ job }: { job: JobDetailData }): React.JSX.Element {
             </ul>
           </Detail>
         )}
-        {/* No default-mode fallback: the job has no desktop mode at all. */}
-        {isLocal && job.runsOnMobile && (
-          <Detail label="Chat mode">
-            <span title={`Chat mode: ${ASSISTANT_JOB_MODE_LABEL}`}>{ASSISTANT_JOB_MODE_LABEL}</span>
-          </Detail>
-        )}
-        {isLocal && !job.runsOnMobile && mode && (
-          <Detail label="Chat mode">
-            <span className="inline-flex items-center gap-1.5" title={`Chat mode: ${mode.name}`}>
-              <span
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{ backgroundColor: getPreset(mode.colorPreset ?? 'slate').border }}
-              />
-              {mode.name}
-            </span>
-          </Detail>
-        )}
+        {/* Jobs run on their agents; only a job mobile runs as the Assistant says where it runs instead. */}
+        {isLocal && job.runsOnMobile && <Detail label="Runs on">Mobile, as the Assistant</Detail>}
         {isLocal && mcpNames.length > 0 && <Detail label="Tools">{mcpNames.join(', ')}</Detail>}
-        {showBadge && (
+        {showBadge && localRouter && (
           <Detail label="Routing">
             <span className="inline-flex justify-end">
               <RouterBadge
                 router={localRouter}
                 connectionAgent={directAgent}
                 agentName={directAgent?.name}
+                conductorName={conductor?.name}
               />
             </span>
           </Detail>

@@ -12,6 +12,7 @@ import { ScheduleHistory, scheduleStatusLabels, scheduleTime } from '../agents/l
 import { ScheduleActions, ScheduleNextLine, ScheduleSwitch, ScheduleTimingLine, scheduleRowVersion } from '../agents/local/SchedulesTab'
 import { useNow } from '../agents/local/scheduleClock'
 import { ASSISTANT_JOB_SCHEDULE_HINT } from '../../../../shared/jobMode'
+import { JOB_NO_AGENT_MESSAGE } from '../../../../shared/jobRouting'
 
 function DeleteJobSchedule({ item, pending, error, onClose, onDelete }: { item: LocalScheduleItem; pending: boolean; error: string | null; onClose(): void; onDelete(): void }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -43,7 +44,7 @@ export function useJobScheduleCount(jobId: string, enabled = true): number {
   return query.data?.items.length ?? 0
 }
 
-function JobSchedulesContent({ jobId, profileUserId, runsOnMobile }: { jobId: string; profileUserId: string | null; runsOnMobile: boolean }) {
+function JobSchedulesContent({ jobId, profileUserId, runsOnMobile, noAgent }: { jobId: string; profileUserId: string | null; runsOnMobile: boolean; noAgent: boolean }) {
   const client = useQueryClient()
   const openTask = useOpenTask()
   const queryKey = ['job-schedules', profileUserId, jobId]
@@ -85,12 +86,14 @@ function JobSchedulesContent({ jobId, profileUserId, runsOnMobile }: { jobId: st
   }
   const busy = !!pending || !!editing || !!removing
   const hintId = useId()
+  // Main refuses to turn a schedule on for a Job it cannot run; the hint says why.
+  const blockedHint = runsOnMobile ? ASSISTANT_JOB_SCHEDULE_HINT : noAgent ? JOB_NO_AGENT_MESSAGE : null
   return <section aria-label="Job schedules" className="min-w-0">
     <SettingsSection title="Schedules on this device" info={<SettingsInfoTip label="How Job schedules run">{catchUpExplanation} Each occurrence starts a task for this Job. Disabling stops future runs; use the task’s Stop control for work already started.</SettingsInfoTip>}
-      action={<button type="button" className={scheduleButtonClass} disabled={busy || runsOnMobile || !query.data || !!query.error}
-        aria-describedby={runsOnMobile ? hintId : undefined} onClick={() => setEditing({ snapshot: query.data! })}>New schedule</button>}>
+      action={<button type="button" className={scheduleButtonClass} disabled={busy || !!blockedHint || !query.data || !!query.error}
+        aria-describedby={blockedHint ? hintId : undefined} onClick={() => setEditing({ snapshot: query.data! })}>New schedule</button>}>
       {/* Main refuses new and re-enabled schedules for such a Job; existing ones are skipped when due. */}
-      {runsOnMobile && <p id={hintId} className="text-[13px] text-[var(--color-text-muted)]">{ASSISTANT_JOB_SCHEDULE_HINT}</p>}
+      {blockedHint && <p id={hintId} className="text-[13px] text-[var(--color-text-muted)]">{blockedHint}</p>}
       {query.isPending && <p className="text-[13px] text-[var(--color-text-muted)]">Loading schedules…</p>}
       {!query.isPending && !query.error && query.data?.items.length === 0 && <p className="text-[13px] text-[var(--color-text-muted)]">No schedules yet. Choose when this Job should start a task.</p>}
       {query.data?.items.map((item) => <article key={item.binding?.id ?? item.name} aria-label={item.name} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-4">
@@ -100,7 +103,7 @@ function JobSchedulesContent({ jobId, profileUserId, runsOnMobile }: { jobId: st
             {/* A Job-changed problem does not block turning it on: enabling
                 records the Job as it is now, which is what the list shows. */}
             <ScheduleSwitch item={item} checked={!!item.binding?.enabled} onToggle={() => void mutate(item, item.binding?.enabled ? 'disable' : 'enable')}
-              disabled={busy || !!query.error || !item.binding || (!item.binding.enabled && (!item.revision || runsOnMobile))} />
+              disabled={busy || !!query.error || !item.binding || (!item.binding.enabled && (!item.revision || !!blockedHint))} />
             <ScheduleActions item={item} disabled={busy || !!query.error} historyOpen={history === item.binding?.id} onEdit={() => setEditing({ item, snapshot: query.data! })} onDelete={() => { setError(null); setRemoving(item) }} onHistory={() => setHistory(history === item.binding?.id ? null : item.binding!.id)} />
           </div>
         </div>
@@ -120,8 +123,11 @@ function JobSchedulesContent({ jobId, profileUserId, runsOnMobile }: { jobId: st
   </section>
 }
 
-/** `runsOnMobile`: the Job runs on mobile as the Assistant, so nothing new is scheduled here. */
-export function JobSchedules({ jobId, runsOnMobile = false }: { jobId: string; runsOnMobile?: boolean }) {
+/**
+ * `runsOnMobile`: the Job runs on mobile as the Assistant; `noAgent`: it has no
+ * agent to run on. Either way nothing is scheduled or turned on here.
+ */
+export function JobSchedules({ jobId, runsOnMobile = false, noAgent = false }: { jobId: string; runsOnMobile?: boolean; noAgent?: boolean }) {
   const profileUserId = useAuthStore((state) => state.currentUser?.id ?? null)
-  return <JobSchedulesContent key={`${profileUserId}:${jobId}`} jobId={jobId} profileUserId={profileUserId} runsOnMobile={runsOnMobile} />
+  return <JobSchedulesContent key={`${profileUserId}:${jobId}`} jobId={jobId} profileUserId={profileUserId} runsOnMobile={runsOnMobile} noAgent={noAgent} />
 }

@@ -7,6 +7,7 @@ import type { JobData } from '../../../../shared/jobs'
 import { useJobsDrag } from './dragContext'
 import { unreadResultIndicator } from '../ui/runResultIndicators'
 import { ASSISTANT_JOB_RUN_HINT } from '../../../../shared/jobMode'
+import { JOB_NO_AGENT_MESSAGE } from '../../../../shared/jobRouting'
 
 interface JobItemProps {
   job: JobData
@@ -46,7 +47,7 @@ export function JobItem({ job, onDropJob }: JobItemProps): React.JSX.Element {
 
   const handleRunNow = (e: React.MouseEvent): void => {
     e.stopPropagation()
-    if (isRunning || job.runsOnMobile) return
+    if (isRunning || job.runsOnMobile || job.noAgent) return
     // navigate=false: fire-and-forget from the sidebar so the user can kick
     // off multiple jobs without losing their place in the list.
     executeJob.mutate({ jobId: job.id, navigate: false })
@@ -150,9 +151,14 @@ export function JobItem({ job, onDropJob }: JobItemProps): React.JSX.Element {
         An unread result of the latest run sits between the two: under the
         run-now button on hover (like the amber marker), above the amber marker
         at rest — what the last run said is news, the setup hint is not.
-        Precedence: spinner > red marker > run-now (hover) > result > amber.
+        A job with no agent (`noAgent`) cannot run either, but nothing is
+        broken — it needs an agent added in its form — so it wears the amber
+        marker, unconditionally like the red one, and has no run-now button.
+
+        Precedence: spinner > red marker > amber no-agent marker > run-now
+        (hover) > result > amber needs-setup marker.
       */}
-      {(job.incompleteSetup || (job.needsSetup && !hovering && !result)) && !isRunning && (
+      {(job.incompleteSetup || job.noAgent || (job.needsSetup && !hovering && !result)) && !isRunning && (
         <span
           className={`inline-flex items-center justify-center w-4 h-4 shrink-0 ${
             job.incompleteSetup
@@ -162,14 +168,16 @@ export function JobItem({ job, onDropJob }: JobItemProps): React.JSX.Element {
           title={
             job.incompleteSetup
               ? "Incomplete setup — this job can't run on this device"
-              : 'A dependency needs setup on this device'
+              : job.noAgent
+                ? JOB_NO_AGENT_MESSAGE
+                : 'A dependency needs setup on this device'
           }
-          aria-label={job.incompleteSetup ? 'Incomplete setup' : 'Needs setup'}
+          aria-label={job.incompleteSetup ? 'Incomplete setup' : job.noAgent ? 'No agent' : 'Needs setup'}
         >
           <AlertTriangle size={11} />
         </span>
       )}
-      {result && ResultIcon && !job.incompleteSetup && !hovering && (
+      {result && ResultIcon && !job.incompleteSetup && !job.noAgent && !hovering && (
         <span
           className={`inline-flex items-center justify-center w-4 h-4 shrink-0 ${result.color}`}
         >
@@ -202,6 +210,7 @@ export function JobItem({ job, onDropJob }: JobItemProps): React.JSX.Element {
         // room to show. The red marker above holds the slot and says why.
         hovering &&
         !job.incompleteSetup &&
+        !job.noAgent &&
         (job.runsOnMobile ? (
           /*
             Disabled rather than absent: a job mobile runs as the Assistant is
