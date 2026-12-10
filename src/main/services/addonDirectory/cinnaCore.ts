@@ -28,6 +28,8 @@ import { marketplaceSkillService, snapshotDownloadPath } from '../marketplaceSki
 import { skillDownloadPath } from '../catalogSkillService'
 import { componentsOf, marketplacePluginService, pluginArchivePath, PLUGIN_TYPES, type MarketplacePluginEntry } from '../marketplacePluginService'
 import { cinnaSend } from '../cinna-http'
+import { parseRepositories } from '../pluginNeeds/manifest'
+import type { DirectoryMcpNeed } from '../../../shared/pluginNeeds'
 import { isCatalogPinName } from '../../kit/skills'
 import type { CatalogItem } from '../../../shared/catalogItems'
 import type { MarketplaceSkillEntry } from '../../../shared/marketplaceSkills'
@@ -171,6 +173,7 @@ export function marketplacePluginEntry(entry: MarketplacePluginEntry): ProviderE
 type Wire = Record<string, unknown>
 const rec = (value: unknown): Wire | null => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Wire) : null)
 const str = (value: unknown): string | null => (typeof value === 'string' ? value : null)
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
 const strs = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -273,13 +276,32 @@ export function fromCoreEntry(raw: unknown): ProviderEntry | null {
     version: str(row.version),
     digest: str(row.digest),
     ...(componentsOf(row.components) ? { components: componentsOf(row.components) } : {}),
-    requires: { credentials: (Array.isArray(rec(row.requires)?.credentials) ? (rec(row.requires)!.credentials as unknown[]) : []).flatMap((c) => (rec(c) ? [rec(c)!] : [])) },
+    requires: {
+      credentials: list(rec(row.requires)?.credentials).flatMap((c) => (rec(c) ? [rec(c)!] : [])),
+      repositories: parseRepositories(list(rec(row.requires)?.repositories)).entries,
+      mcp: list(rec(row.requires)?.mcp).flatMap(mcpNeedOf)
+    },
     runsCode: typeof row.runs_code === 'boolean' ? row.runs_code : null,
     status,
     unsupportedReason: status === 'unsupported' ? (str(row.unsupported_reason) ?? (kind === 'mcp' && !connect ? 'unknown_source' : null)) : null,
     install: installOf,
     ...(setupReason ? { setupReason } : {})
   }
+}
+
+/** One `requires.mcp[]` entry; a transport or auth this build does not know reads as a plain remote server. */
+function mcpNeedOf(value: unknown): DirectoryMcpNeed[] {
+  const need = rec(value)
+  const server = str(need?.server)
+  if (!need || !server || server.trim() === '') return []
+  const url = str(need.url)
+  return [{
+    server,
+    description: str(need.description)?.trim() || null,
+    transport: need.transport === 'stdio' || need.transport === 'sse' ? need.transport : 'http',
+    url: url?.startsWith('https://') ? url : null,
+    auth: need.auth === 'oauth' || need.auth === 'bearer' || need.auth === 'env' ? need.auth : 'none'
+  }]
 }
 
 /** Core's `policy` (snake_case); a missing or malformed flag keeps today's behaviour (allowed), an unknown key is ignored. */

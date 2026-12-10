@@ -9,6 +9,8 @@ import { atomicSecret } from './files'
 import { CREDENTIALS_FILE_MIN_HELPER_VERSION, CREDENTIALS_LOCK_MIN_HELPER_VERSION } from '../../../shared/credentialsLock'
 
 const HELPER_PATH = 'scripts/cinna_credentials.py'
+/** The helper a skill asks for its plugin's repositories (contract 1.40.0); created by `pluginNeeds/reposFile.ts`. */
+export const REPOS_HELPER_PATH = 'scripts/cinna_repos.py'
 const versionOf = (content: string): string | null => /^HELPER_VERSION\s*=\s*["']([^"']+)["']/m.exec(content)?.[1] ?? null
 // Read once: the bundled kit does not change while the app runs.
 let bundled: string | null | undefined
@@ -17,12 +19,31 @@ function bundledVersion(): string | null {
   return bundled
 }
 
+/**
+ * Whether the folder's repositories helper is an older one Cinna shipped: a plain file stating a
+ * version below the bundled one's. Absent, or one without a version (not Cinna's), is not.
+ */
+function reposHelperOutdated(agentDir: string): boolean {
+  try {
+    const path = join(agentDir, REPOS_HELPER_PATH)
+    if (!lstatSync(path).isFile()) return false
+    const version = versionOf(readFileSync(path, 'utf8'))
+    const shipped = versionOf(readFileSync(join(getTemplateRoot('agent'), REPOS_HELPER_PATH), 'utf8'))
+    return version !== null && shipped !== null && compareVersionStrings(version, shipped) < 0
+  } catch { return false }
+}
+
 /** A kit agent's helper on disk, or null (not a kit agent, or no helper). */
 function kitHelperPath(id: string): string | null {
   const a = localAgentService.get('__default__', id)
   if (a.kind !== 'kit') return null
   const path = join(a.path, HELPER_PATH)
   return existsSync(path) ? path : null
+}
+
+function readerOutdated(path: string): boolean {
+  const version = versionOf(readFileSync(path, 'utf8'))
+  return version === null || compareVersionStrings(version, bundledVersion()) < 0
 }
 
 /** Told after an update wrote the bundled reader (Credentials Lock's file scan, P4: files the old helper kept outside). */
@@ -37,9 +58,8 @@ export const credentialHelper = {
   status(id: string) {
     const path = kitHelperPath(id)
     if (!path) return null
-    // Older than the bundled reader, or too old to carry a version at all.
-    const version = versionOf(readFileSync(path, 'utf8'))
-    return { needsUpdate: version === null || compareVersionStrings(version, bundledVersion()) < 0, stamp: readStamp(path) }
+    // Older than the bundled reader, or too old to carry a version at all; or the repositories helper is.
+    return { needsUpdate: readerOutdated(path) || reposHelperOutdated(join(path, '..', '..')), stamp: readStamp(path) }
   },
   /**
    * The `HELPER_VERSION` of a kit agent's helper on disk: undefined when the agent is
@@ -76,9 +96,15 @@ export const credentialHelper = {
       const path = join(a.path, HELPER_PATH)
       if (lstatSync(join(a.path, 'scripts')).isSymbolicLink()) throw new Error('The kit scripts directory must not be a symbolic link.')
       if (!stampsMatch(readStamp(path), stamp)) throw new Error('The helper changed since it was opened. Reload before updating.')
-      const mode = statSync(path).mode & 0o777
-      atomicSecret(path, readFileSync(join(getTemplateRoot('agent'), HELPER_PATH), 'utf8'))
-      chmodSync(path, mode)
+      const replace = (rel: string): void => {
+        const target = join(a.path, rel), mode = statSync(target).mode & 0o777
+        atomicSecret(target, readFileSync(join(getTemplateRoot('agent'), rel), 'utf8'))
+        chmodSync(target, mode)
+      }
+      const repos = reposHelperOutdated(a.path)
+      // A reader that is current is left alone when the repositories helper is what is old.
+      if (!repos || readerOutdated(path)) replace(HELPER_PATH)
+      if (repos) replace(REPOS_HELPER_PATH)
     })
     for (const listener of updatedListeners) {
       try { listener(id) } catch { /* a listener's failure is never the update's */ }

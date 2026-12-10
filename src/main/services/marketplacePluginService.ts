@@ -58,7 +58,10 @@ import {
   verifyPluginTree,
   type MarketplacePluginRef
 } from './marketplacePluginCache'
-import { cachedPlugins, disabledOf, pluginPinsOf, pluginSkillRows } from './pluginSkills'
+import { cachedPlugins, disabledOf, pluginPinsOf, pluginSkillRows, type CachedPlugin } from './pluginSkills'
+import { isGithubRepoUrl, normalizeRepoUrl, repoUrlParts } from '../../shared/pluginNeeds'
+import { parseRepo } from './github/githubCoverage'
+import { repositoriesOfPin } from './pluginNeeds/pin'
 import { createPluginMcpProviders, planSharedMerge, pluginServerRow, sharedKeyOfSpec, SHARED_REMOTE_SPEC, type PluginMcpProviders, type ServerOutcome } from './pluginMcpProviders'
 import { pluginTitleOf, readPluginAgents, readPluginCommand, readPluginTree, type PluginMcpServerSpec } from './pluginTree'
 import { serverKeyOfConnector } from './addonDirectory/serverIdentity'
@@ -703,6 +706,63 @@ function needsSignIn(row: McpProviderRow): boolean {
   return mcpManager.needsUser(row.id) || mcpManager.getConnection(row.id)?.status === 'awaiting-auth'
 }
 
+/** One MCP server of a plugin as the agent has it, and why it needs the user when it does. */
+interface ServerStanding {
+  status: PluginServerStatus
+  /** The user turned its connector off for this agent (`agent_addon_off`). */
+  connectorOff: boolean
+}
+
+/**
+ * Where each MCP server of each of `plugins` stands for the agent: blocked here, turned off, the
+ * connector it runs as, and the step that connector needs. Shared by the plugin's row
+ * ({@link marketplacePluginService.status}) and the plugin needs. `pluginsOff`: the plugins turned
+ * off for the agent, whose connectors are not the plugin's to show. Keyed by pin, then server name.
+ */
+async function serverStandings(
+  userId: string,
+  agentId: string,
+  plugins: readonly CachedPlugin[],
+  pluginsOff: ReadonlySet<string>
+): Promise<Map<CachedPlugin, Map<string, ServerStanding>>> {
+  const connectorsOff = connectorsOffFor(agentId)
+  const known = await knownRuntimes(plugins.flatMap((plugin) => plugin.tree?.mcpServers ?? []))
+  const block = serverBlock(addonPolicies.get(userId), known)
+  const attached = new Set(agentMcpRepo.listProviderIds(userId, agentId))
+  const providerRows = mcpProviderRepo.list(userId)
+  const attachedRows = providerRows.filter((row) => attached.has(row.id))
+  // Decrypted up front: the values a row still needs, for the attached managed rows the list below shows.
+  const missingOf = new Map(await Promise.all(providerRows.filter((row) => row.managedBy && attached.has(row.id))
+    .map(async (row) => [row.id, await missingManagedEnv(row)] as const)))
+  return new Map(plugins.map((plugin) => {
+    const pin = plugin.pin
+    const off = disabledOf(pin)
+    const standings = (plugin.tree?.mcpServers ?? []).map((spec): [string, ServerStanding] => {
+      const disabled = off.mcpServers.includes(spec.name)
+      const found = pluginsOff.has(pin.name) ? undefined : pluginServerRow(attachedRows, { entryUuid: pin.entry_uuid, sha: pin.archive_sha256, dir: plugin.dir }, spec)
+      // Not the plugin's to show: a connector still attached while the plugin is off is the user's own
+      // (the sync let go of every link it made), and one the user turned off for the agent keeps its
+      // own switch — each is its own card on the Addons tab, never folded into this row.
+      const row = found && connectorsOff.has(found.id) && agentMcpRepo.attachedBy(agentId, found.id) !== 'plugin' ? undefined : found
+      const blocked = disabled ? null : block(spec)
+      const missing = row ? (missingOf.get(row.id) ?? []) : []
+      const setup: AddonNextStep | undefined =
+        row && !row.enabled ? 'enable' : missing.length > 0 ? 'env' : row && managedNeedsBearer(row) ? 'bearer' : row && needsSignIn(row) ? 'oauth' : undefined
+      const status: PluginServerStatus = {
+        name: spec.name,
+        transport: spec.transport,
+        disabled,
+        ...(row && !disabled ? { mcpProviderId: row.id } : {}),
+        ...(blocked ? { blocked } : {}),
+        ...(setup ? { setup } : {}),
+        ...(missing.length > 0 ? { missingEnv: missing } : {})
+      }
+      return [spec.name, { status, connectorOff: !!found && connectorsOff.has(found.id) }]
+    })
+    return [plugin, new Map(standings)]
+  }))
+}
+
 /** The add's next step: settings values, or an access token, one of the plugin's new connectors still needs. */
 function nextOf(outcomes: readonly ServerOutcome[], entryUuid: string): AddonNextStep | null {
   const uuid = entryUuid.toLowerCase()
@@ -1064,6 +1124,51 @@ export const marketplacePluginService = {
   },
 
   /**
+   * Save which repository the plugin `name` works with as `role` (contract 1.40.0,
+   * `marketplace_plugins[].repositories`), or forget it (`url` null). The role must be one the
+   * plugin leaves to the user, the url a github.com repository. Roles the plugin no longer
+   * declares go on the way; the field goes when nothing is chosen.
+   */
+  async setRepository(userId: string, agentId: string, name: string, role: string, url: string | null): Promise<PluginActionResult> {
+    return serialized(agentId, () => guarded('set-repository', async () => {
+      const kit = locate(userId, agentId)
+      if ('ok' in kit) return kit
+      const access = await changeability(kit.dir, activeListing(getProfileScopeUserId()))
+      if (access !== 'ok') return refused(access)
+      const chosen = url === null ? null : normalizeRepoUrl(url)
+      const parts = repoUrlParts(chosen)
+      if (url !== null && (!isGithubRepoUrl(chosen) || !parseRepo(`${parts?.owner}/${parts?.name}`))) return refused('unsupported', 'Choose a repository on GitHub.')
+      const plugin = cachedPlugins(readManifest(manifestPath(kit.dir))).find((candidate) => candidate.pin.name === name)
+      if (!plugin) return refused('not_found')
+      if (!plugin.tree) return refused('not_found', PLUGIN_STATUS_TEXT.notCached)
+      const roles = plugin.tree.repositories.filter((need) => need.url === null).map((need) => need.role)
+      if (!roles.includes(role)) return refused('not_found', 'This plugin doesn’t let you choose that repository.')
+      let sha = ''
+      const written = writePins(kit.dir, (_fresh, pins) => {
+        const index = pins.findIndex((pin) => pin?.name === name)
+        if (index === -1) return refused('not_found')
+        sha = typeof pins[index].archive_sha256 === 'string' ? pins[index].archive_sha256 : ''
+        const before = repositoriesOfPin(pins[index])
+        const next = Object.fromEntries(roles.flatMap((declared) => {
+          const value = declared === role ? chosen : before.get(declared)
+          return value ? [[declared, value]] : []
+        }))
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+        const { repositories: _old, ...rest } = pins[index]
+        const moved = (Object.keys(next).length > 0 ? { ...rest, repositories: next } : rest) as MarketplacePluginPin
+        return pins.map((pin, at) => (at === index ? moved : pin))
+      })
+      if (!written.ok) return written
+      settle(kit.rootId, agentId)
+      logger.info('marketplace plugin repository chosen', { agentId, name, role, cleared: chosen === null })
+      return { ok: true as const, name, archiveSha256: sha, next: null }
+    }))
+  },
+
+  /** {@link serverStandings}: where the plugins' MCP servers stand for the agent. Cached data only, no marketplace read. */
+  serverStandings,
+
+  /**
    * Turn the pinned plugin `name` off for the agent on this computer, or back
    * on (`agent_addon_off`, not the manifest: it works on a team agent shared
    * to use only too, and needs no access check). Off, it is delivered as if
@@ -1263,7 +1368,6 @@ export const marketplacePluginService = {
       if (plugins.length === 0) return { ok: true, plugins: [] }
       // Turned off for the agent on this computer: still listed, delivering nothing.
       const pluginsOff = pluginsOffFor(agentId)
-      const connectorsOff = connectorsOffFor(agentId)
       let found: Map<string, MarketplacePluginEntry> | null = null
       const who = account()
       if (!('ok' in who)) {
@@ -1277,14 +1381,7 @@ export const marketplacePluginService = {
       const policy = addonPolicies.get(userId)
       const own = agentSkillRows(kit.dir, manifest, catalogSkillCache.resolve, marketplaceSkillCache.resolve)
       const { rows, skipped } = pluginSkillRows(plugins.filter((plugin) => !pluginsOff.has(plugin.pin.name)), new Set(own.map((row) => row.name)))
-      const known = await knownRuntimes(plugins.flatMap((plugin) => plugin.tree?.mcpServers ?? []))
-      const block = serverBlock(policy, known)
-      const attached = new Set(agentMcpRepo.listProviderIds(userId, agentId))
-      const providerRows = mcpProviderRepo.list(userId)
-      const attachedRows = providerRows.filter((row) => attached.has(row.id))
-      // Decrypted up front: the values a row still needs, for the attached managed rows the list below shows.
-      const missingOf = new Map(await Promise.all(providerRows.filter((row) => row.managedBy && attached.has(row.id))
-        .map(async (row) => [row.id, await missingManagedEnv(row)] as const)))
+      const standings = await serverStandings(userId, agentId, plugins, pluginsOff)
       return {
         ok: true,
         plugins: plugins.map((plugin): PluginPinStatus => {
@@ -1304,27 +1401,7 @@ export const marketplacePluginService = {
             mcpServers: (tree?.mcpServers ?? []).map((spec) => ({ name: spec.name, transport: spec.transport, runtime: null, auth: 'none', env: [] })),
             lspServers: []
           }
-          const servers = (tree?.mcpServers ?? []).map((spec): PluginServerStatus => {
-            const disabled = off.mcpServers.includes(spec.name)
-            const found = pluginOff ? undefined : pluginServerRow(attachedRows, { entryUuid: pin.entry_uuid, sha: pin.archive_sha256, dir: plugin.dir }, spec)
-            // Not the plugin's to show: a connector still attached while the plugin is off is the user's own
-            // (the sync let go of every link it made), and one the user turned off for the agent keeps its
-            // own switch — each is its own card on the Addons tab, never folded into this row.
-            const row = found && connectorsOff.has(found.id) && agentMcpRepo.attachedBy(agentId, found.id) !== 'plugin' ? undefined : found
-            const blocked = disabled ? null : block(spec)
-            const missing = row ? (missingOf.get(row.id) ?? []) : []
-            const setup: AddonNextStep | undefined =
-              row && !row.enabled ? 'enable' : missing.length > 0 ? 'env' : row && managedNeedsBearer(row) ? 'bearer' : row && needsSignIn(row) ? 'oauth' : undefined
-            return {
-              name: spec.name,
-              transport: spec.transport,
-              disabled,
-              ...(row && !disabled ? { mcpProviderId: row.id } : {}),
-              ...(blocked ? { blocked } : {}),
-              ...(setup ? { setup } : {}),
-              ...(missing.length > 0 ? { missingEnv: missing } : {})
-            }
-          })
+          const servers = [...(standings.get(plugin)?.values() ?? [])].map((standing) => standing.status)
           const hooksOn = !!tree?.hasHooks && !off.hooks && !pluginOff
           const hooksReason = !hooksOn ? undefined : !policy.pluginHooks ? PLUGIN_STATUS_TEXT.hooksPolicy : !engineSupports(engine, 'hooks') ? PLUGIN_STATUS_TEXT.hooksEngine(engine) : undefined
           const resolved = marketplacePluginCache.resolve(marketplacePluginRefOf(pin))

@@ -17,6 +17,7 @@
  * not survive IPC.
  */
 
+import type { DirectoryMcpNeed, PluginRepositoryNeed } from '../pluginNeeds'
 import { DEFAULT_AGENT_PROPOSALS, type AgentProposalsPolicy } from '../capabilityDiscovery'
 
 export type AddonKind = 'skill' | 'plugin' | 'mcp'
@@ -130,7 +131,11 @@ export interface DirectoryEntry {
    * cached on this computer. Absent when there are none or no copy is here.
    */
   dashboardComponents?: number
-  requires: { credentials: Record<string, unknown>[] }
+  /**
+   * `repositories` and `mcp` (a plugin's `.cinna-plugin/plugin.json`, kit contract 1.40.0): only
+   * core's own entries carry them; absent reads as none.
+   */
+  requires: { credentials: Record<string, unknown>[]; repositories?: PluginRepositoryNeed[]; mcp?: DirectoryMcpNeed[] }
   /** Scripts, hooks or a stdio server; null when the source does not say. */
   runsCode: boolean | null
   status: 'ready' | 'pending' | 'unsupported'

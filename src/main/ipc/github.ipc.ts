@@ -3,7 +3,7 @@ import { getProfileScopeUserId } from '../auth/scope'
 import { runtimeHost } from '../host/runtimeHost'
 import { createLogger } from '../logger/logger'
 import { githubAuthService } from '../services/github/githubAuthService'
-import { GITHUB_URLS, type GithubDeviceFlowDto, type GithubResult, type GithubStatusDto, type GithubUrlTarget } from '../../shared/github'
+import { GITHUB_URLS, type GithubDeviceFlowDto, type GithubRepoListDto, type GithubResult, type GithubStatusDto, type GithubUrlTarget } from '../../shared/github'
 import { ipcHandle } from './_wrap'
 
 const logger = createLogger('github')
@@ -11,6 +11,27 @@ const logger = createLogger('github')
 /** A window regaining focus asks for a coverage read; one per profile per 10 s reaches GitHub. */
 export const CHECK_AGAIN_INTERVAL_MS = 10_000
 const lastCheck = new Map<string, number>()
+/** A repository picker's list, read from GitHub at most this often per profile and owner; Allow access reads it anew. */
+export const LIST_REPOS_INTERVAL_MS = CHECK_AGAIN_INTERVAL_MS
+const lists = new Map<string, Map<string, { at: number; list: Promise<GithubRepoListDto> }>>()
+
+function listRepos(userId: string, owner: string | null): Promise<GithubRepoListDto> {
+  const key = owner?.toLowerCase() ?? ''
+  const mine = lists.get(userId) ?? new Map<string, { at: number; list: Promise<GithubRepoListDto> }>()
+  lists.set(userId, mine)
+  const kept = mine.get(key)
+  if (kept && Date.now() - kept.at < LIST_REPOS_INTERVAL_MS) return kept.list
+  const entry = { at: Date.now(), list: githubAuthService.listRepos(userId, owner) }
+  mine.set(key, entry)
+  // A failed read is not kept: Try again reads again.
+  entry.list.catch(() => { if (mine.get(key) === entry) mine.delete(key) })
+  return entry.list
+}
+
+/** An account name a renderer sent, or null for every account. */
+function ownerOf(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(value) ? value : null
+}
 
 /** Only github.com pages leave through these handlers, whatever a stored need says. */
 function isGithubPage(url: string): boolean {
@@ -64,7 +85,7 @@ export function registerGithubHandlers(): void {
     outcome((userId) => { githubAuthService.cancelDeviceFlow(userId); return null }, 'Couldn’t cancel the sign-in.'))
 
   ipcHandle('github:sign-out', (): Promise<GithubResult<null>> =>
-    outcome((userId) => { githubAuthService.signOut(userId); return null }, 'Couldn’t sign out of GitHub.'))
+    outcome((userId) => { githubAuthService.signOut(userId); lists.delete(userId); return null }, 'Couldn’t sign out of GitHub.'))
 
   ipcHandle('github:check-again', (): Promise<GithubResult<GithubStatusDto>> =>
     outcome((userId) => {
@@ -87,6 +108,19 @@ export function registerGithubHandlers(): void {
       const need = typeof key === 'string' ? (await githubAuthService.status(userId)).needs.find((n) => n.key === key && n.kind === 'install') : undefined
       if (!need?.installUrl) throw new Error('This GitHub request is gone. Run the command again.')
       await open(need.installUrl)
+      return null
+    }, 'Couldn’t open GitHub.'))
+
+  // The repositories the profile's installations cover, for a picker.
+  ipcHandle('github:list-repos', (_event, owner: unknown): Promise<GithubResult<GithubRepoListDto>> =>
+    outcome((userId) => listRepos(userId, ownerOf(owner)), 'Couldn’t read your repositories.'))
+
+  // Opens the page where the app is let into more repositories; main builds the URL.
+  ipcHandle('github:open-access', (_event, owner: unknown): Promise<GithubResult<null>> =>
+    outcome(async (userId) => {
+      await open(await githubAuthService.accessPageFor(userId, ownerOf(owner)))
+      // What was listed before is about to change.
+      lists.delete(userId)
       return null
     }, 'Couldn’t open GitHub.'))
 

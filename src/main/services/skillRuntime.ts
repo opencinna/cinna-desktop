@@ -52,6 +52,9 @@ export const CREDENTIAL_ENV = {
   scratch: ['CINNA_SLOTS_SCRATCH', 'CINNA_CREDENTIALS_SCRATCH']
 } as const
 
+/** Names the file of the repositories an agent's plugins need (kit contract 1.40.0, `pluginNeeds/reposFile.ts`). */
+export const REPOS_FILE_ENV = 'CINNA_REPOS_FILE'
+
 /** The shipped runtime: the folder that holds the `core` package. Read only; never put on `PYTHONPATH`. */
 export function skillRuntimeSourceDir(): string {
   return runtimeHost.isPackaged
@@ -136,6 +139,9 @@ export function withSkillRuntime(env: Record<string, string>, dir: string): Reco
  * when that file exists (the prepare wrote it, {@link prepareGithubGitConfig}). Never over a
  * `GIT_CONFIG_GLOBAL` the user set; ours goes without the endpoint.
  *
+ * For a kit agent (`reposFile`), `CINNA_REPOS_FILE` names the file of the repositories its plugins
+ * need; an inherited value is always dropped. Its path never changes, so it is no part of a pool key.
+ *
  * Credentials Lock (`broker`): `CINNA_SLOTS_BROKER_URL` (the full `POST /credentials/all` URL),
  * `CINNA_SLOTS_BEARER` (the same per-agent bearer) and `CINNA_SLOTS_SCRATCH` (the
  * agent's scratch directory for key files), and never `CINNA_SLOTS_FILE`; inherited values
@@ -144,13 +150,15 @@ export function withSkillRuntime(env: Record<string, string>, dir: string): Reco
  */
 export function engineCredentialEnv(
   base: Record<string, string>,
-  prepared: { path?: string; skillRuntime: boolean; tokenEndpoint?: { url: string; token: string }; githubEndpoint?: GithubEndpoint; broker?: CredentialBroker },
+  prepared: { path?: string; skillRuntime: boolean; reposFile?: string; tokenEndpoint?: { url: string; token: string }; githubEndpoint?: GithubEndpoint; broker?: CredentialBroker },
   runtimeDir: () => string | null = ensureSkillRuntime,
   ghWrapper: () => string | null = ghWrapperPath,
   gitConfig: (userId: string) => string | null = githubGitConfigFor
 ): Record<string, string> {
   const env = { ...base }
   for (const name of Object.values(CREDENTIAL_ENV).flat()) delete env[name]
+  delete env[REPOS_FILE_ENV]
+  if (prepared.reposFile) env[REPOS_FILE_ENV] = prepared.reposFile
   delete env[GH_ENDPOINT_URL_ENV]
   delete env[GH_ENDPOINT_BEARER_ENV]
   delete env.CINNA_GITHUB_AUTH

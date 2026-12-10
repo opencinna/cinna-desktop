@@ -471,6 +471,15 @@ it('injects the credential path under the command lock and redacts script output
   } finally { installCommandCredentialPreparation(async () => ({})); clearCredentialRedaction() }
 })
 
+it('gives a kit agent’s command its plugins’ repositories file', async () => {
+  const { installCommandCredentialPreparation } = await import('./commandService')
+  writeCatalog('commands:\n  - name: repos\n    description: Print the file\n    command: printf %s "$CINNA_REPOS_FILE"\n')
+  try {
+    installCommandCredentialPreparation(async () => ({ skillRuntime: true, reposFile: '/ud/plugin-repos/a.json' }))
+    expect((await commandService.run(USER, AGENT_ID, 'repos')).output).toContain('/ud/plugin-repos/a.json')
+  } finally { installCommandCredentialPreparation(async () => ({})) }
+})
+
 it('puts the skill runtime copy on PYTHONPATH for a kit agent’s command, and nothing for a bare folder', async () => {
   const { installCommandCredentialPreparation } = await import('./commandService')
   writeCatalog('commands:\n  - name: path\n    description: Print the Python path\n    command: printf %s "$PYTHONPATH"\n')

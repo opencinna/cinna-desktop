@@ -59,6 +59,7 @@ import { prewarm, prewarmState, uvPrewarm } from '../services/localAgents/uvPrew
 import { agentsHomeService } from '../services/localAgents/agentsHomeService'
 import { agentRepo } from '../db/agents'
 import { vaultService } from '../vault/vaultService'
+import { prepareReposFile } from '../services/pluginNeeds/reposFile'
 import { githubAuthService, setGithubGhMissingHook, setGithubSignedInHook } from '../services/github/githubAuthService'
 import { homedir } from 'node:os'
 import { managedGh } from '../shell/managedGh'
@@ -145,6 +146,8 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
     prepareGithubGitConfig(holder.userId, { HOME: shell.HOME || homedir(), XDG_CONFIG_HOME: shell.XDG_CONFIG_HOME })
     return holder.userId
   })
+  // The repositories a kit agent's plugins need, for its `cinna_repos.py`, as that same profile sees them.
+  serviceCredentialService.installPluginRepos(prepareReposFile)
   // Its loopback routes ride the credential token endpoint (same listener, bearer and held rule).
   for (const [path, handle] of Object.entries(githubLoopbackRoutes(githubAuthService))) serviceCredentialService.registerTokenRoute(path, handle)
   // Credentials Lock: a locked agent's scripts read its credentials from this broker route (same

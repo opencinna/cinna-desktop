@@ -121,7 +121,8 @@ import {
   type CredentialsProtectedResult,
   type CredentialsRevealResult
 } from '../shared/credentialsLock'
-import { GITHUB_CHANGED, type GithubDeviceFlowDto, type GithubResult, type GithubStatusDto, type GithubUrlTarget } from '../shared/github'
+import { GITHUB_CHANGED, type GithubDeviceFlowDto, type GithubRepoListDto, type GithubResult, type GithubStatusDto, type GithubUrlTarget } from '../shared/github'
+import type { PluginNeedsDto, PluginNeedsResult, RepoPreview, RepoPreviewInput } from '../shared/pluginNeeds'
 import {
   VAULT_MOVE_PROGRESS_CHANNEL,
   VAULT_CHAT_FILES_SWEPT_CHANNEL,
@@ -2281,6 +2282,10 @@ const api = {
     /** Opens the install or configure page main stored for that need. */
     openInstall: (key: string): Promise<GithubResult<null>> => ipcRenderer.invoke('github:open-install', key),
     openUrl: (target: GithubUrlTarget): Promise<GithubResult<null>> => ipcRenderer.invoke('github:open-url', target),
+    /** The repositories the app may reach, `owner`'s or everyone's (null); at most once per 10 s reaches GitHub. */
+    listRepos: (owner: string | null): Promise<GithubResult<GithubRepoListDto>> => ipcRenderer.invoke('github:list-repos', owner),
+    /** Opens the page where the app is let into more repositories: `owner`'s configure page, else the install page. */
+    openAccess: (owner: string | null): Promise<GithubResult<null>> => ipcRenderer.invoke('github:open-access', owner),
     /** Fires on any change to a profile's GitHub state. Returns an unsubscribe. */
     onChanged: (handler: (payload: { userId: string }) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, payload: { userId: string }): void => handler(payload)
@@ -2816,6 +2821,17 @@ const api = {
       ipcRenderer.invoke('marketplace-skills:ensure', { agentId }),
     status: (agentId: string): Promise<MarketplaceSkillStatusResult> =>
       ipcRenderer.invoke('marketplace-skills:status', { agentId })
+  },
+
+  /** What a folder agent's plugins need besides credentials: MCP servers and repositories. */
+  pluginNeeds: {
+    /** The delivered plugins that declare any, with where each need stands now. */
+    list: (agentId: string): Promise<PluginNeedsResult<PluginNeedsDto[]>> => ipcRenderer.invoke('plugin-needs:list', agentId),
+    /** Where repositories stand before a plugin is added, in the order asked (at most 10). */
+    preview: (repos: RepoPreviewInput[]): Promise<PluginNeedsResult<RepoPreview[]>> => ipcRenderer.invoke('plugin-needs:preview', repos),
+    /** Choose the repository a plugin (by its pin name) works with as `role`; null forgets it. */
+    setRepository: (agentId: string, plugin: string, role: string, url: string | null): Promise<PluginActionResult> =>
+      ipcRenderer.invoke('plugin-needs:set-repository', agentId, plugin, role, url)
   },
 
   /**

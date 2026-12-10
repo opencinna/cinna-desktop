@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -98,6 +98,35 @@ it('offers the bundled credential reader to a folder whose reader is older or un
   expect(credentialHelper.status('newer')?.needsUpdate).toBe(false)
   expect(credentialHelper.status('absent')).toBeNull()
   expect(credentialHelper.status('bare')).toBeNull()
+})
+
+it('updates an older repositories helper with the reader, and only what is old', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'repos-helper-')); folders.push(root)
+  const agent = (id: string, files: Record<string, string>): string => {
+    const path = join(root, id)
+    mkdirSync(join(path, 'scripts'), { recursive: true })
+    for (const [name, body] of Object.entries(files)) writeFileSync(join(path, 'scripts', name), body)
+    kit.agents.push({ id, kind: 'kit', path })
+    return path
+  }
+  const read = (path: string, name: string): string => readFileSync(join(path, 'scripts', name), 'utf8')
+  const old = 'HELPER_VERSION = "0.1.0"\n', current = 'HELPER_VERSION = "99.0.0"\n# mine\n'
+  // The reader's bundled version is kept from the first read of this file's run.
+  kit.templateRoot = agent('bundle-2', { 'cinna_credentials.py': 'HELPER_VERSION = "1.7.0"\n', 'cinna_repos.py': 'HELPER_VERSION = "1.40.0"\n' })
+  const stale = agent('repos-old', { 'cinna_credentials.py': current, 'cinna_repos.py': old })
+  expect(credentialHelper.status('repos-old')?.needsUpdate).toBe(true)
+  await credentialHelper.update('repos-old', credentialHelper.status('repos-old')!.stamp!)
+  expect(read(stale, 'cinna_repos.py')).toContain('1.40.0')
+  expect(read(stale, 'cinna_credentials.py')).toBe(current)
+  expect(credentialHelper.status('repos-old')?.needsUpdate).toBe(false)
+  agent('repos-none', { 'cinna_credentials.py': current })
+  agent('repos-mine', { 'cinna_credentials.py': current, 'cinna_repos.py': 'print(1)\n' })
+  expect(credentialHelper.status('repos-none')?.needsUpdate).toBe(false)
+  expect(credentialHelper.status('repos-mine')?.needsUpdate).toBe(false)
+  const both = agent('both-old', { 'cinna_credentials.py': old, 'cinna_repos.py': old })
+  await credentialHelper.update('both-old', credentialHelper.status('both-old')!.stamp!)
+  expect(read(both, 'cinna_credentials.py')).toContain('1.7.0')
+  expect(read(both, 'cinna_repos.py')).toContain('1.40.0')
 })
 
 it('resolves a plugin slot the agent declares too by its slot name and its Service URI', () => {

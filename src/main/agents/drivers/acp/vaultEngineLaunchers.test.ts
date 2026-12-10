@@ -62,6 +62,27 @@ const codexRuntimes: Vault['runtimes'] = [
   { engine: 'codex', version: '2.5.0-9c888c3b', kind: 'adapter', sha256: 'ada9' }
 ]
 
+describe('the plugin repositories file', () => {
+  it('never reaches a vault, whatever this process inherited', async () => {
+    vi.stubEnv('CINNA_REPOS_FILE', '/host/userData/plugin-repos/a.json')
+    try {
+      const kv = { 'cinna.launch': { kind: 'kit', model: 'm', provider: 'openai', approval: 'auto' } }
+      const runtimes: Vault['runtimes'] = [...codexRuntimes, ...(['claude', 'opencode', 'antigravity'] as const).map((engine) => ({ engine, version: '1', kind: 'executable' as const, sha256: engine })),
+        { engine: 'claude', version: '1', kind: 'adapter', sha256: 'c1' }]
+      const auth = Object.fromEntries((['claude', 'codex', 'opencode', 'antigravity'] as const).map((engine) => [engine, { loggedIn: true, method: 'api_key' as const }]))
+      const launchers = { claude: createVaultClaudeLauncher, codex: createVaultCodexLauncher, opencode: createVaultOpencodeLauncher, antigravity: createVaultAntigravityLauncher }
+      for (const [engine, create] of Object.entries(launchers)) {
+        const plan = await create(depsFor(engine as VaultEngine, { state: 'unlocked', runtimes, auth, kv })).plan(ctx)
+        if (!('spec' in plan)) throw new Error(`${engine}: ${JSON.stringify(plan)}`)
+        expect(plan.spec.vault, engine).toBeDefined()
+        expect(JSON.stringify(plan), engine).not.toMatch(/CINNA_REPOS_FILE|plugin-repos/)
+      }
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
 describe('Codex in a vault', () => {
   it('reads its key from the open vault, with reads alone, and none from a locked one', async () => {
     const vault: Vault = {

@@ -143,6 +143,14 @@ describe('cinnaCore mapping', () => {
       status: 'pending'
     })
     expect(fromCoreEntry({ ref: { source: 's', id: 'i' }, kind: 'agent', name: 'x' })).toBeNull()
+    const requires = (value: unknown) => fromCoreEntry({ ref: { source: 'core-marketplace', id: 'e' }, kind: 'plugin', name: 'x', requires: value })?.requires
+    const repository = { role: 'specs', url: 'https://github.com/acme/specs', owner: null, access: 'write', description: 'Specs' }
+    const server = { server: 'jira', description: 'Tickets', transport: 'http', url: 'https://mcp.example.com', auth: 'none' }
+    expect(requires({ credentials: [], repositories: [repository], mcp: [server] })).toEqual({ credentials: [], repositories: [repository], mcp: [server] })
+    for (const none of [undefined, {}, { repositories: 'x', mcp: null }, { repositories: [{ role: 'specs', url: 'http://x' }, 5], mcp: [{}, null] }]) {
+      expect(requires(none)).toEqual({ credentials: [], repositories: [], mcp: [] })
+    }
+    expect(requires({ mcp: [{ server: 's', transport: 'new', auth: 'new', url: 'javascript:x' }] })).toMatchObject({ mcp: [{ server: 's', description: null, transport: 'http', url: null, auth: 'none' }] })
     expect(fromCorePolicy({ external_directories: false, stdio_mcp: 'no' })).toEqual({
       externalDirectories: false,
       customMcp: true,

@@ -16,6 +16,8 @@ const service = vi.hoisted(() => ({
   cancelDeviceFlow: vi.fn(),
   signOut: vi.fn(),
   checkAgain: vi.fn(async (_userId: string) => ({ account: null, device: null, needs: [] })),
+  listRepos: vi.fn(async (_userId: string, _owner: string | null) => ({ repos: [], truncated: false })),
+  accessPageFor: vi.fn(async (_userId: string, _owner: string | null) => 'https://github.com/apps/opencinna/installations/new'),
   dismiss: vi.fn()
 }))
 
@@ -95,6 +97,43 @@ describe('github IPC', () => {
     expect(openExternal).toHaveBeenCalledWith('https://github.com/organizations/acme/settings/installations/7')
     openExternal.mockClear()
     for (const key of ['install:bad', 'account', 'install:none', 7]) expect(await call('github:open-install', key)).toMatchObject({ ok: false })
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('lists repositories at most once per 10 s per owner, again after Allow access or a failure', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(2_000_000)
+      profile.id = 'erin'
+      expect(await call('github:list-repos', null)).toEqual({ ok: true, value: { repos: [], truncated: false } })
+      await call('github:list-repos', null)
+      expect(service.listRepos.mock.calls).toEqual([['erin', null]])
+      await call('github:list-repos', 'Acme')
+      await call('github:list-repos', 'acme')
+      await call('github:list-repos', '../x')
+      expect(service.listRepos.mock.calls).toEqual([['erin', null], ['erin', 'Acme']])
+      await call('github:open-access', 'acme')
+      await call('github:list-repos', null)
+      expect(service.listRepos).toHaveBeenCalledTimes(3)
+      vi.setSystemTime(2_010_001)
+      service.listRepos.mockRejectedValueOnce(new Error('GitHub could not be reached. Try again.'))
+      expect(await call('github:list-repos', null)).toEqual({ ok: false, error: 'GitHub could not be reached. Try again.' })
+      expect(await call('github:list-repos', null)).toMatchObject({ ok: true })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('opens the access page main builds, github.com only', async () => {
+    expect(await call('github:open-access', 'acme')).toEqual({ ok: true, value: null })
+    expect(service.accessPageFor).toHaveBeenCalledWith('alice', 'acme')
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/apps/opencinna/installations/new')
+    openExternal.mockClear()
+    await call('github:open-access', 'https://evil.example')
+    expect(service.accessPageFor).toHaveBeenLastCalledWith('alice', null)
+    openExternal.mockClear()
+    service.accessPageFor.mockResolvedValueOnce('https://evil.example/')
+    expect(await call('github:open-access', null)).toMatchObject({ ok: false })
     expect(openExternal).not.toHaveBeenCalled()
   })
 

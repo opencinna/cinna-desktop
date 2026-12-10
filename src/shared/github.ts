@@ -65,6 +65,18 @@ export interface GithubStatusDto {
   dismissed: string[]
 }
 
+/** One repository the profile's OpenCinna installations cover (`github:list-repos`). */
+export interface GithubRepoDto {
+  /** `owner/repo`. */
+  fullName: string
+  /** `https://github.com/owner/repo`. */
+  url: string
+  private: boolean
+}
+/** Sorted by name. `truncated`: some are left out (more than {@link MAX_LISTED_REPOS}, or an installation could not be read). */
+export interface GithubRepoListDto { repos: GithubRepoDto[]; truncated: boolean }
+export const MAX_LISTED_REPOS = 500
+
 /** What every `github:*` IPC answers: a refusal is data, since a thrown error's code never reaches the renderer. */
 export type GithubResult<T> = { ok: true; value: T } | { ok: false; error: string }
 

@@ -16,8 +16,10 @@ import { runtimeHost } from '../../host/runtimeHost'
 import { publishEvent } from '../../host/events'
 import { githubAccountRepo } from '../../db/githubAccounts'
 import { rememberCredentialSecrets } from '../../security/serviceCredentialRedaction'
-import { GITHUB_CHANGED, type GithubAccountState, type GithubCoverage, type GithubDeviceFlowDto, type GithubNeedChatless, type GithubNeedDto, type GithubStatusDto } from '../../../shared/github'
-import { getRepoVisibility, getUser, listCoverage, parseTokenPair, pollDeviceToken, refreshAccessToken, requestDeviceCode, safeCode, type GithubFetch, type RepoVisibility, type TokenPair } from './githubApi'
+import { GITHUB_CHANGED, MAX_LISTED_REPOS, type GithubAccountState, type GithubCoverage, type GithubDeviceFlowDto, type GithubNeedChatless, type GithubNeedDto, type GithubRepoDto, type GithubRepoListDto, type GithubStatusDto } from '../../../shared/github'
+import { isGithubRepoUrl, repoUrlParts, type RepoAccess, type RepoNeedState } from '../../../shared/pluginNeeds'
+import { getRepoVisibility, getUser, listCoverage, listInstallationRepos, parseTokenPair, pollDeviceToken, refreshAccessToken, requestDeviceCode, safeCode, type GithubFetch, type RepoVisibility, type TokenPair } from './githubApi'
+import { MISSED, within } from './deadline'
 import { coverageOf, installUrlFor, parseRepo, type CoverageAnswer } from './githubCoverage'
 import { createNeedsRegistry } from './githubNeeds'
 
@@ -31,6 +33,8 @@ export const VISIBILITY_REFRESH_MS = COVERAGE_MISS_REFRESH_MS
 export const VISIBILITY_CACHE_MAX = 500
 /** A device-flow poll that fails (unreachable, 5xx) is logged at most this often, with a count. */
 export const DEVICE_POLL_FAILURE_LOG_MS = 30_000
+/** Every GitHub read of one {@link GithubAuthService.repoStates} finishes within this, or its answer is `unknown`. */
+export const REPO_STATE_DEADLINE_MS = 5_000
 /** Both mean the refresh token is dead (rotated out, revoked or expired): Reconnect GitHub. */
 const DEAD_REFRESH = new Set(['bad_refresh_token', 'incorrect_client_credentials'])
 
@@ -53,6 +57,11 @@ export type GithubTokenResult =
   | { kind: 'token'; grant: GithubTokenGrant }
   | { kind: 'needed'; need: 'sign_in' | 'reconnect' }
   | { kind: 'unavailable' }
+
+/** A repository a plugin needs: normalised url (null: not chosen yet) and what the plugin does with it. */
+export interface GithubRepoQuery { url: string | null; access: RepoAccess }
+/** Where it stands; `installUrl` with `needs_access`. */
+export interface GithubRepoStanding { state: RepoNeedState; installUrl?: string }
 
 export interface GithubServiceDeps {
   fetch: GithubFetch
@@ -89,7 +98,8 @@ interface Profile {
   account: Account | null | undefined
   loading?: Promise<Account | null>
   refreshing?: Promise<GithubTokenResult>
-  coverage: { installs: GithubCoverage[]; fetchedAt: number } | null
+  /** `isPrivate`: the visibility of the `selected` installations' repositories, by full name. */
+  coverage: { installs: GithubCoverage[]; isPrivate: Map<string, boolean>; fetchedAt: number } | null
   coverageFlight?: Promise<boolean>
   /** Bumped whenever the cached coverage is thrown away: a read started before it never lands, and is never joined, after it. */
   coverageEpoch?: number
@@ -302,14 +312,15 @@ export function createGithubAuthService(deps: GithubServiceDeps) {
       const t = await token(userId)
       if (t.kind !== 'token') return false
       let installs: GithubCoverage[]
-      try { installs = await listCoverage(deps.fetch, t.grant.token) }
+      const isPrivate = new Map<string, boolean>()
+      try { installs = await listCoverage(deps.fetch, t.grant.token, isPrivate) }
       catch (error) {
         logger.warn('GitHub installations could not be read', { userId, status: (error as { status?: unknown }).status ?? null })
         return false
       }
       // Another account signed in (or this one out) while the read ran: its answer is not this account's.
       if (p.gen !== gen || (p.coverageEpoch ?? 0) !== epoch) return false
-      p.coverage = { installs, fetchedAt: now() }
+      p.coverage = { installs, isPrivate, fetchedAt: now() }
       // Just read: a miss within the window answers from it instead of reading again.
       p.lastMissRefresh = now()
       needs.clearCovered(userId, repo => coverageOf(installs, repo).answer === 'covered')
@@ -440,6 +451,65 @@ export function createGithubAuthService(deps: GithubServiceDeps) {
     }
   }
 
+  async function coverageFor(userId: string, repo: string): Promise<{ answer: CoverageAnswer; installUrl: string } | null> {
+    const p = profile(userId)
+    const settled = await settledCoverage(p)
+    let cached = settled ? coverageOf(settled.installs, repo) : null
+    if (cached?.answer !== 'covered' && now() - p.lastMissRefresh >= COVERAGE_MISS_REFRESH_MS) {
+      p.lastMissRefresh = now()
+      await refreshCoverage(userId)
+      cached = p.coverage ? coverageOf(p.coverage.installs, repo) : null
+    }
+    return cached ? { answer: cached.answer, installUrl: installUrlFor(cached.answer, cached.install) } : null
+  }
+
+  function visibilityFor(userId: string, repo: string): Promise<RepoVisibility | null> {
+    const p = profile(userId), key = repo.toLowerCase(), cache = p.visibility
+    const cached = cache.get(key)
+    if (cached && now() - cached.readAt < VISIBILITY_REFRESH_MS) return cached.answer
+    const answer = (async (): Promise<RepoVisibility | null> => {
+      const t = await token(userId)
+      if (t.kind !== 'token') return null
+      try { return await getRepoVisibility(deps.fetch, t.grant.token, repo) }
+      catch (error) {
+        logger.warn('A repository visibility could not be read', { userId, status: (error as { status?: unknown }).status ?? null })
+        return null
+      }
+    })()
+    const entry = { readAt: now(), answer }
+    cache.delete(key)
+    cache.set(key, entry)
+    while (cache.size > VISIBILITY_CACHE_MAX) cache.delete(cache.keys().next().value!)
+    // Unknown is not kept: drop the entry once its read settles without an answer.
+    void answer.then(v => { if (v === null && cache.get(key) === entry) cache.delete(key) })
+    return answer
+  }
+
+  async function repoState(userId: string | null, repo: GithubRepoQuery, deadline: number): Promise<GithubRepoStanding> {
+    if (repo.url === null) return { state: 'needs_choice' }
+    const parts = repoUrlParts(repo.url)
+    if (!parts || !isGithubRepoUrl(repo.url)) return { state: 'unsupported_host' }
+    const name = parseRepo(`${parts.owner}/${parts.name}`)
+    if (userId === null || !name) return { state: 'unknown' }
+    try {
+      const t = await within(token(userId), deadline - now())
+      if (t === MISSED || t.kind === 'unavailable') return { state: 'unknown' }
+      if (t.kind === 'needed') return { state: t.need === 'reconnect' ? 'needs_reconnect' : 'needs_sign_in' }
+      const coverage = await within(coverageFor(userId, name), deadline - now())
+      if (coverage === MISSED || coverage === null) return { state: 'unknown' }
+      if (coverage.answer === 'covered') return { state: 'ready' }
+      if (repo.access === 'read') {
+        const visibility = await within(visibilityFor(userId, name), deadline - now())
+        if (visibility === 'public') return { state: 'ready' }
+        if (visibility !== 'private') return { state: 'unknown' }
+      }
+      return { state: 'needs_access', installUrl: coverage.installUrl }
+    } catch (error) {
+      logger.warn('A repository state could not be read', { userId, error: error instanceof Error ? error.message : String(error) })
+      return { state: 'unknown' }
+    }
+  }
+
   return {
     /** Installed by the hub: which profile an agent works for, and whether a profile can serve now. */
     installProfileAccess(next: GithubProfileAccess): void { access = next },
@@ -518,17 +588,7 @@ export function createGithubAuthService(deps: GithubServiceDeps) {
      * with a read in flight (just after a sign-in) waits for that read. Null when it could not be
      * read at all.
      */
-    async coverageFor(userId: string, repo: string): Promise<{ answer: CoverageAnswer; installUrl: string } | null> {
-      const p = profile(userId)
-      const settled = await settledCoverage(p)
-      let cached = settled ? coverageOf(settled.installs, repo) : null
-      if (cached?.answer !== 'covered' && now() - p.lastMissRefresh >= COVERAGE_MISS_REFRESH_MS) {
-        p.lastMissRefresh = now()
-        await refreshCoverage(userId)
-        cached = p.coverage ? coverageOf(p.coverage.installs, repo) : null
-      }
-      return cached ? { answer: cached.answer, installUrl: installUrlFor(cached.answer, cached.install) } : null
-    },
+    coverageFor,
     /**
      * Whether `owner/repo` is public, read with the profile's token (`GET /repos/{owner}/{repo}`):
      * 200 with `private: false` is public; 404 or `private: true` is private; anything else
@@ -536,26 +596,74 @@ export function createGithubAuthService(deps: GithubServiceDeps) {
      * a repository the installations do not cover. A definite answer is kept for
      * {@link VISIBILITY_REFRESH_MS}; an unknown one is not kept, so the next request asks again.
      */
-    visibilityFor(userId: string, repo: string): Promise<RepoVisibility | null> {
-      const p = profile(userId), key = repo.toLowerCase(), cache = p.visibility
-      const cached = cache.get(key)
-      if (cached && now() - cached.readAt < VISIBILITY_REFRESH_MS) return cached.answer
-      const answer = (async (): Promise<RepoVisibility | null> => {
+    visibilityFor,
+    /**
+     * Where each repository stands for the profile, in the order asked, as the `gh` wrapper would
+     * find it: a token, coverage by the installations, and, for a read, public. The GitHub reads
+     * stop at `deadline` (epoch ms of this service's clock); what they did not answer is
+     * `unknown`. `userId` null (no one profile holds the agent): no read, every GitHub repository
+     * `unknown`. Records no need for the composer.
+     */
+    async repoStates(userId: string | null, repos: readonly GithubRepoQuery[], deadline: number = now() + REPO_STATE_DEADLINE_MS): Promise<GithubRepoStanding[]> {
+      // The coverage first, one by one: a miss reads the installations again, and a repository asked
+      // about beside that read would be answered from the older list. Cached after, so the rest (the
+      // visibility reads) goes together.
+      for (const repo of repos) {
+        const parts = userId !== null && isGithubRepoUrl(repo.url) ? repoUrlParts(repo.url) : null
+        const name = parts && parseRepo(`${parts.owner}/${parts.name}`)
+        if (userId === null || !name) continue
+        const covered = token(userId).then(t => (t.kind === 'token' ? coverageFor(userId, name) : null)).catch(() => null)
+        if (await within(covered, deadline - now()) === MISSED) break
+      }
+      return Promise.all(repos.map(repo => repoState(userId, repo, deadline)))
+    },
+    /**
+     * The repositories the profile's installations cover (only `owner`'s when given), read from
+     * GitHub now, at most {@link MAX_LISTED_REPOS}. Throws a sentence for the user when the profile
+     * is not signed in or GitHub cannot be read.
+     */
+    async listRepos(userId: string, owner: string | null): Promise<GithubRepoListDto> {
+      const unreachable = 'GitHub could not be reached. Try again.'
+      if (!await refreshCoverage(userId)) {
         const t = await token(userId)
-        if (t.kind !== 'token') return null
-        try { return await getRepoVisibility(deps.fetch, t.grant.token, repo) }
-        catch (error) {
-          logger.warn('A repository visibility could not be read', { userId, status: (error as { status?: unknown }).status ?? null })
-          return null
+        throw new Error(t.kind === 'needed' ? (t.need === 'reconnect' ? 'Reconnect GitHub to see your repositories.' : 'Sign in to GitHub to see your repositories.') : unreachable)
+      }
+      const t = await token(userId), coverage = profile(userId).coverage
+      if (t.kind !== 'token' || !coverage) throw new Error(unreachable)
+      const installs = coverage.installs.filter(i => owner === null || i.owner.toLowerCase() === owner.toLowerCase())
+      const found = new Map<string, GithubRepoDto>()
+      const add = (fullName: string, isPrivate: boolean): void => {
+        if (parseRepo(fullName) === fullName && !found.has(fullName.toLowerCase())) found.set(fullName.toLowerCase(), { fullName, url: `https://github.com/${fullName}`, private: isPrivate })
+      }
+      let truncated = false, failed = 0
+      for (const install of installs) {
+        if (found.size >= MAX_LISTED_REPOS) { truncated = true; break }
+        if (install.selection === 'selected') {
+          for (const name of install.repos) add(name, coverage.isPrivate.get(name) ?? true)
+          continue
         }
-      })()
-      const entry = { readAt: now(), answer }
-      cache.delete(key)
-      cache.set(key, entry)
-      while (cache.size > VISIBILITY_CACHE_MAX) cache.delete(cache.keys().next().value!)
-      // Unknown is not kept: drop the entry once its read settles without an answer.
-      void answer.then(v => { if (v === null && cache.get(key) === entry) cache.delete(key) })
-      return answer
+        try {
+          const { repos, more } = await listInstallationRepos(deps.fetch, t.grant.token, install.installationId, MAX_LISTED_REPOS)
+          for (const repo of repos) add(repo.fullName, repo.isPrivate)
+          truncated ||= more
+        } catch (error) {
+          failed++
+          truncated = true
+          logger.warn('The repositories of a GitHub installation could not be read', { userId, status: (error as { status?: unknown }).status ?? null })
+        }
+      }
+      if (failed > 0 && found.size === 0) throw new Error(unreachable)
+      const repos = [...found.values()].sort((a, b) => a.fullName.toLowerCase().localeCompare(b.fullName.toLowerCase()))
+      return { repos: repos.slice(0, MAX_LISTED_REPOS), truncated: truncated || repos.length > MAX_LISTED_REPOS }
+    },
+    /**
+     * The GitHub page where the user lets the app reach more repositories: `owner`'s installation's
+     * configure page when the app is installed there, else the app's install page.
+     */
+    async accessPageFor(userId: string, owner: string | null): Promise<string> {
+      const coverage = access.available(userId) ? await settledCoverage(profile(userId)) : null
+      const install = owner === null ? undefined : coverage?.installs.find(i => i.owner.toLowerCase() === owner.toLowerCase())
+      return installUrlFor(install ? 'repo_not_selected' : 'not_installed', install)
     },
     /** Check again: read the installations now. */
     async checkAgain(userId: string): Promise<GithubStatusDto> {

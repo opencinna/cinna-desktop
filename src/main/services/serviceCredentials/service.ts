@@ -66,6 +66,8 @@ const signedOut = new Set<string>()
 let unlocked: (userId: string) => boolean = () => false
 /** The profile whose GitHub commit identity an agent's git gets, installed by the hub (null: none). */
 let githubIdentityProfile: (agentId: string) => Promise<string | null> = async () => null
+/** Writes a kit agent's plugin repositories file for a profile (`pluginNeeds/reposFile.ts`, installed by the hub): its path, or null. */
+let pluginRepos: (agent: { id: string; path: string }, profile: string | null) => Promise<string | null> = async () => null
 /**
  * The account key each Cinna profile's stored token derived to at the last refresh (null: none),
  * eligible or not, so an unavailable account can be told from one whose identity is gone.
@@ -2498,14 +2500,16 @@ export const serviceCredentialService = {
   /**
    * A turn's or command's credentials: the files written (or removed), and whether the folder carries
    * skills (only a kit agent's DTO has `skills`), whose scripts get the skill runtime on `PYTHONPATH`.
-   * A kit agent also gets the GitHub endpoint (`githubEndpoint`) on the same listener and bearer.
+   * A kit agent also gets the GitHub endpoint (`githubEndpoint`) on the same listener and bearer, and
+   * the file of the repositories its plugins need (`reposFile`).
    */
   async prepare(id: string) {
     // A vault agent's credentials go into the vault (`secrets.put`), never into a file here.
     refuseVaultAgent(id, 'Credential files')
     const a = agent(id), { locked, ...prepared } = await materialize(a, true), tokenEndpoint = await tokenEndpointFor(a), githubEndpoint = await githubEndpointFor(a)
     const broker = locked ? await brokerFor(a) : undefined
-    return { ...prepared, skillRuntime: a.skills !== undefined, ...(tokenEndpoint ? { tokenEndpoint } : {}), ...(githubEndpoint ? { githubEndpoint } : {}), ...(broker ? { broker } : {}) }
+    const reposFile = a.skills !== undefined ? await pluginRepos(a, githubEndpoint?.identityProfile ?? null) : null
+    return { ...prepared, skillRuntime: a.skills !== undefined, ...(reposFile ? { reposFile } : {}), ...(tokenEndpoint ? { tokenEndpoint } : {}), ...(githubEndpoint ? { githubEndpoint } : {}), ...(broker ? { broker } : {}) }
   },
   /**
    * The part of {@link prepare} the engine's pool key is made of (`credentialKeySuffix`), from what
@@ -2742,6 +2746,7 @@ export const serviceCredentialService = {
   /** Supplies the session unlock state; installed by the activation owner. */
   installUnlockCheck(fn: (userId: string) => boolean): void { unlocked = fn },
   /** Which profile's GitHub commit identity a kit agent's git gets (and bring its file up to date); installed by the hub. */
+  installPluginRepos(fn: (agent: { id: string; path: string }, profile: string | null) => Promise<string | null>): void { pluginRepos = fn },
   installGithubIdentityProfile(fn: (agentId: string) => Promise<string | null>): void { githubIdentityProfile = fn },
   /** Recompute eligible accounts after unlock, lock, logout, deletion or renewal. */
   refreshAccounts,

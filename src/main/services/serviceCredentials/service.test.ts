@@ -2004,6 +2004,16 @@ except CredentialRefreshError as e:
       service.installGithubIdentityProfile(async () => { throw new Error('boom') })
       expect((await prepare(kit.id)).githubEndpoint).toEqual(github)
       service.installGithubIdentityProfile(async () => null)
+      // Its plugins' repositories file, written for that same profile; a bare folder gets none.
+      const wrote: unknown[] = []
+      service.installPluginRepos(async (agent, profile) => { wrote.push([agent.id, agent.path, profile]); return profile ? '/ud/plugin-repos/a.json' : null })
+      expect(await prepare(kit.id)).not.toHaveProperty('reposFile')
+      service.installGithubIdentityProfile(async () => 'profile-1')
+      expect((await prepare(kit.id)).reposFile).toBe('/ud/plugin-repos/a.json')
+      expect(await prepare(bare.id)).not.toHaveProperty('reposFile')
+      expect(wrote).toEqual([[kit.id, kit.path, null], [kit.id, kit.path, 'profile-1']])
+      service.installPluginRepos(async () => null)
+      service.installGithubIdentityProfile(async () => null)
       const seen: [string, unknown][] = []
       service.registerTokenRoute('/github/token', async (agentId, body) => { seen.push([agentId, body]); return { status: 200, body: { needed: 'sign_in', message: 'x' } } })
       const call = () => fetch(`${github.url}/token`, { method: 'POST', headers: { authorization: `Bearer ${github.token}`, 'content-type': 'application/json' }, body: '{"repo":"a/b"}' })

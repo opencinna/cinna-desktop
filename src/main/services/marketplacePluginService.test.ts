@@ -1141,3 +1141,83 @@ describe('a plugin turned off for the agent', () => {
   })
 })
 
+
+describe('the repositories a plugin lets the user choose', () => {
+  const DECLARED = JSON.stringify({
+    schema: 1, mcp: [{ server: 'carbone' }],
+    repositories: [{ role: 'specs', url: 'https://github.com/acme/specs' }, { role: 'product', url: null }, { role: 'constructor', url: null, access: 'write' }]
+  })
+  const declared = (version = '1.0.0'): Buffer => pluginTgz(version, [{ name: 'carbone/.cinna-plugin/plugin.json', body: DECLARED }])
+  const add = async (): Promise<Buffer> => {
+    const archive = declared()
+    serve([entry(archive)], [archive])
+    await marketplacePluginService.addToAgent(USER, AGENT_ID, ENTRY)
+    return archive
+  }
+  const pin = (): Record<string, unknown> => (manifest().marketplace_plugins as Record<string, unknown>[])[0]
+  const set = (role: string, url: string | null) => marketplacePluginService.setRepository(USER, AGENT_ID, 'carbone', role, url)
+
+  it('saves, changes and clears a choice, tells the renderer, and drops roles the plugin does not declare', async () => {
+    const archive = await add()
+    expect(pin()).not.toHaveProperty('repositories')
+    writeManifest({ marketplace_plugins: [pinOf(archive, { repositories: { gone: 'https://github.com/a/b', specs: 'https://github.com/a/c', product: 5 }, disabled: { hooks: true } })] })
+    vi.mocked(publishEvent).mockClear()
+    expect(await set('product', 'https://GITHUB.com/Acme/Shop.git/')).toEqual({ ok: true, name: 'carbone', archiveSha256: sha256Of(archive), next: null })
+    expect(pin()).toEqual(pinOf(archive, { repositories: { product: 'https://github.com/Acme/Shop' }, disabled: { hooks: true } }))
+    expect(publishEvent).toHaveBeenCalledWith('local-agent:changed', { rootId: 'root-1', agentId: AGENT_ID, reason: 'rescan' })
+    await set('constructor', 'https://github.com/acme/lib')
+    await set('product', 'https://github.com/acme/shop2')
+    expect(pin().repositories).toEqual({ product: 'https://github.com/acme/shop2', constructor: 'https://github.com/acme/lib' })
+    await set('product', null)
+    expect(pin().repositories).toEqual({ constructor: 'https://github.com/acme/lib' })
+    await set('constructor', null)
+    expect(pin()).not.toHaveProperty('repositories')
+  })
+
+  it('refuses a fixed role, an undeclared one, another host and a plugin the agent does not pin', async () => {
+    await add()
+    const before = manifest()
+    for (const role of ['specs', 'other', '__proto__', '']) expect(await set(role, 'https://github.com/a/b')).toMatchObject({ ok: false, code: 'not_found' })
+    for (const url of ['https://gitlab.com/a/b', 'https://github.com/a', 'https://me:pw@github.com/a/b', 'https://github.com.evil.example/a/b', 'x', '']) {
+      expect(await set('product', url)).toEqual({ ok: false, code: 'unsupported', message: 'Choose a repository on GitHub.' })
+    }
+    expect(await marketplacePluginService.setRepository(USER, AGENT_ID, 'nope', 'product', null)).toMatchObject({ ok: false, code: 'not_found' })
+    marketplacePluginCache._reset()
+    writeManifest({ marketplace_plugins: [pinOf(declared('9.9.9'))] })
+    expect(await set('product', 'https://github.com/a/b')).toMatchObject({ ok: false, code: 'not_found' })
+    writeManifest(before)
+  })
+
+  it('refuses on an agent shared to use only', async () => {
+    await add()
+    remote.ownRepo = true
+    remote.originUrl = `${HOST}/git/team-docs.git`
+    remote.cinnaServer = HOST
+    expect(await set('product', 'https://github.com/a/b')).toMatchObject({ ok: false })
+    expect(pin()).not.toHaveProperty('repositories')
+  })
+
+  it('an Update and a part switch keep the choice', async () => {
+    await add()
+    await set('product', 'https://github.com/acme/shop')
+    const next = declared('2.0.0')
+    serve([entry(next, { version: '2.0.0' })], [next])
+    expect(await marketplacePluginService.update(USER, AGENT_ID, 'carbone')).toMatchObject({ ok: true, archiveSha256: sha256Of(next) })
+    await marketplacePluginService.setDisabled(USER, AGENT_ID, 'carbone', { hooks: true })
+    expect(pin()).toMatchObject({ archive_sha256: sha256Of(next), repositories: { product: 'https://github.com/acme/shop' } })
+  })
+
+  it('tells where its servers stand from the same reading as the row', async () => {
+    await add()
+    const standings = async () => {
+      const plugins = cachedPlugins(manifest())
+      return (await marketplacePluginService.serverStandings(USER, AGENT_ID, plugins, new Set())).get(plugins[0])?.get('carbone')
+    }
+    const id = tables.rows[0].id as string
+    const status = await marketplacePluginService.status(USER, AGENT_ID)
+    expect(await standings()).toEqual({ status: status.ok && status.plugins[0].mcpServers[0], connectorOff: false })
+    expect(await standings()).toMatchObject({ status: { setup: 'env', mcpProviderId: id } })
+    offKeys.add(`${AGENT_ID}|mcp:${id}`)
+    expect(await standings()).toMatchObject({ connectorOff: true })
+  })
+})

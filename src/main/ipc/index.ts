@@ -45,6 +45,7 @@ import { registerPathMentionHandlers } from './path_mention.ipc'
 import { registerLocalDevHandlers } from './localdev.ipc'
 import { registerSharingHandlers } from './sharing.ipc'
 import { registerCatalogSkillHandlers } from './catalogSkills.ipc'
+import { registerPluginNeedsHandlers } from './pluginNeeds.ipc'
 import { registerMarketplaceSkillHandlers } from './marketplaceSkills.ipc'
 import { registerAddonHandlers } from './addons.ipc'
 import { registerCapabilityDiscoveryHandlers } from './capabilityDiscovery.ipc'
@@ -107,6 +108,8 @@ export function registerAllIpcHandlers(): void {
   registerMarketplaceSkillHandlers()
   // The addon directory of a folder agent: one list and one Add / Remove over every source.
   registerAddonHandlers()
+  // What an agent's plugins need besides credentials: MCP servers and repositories.
+  registerPluginNeedsHandlers()
   // Capability discovery: an agent's proposals in a chat, their actions, building mode, trusted sources.
   registerCapabilityDiscoveryHandlers()
   registerSkillPublishHandlers()

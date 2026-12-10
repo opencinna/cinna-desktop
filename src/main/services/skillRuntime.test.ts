@@ -29,6 +29,11 @@ describe('the engine env of a folder agent', () => {
     expect(engineCredentialEnv({ CINNA_CREDENTIALS_PATH: '/stale' }, { skillRuntime: true }, dir)).toEqual({ PYTHONPATH: '/res/skill-runtime' })
   })
 
+  it('names the plugin repositories file, always dropping an inherited one', () => {
+    expect(engineCredentialEnv({ CINNA_REPOS_FILE: '/stale' }, { skillRuntime: false }, dir)).toEqual({})
+    expect(engineCredentialEnv({ CINNA_REPOS_FILE: '/stale' }, { skillRuntime: false, reposFile: '/ud/plugin-repos/a.json' }, dir)).toEqual({ CINNA_REPOS_FILE: '/ud/plugin-repos/a.json' })
+  })
+
   const stale = Object.fromEntries(Object.values(CREDENTIAL_ENV).flat().map((name) => [name, 'stale']))
   const endpoint = { url: 'http://127.0.0.1:9/credentials', token: 'refresh-bearer' }
   const broker = { url: 'http://127.0.0.1:9/credentials/all', token: 'broker-bearer', scratch: '/scratch' }

@@ -185,6 +185,24 @@ describe('.cinna-plugin/plugin.json', () => {
     })
   })
 
+  it('reads credentials, repositories and servers apart: a bad one hides no other, a bad entry no other entry', () => {
+    const repo = { role: 'specs', url: 'https://github.com/acme/specs', owner: null, access: 'read', description: null }
+    write('.mcp.json', JSON.stringify({ mcpServers: { jira: { type: 'http', url: 'https://mcp.example.com' } } }))
+    const file = (over: Record<string, unknown>): void =>
+      write('.cinna-plugin/plugin.json', JSON.stringify({ schema: 1, credentials: [slot], repositories: [{ role: 'specs', url: repo.url }], mcp: [{ server: 'jira' }], ...over }))
+    const needs = { repositories: [repo], mcp: [{ server: 'jira', description: null }] }
+    file({})
+    expect(readPluginTree(dir)).toMatchObject({ credentials: [slot], credentialsProblem: null, ...needs })
+    file({ credentials: null })
+    expect(readPluginTree(dir)).toMatchObject({ credentials: [], credentialsProblem: expect.stringContaining('invalid'), ...needs })
+    file({ repositories: 'x', mcp: null })
+    expect(readPluginTree(dir)).toMatchObject({ credentials: [slot], credentialsProblem: null, repositories: [], mcp: [] })
+    file({ repositories: [{ role: 'X' }, { role: 'specs', url: repo.url }], mcp: [{ server: 'other' }, { server: 'jira' }] })
+    expect(readPluginTree(dir)).toMatchObject({ credentials: [slot], credentialsProblem: null, ...needs })
+    file({ schema: 2 })
+    expect(readPluginTree(dir)).toMatchObject({ credentials: [], repositories: [], mcp: [] })
+  })
+
   it('reads a linked declaration file as unreadable', () => {
     write('elsewhere.json', JSON.stringify({ schema: 1, credentials: [slot] }))
     mkdirSync(join(dir, '.cinna-plugin'), { recursive: true })

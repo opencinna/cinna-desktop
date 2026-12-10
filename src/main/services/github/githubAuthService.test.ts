@@ -662,3 +662,130 @@ describe('the commit identity hook (the git identity file)', () => {
     expect(hook.mock.calls).toEqual([['user-2', null]])
   })
 })
+
+describe('where a repository a plugin needs stands', () => {
+  const SIGNED_OUT = { state: 'needs_sign_in' }
+  const url = (repo: string): string => `https://github.com/${repo}`
+  function setup(record: Record<string, unknown> | null = connected()) {
+    const t = makeService()
+    if (record) t.storage.seed(U, record)
+    t.github.on('/user/installations?per_page=100', { json: { installations: [install(1, 'acme', 'Organization', 'selected'), install(2, 'alice', 'User', 'all')] } })
+    t.github.on('/user/installations/1/repositories?per_page=100', { json: { repositories: [{ full_name: 'acme/specs', private: true }, { full_name: 'acme/site', private: false }] } })
+    const visibility = (repo: string, reply: Parameters<typeof t.github.on>[1]): void => t.github.on(`${API}/repos/${repo}`, reply)
+    const ask = async (repo: string | null, access: 'read' | 'write' = 'read', ms?: number) =>
+      (await t.service.repoStates(U, [{ url: repo, access }], ms === undefined ? undefined : Date.now() + ms))[0]
+    return { ...t, visibility, ask }
+  }
+
+  it('covered is ready, for reading and writing, without asking about visibility', async () => {
+    const t = setup()
+    for (const access of ['read', 'write'] as const) for (const repo of ['ACME/Specs', 'alice/any']) expect(await t.ask(url(repo), access)).toEqual({ state: 'ready' })
+    expect(t.github.count('/repos/')).toBe(0)
+    // Nothing is put in the composer's GitHub rows.
+    expect((await t.service.status(U)).needs).toEqual([])
+  })
+
+  it('uncovered: a public one is ready to read, not to write; a private one needs access either way', async () => {
+    const t = setup()
+    t.visibility('acme/open', { json: { private: false } })
+    t.visibility('acme/shut', { json: { private: true } })
+    const configure = { state: 'needs_access', installUrl: 'https://github.com/organizations/acme/settings/installations/1' }
+    expect(await t.ask(url('acme/open'))).toEqual({ state: 'ready' })
+    expect(await t.ask(url('acme/open'), 'write')).toEqual(configure)
+    expect(await t.ask(url('acme/shut'))).toEqual(configure)
+    // Hidden from this account (404) and no installation at all.
+    expect(await t.ask(url('carol/x'))).toEqual({ state: 'needs_access', installUrl: 'https://github.com/apps/opencinna/installations/new' })
+    expect((await t.service.status(U)).needs).toEqual([])
+  })
+
+  it('needs no account to say nothing is chosen, or the host is not GitHub', async () => {
+    const t = setup(null)
+    expect(await t.ask(null)).toEqual({ state: 'needs_choice' })
+    expect(await t.ask('https://gitlab.com/a/b')).toEqual({ state: 'unsupported_host' })
+    expect(await t.service.repoStates(null, [{ url: null, access: 'read' }, { url: url('acme/specs'), access: 'read' }, { url: 'https://gitlab.com/a/b', access: 'read' }]))
+      .toEqual([{ state: 'needs_choice' }, { state: 'unknown' }, { state: 'unsupported_host' }])
+    expect(t.github.requests).toEqual([])
+  })
+
+  it('signed out, expired, and a profile that cannot serve', async () => {
+    expect(await setup(null).ask(url('acme/specs'))).toEqual(SIGNED_OUT)
+    expect(await setup(connected({ state: 'expired', accessToken: null })).ask(url('acme/specs'))).toEqual({ state: 'needs_reconnect' })
+    const t = setup()
+    t.service.installProfileAccess({ agentHolder: () => null, available: () => false })
+    expect(await t.ask(url('acme/specs'))).toEqual(SIGNED_OUT)
+  })
+
+  it('what GitHub does not say is unknown: the refresh, the installations, the visibility', async () => {
+    const refresh = setup(connected({ expiresAt: Date.now() + 1000 }))
+    refresh.github.on('/login/oauth/access_token', new Error('offline'))
+    expect(await refresh.ask(url('acme/specs'))).toEqual({ state: 'unknown' })
+    const installs = setup()
+    installs.github.on('/user/installations?per_page=100', { status: 502 })
+    expect(await installs.ask(url('acme/specs'))).toEqual({ state: 'unknown' })
+    const visibility = setup()
+    visibility.visibility('acme/shut', { status: 403 })
+    expect(await visibility.ask(url('acme/shut'))).toEqual({ state: 'unknown' })
+  })
+
+  it('what misses the deadline is unknown, in time', async () => {
+    const t = setup()
+    t.github.fetch.mockImplementation(() => new Promise(() => {}))
+    const started = Date.now()
+    expect(await t.service.repoStates(U, [{ url: url('acme/specs'), access: 'read' }, { url: url('acme/shut'), access: 'write' }, { url: null, access: 'read' }], Date.now() + 60))
+      .toEqual([{ state: 'unknown' }, { state: 'unknown' }, { state: 'needs_choice' }])
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(await t.ask(url('acme/specs'), 'read', -1)).toEqual({ state: 'unknown' })
+  })
+
+  it('several are answered from one reading of the installations, in order', async () => {
+    const t = setup()
+    expect((await t.service.repoStates(U, [{ url: url('acme/no'), access: 'write' }, { url: url('acme/specs'), access: 'read' }, { url: url('alice/x'), access: 'write' }])).map((s) => s.state))
+      .toEqual(['needs_access', 'ready', 'ready'])
+    expect(t.github.count('/user/installations?')).toBe(1)
+  })
+
+  it('a reading of the installations older than the grant is read again before any answer', async () => {
+    let clock = Date.now()
+    const t = makeService({ now: () => clock })
+    t.storage.seed(U, connected())
+    t.github.on('/user/installations?per_page=100', { json: { installations: [] } }, { json: { installations: [install(2, 'alice', 'User', 'all')] } })
+    await t.service.coverageFor(U, 'alice/x')
+    clock += 61_000
+    expect(await t.service.repoStates(U, [{ url: url('alice/x'), access: 'write' }, { url: url('alice/y'), access: 'write' }])).toEqual([{ state: 'ready' }, { state: 'ready' }])
+  })
+
+  it('lists what the installations cover, one owner or all, sorted, without a token in sight', async () => {
+    const t = setup()
+    t.github.on('/user/installations/2/repositories?per_page=100', { json: { repositories: [{ full_name: 'alice/zoo' }, { full_name: 'alice/App', private: false }] } })
+    expect(await t.service.listRepos(U, null)).toEqual({
+      repos: [
+        { fullName: 'acme/site', url: url('acme/site'), private: false }, { fullName: 'acme/specs', url: url('acme/specs'), private: true },
+        { fullName: 'alice/App', url: url('alice/App'), private: false }, { fullName: 'alice/zoo', url: url('alice/zoo'), private: true }
+      ], truncated: false
+    })
+    expect((await t.service.listRepos(U, 'ACME')).repos.map((r) => r.fullName)).toEqual(['acme/site', 'acme/specs'])
+    expect(await t.service.listRepos(U, 'nobody')).toEqual({ repos: [], truncated: false })
+    expect(await t.service.accessPageFor(U, 'Alice')).toBe('https://github.com/settings/installations/2')
+    expect(await t.service.accessPageFor(U, null)).toBe('https://github.com/apps/opencinna/installations/new')
+  })
+
+  it('stops at 500 repositories and says so', async () => {
+    const t = setup()
+    const page = (from: number) => ({ repositories: Array.from({ length: 100 }, (_, i) => ({ full_name: `alice/r${from + i}`, private: false })) })
+    const next = `${API}/user/installations/2/repositories?per_page=100`
+    t.github.on('/user/installations/2/repositories?per_page=100', ...[0, 100, 200, 300, 400, 500].map((from) => ({ json: page(from), headers: { link: `<${next}>; rel="next"` } })))
+    const { repos, truncated } = await t.service.listRepos(U, 'alice')
+    expect(repos).toHaveLength(500)
+    expect(truncated).toBe(true)
+  })
+
+  it('refuses to list with a sentence when signed out, expired or unreachable', async () => {
+    await expect(setup(null).service.listRepos(U, null)).rejects.toThrow('Sign in to GitHub to see your repositories.')
+    await expect(setup(connected({ state: 'expired', accessToken: null })).service.listRepos(U, null)).rejects.toThrow('Reconnect GitHub')
+    const t = setup()
+    t.github.on('/user/installations/2/repositories?per_page=100', { status: 500 })
+    await expect(t.service.listRepos(U, 'alice')).rejects.toThrow('GitHub could not be reached. Try again.')
+    // One of several unreadable: what was read, marked incomplete.
+    expect(await t.service.listRepos(U, null)).toMatchObject({ truncated: true, repos: [{ fullName: 'acme/site' }, { fullName: 'acme/specs' }] })
+  })
+})

@@ -149,8 +149,34 @@ async function pages<T>(fetch: GithubFetch, first: string, token: string, pick: 
 
 function ownerTypeOf(value: unknown): 'User' | 'Organization' { return value === 'Organization' ? 'Organization' : 'User' }
 
-/** Every installation of the app the user can see, with the repositories of a `selected` one. */
-export async function listCoverage(fetch: GithubFetch, token: string): Promise<GithubCoverage[]> {
+interface InstallationRepo { fullName: string; isPrivate: boolean }
+const installationReposUrl = (id: number): string => `${githubApiUrl()}/user/installations/${id}/repositories?per_page=100`
+/** A page of an installation's repositories. One whose visibility GitHub did not say counts as private. */
+function installationReposOf(body: unknown): InstallationRepo[] {
+  const list = (body as { repositories?: unknown } | null)?.repositories
+  return Array.isArray(list) ? list.flatMap(r => {
+    const repo = r as { full_name?: unknown; private?: unknown } | null
+    return typeof repo?.full_name === 'string' ? [{ fullName: repo.full_name, isPrivate: repo.private !== false }] : []
+  }) : []
+}
+
+/** The repositories of one installation, page by page, at most `limit`; `more`: some were left out. */
+export async function listInstallationRepos(fetch: GithubFetch, token: string, installationId: number, limit: number): Promise<{ repos: InstallationRepo[]; more: boolean }> {
+  const repos: InstallationRepo[] = []
+  let url: string | null = installationReposUrl(installationId)
+  while (url && repos.length < limit) {
+    const page: { body: unknown; next: string | null } = await getJson(fetch, url, token)
+    repos.push(...installationReposOf(page.body))
+    url = page.next
+  }
+  return { repos: repos.slice(0, limit), more: url !== null || repos.length > limit }
+}
+
+/**
+ * Every installation of the app the user can see, with the repositories of a `selected` one.
+ * `isPrivate`, when given, is filled with those repositories' visibility, by full name.
+ */
+export async function listCoverage(fetch: GithubFetch, token: string, isPrivate?: Map<string, boolean>): Promise<GithubCoverage[]> {
   const installs = await pages(fetch, `${githubApiUrl()}/user/installations?per_page=100`, token, body => {
     const list = (body as { installations?: unknown } | null)?.installations
     return Array.isArray(list) ? list : []
@@ -161,10 +187,9 @@ export async function listCoverage(fetch: GithubFetch, token: string): Promise<G
     const account = (i.account ?? {}) as Record<string, unknown>
     if (typeof i.id !== 'number' || typeof account.login !== 'string') continue
     const selection = i.repository_selection === 'selected' ? 'selected' : 'all'
-    const repos = selection === 'all' ? [] : await pages(fetch, `${githubApiUrl()}/user/installations/${i.id}/repositories?per_page=100`, token, body => {
-      const list = (body as { repositories?: unknown } | null)?.repositories
-      return Array.isArray(list) ? list.flatMap(r => typeof (r as { full_name?: unknown })?.full_name === 'string' ? [(r as { full_name: string }).full_name] : []) : []
-    })
+    const listed = selection === 'all' ? [] : await pages(fetch, installationReposUrl(i.id), token, installationReposOf)
+    for (const repo of listed) isPrivate?.set(repo.fullName, repo.isPrivate)
+    const repos = listed.map(repo => repo.fullName)
     out.push({ installationId: i.id, owner: account.login, ownerType: ownerTypeOf(account.type), ownerId: typeof account.id === 'number' ? account.id : 0, selection, repos })
   }
   return out

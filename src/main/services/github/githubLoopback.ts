@@ -11,6 +11,7 @@
 import type { GithubAgentHolder, GithubAuthService, GithubHolderConflict } from './githubAuthService'
 import type { HoldOrigin } from '../localAgents/turnLock'
 import { parseRepo } from './githubCoverage'
+import { MISSED, within } from './deadline'
 import { plainText } from './githubApi'
 
 export interface GithubRouteAnswer { status: number; body: unknown }
@@ -42,17 +43,6 @@ export interface GithubLoopbackOptions {
   coverageDeadlineMs?: number
   routeBudgetMs?: number
   now?: () => number
-}
-
-const MISSED = Symbol('missed')
-/** `work`'s value, or {@link MISSED} when it has not settled within `ms` (the work itself goes on). */
-function within<T>(work: Promise<T>, ms: number): Promise<T | typeof MISSED> {
-  if (ms <= 0) return Promise.resolve(MISSED)
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve(MISSED), ms)
-    timer.unref?.()
-    work.then(value => { clearTimeout(timer); resolve(value) }, error => { clearTimeout(timer); reject(error) })
-  })
 }
 
 /**
