@@ -77,7 +77,7 @@ export const jobFormService = {
     }
     const text = validText(input)
     const mobile = jobRunsOnMobile(existing)
-    const refs = mobile ? null : validRefs(scope, input)
+    const refs = mobile ? null : validRefs(scope, input, new Set(jobAgentRepo.listAgentIds(jobId)))
     const schedule = mobile ? undefined : input.schedule
     if (schedule) validSchedulePrompt(text.prompt)
 
@@ -117,17 +117,18 @@ function validText(input: LocalJobFormInput): Pick<JobRow, 'title' | 'descriptio
 
 /**
  * The form's agents and connectors as they will be stored. An agent that no
- * longer exists, is off, or is a chat's conductor is dropped (the form offers
+ * longer exists, is off (unless the job already has it: a disabled shell a sync
+ * pull attached stays), or is a chat's conductor is dropped (the form offers
  * none of those); a vault agent is refused outright, since it can never run a
  * job. What remains must include an agent.
  */
-function validRefs(scope: RunScope, input: LocalJobFormInput): { agentIds: string[]; mcpIds: string[] } {
+function validRefs(scope: RunScope, input: LocalJobFormInput, attached: ReadonlySet<string> = new Set()): { agentIds: string[]; mcpIds: string[] } {
   const requested = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.filter((id) => typeof id === 'string'))] : []
   const requestedMcps = Array.isArray(input.mcpProviderIds) ? [...new Set(input.mcpProviderIds.filter((id) => typeof id === 'string'))] : []
   if (requested.some((id) => isVaultAgent(id))) throw new JobError('invalid_input', new VaultAgentRefused('A job').message)
   const agentIds = requested.filter((id) => {
     const row = agentRepo.getOwned(scope.settingsUserId, id) ?? agentRepo.getOwned(scope.profileUserId, id)
-    return !!row && row.enabled && row.source !== 'vault' && typeof row.driverConfig?.conductorChatId !== 'string'
+    return !!row && (row.enabled || attached.has(id)) && row.source !== 'vault' && typeof row.driverConfig?.conductorChatId !== 'string'
   })
   const validMcps = new Set(mcpProviderRepo.list(scope.settingsUserId).map((p) => p.id))
   const mcpIds = requestedMcps.filter((id) => validMcps.has(id))

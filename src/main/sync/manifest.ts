@@ -80,7 +80,8 @@ export function buildJobManifest(
   const { agentRefs, mcpRefs } = jobsRepo.listRefs(job.id)
   const settingsScope = getSettingsScopeUserId()
   const serverUrl = profileServerUrl(userId)
-  const deps: JobDepDescriptor[] = []
+  const agentDeps: JobDepDescriptor[] = []
+  const mcpDeps: JobDepDescriptor[] = []
   const seen = new Set<string>()
 
   const remember = (desc: JobDepDescriptor): void => {
@@ -88,7 +89,7 @@ export function buildJobManifest(
       desc.kind === 'mcp' ? `m:${mcpIdentityKey(desc)}` : `a:${agentIdentityKey(desc)}`
     if (seen.has(key)) return
     seen.add(key)
-    deps.push(desc)
+    ;(desc.kind === 'mcp' ? mcpDeps : agentDeps).push(desc)
   }
 
   // Agents: a job attachment is a Default-Scope local *or folder* agent, or a
@@ -132,13 +133,31 @@ export function buildJobManifest(
   // workshop is not on this machine** — the latter deliberately does not
   // auto-create a shell, so without this a local edit here would drop it and
   // hand the next device a job with one fewer dependency than it was given.
+  //
+  // Agent order is the job's order (the first one that can conduct conducts), so
+  // a carried-forward descriptor keeps its prior index among the agents while
+  // the rest follow this device's order. Appending them would let an edit on a
+  // device that lacks the coordinator's folder change who conducts elsewhere.
   const prior = job.syncDeps ?? null
   if (prior?.deps) {
-    for (const desc of prior.deps) {
-      if (desc.kind !== 'agent') continue
-      if (desc.source === 'remote' || desc.source === 'folder') remember(desc)
+    const resolved = agentDeps.splice(0)
+    const priorAgents = prior.deps.filter((d) => d.kind === 'agent')
+    const carried: { desc: JobDepDescriptor; index: number }[] = []
+    priorAgents.forEach((desc, index) => {
+      if (desc.source !== 'remote' && desc.source !== 'folder') return
+      const before = agentDeps.length
+      remember(desc)
+      if (agentDeps.length > before) carried.push({ desc: agentDeps.pop()!, index })
+    })
+    const total = resolved.length + carried.length
+    let r = 0
+    let c = 0
+    for (let slot = 0; slot < total; slot++) {
+      if (c < carried.length && (carried[c].index <= slot || r >= resolved.length)) agentDeps.push(carried[c++].desc)
+      else agentDeps.push(resolved[r++])
     }
   }
+  const deps = [...agentDeps, ...mcpDeps]
 
   const preserved = options.explicitMode ? null : preservedModeName(job, settingsScope)
   const modeName =

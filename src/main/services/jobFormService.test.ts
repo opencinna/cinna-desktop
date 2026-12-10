@@ -115,6 +115,47 @@ describe('saveLocal', () => {
     expect(state.prepare).not.toHaveBeenCalled()
   })
 
+  it('keeps an attached agent that is switched off, so a title-only save leaves the agents and the manifest alone', () => {
+    const { id } = jobFormService.createLocal(scope, form(), BASE)
+    state.database!.raw.prepare("UPDATE agents SET enabled = 0 WHERE id = 'alpha'").run()
+    const deps = jobsRepo.getById(USER, id)!.syncDeps
+    jobFormService.saveLocal(scope, id, form({ title: 'Renamed' }), BASE)
+    expect(jobAgentRepo.listAgentIds(id)).toEqual(['zulu', 'alpha'])
+    expect(jobsRepo.getById(USER, id)?.syncDeps).toEqual(deps)
+    // A switched-off agent is still not offered as a new one.
+    expect(() => jobFormService.saveLocal(scope, id, form({ agentIds: ['zulu', 'off'] }), BASE)).not.toThrow()
+    expect(jobAgentRepo.listAgentIds(id)).toEqual(['zulu'])
+  })
+
+  it('treats a reorder as a change to the job: a tab-made schedule turns off, the inline one stays on', async () => {
+    const { id } = jobFormService.createLocal(scope, form({ schedule: MORNING }), BASE)
+    jobScheduleService.save(scope, { profileUserId: USER, jobId: id, jobRevision: jobScheduleRevision(jobsRepo.getById(USER, id)!), name: 'Evenings',
+      cron: '0 18 * * *', timezone: 'UTC', enabled: true }, BASE)
+    jobFormService.saveLocal(scope, id, form({ agentIds: ['alpha', 'zulu'], schedule: MORNING }), BASE + 60_000)
+    expect(jobAgentRepo.listAgentIds(id)).toEqual(['alpha', 'zulu'])
+    await jobScheduleService.check(scope, () => true, () => BASE + 120_000)
+    const after = schedules(id)
+    expect(after.find((item) => item.inline)?.binding).toMatchObject({ enabled: true, reason: null })
+    expect(after.find((item) => item.name === 'Evenings')?.binding).toMatchObject({ enabled: false, reason: expect.stringContaining('The Job changed since this schedule was turned on') })
+  })
+
+  it('keeps a carried-forward foreign agent at its prior place when the local order changes', () => {
+    const { id } = jobFormService.createLocal(scope, form(), BASE)
+    const foreign = { kind: 'agent' as const, source: 'folder' as const, manifestId: 'elsewhere-uuid', name: 'Conductor' }
+    const [zulu, alpha] = jobsRepo.getById(USER, id)!.syncDeps!.deps
+    jobsRepo.setSyncDeps(USER, id, { modeName: null, deps: [foreign, zulu, alpha] })
+    const names = () => jobsRepo.getById(USER, id)!.syncDeps!.deps.map((d) => d.name)
+
+    jobFormService.saveLocal(scope, id, form({ agentIds: ['alpha', 'zulu'] }), BASE)
+    expect(names()).toEqual(['Conductor', 'alpha', 'zulu'])
+
+    const stable = JSON.stringify(jobsRepo.getById(USER, id)!.syncDeps)
+    jobFormService.saveLocal(scope, id, form({ title: 'Renamed', agentIds: ['alpha', 'zulu'] }), BASE)
+    jobFormService.saveLocal(scope, id, form({ title: 'Again', agentIds: ['alpha', 'zulu'], mcpProviderIds: ['tool'] }), BASE)
+    jobFormService.saveLocal(scope, id, form({ title: 'Again', agentIds: ['alpha', 'zulu'], mcpProviderIds: [] }), BASE)
+    expect(JSON.stringify(jobsRepo.getById(USER, id)!.syncDeps)).toBe(stable)
+  })
+
   it('turns the inline schedule off, keeping it, for "Only when I run it"', () => {
     const { id } = jobFormService.createLocal(scope, form({ schedule: MORNING }), BASE)
     const before = inline(id)!
@@ -186,6 +227,19 @@ describe('saveLocal', () => {
 })
 
 describe('a change pulled from another device', () => {
+  it('turns the inline schedule off when the pull only reorders the agents', async () => {
+    const { id } = jobFormService.createLocal(scope, form({ schedule: MORNING }), BASE)
+    const job = jobsRepo.getById(USER, id)!
+    const deps = (JSON.parse(JSON.stringify(job.syncDeps!.deps)) as unknown[]).reverse()
+    COLLECTION_MAPPERS.find((m) => m.collection === 'job')!.apply(USER, id,
+      { type: 'local', title: job.title, description: null, prompt: job.prompt, modeName: null,
+        deps, folderId: null, position: job.position, deletedAt: null },
+      false, { clientUpdatedAt: Date.now(), cache: newResolveCache() })
+    expect(jobAgentRepo.listAgentIds(id)).toEqual(['alpha', 'zulu'])
+    await jobScheduleService.check(scope, () => true, () => BASE + 60_000)
+    expect(inline(id)).toMatchObject({ enabled: false, reason: expect.stringContaining('The Job changed since this schedule was turned on') })
+  })
+
   it('turns the inline schedule off with the changed-job reason (no consent was given here)', async () => {
     const { id } = jobFormService.createLocal(scope, form({ agentIds: ['zulu'], schedule: MORNING }), BASE)
     const job = jobsRepo.getById(USER, id)!

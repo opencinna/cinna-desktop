@@ -273,11 +273,13 @@ const OWNERSHIP: { file: string; category: Category; count: number; why: string 
   { file: 'src/main/tasks/jobDefinitionPolicy.ts', category: 'jobType', count: 2, why: 'selects the stored definition policy and its owning executor' },
   { file: 'src/main/db/jobRunRefresh.ts', category: 'jobType', count: 1, why: 'only legacy remote-origin pointer rows without a Task require adoption' },
   { file: 'src/main/services/jobService.ts', category: 'jobType', count: 5, why: 'validates authored type values and projects historical hidden-chat provenance' },
+  { file: 'src/main/services/jobFormService.ts', category: 'jobType', count: 1, why: 'the local job form saves only ordinary local jobs; Cinna Task and autonomous definitions keep their own editors' },
+  { file: 'src/main/services/jobExecution/noAgent.ts', category: 'jobType', count: 1, why: 'only an ordinary local job runs on its attached agents, so only it can lack one' },
   { file: 'src/main/db/jobs.ts', category: 'jobType', count: 1, why: 'deletion preserves remote provenance and owns only local-origin chats' },
   { file: 'src/renderer/src/components/jobs/JobRunRow.tsx', category: 'jobType', count: 3, why: 'picks the saved deep link for a run with no task: its chat, or the service run view' },
   { file: 'src/renderer/src/components/jobs/CinnaTaskRunView.tsx', category: 'jobType', count: 3, why: 'presents the original remote conversation using its saved pointer' },
   { file: 'src/renderer/src/components/jobs/JobDetail.tsx', category: 'jobType', count: 1, why: 'presents the authored definition and dependency editing affordances' },
-  { file: 'src/renderer/src/components/jobs/JobEditForm.tsx', category: 'jobType', count: 2, why: 'owns the authored local versus remote definition fields' },
+  { file: 'src/renderer/src/components/jobs/JobEditPage.tsx', category: 'jobType', count: 1, why: 'opens the authored definition in its own form: the local job form, or the Cinna Task form' },
   { file: 'src/main/services/jobExecution/dependencies.ts', category: 'source', count: 2, why: 'resolves the account or folder owning portable dependency descriptors' },
   // Phase 7 audit: classification is reported separately from behavior removal.
   { file: 'src/main/engine/engineConfigSource.ts', category: 'kind', count: 1, why: 'owns kit versus bare prompt assembly' },
@@ -365,7 +367,7 @@ const OWNERSHIP: { file: string; category: Category; count: number; why: string 
     why: 'the bundle-install pill and update belong to a Cinna-synced install'
   },
   {
-    file: 'src/renderer/src/components/jobs/JobEditForm.tsx',
+    file: 'src/renderer/src/components/jobs/LocalJobForm.tsx',
     category: 'source',
     count: 1,
     why: 'the agent picker is grouped by owner (My Agents, Shared with Me, People, Local)'
