@@ -76,18 +76,20 @@ export function useLocalJobForm(source: LocalJobFormSource) {
   // inline schedule as if the form had opened with it, without touching the
   // text the user already typed. The rebase runs a render later, once the
   // timing state has settled, so the new baseline is not stale.
-  const rebase = useRef(false)
+  // State, not a ref: the render that first shows the reseeded schedule must
+  // already leave When out of `dirty`, or a Back in that render asks to discard.
+  const [rebasing, setRebasing] = useState(false)
   const hadError = useRef(!!schedulesError)
   useEffect(() => {
-    if (!rebase.current) return
-    rebase.current = false
+    if (!rebasing) return
+    setRebasing(false)
     setInitial((prev) => ({ ...prev, scheduled, timingKey }))
   })
   useEffect(() => {
     if (hadError.current && !schedulesError) {
       timing.reseed(inline ?? undefined)
       setScheduled(!!inline?.binding?.enabled)
-      rebase.current = true
+      setRebasing(true)
     }
     hadError.current = !!schedulesError
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -115,8 +117,7 @@ export function useLocalJobForm(source: LocalJobFormSource) {
     prompt !== initial.prompt ||
     agentIds.join('\n') !== initial.agents ||
     [...mcpIds].sort().join('\n') !== initial.mcps ||
-    scheduled !== initial.scheduled ||
-    (scheduled && timingKey !== initial.timingKey)
+    (!rebasing && (scheduled !== initial.scheduled || (scheduled && timingKey !== initial.timingKey)))
 
   const missing: string[] = []
   if (!title.trim()) missing.push('a title')

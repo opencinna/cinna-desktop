@@ -126,7 +126,7 @@ describe('When, for a job with an inline schedule', () => {
     expect((screen.getByRole('combobox', { name: 'Schedule' }) as HTMLSelectElement).value).toBe('workday-morning')
     const input = await save()
     expect(input.schedule).toEqual({ cron: '0 8 * * 1,2,3,4,5', timezone: 'Europe/Berlin', editorMetadata: MORNING })
-  })
+  }, 30000)
 
   it('sends null when switched to "Only when I run it"', async () => {
     schedules.items = [schedule()]
@@ -223,11 +223,11 @@ describe('schedules that fail to load', () => {
     schedules.items = [schedule()]
     // The page's query retries once (after a second) before it reports the error.
     schedules.failures = 2
-    await renderPage(4000)
+    await renderPage(10000)
     expect(screen.getByRole('alert').textContent).toContain('offline')
     fireEvent.change(screen.getByPlaceholderText('What does this job do?'), { target: { value: 'Typed meanwhile' } })
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(radio('On a schedule').checked).toBe(true), { timeout: 4000 })
+    await waitFor(() => expect(radio('On a schedule').checked).toBe(true), { timeout: 10000 })
     expect((screen.getByRole('combobox', { name: 'Schedule' }) as HTMLSelectElement).value).toBe('workday-morning')
     expect((screen.getByPlaceholderText('What does this job do?') as HTMLInputElement).value).toBe('Typed meanwhile')
     const input = await save()
@@ -239,11 +239,12 @@ describe('schedules that fail to load', () => {
     schedules.items = [schedule()]
     // The page's query retries once (after a second) before it reports the error.
     schedules.failures = 2
-    await renderPage(4000)
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(radio('On a schedule').checked).toBe(true), { timeout: 4000 })
+    // The retry waits a real second, so the timeouts leave room for a loaded full-suite run.
+    await renderPage(10000)
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }, { timeout: 10000 }))
+    await waitFor(() => expect(radio('On a schedule').checked).toBe(true), { timeout: 10000 })
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(screen.queryByRole('dialog', { name: 'Discard changes?' })).toBeNull()
     expect(useUIStore.getState().activeView).toBe('job-detail')
-  })
+  }, 30000)
 })

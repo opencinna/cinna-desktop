@@ -189,6 +189,8 @@ const ALLOWLIST: string[] = [
   'src/main/sync/collections.ts',
   'src/main/sync/identity.ts',
   'src/main/sync/manifest.ts',
+  // Re-resolves a job's manifest descriptors after a folder rescan, as the pull does.
+  'src/main/sync/relinkFolderJobs.ts',
   'src/main/sync/resolvers.ts'
 ]
 
