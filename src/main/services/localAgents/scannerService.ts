@@ -21,6 +21,7 @@ import type { HelperFlavor } from '../../../shared/vault/protocol'
 import { existsSync, readdirSync, readFileSync, statSync, type Dirent } from 'node:fs'
 import { basename, join, relative, sep } from 'node:path'
 import { agentRepo, type FolderIndexEntry } from '../../db/agents'
+import { relinkJobsToFolderAgents } from '../../sync/relinkFolderJobs'
 import { launcherOfFolder } from '../../agents/drivers/driverOf'
 import { defaultEngineService } from './defaultEngineService'
 import type { AcpLauncherId } from '../../../shared/agentDrivers'
@@ -875,6 +876,7 @@ export const scannerService = {
       unresolvedPaths,
       root.path
     )
+    if (indexed > 0) relinkJobsToFolderAgents()
     logger.info('agents root scanned', {
       rootId: root.id,
       found: agents.length,
@@ -1057,6 +1059,7 @@ export const scannerService = {
     }
 
     const { indexed, pruned } = agentRepo.replaceFolderIndex(userId, root.id, entries, [], root.path)
+    if (indexed > 0) relinkJobsToFolderAgents()
     logger.info('external agents folder scanned', {
       rootId: root.id,
       found: found.length,

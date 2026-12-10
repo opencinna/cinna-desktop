@@ -244,7 +244,7 @@ const jobFolderMapper: CollectionMapper = {
  * materialization. (The raw array is stored verbatim into `sync_deps` for
  * byte-stable re-encode — this typed view is only used to resolve join rows.)
  */
-function parseDeps(v: unknown): JobDepDescriptor[] {
+export function parseDeps(v: unknown): JobDepDescriptor[] {
   if (!Array.isArray(v)) return []
   const out: JobDepDescriptor[] = []
   for (const item of v) {

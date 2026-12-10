@@ -95,6 +95,15 @@ export const jobsRepo = {
       .all()
   },
 
+  /** Every non-deleted job of every profile that carries a synced manifest. */
+  listAllWithManifest(): JobRow[] {
+    return getDb()
+      .select()
+      .from(jobs)
+      .where(and(isNull(jobs.deletedAt), isNotNull(jobs.syncDeps)))
+      .all()
+  },
+
   getById(userId: string, jobId: string): JobRow | undefined {
     return getDb()
       .select()
