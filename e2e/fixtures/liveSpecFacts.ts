@@ -1,4 +1,4 @@
-import { CREATE_OPERATION } from './atlassianMcpGuard.cjs'
+import { CREATE_TOOL } from './atlassianMcpGuard.cjs'
 import { redact } from './odooTurnChecks'
 
 /**
@@ -27,7 +27,7 @@ export interface PullRequestFact {
 }
 
 export interface RunFacts {
-  /** Keys printed by this run's own `jira.py create`, or answered by its `executeWrite` create: the only ones an orchestrator may delete. */
+  /** Keys printed by this run's own `jira.py create`, or answered by its `createJiraIssue`: the only ones an orchestrator may delete. */
   jiraKeysCreated: string[]
   /** Every other key of the project seen anywhere. */
   jiraKeysMentioned: string[]
@@ -48,15 +48,8 @@ function flagValue(command: string, flag: string): string | null {
 const isCreate = (tool: TranscriptTool): boolean => !tool.mcp && /jira\.py["']?\s+create\b/.test(tool.command) && !READ_ONLY.test(tool.command)
 const isPublish = (tool: TranscriptTool): boolean => !tool.mcp && /publish_spec\.py["']?(?:\s|$)/.test(tool.command) && !READ_ONLY.test(tool.command)
 
-/** An `executeWrite` whose `name` argument is the operation that creates an issue. */
-const isMcpCreate = (tool: TranscriptTool): boolean => {
-  if (tool.mcp !== true || !/(?:^|__)executeWrite$/.test(tool.name)) return false
-  try {
-    return (JSON.parse(tool.command) as { name?: unknown } | null)?.name === CREATE_OPERATION
-  } catch {
-    return false
-  }
-}
+/** A call of the connector's tool that creates an issue. */
+const isMcpCreate = (tool: TranscriptTool): boolean => tool.mcp === true && new RegExp(`(?:^|__)${CREATE_TOOL}$`).test(tool.name)
 
 /**
  * The key the create operation answered: the `key` of the issue in its result, which is stored as MCP content blocks whose
@@ -85,7 +78,7 @@ function createdByMcp(project: string, tool: TranscriptTool): string | null {
 
 /**
  * The facts of a run. A key is "created" only when it is a whole line of the tool output of a `jira.py create` call
- * that did not fail, or the issue an `executeWrite` create call that did not fail answered; every other `<project>-<n>` found in commands, outputs or replies is only mentioned.
+ * that did not fail, or the issue a `createJiraIssue` call that did not fail answered; every other `<project>-<n>` found in commands, outputs or replies is only mentioned.
  */
 export function extractFacts(project: string, tools: readonly TranscriptTool[], replies: readonly string[]): RunFacts {
   const keyPattern = new RegExp(`\\b${project}-\\d+\\b`, 'g')

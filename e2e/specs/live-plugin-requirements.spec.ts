@@ -95,13 +95,15 @@ import { repoRoot } from '../playwright.config'
  *   the sandbox. The sign-in there is readable by anyone who can read the folder (mock keychain).
  * - **Tools.** The app never asks about a connector's tools, "Ask every time" included (`acpDriver.ts`: Cinna's own MCP
  *   server's tools are allowed unasked). `atlassianMcpGuard.cjs`, loaded into main, therefore refuses every Atlassian
- *   call that is not a known read or an `executeWrite` of an allowed operation before it leaves this computer, and the run then fails; an ask for
- *   such a tool is denied too.
+ *   call before it leaves this computer unless it is a known read, a `createJiraIssue` into IHC, or an
+ *   `addOrEditJiraIssueComment` without a `commentId` (never `executeWrite` or `executeDestructive`), and the run then
+ *   fails; an ask for such a call is denied too. A sign-in that granted only reading offers neither write tool, which
+ *   fails the run.
  * - **JIRA_*** stay required: the site's host in the prompt, and the cross-check, which here asks for any reporter's
- *   tickets, since the MCP account need not be the token's. `jiraKeysCreated` is what an `executeWrite` of
- *   `createJiraIssue` answered.
- * - **Discover.** A PREFLIGHT asks the server's `discover` for the two write operations and records the answers as
- *   `atlassianDiscover`: a direct MCP call from main, free and read-only.
+ *   tickets, since the MCP account need not be the token's. `jiraKeysCreated` is what `createJiraIssue`
+ *   answered.
+ * - **Discover.** A PREFLIGHT also asks the server's `discover` about the two writes and records the answers as
+ *   `atlassianDiscover`: a direct MCP call from main, free and read-only. For information: a failure is only noted.
  * - **Secret scan.** The connector's tokens are read from the app's database (decrypted in main) after the sign-in and at
  *   the end, and searched for like the Jira token. A token rotated and replaced in between is not known.
  *
@@ -140,15 +142,19 @@ const PLUGIN = MCP ? 'product-feature-management-mcp' : 'product-feature-managem
 const SKILL = MCP ? 'feature-spec-mcp' : 'feature-spec'
 const MCP_SERVER = 'atlassian'
 const MCP_URL = 'https://mcp.atlassian.com/v2/mcp'
-const MCP_TOOLS = ['getAccessibleAtlassianResources', 'executeWrite']
-/** What a PREFLIGHT asks the server's `discover`, to learn the names of the write operations. */
+/** What a PREFLIGHT asks the server's `discover`. */
 const DISCOVER_QUERIES = ['create a Jira issue', 'add a comment to a Jira issue']
 const DISCOVER_CAP = 30 * 1024
 const KEPT_CONNECTOR = 'Atlassian (kept by the E2E lane)'
 const GUARD = join(repoRoot, 'e2e', 'fixtures', 'atlassianMcpGuard.cjs')
-const { refusedAsk } = createRequire(join(repoRoot, 'package.json'))(GUARD) as { refusedAsk(text: string, connectorTools: readonly string[]): string | null }
+const { refusedAsk, WRITE_TOOLS, WRITE_PROJECT } = createRequire(join(repoRoot, 'package.json'))(GUARD) as {
+  refusedAsk(text: string, connectorTools: readonly string[]): string | null
+  WRITE_TOOLS: string[]
+  WRITE_PROJECT: string
+}
+const MCP_TOOLS = ['getAccessibleAtlassianResources', ...WRITE_TOOLS]
 const MARKETPLACE = 'cinna-test'
-const PROJECT = 'IHC'
+const PROJECT = WRITE_PROJECT
 const TITLE = 'Cool new feature'
 const SPECS_REPO = 'evgeny-l/opencinna-probe-repo'
 const SPECS_URL = `https://github.com/${SPECS_REPO}`
@@ -753,17 +759,25 @@ test.describe(`a Claude agent runs the ${PLUGIN} plugin: Jira ticket, spec, pull
           record.atlassianTools = standing.shapes
           say(`    Atlassian offers ${standing.shapes.length} tools:\n${toolShapeLines(standing.shapes)}`)
         }
+        if (absent.some((tool) => WRITE_TOOLS.includes(tool))) throw new Error('the Atlassian sign-in gave read-only access: sign in again and allow Jira write')
         if (absent.length > 0) throw new Error(`Atlassian's MCP server does not offer ${absent.join(', ')} (it offers: ${connectorTools.join(', ') || 'nothing'})`)
         if ((await checkAtlassianGuard(A)).requests === 0) throw new Error('the connector is connected, yet no request passed atlassianMcpGuard.cjs: it would not hold')
         await readAtlassianTokens(A)
         say(`    Atlassian: signed in, ${connectorTools.length} tools`)
         if (PREFLIGHT) {
-          if (standing.providerId === null || !atlassianTokensRead) throw new Error('no connector or token to call discover with')
           record.atlassianDiscover = []
           for (const query of DISCOVER_QUERIES) {
-            const answer = await withTimeout(discover(A, standing.providerId, query), 90_000, 'discover')
-            record.atlassianDiscover.push({ query, answer: redactAll(redactOAuth(answer), forms).slice(0, DISCOVER_CAP) })
-            say(`    discover "${query}": ${answer.length} characters recorded`)
+            // Information only: the lane's tools are known to be there, so a failing `discover` is noted and passed over.
+            try {
+              if (standing.providerId === null || !atlassianTokensRead) throw new Error('no connector or token to call discover with')
+              const answer = await withTimeout(discover(A, standing.providerId, query), 90_000, 'discover')
+              record.atlassianDiscover.push({ query, answer: redactAll(redactOAuth(answer), forms).slice(0, DISCOVER_CAP) })
+              say(`    discover "${query}": ${answer.length} characters recorded`)
+            } catch (e) {
+              const why = redactAll(redactOAuth(e instanceof Error ? e.message : String(e)), forms).slice(0, 2000)
+              record.notes.push(`discover "${query}" failed: ${why}`)
+              say(`    discover "${query}" failed (noted, the run goes on): ${why}`)
+            }
           }
           await checkAtlassianGuard(A)
         }

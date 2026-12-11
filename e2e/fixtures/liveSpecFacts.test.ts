@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { describe, expect, it } from 'vitest'
-import { atlassianToolVerdict, guardedFetch, refusedAsk, WRITE_OPERATIONS } from './atlassianMcpGuard.cjs'
+import { atlassianToolVerdict, guardedFetch, refusedAsk, WRITE_TOOLS } from './atlassianMcpGuard.cjs'
 import { extractFacts, inRepo, isAtlassianAuthorizeUrl, isFinalRefusal, isLocalServer, leakPlaces, normalizeSite, redactAll, redactOAuth, secretForms, toolShapeLines, withTimeout, type TranscriptTool } from './liveSpecFacts'
 
 const tool = (command: string, result: string | null, stream: string | null = 'stdout'): TranscriptTool => ({ name: 'Bash', command, result, stream })
@@ -97,7 +97,7 @@ describe('withTimeout', () => {
 
 describe('the MCP variant', () => {
   const create = (result: string, stream: string | null = 'stdout', input: unknown = { projectKey: 'IHC', summary: 'Cool new feature' }): TranscriptTool =>
-    ({ name: 'executeWrite', command: JSON.stringify({ cloudId: 'c', name: 'createJiraIssue', inputs: input }), result, stream, mcp: true })
+    ({ name: 'createJiraIssue', command: JSON.stringify({ cloudId: 'c', ...(input as object) }), result, stream, mcp: true })
   const block = (value: unknown): string => JSON.stringify([{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }])
   const created = (...tools: TranscriptTool[]): string[] => extractFacts('IHC', tools, []).jiraKeysCreated
 
@@ -111,7 +111,7 @@ describe('the MCP variant', () => {
   })
 
   it('does not read a connector’s input as a shell command', () => {
-    const facts = extractFacts('IHC', [{ name: 'addCommentToJiraIssue', command: JSON.stringify({ body: 'publish_spec.py --key IHC-9' }), result: 'ok', stream: 'stdout', mcp: true }], [])
+    const facts = extractFacts('IHC', [{ name: 'addOrEditJiraIssueComment', command: JSON.stringify({ commentBody: 'publish_spec.py --key IHC-9' }), result: 'ok', stream: 'stdout', mcp: true }], [])
     expect(facts.branches).toEqual([])
   })
 
@@ -150,22 +150,29 @@ describe('the MCP variant', () => {
     return { log, sent, fetch: guardedFetch(real, log) }
   }
 
-  it('allows reads and the write operations, and refuses everything else', () => {
+  const issue = { cloudId: 'c', projectKey: 'IHC', summary: 's' }
+  const comment = { cloudId: 'c', issueIdOrKey: 'IHC-1', commentBody: 'b' }
+
+  it('allows reads, a create in IHC and a new comment, and refuses everything else', () => {
     for (const tool of ['getAccessibleAtlassianResources', 'getJiraIssue', 'searchJiraIssuesUsingJql', 'atlassianUserInfo', 'search', 'discover', 'executeRead']) expect(atlassianToolVerdict(tool), tool).toBe('allow')
-    for (const name of WRITE_OPERATIONS) expect(atlassianToolVerdict('executeWrite', { name }), name).toBe('allow')
-    for (const args of [undefined, {}, { name: 1 }, { name: ['createJiraIssue'] }, { name: 'editJiraIssue' }, { name: 'createJiraIssue ' }, { inputs: { name: 'createJiraIssue' } }]) expect(atlassianToolVerdict('executeWrite', args), JSON.stringify(args)).toBe('refuse')
-    for (const tool of ['executeDestructive', 'createJiraIssue', 'addCommentToJiraIssue', 'getSomethingNew', 'fetch', 'somethingNew']) expect(atlassianToolVerdict(tool, { name: 'createJiraIssue' }), tool).toBe('refuse')
+    expect(WRITE_TOOLS).toEqual(['createJiraIssue', 'addOrEditJiraIssueComment'])
+    expect(atlassianToolVerdict('createJiraIssue', issue)).toBe('allow')
+    expect(atlassianToolVerdict('addOrEditJiraIssueComment', comment)).toBe('allow')
+    for (const args of [undefined, {}, [], { projectKey: 'OTHER' }, { projectKey: 'ihc' }, { projectKey: ['IHC'] }, { inputs: issue }]) expect(atlassianToolVerdict('createJiraIssue', args), JSON.stringify(args)).toBe('refuse')
+    for (const args of [undefined, 'x', { ...comment, commentId: '10' }, { ...comment, commentId: '' }, { ...comment, commentId: null }]) expect(atlassianToolVerdict('addOrEditJiraIssueComment', args), JSON.stringify(args)).toBe('refuse')
+    for (const tool of ['executeWrite', 'executeDestructive', 'addCommentToJiraIssue', 'editJiraIssue', 'getSomethingNew', 'fetch']) expect(atlassianToolVerdict(tool, { ...issue, name: 'createJiraIssue' }), tool).toBe('refuse')
   })
 
   it('judges an ask by the same rule', () => {
-    const ask = (action: string, args = ''): string => `The agent is asking to ${action}\n${args}\nAllow once\nDeny`
+    const ask = (action: string, args: object | string = ''): string => `The agent is asking to ${action}\n${typeof args === 'string' ? args : JSON.stringify(args)}\nAllow once\nDeny`
     expect(refusedAsk(ask('run a command'))).toBeNull()
-    expect(refusedAsk(ask('mcp__cinna__tasks_create'), ['executeWrite'])).toBeNull()
-    expect(refusedAsk(ask('mcp__cinna__executeWrite', '{"name":"createJiraIssue","inputs":{"name":"x"}}'), ['executeWrite'])).toBeNull()
-    expect(refusedAsk(ask('mcp__cinna__executeWrite', '{"name":"editJiraIssue"}'), ['executeWrite'])).toBe('executeWrite(editJiraIssue)')
-    expect(refusedAsk(ask('mcp__atlassian__executeWrite', '{"name":7}'))).toBe('executeWrite(no operation)')
-    expect(refusedAsk(ask('mcp__atlassian__executeWrite'))).toBe('executeWrite(no operation)')
-    expect(refusedAsk(ask('mcp__atlassian__executeDestructive', '{"name":"createJiraIssue"}'))).toBe('executeDestructive')
+    expect(refusedAsk(ask('mcp__cinna__tasks_create'), WRITE_TOOLS)).toBeNull()
+    expect(refusedAsk(ask('mcp__cinna__createJiraIssue', issue), WRITE_TOOLS)).toBeNull()
+    expect(refusedAsk(ask('mcp__cinna__createJiraIssue', { ...issue, projectKey: 'ABC' }), WRITE_TOOLS)).toBe('createJiraIssue(ABC)')
+    expect(refusedAsk(ask('mcp__atlassian__createJiraIssue'))).toBe('createJiraIssue(no project)')
+    expect(refusedAsk(ask('mcp__atlassian__addOrEditJiraIssueComment', { ...comment, commentId: '10' }))).toBe('addOrEditJiraIssueComment(commentId)')
+    expect(refusedAsk(ask('mcp__atlassian__executeWrite', { name: 'createJiraIssue' }))).toBe('executeWrite')
+    expect(refusedAsk(ask('mcp__atlassian__executeDestructive'))).toBe('executeDestructive')
     expect(refusedAsk(ask('mcp__atlassian__discover'))).toBeNull()
     expect(refusedAsk(ask('mcp__claude_ai_Atlassian__createConfluencePage'))).toBe('createConfluencePage')
   })
@@ -175,29 +182,33 @@ describe('the MCP variant', () => {
     const client = new Client({ name: 't', version: '1' })
     await client.connect(new StreamableHTTPClientTransport(new URL(url), { fetch: server.fetch }))
     const call = (name: string, args: Record<string, unknown>): Promise<unknown> => client.callTool({ name, arguments: args })
-    await call('executeWrite', { name: 'createJiraIssue', inputs: {} })
-    await expect(call('executeWrite', { name: 'editJiraIssue' })).rejects.toThrow('Refused by the test lane')
-    await expect(call('executeWrite', {})).rejects.toThrow('Refused by the test lane')
-    await expect(call('executeDestructive', { name: 'createJiraIssue' })).rejects.toThrow('Refused by the test lane')
+    await call('createJiraIssue', issue)
+    await call('addOrEditJiraIssueComment', comment)
+    await expect(call('createJiraIssue', { ...issue, projectKey: 'ABC' })).rejects.toThrow('Refused by the test lane')
+    await expect(call('addOrEditJiraIssueComment', { ...comment, commentId: '10' })).rejects.toThrow('Refused by the test lane')
+    await expect(call('executeWrite', { name: 'createJiraIssue' })).rejects.toThrow('Refused by the test lane')
+    await expect(call('executeDestructive', {})).rejects.toThrow('Refused by the test lane')
     await client.close()
     expect(server.log.calls).toEqual([
-      { tool: 'executeWrite(createJiraIssue)', verdict: 'allow' },
-      { tool: 'executeWrite(editJiraIssue)', verdict: 'refuse' },
-      { tool: 'executeWrite(no operation)', verdict: 'refuse' },
+      { tool: 'createJiraIssue(IHC)', verdict: 'allow' },
+      { tool: 'addOrEditJiraIssueComment', verdict: 'allow' },
+      { tool: 'createJiraIssue(ABC)', verdict: 'refuse' },
+      { tool: 'addOrEditJiraIssueComment(commentId)', verdict: 'refuse' },
+      { tool: 'executeWrite', verdict: 'refuse' },
       { tool: 'executeDestructive', verdict: 'refuse' }
     ])
-    expect(server.sent.filter((body) => body.includes('tools/call'))).toHaveLength(1)
+    expect(server.sent.filter((body) => body.includes('tools/call'))).toHaveLength(2)
   })
 
   it('refuses a whole batch that holds one refused call', async () => {
     const server = fakeServer()
     const call = (id: number, name: string): { jsonrpc: '2.0'; id: number; method: string; params: Record<string, unknown> } =>
-      ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'executeWrite', arguments: { name } } })
+      ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: issue } })
     const transport = new StreamableHTTPClientTransport(new URL(url), { fetch: server.fetch })
     const answers: unknown[] = []
     transport.onmessage = (message) => answers.push(message)
     await transport.start()
-    await transport.send([call(1, 'createJiraIssue'), call(2, 'deleteJiraIssue')])
+    await transport.send([call(1, 'createJiraIssue'), call(2, 'executeDestructive')])
     await transport.close()
     expect(server.sent).toEqual([])
     expect(answers).toMatchObject([{ id: 1, error: { code: -32000 } }, { id: 2, error: { code: -32000 } }])

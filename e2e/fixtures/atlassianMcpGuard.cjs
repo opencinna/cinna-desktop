@@ -11,30 +11,36 @@
  * Plain CommonJS: the unit test and the spec require the same file.
  */
 
-/**
- * The operations `executeWrite` may name: v2 of the server writes through that one tool, with the operation in `name`.
- * The first is the one that creates an issue. A guess until a PREFLIGHT's `atlassianDiscover` confirms the names.
- */
-const WRITE_OPERATIONS = ['createJiraIssue', 'addCommentToJiraIssue']
-const CREATE_OPERATION = WRITE_OPERATIONS[0]
+/** The two tools of v2 that write which the lane needs; a sign-in granting only reading offers neither. */
+const CREATE_TOOL = 'createJiraIssue'
+const COMMENT_TOOL = 'addOrEditJiraIssueComment'
+const WRITE_TOOLS = [CREATE_TOOL, COMMENT_TOOL]
+/** The only project an issue may be created in. */
+const WRITE_PROJECT = 'IHC'
 
-/** The tools of v2 that only read. A name in neither this list nor `executeWrite` is refused, `executeDestructive` included. */
+/** The tools of v2 that only read. A name in neither this list nor `WRITE_TOOLS` is refused, `executeWrite` and `executeDestructive` included. */
 const READ_TOOLS = [
   'getAccessibleAtlassianResources', 'atlassianUserInfo', 'getConfluenceContent', 'searchConfluence', 'getJiraIssue',
   'listJiraIssueComments', 'searchJiraIssuesUsingJql', 'getLoomObjectsContent', 'getGraphContext', 'getGraphObject',
   'getCollaborators', 'getPeopleInfo', 'getWorkActivity', 'getWorkPortfolio', 'discover', 'executeRead', 'search'
 ]
 
-/** `allow` for a tool that reads, and for `executeWrite` whose `name` argument is exactly a write operation; else `refuse`. */
+/**
+ * `allow` for a tool that reads, for `createJiraIssue` into the lane's project, and for `addOrEditJiraIssueComment`
+ * without a `commentId` (with one it edits a comment that exists); else `refuse`, unknown arguments included.
+ */
 function atlassianToolVerdict(tool, args) {
-  if (tool === 'executeWrite') return args && typeof args.name === 'string' && WRITE_OPERATIONS.includes(args.name) ? 'allow' : 'refuse'
-  return READ_TOOLS.includes(tool) ? 'allow' : 'refuse'
+  if (!WRITE_TOOLS.includes(tool)) return READ_TOOLS.includes(tool) ? 'allow' : 'refuse'
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return 'refuse'
+  if (tool === CREATE_TOOL) return args.projectKey === WRITE_PROJECT ? 'allow' : 'refuse'
+  return 'commentId' in args ? 'refuse' : 'allow'
 }
 
-/** How a call is named in the log and in a failure: an `executeWrite` with its operation. */
+/** How a call is named in the log and in a failure: a write with what it is judged by. */
 function callLabel(tool, args) {
-  if (tool !== 'executeWrite') return tool
-  return `executeWrite(${args && typeof args.name === 'string' ? args.name.slice(0, 80) : 'no operation'})`
+  if (tool === CREATE_TOOL) return `${tool}(${args && typeof args.projectKey === 'string' ? args.projectKey.slice(0, 80) : 'no project'})`
+  if (tool === COMMENT_TOOL && args && typeof args === 'object' && 'commentId' in args) return `${tool}(commentId)`
+  return tool
 }
 
 /** The arguments a permission block shows as JSON, or null. */
@@ -49,7 +55,7 @@ function shownArguments(text) {
 /**
  * Whether the lane may click Allow once on a permission block with this text. Only an MCP tool of Atlassian's is judged
  * (by its server's name, or as one of `connectorTools` served through Cinna); any other ask is allowed as before.
- * An `executeWrite` whose arguments the block does not show as JSON names no operation, so it is refused.
+ * A write whose arguments the block does not show as JSON cannot be judged, so it is refused.
  * Answers the call it refuses, or null.
  */
 function refusedAsk(text, connectorTools = []) {
@@ -108,7 +114,7 @@ function guardedFetch(real, log) {
   }
 }
 
-module.exports = { WRITE_OPERATIONS, CREATE_OPERATION, atlassianToolVerdict, refusedAsk, guardedFetch }
+module.exports = { WRITE_TOOLS, CREATE_TOOL, WRITE_PROJECT, atlassianToolVerdict, refusedAsk, guardedFetch }
 
 if (process.versions.electron && process.type === 'browser') {
   globalThis.__cinnaAtlassianMcp = { requests: 0, calls: [] }
