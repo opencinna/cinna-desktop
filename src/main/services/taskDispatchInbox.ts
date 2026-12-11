@@ -69,7 +69,8 @@ export async function taskDispatchInboxItems(userId: string): Promise<TaskDispat
     const task = taskRepo.getById(userId, gate.taskId)
     if (agentIds && !agentIds.has(gate.agentId)) continue
     if (!task || task.deletedAt || !GATE_STATUSES.has(task.status)) continue
-    if (task.localFile?.digest !== gate.digest || task.trustedDigest === gate.digest) continue
+    // The outside content is the folder file's, else a received message's (`outsideContentDigest`, not imported: this file reads repositories only).
+    if ((task.localFile?.digest ?? task.outsideDigest ?? null) !== gate.digest || task.trustedDigest === gate.digest) continue
     items.push({
       kind: 'dispatch_gate',
       gateId: gate.id,
