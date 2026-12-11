@@ -170,15 +170,19 @@ export const trayService = {
     logger.info('tray created')
   },
 
-  /** Swap the menu-bar icon (and tooltip) using a PNG data URL rendered by the renderer. */
-  setImage(dataUrl: string, tooltip: string): void {
+  /**
+   * Swap the menu-bar icon (and tooltip) using a PNG data URL rendered by the
+   * renderer. A template image is tinted by macOS to the menu bar, which also
+   * follows the wallpaper; a coloured severity dot needs `template` off.
+   */
+  setImage(dataUrl: string, tooltip: string, template = false): void {
     if (!tray || tray.isDestroyed()) return
     const comma = dataUrl.indexOf(',')
     if (comma === -1) return
     try {
       const buf = Buffer.from(dataUrl.slice(comma + 1), 'base64')
       const img = nativeImage.createFromBuffer(buf, { scaleFactor: 2 })
-      img.setTemplateImage(false)
+      img.setTemplateImage(template)
       tray.setImage(img.isEmpty() ? placeholderImage() : img)
       tray.setToolTip(tooltip)
     } catch (err) {

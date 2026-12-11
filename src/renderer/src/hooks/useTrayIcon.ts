@@ -2,48 +2,60 @@ import { useEffect, useRef } from 'react'
 import { useAgentStatus } from './useAgentStatus'
 import { useUIStore } from '../stores/ui.store'
 import { SEVERITY_HEX, worstSeverity, type Severity } from '../constants/agentSeverity'
+import { TRAY_MARK_PATH } from '../constants/trayMark'
 
 // Logical icon is 16pt; the menu bar is retina, so render the buffer at 2x and
 // tell the main process the scale factor when building the NativeImage.
 const SIZE = 32
-// lucide-react "Activity" path in its 24-unit viewBox — matches the top-bar status icon.
-const ACTIVITY_PATH = 'M22 12h-4l-3 9L9 3l-3 9H2'
+// The mark fills a 15pt box, centred, like the system's own menu-bar glyphs.
+const MARK_BOX = 30
 
-function renderTrayIcon(worst: Severity | null, systemDark: boolean): string {
+interface TrayIconImage {
+  dataUrl: string
+  /** No severity dot: a single-colour glyph macOS may tint to the menu bar itself. */
+  template: boolean
+}
+
+function renderTrayIcon(worst: Severity | null, systemDark: boolean): TrayIconImage | null {
   const canvas = document.createElement('canvas')
   canvas.width = SIZE
   canvas.height = SIZE
   const ctx = canvas.getContext('2d')
-  if (!ctx) return ''
+  if (!ctx) return null
 
-  // The menu bar follows the OS appearance: light glyph on a dark bar, dark on light.
+  // Template images are tinted by macOS from their alpha alone; the colour here
+  // is for the coloured-dot variant and for platforms without template images,
+  // where it follows the OS appearance: light on a dark bar, dark on a light one.
   const glyph = systemDark ? '#f5f5f5' : '#1a1a1a'
 
-  // Draw the activity glyph centered in a 24px box (4px margin) at 2x scale.
+  const offset = (SIZE - MARK_BOX) / 2
   ctx.save()
-  ctx.translate(4, 5)
-  ctx.scale((SIZE - 8) / 24, (SIZE - 8) / 24)
-  ctx.strokeStyle = glyph
-  ctx.lineWidth = 2.4
-  ctx.lineJoin = 'round'
-  ctx.lineCap = 'round'
-  ctx.stroke(new Path2D(ACTIVITY_PATH))
+  ctx.translate(offset, offset)
+  ctx.scale(MARK_BOX / 100, MARK_BOX / 100)
+  ctx.fillStyle = glyph
+  ctx.fill(new Path2D(TRAY_MARK_PATH), 'evenodd')
   ctx.restore()
 
   if (worst) {
-    const cx = SIZE - 7
-    const cy = 7
+    const cx = SIZE - 6
+    const cy = 6
+    // Clear a ring around the dot so it reads apart from the mark's arc beneath.
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.beginPath()
+    ctx.arc(cx, cy, 7.5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.globalCompositeOperation = 'source-over'
     ctx.beginPath()
     ctx.arc(cx, cy, 5, 0, Math.PI * 2)
     ctx.fillStyle = SEVERITY_HEX[worst]
     ctx.fill()
   }
 
-  return canvas.toDataURL('image/png')
+  return { dataUrl: canvas.toDataURL('image/png'), template: worst === null }
 }
 
 /**
- * Drives the menu-bar tray icon from the main window. Renders a glyph + a
+ * Drives the menu-bar tray icon from the main window. Renders the Cinna mark + a
  * severity-colored dot (worst severity across the user's unmuted agents) to a canvas
  * and pushes it to the main process, which owns the `Tray`. Also wires the tray
  * popup's "Start Chat" action back into the in-app preselect flow.
@@ -71,8 +83,8 @@ export function useTrayIcon(): void {
   useEffect(() => {
     const mql = window.matchMedia('(prefers-color-scheme: dark)')
     const push = (): void => {
-      const dataUrl = renderTrayIcon(worst, mql.matches)
-      if (dataUrl) window.api.tray.setImage(dataUrl, tooltip)
+      const image = renderTrayIcon(worst, mql.matches)
+      if (image) window.api.tray.setImage(image.dataUrl, tooltip, image.template)
     }
     pushRef.current = push
     push()
@@ -82,7 +94,7 @@ export function useTrayIcon(): void {
 
   // Main fires `tray:request-icon` after (re-)creating the Tray — e.g. when the
   // user toggles "Enable Tray Icon" back on at runtime. Re-push so the fresh
-  // Tray gets the activity glyph instead of the placeholder image.
+  // Tray gets the mark instead of the placeholder image.
   useEffect(() => {
     return window.api.tray.onRequestIcon(() => pushRef.current())
   }, [])

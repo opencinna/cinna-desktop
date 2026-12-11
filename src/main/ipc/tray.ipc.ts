@@ -3,8 +3,8 @@ import { userActivation } from '../auth/activation'
 import { ipcHandle } from './_wrap'
 
 export function registerTrayHandlers(): void {
-  ipcHandle('tray:set-image', (_event, data: { dataUrl: string; tooltip: string }) => {
-    trayService.setImage(data.dataUrl, data.tooltip)
+  ipcHandle('tray:set-image', (_event, data: { dataUrl: string; tooltip: string; template?: boolean }) => {
+    trayService.setImage(data.dataUrl, data.tooltip, data.template === true)
     return { success: true as const }
   })
 

@@ -3368,9 +3368,12 @@ const api = {
   },
 
   tray: {
-    /** Push a PNG data URL (rendered in the renderer) as the menu-bar icon. */
-    setImage: (dataUrl: string, tooltip: string): Promise<{ success: boolean }> =>
-      ipcRenderer.invoke('tray:set-image', { dataUrl, tooltip }),
+    /**
+     * Push a PNG data URL (rendered in the renderer) as the menu-bar icon.
+     * `template` marks a single-colour glyph that macOS tints to the menu bar.
+     */
+    setImage: (dataUrl: string, tooltip: string, template: boolean): Promise<{ success: boolean }> =>
+      ipcRenderer.invoke('tray:set-image', { dataUrl, tooltip, template }),
     /** From the tray popup: raise the main window and open a chat with this agent. */
     startChat: (agentId: string): Promise<{ success: boolean }> =>
       ipcRenderer.invoke('tray:start-chat', { agentId }),
