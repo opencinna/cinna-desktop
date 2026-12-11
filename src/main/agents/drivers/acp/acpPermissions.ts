@@ -48,9 +48,11 @@ import type { PermissionOption, RequestPermissionRequest } from '@agentclientpro
 import {
   PERMISSION_ID_PREFIX,
   QUESTION_ID_PREFIX,
+  CONNECTOR_ACTION,
   type LocalPermissionRequest
 } from '../../../../shared/localAgentRequests'
 import { toClaudePermissionRequest } from './claudePermissions'
+import type { OfferedTool } from '../../../services/conductorMcpServer'
 import type { AcpLauncherId } from './types'
 
 /**
@@ -196,6 +198,47 @@ export function toAcpPermissionRequest(
   }
 }
 
+/** How much of a connector call's input an ask carries. */
+const CONNECTOR_INPUT_MAX = 20_000
+
+/**
+ * The ask for a connected MCP server's tool, the same on every engine.
+ *
+ * `offered` is Cinna's own record of who serves it. The action carries the
+ * server's id and the one resource its name and the tool's, so *Always allow*
+ * covers that tool of that server with any input, and no same-named tool of
+ * another. Without a record (`offered` null, or a provider that does not say)
+ * there is nothing a grant could be tied to, so none is offered.
+ *
+ * The input is for reading only (`toolInput`): the engine's own copy of what
+ * the model wrote, and no part of what a grant is matched on.
+ */
+export function toConnectorPermissionRequest(
+  launcher: AcpLauncherId,
+  params: RequestPermissionRequest,
+  tool: string,
+  offered: OfferedTool | null,
+  callInput: Record<string, unknown> | undefined
+): LocalPermissionRequest {
+  const raw = nonEmpty(asRecord(params.toolCall.rawInput)) ?? callInput
+  // Claude's is the tool's input itself; the others wrap it.
+  const input = launcher === 'claude' ? raw : raw && 'arguments' in raw ? raw.arguments : raw
+  const json = input === undefined || input === null ? '' : JSON.stringify(input, null, 2) ?? ''
+  // A value's line breaks as line breaks, so a ticket's text reads as text.
+  // Its quotes and backslashes stay escaped, so it cannot pass for a field.
+  const text = json.replace(/\\(.)/g, (escaped, char: string) => char === 'n' ? '\n' : escaped)
+  const source = offered?.source?.kind === 'connector' ? offered.source : null
+  return {
+    action: source ? `${CONNECTOR_ACTION}:${source.id}` : CONNECTOR_ACTION,
+    resources: [JSON.stringify({ server: source?.name ?? null, tool: offered?.tool ?? tool })],
+    savable: [],
+    ...(source ? {} : { allowRemember: false }),
+    ...(text && text !== '{}' ? { toolInput: text.length > CONNECTOR_INPUT_MAX
+      ? `${text.slice(0, CONNECTOR_INPUT_MAX)}\n… (${text.length - CONNECTOR_INPUT_MAX} more characters not shown)` : text } : {}),
+    callId: params.toolCall.toolCallId
+  }
+}
+
 /**
  * Which of the agent's options to answer with.
  *
@@ -221,7 +264,7 @@ export function pickPermissionOption(
 }
 
 /** The Claude adapter's two spellings of the tool name, in the order it sets them. */
-function claudeToolName(params: RequestPermissionRequest): string | undefined {
+export function claudeToolName(params: RequestPermissionRequest): string | undefined {
   const meta = asRecord(params.toolCall._meta)
   const claudeCode = asRecord(meta?.claudeCode)
   const fromMeta = claudeCode?.toolName
@@ -258,6 +301,10 @@ function openCodeResources(
     .map((location) => location.path)
     .filter((path): path is string => typeof path === 'string' && path !== '')
   return paths.length > 0 ? [paths[0]] : []
+}
+
+function nonEmpty(value: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  return value && Object.keys(value).length > 0 ? value : undefined
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

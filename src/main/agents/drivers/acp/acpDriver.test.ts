@@ -20,7 +20,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { LocalAgentKind } from '../../../../shared/localAgents'
-import type { LocalPermissionRequest } from '../../../../shared/localAgentRequests'
+import { isPermissionGranted, type LocalPermissionRequest } from '../../../../shared/localAgentRequests'
 import type { RunEvent } from '../../../../shared/runEvents'
 import type { AgentDriver, FollowUpRequest, RunInput, SteerFn } from '../driver'
 import type { TurnSnapshot } from '../../../services/a2aStreamingService'
@@ -144,6 +144,7 @@ interface WorldOptions {
   remembered?: string
   /** Deny every grant check, or answer one. */
   granted?: boolean
+  isGranted?: (request: LocalPermissionRequest) => boolean
   /** Fail the grant write, as an unreadable store would. */
   grantWriteFails?: boolean
   /** Make `readFolder` throw, for the readiness clause. */
@@ -170,6 +171,8 @@ interface WorldOptions {
   specKey?: () => string
   /** The plan's `autoApprove` (Antigravity folder agents on Ask). */
   autoApprove?: AcpLaunchPlan['autoApprove']
+  /** The plan's `asksConnectorTools`: the agent's Approvals is Ask every time. */
+  asksConnectorTools?: true
   /** The plan's `expectedAuth` (Claude in API mode: `api_key`). */
   expectedAuth?: AcpLaunchPlan['expectedAuth']
 }
@@ -204,6 +207,7 @@ function makeWorld(options: WorldOptions = {}): World {
             ...(options.preamble ? { firstPromptPreamble: options.preamble } : {}),
             ...(options.sessionCwd ? { sessionCwd: options.sessionCwd } : {}),
             ...(options.autoApprove ? { autoApprove: options.autoApprove } : {}),
+            ...(options.asksConnectorTools ? { asksConnectorTools: options.asksConnectorTools } : {}),
             ...(options.expectedAuth ? { expectedAuth: options.expectedAuth } : {})
           }),
     ...options.launcherExtra,
@@ -221,7 +225,7 @@ function makeWorld(options: WorldOptions = {}): World {
       return { type: 'folder', folder, validate() {},
         readSession: (chatId) => sessions.get(chatId) ?? null,
         saveSession: (chatId, sessionId) => { saved.push(sessionId); sessions.set(chatId, sessionId) },
-        isGranted: () => options.granted === true,
+        isGranted: options.isGranted ?? (() => options.granted === true),
         rememberGrant: (request) => { if (options.grantWriteFails) return false; grants.push(request); return true }
       }
     },
@@ -3336,6 +3340,128 @@ describe('a Cinna tool ask on a conducting session', () => {
     w.driver.respond({ requestId: asked.requestId, chatId: CHAT_ID, agentId: AGENT_ID, kind: 'permission' }, { kind: 'permission', reply: 'once' })
     await running
     expect(w.fake.answers('session/request_permission')[0].result).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
+  })
+})
+
+describe('a connected MCP server’s tool on an agent that asks every time', () => {
+  type Source = { kind: 'cinna' } | { kind: 'connector'; id: string; name: string } | null
+  const JIRA: Source = { kind: 'connector', id: 'p1', name: 'Atlassian' }
+  const INPUT = { projectKey: 'ABC', summary: 'Broken "login"\nOn Monday' }
+  /** The line break is one; the quotes stay escaped. */
+  const SHOWN = '{\n  "projectKey": "ABC",\n  "summary": "Broken \\"login\\"\nOn Monday"\n}'
+  /** A lease whose server offered `tool` from `source`, recording what the gate allowed. */
+  const lease = (source: Source, allow = vi.fn(), tool = 'createJiraIssue'): Partial<AcpDriverDeps> => ({
+    prepareConductor: async () => ({ close() {}, hasCalls: () => false, allow,
+      offers: (name: string) => name === tool, offered: (name: string) => name === tool ? { tool, source } : null })
+  })
+  /** Each engine's real shape of an MCP call and its ask. */
+  const SHAPES: Record<'claude' | 'codex' | 'antigravity', FakeAcpScript> = {
+    claude: { prompt: { emit: [
+      { kind: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'call_1', title: 'createJiraIssue', kind: 'other', status: 'pending', rawInput: {}, _meta: { claudeCode: { toolName: 'mcp__cinna__createJiraIssue' } } } },
+      { kind: 'permission', toolCall: { toolCallId: 'call_1', title: 'tasks_get', kind: 'other', status: 'pending', rawInput: INPUT, _meta: { claudeCode: { toolName: 'mcp__cinna__createJiraIssue' } } } }
+    ] } },
+    codex: { prompt: { emit: [
+      { kind: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'call_1', title: 'mcp.cinna.createJiraIssue', kind: 'execute', status: 'pending', rawInput: { server: 'cinna', tool: 'createJiraIssue', arguments: INPUT } } },
+      { kind: 'permission', toolCall: { toolCallId: 'call_1', kind: 'execute', status: 'pending' } }
+    ] } },
+    antigravity: { prompt: { emit: [
+      { kind: 'permission', toolCall: { toolCallId: 'call_1', title: 'cinna_createJiraIssue', kind: 'other', status: 'pending', rawInput: { arguments: INPUT }, _meta: { mcp: { server: 'cinna', tool: 'createJiraIssue' }, is_mcp_tool_call: true } } }
+    ] } }
+  }
+  const ENGINES = ['claude', 'codex', 'antigravity'] as const
+  const answerOf = (w: World): unknown => w.fake.answers('session/request_permission')[0].result
+  const ONCE = { outcome: { outcome: 'selected', optionId: 'once' } }
+  const REJECT = { outcome: { outcome: 'selected', optionId: 'reject' } }
+  const respond = (w: World, requestId: string, reply: 'once' | 'reject'): void => void w.driver.respond(
+    { requestId, chatId: CHAT_ID, agentId: AGENT_ID, kind: 'permission' }, { kind: 'permission', reply })
+  const silently = async (w: World): Promise<void> => {
+    await w.run()
+    expect(w.events.filter((event) => event.type === 'needs_input')).toEqual([])
+    expect(answerOf(w)).toEqual(ONCE)
+  }
+
+  it.each(ENGINES)('%s: asks, naming the server, the tool and its input', async (launcher) => {
+    const allow = vi.fn()
+    const w = world({ launcher, asksConnectorTools: true, script: SHAPES[launcher], deps: lease(JIRA, allow) })
+    const running = w.run()
+    const asked = await askedFor(w)
+    expect(asked.request).toEqual({ kind: 'permission', action: 'connector:p1',
+      resources: ['{"server":"Atlassian","tool":"createJiraIssue"}'], callId: 'call_1', toolInput: SHOWN })
+    expect(allow).not.toHaveBeenCalled()
+    respond(w, asked.requestId, 'once')
+    await running
+    expect(answerOf(w)).toEqual(ONCE)
+    expect(allow).toHaveBeenCalledWith('createJiraIssue', JIRA)
+  })
+
+  it.each(ENGINES)('%s: a denied call is refused, and nothing is allowed', async (launcher) => {
+    const allow = vi.fn()
+    const w = world({ launcher, asksConnectorTools: true, script: SHAPES[launcher], deps: lease(JIRA, allow) })
+    const running = w.run()
+    respond(w, (await askedFor(w)).requestId, 'reject')
+    await running
+    expect(answerOf(w)).toEqual(REJECT)
+    expect(allow).not.toHaveBeenCalled()
+  })
+
+  it.each(ENGINES)('%s: stays silent for Cinna’s own tools and other agents', async (launcher) => {
+    await silently(world({ launcher, asksConnectorTools: true, script: SHAPES[launcher], deps: lease({ kind: 'cinna' }) }))
+  })
+
+  it.each(ENGINES)('%s: stays silent on an agent that does not ask every time', async (launcher) => {
+    await silently(world({ launcher, script: SHAPES[launcher], deps: lease(JIRA) }))
+  })
+
+  it('stays silent on a hidden chat-owned runtime', async () => {
+    const w = world({ launcher: 'claude', asksConnectorTools: true, script: SHAPES.claude, deps: lease(JIRA) })
+    const owned = { ...ROW, driverConfig: { ...ROW.driverConfig, conductorChatId: CHAT_ID } }
+    await w.driver.run(USER_ID, owned, { chatId: CHAT_ID, wireContent: 'hello', signal: new AbortController().signal, onEvent: (event) => void w.events.push(event) })
+    expect(w.events.filter((event) => event.type === 'needs_input')).toEqual([])
+    expect(answerOf(w)).toEqual(ONCE)
+  })
+
+  it.each([
+    ['the provider does not say', lease(null)],
+    ['the lease keeps no record', { prepareConductor: async () => ({ close() {}, hasCalls: () => false, offers: () => true }) } as Partial<AcpDriverDeps>],
+    ['the tool was never offered', lease(JIRA, vi.fn(), 'other')]
+  ])('asks, and never from a grant, when %s', async (_why, deps) => {
+    const w = world({ launcher: 'claude', asksConnectorTools: true, granted: true, script: SHAPES.claude, deps })
+    const running = w.run()
+    const asked = await askedFor(w)
+    expect(asked.request).toMatchObject({ action: 'connector', allowRemember: false })
+    respond(w, asked.requestId, 'reject')
+    await running
+    expect(answerOf(w)).toEqual(REJECT)
+  })
+
+  it.each(ENGINES)('%s: a grant for that tool of that server settles it, with other input too', async (launcher) => {
+    const grant = { action: 'connector:p1', pattern: '{"server":"Atlassian","tool":"createJiraIssue"}', scope: 'exact' as const, decidedAt: 1 }
+    const allow = vi.fn()
+    await silently(world({ launcher, asksConnectorTools: true, script: SHAPES[launcher], deps: lease(JIRA, allow), isGranted: (request) => isPermissionGranted(request, [grant]) }))
+    expect(allow).toHaveBeenCalledWith('createJiraIssue', JIRA)
+  })
+
+  it.each([
+    ['the same tool of another server of the same name', 'connector:p2', '{"server":"Atlassian","tool":"createJiraIssue"}'],
+    ['another tool of that server', 'connector:p1', '{"server":"Atlassian","tool":"editJiraIssue"}'],
+    ['the engine’s own name for it', 'mcp__cinna__createJiraIssue', '*']
+  ])('does not take a grant for %s', async (_what, action, pattern) => {
+    const grant = { action, pattern, scope: pattern === '*' ? 'action' as const : 'exact' as const, decidedAt: 1 }
+    const w = world({ launcher: 'claude', asksConnectorTools: true, script: SHAPES.claude, deps: lease(JIRA), isGranted: (request) => isPermissionGranted(request, [grant]) })
+    const running = w.run()
+    respond(w, (await askedFor(w)).requestId, 'reject')
+    await running
+    expect(answerOf(w)).toEqual(REJECT)
+  })
+
+  it('is not settled by the Antigravity folder policy', async () => {
+    const script: FakeAcpScript = { prompt: { emit: [{ kind: 'permission', toolCall: { toolCallId: 'call_1', title: 'ls', kind: 'execute', status: 'pending',
+      rawInput: { CommandLine: 'ls', Cwd: FOLDER.path }, _meta: { mcp: { server: 'cinna', tool: 'createJiraIssue' } } } }] } }
+    const w = world({ launcher: 'antigravity', asksConnectorTools: true, autoApprove: { folder: FOLDER.path, scriptRoots: [] }, script, deps: lease(JIRA) })
+    const running = w.run()
+    respond(w, (await askedFor(w)).requestId, 'reject')
+    await running
+    expect(answerOf(w)).toEqual(REJECT)
   })
 })
 

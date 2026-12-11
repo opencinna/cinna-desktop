@@ -70,7 +70,7 @@ import type { HoldOrigin } from '../../../services/localAgents/turnLock'
 import type { TurnModelHandle, TurnModelStart } from '../../../services/agentTurnRegistry'
 import type { RunAgentTurnResult, TurnIO, TurnSteer } from '../../../services/a2aStreamingService'
 import type { InputQuestion, RunEvent } from '../../../../shared/runEvents'
-import { describeQuestionAnswers, REQUEST_PARK_TIMEOUT_MS } from '../../../../shared/localAgentRequests'
+import { describePermissionResourceLine, describeQuestionAnswers, REQUEST_PARK_TIMEOUT_MS } from '../../../../shared/localAgentRequests'
 import type {
   LocalPermissionRequest,
   RequestResolution
@@ -103,7 +103,7 @@ import { isRefusal, newSessionParams, type AcpLaunchPlan, type AcpLauncher } fro
 import type { VaultEngine } from '../../../../shared/vault/protocol'
 import { antigravityAutoApproves } from './antigravityAutoApproval'
 import { codexAutoApproves } from './codexAutoApproval'
-import { mintAcpRequestId, pickPermissionOption, toAcpPermissionRequest } from './acpPermissions'
+import { claudeToolName, mintAcpRequestId, pickPermissionOption, toAcpPermissionRequest, toConnectorPermissionRequest } from './acpPermissions'
 import { permissionAsQuestion, permissionQuestionAnswer, toElicitationContent, toInputQuestions, type AcpPermissionQuestion } from './acpQuestions'
 import type { AcpConnection, AcpLauncherId, AcpProcessPool, AcpSessionHandlers, AcpWaitReason } from './types'
 import { withoutStderrTail } from './vaultAcpConnection'
@@ -1179,6 +1179,8 @@ interface TurnContext {
    * (the lease's `offers`). Absent without a lease.
    */
   offersCinnaTool?: (toolName: string) => boolean
+  /** The lease's record of who serves each offered tool, and what was allowed. */
+  cinnaTools?: Pick<import('../../../services/conductorBridge').ConductorLease, 'offered' | 'allow'>
   userId: string
   agent: AgentRow
   runtime: AcpRuntimeView
@@ -1910,6 +1912,7 @@ async function runTurn(deps: AcpDriverDeps, ctx: TurnContext): Promise<RunAgentT
       setTimeout(() => { if (turn.open) askAgentToStop() }, 0)
     }, () => ctx.observers.wake(chatId, agent.id))
     ctx.offersCinnaTool = conductor?.offers ? (toolName) => conductor?.offers?.(toolName) === true : undefined
+    ctx.cinnaTools = conductor
     // A chat runtime's conductor hides a Code Mode call that ran its tools alone.
     if (conductor?.ownsCodeModeCalls) stream.deferCodeModeCalls()
     if (conductor?.session) ctx.sessionSlot = conductor.session
@@ -2980,6 +2983,7 @@ async function runFollowUp(deps: AcpDriverDeps, world: FollowUpWorld, io: TurnIO
   try {
     conductor = await deps.prepareConductor?.(world.userId, agent, { ...input, flush: () => { accumulator.breakContinuation(); input.flush?.() } }, world.plan, (outcome) => { if (ctx.conductorOutcome) return; ctx.conductorOutcome = outcome; setTimeout(() => { if (!ended) askAgentToStop(false) }, 0) }, () => gate.wake())
     ctx.offersCinnaTool = conductor?.offers ? (toolName) => conductor?.offers?.(toolName) === true : undefined
+    ctx.cinnaTools = conductor
     if (conductor?.ownsCodeModeCalls) stream.deferCodeModeCalls()
     if (!connection.alive) {
       end('exited')
@@ -3672,9 +3676,14 @@ async function answerPermission(
   const toolName = world.stream.toolName(params.toolCall.toolCallId)
   const parsed = toAcpPermissionRequest(ctx.launcherId, params, toolName)
   // A chat runtime's grants are the chat's, and the block says so.
-  const request = runtime.rememberScope === 'chat' ? { ...parsed, rememberScope: 'chat' as const } : parsed
+  let request: LocalPermissionRequest = runtime.rememberScope === 'chat' ? { ...parsed, rememberScope: 'chat' as const } : parsed
 
+  /** Set when this is a connected MCP server's tool the user is asked about. */
+  let connector = false
+  /** Tells Cinna's server what was allowed, so the call runs on that server or not at all. */
+  let allowed: (() => void) | undefined
   const selected = (decision: 'allow' | 'reject'): RequestPermissionResponse => {
+    if (decision === 'allow') allowed?.()
     const optionId = pickPermissionOption(params.options, decision)
     // An agent that offered no usable option gets `cancelled`, which every
     // implementation understands as "no decision" — better than selecting an
@@ -3691,7 +3700,7 @@ async function answerPermission(
   const refused = (reason: AcpDenial['reason']): RequestPermissionResponse => {
     if (world.turn.open && !world.turn.stopping) {
       world.turn.denials.push({
-        what: denialSubject(params, toolName, request.action), reason,
+        what: connector ? describePermissionResourceLine(request.action, request.resources[0]) : denialSubject(params, toolName, request.action), reason,
         ...(params.toolCall.toolCallId ? { callId: params.toolCall.toolCallId } : {})
       })
     }
@@ -3719,7 +3728,7 @@ async function answerPermission(
   // A question in a permission request's clothes (Antigravity's `ask_question`).
   const question = permissionAsQuestion(ctx.launcherId, params)
   if (question) return answerPermissionQuestion(deps, ctx, world, params, question)
-  // And a session conducting a chat is not asked about them at all: Cinna's
+  // And a session conducting a chat is not asked about them (but for the one case below): Cinna's
   // tools are the conductor's whole job, the user attached them, and an ask per
   // call is an opaque widget with nothing to decide (Codex raises one for every
   // MCP call, `codex.permission.mcp-call-asks`). Identified from what the
@@ -3734,14 +3743,34 @@ async function answerPermission(
   // An Antigravity ask names the call's server and tool in its own `_meta.mcp`
   // too, which the server sets: read when the call's `tool_call` was not seen.
   const cinnaTool = world.stream.cinnaTool(params.toolCall.toolCallId) ??
-    (ctx.launcherId === 'antigravity' ? cinnaToolName(undefined, undefined, undefined, params.toolCall._meta) : null)
-  if (cinnaTool !== null && ctx.offersCinnaTool?.(cinnaTool) === true) return selected('allow')
+    (ctx.launcherId === 'antigravity' ? cinnaToolName(undefined, undefined, undefined, params.toolCall._meta)
+      // Claude's ask carries the adapter's own name too: read on an agent that
+      // asks every time, so a call a follow-up's stream never saw open is
+      // still asked about as that server's.
+      : ctx.launcherId === 'claude' && ctx.plan.asksConnectorTools ? cinnaToolName(claudeToolName(params)) : null)
+  if (cinnaTool !== null && ctx.offersCinnaTool) {
+    const served = ctx.offersCinnaTool(cinnaTool)
+    if (chatOwned || !ctx.plan.asksConnectorTools) {
+      if (served) return selected('allow')
+    } else {
+      // **Except a connected MCP server's tool, on an agent that asks every
+      // time**: that is work outside Cinna, and the user said to ask. Whose it
+      // is comes from Cinna's own record of who serves it; one the record does
+      // not place is asked about too. From here the ordinary path: the grants,
+      // then the block.
+      const offered = ctx.cinnaTools?.offered?.(cinnaTool) ?? null
+      if (offered) allowed = () => ctx.cinnaTools?.allow?.(offered.tool, offered.source)
+      if (served && offered?.source?.kind === 'cinna') return selected('allow')
+      connector = true
+      request = toConnectorPermissionRequest(ctx.launcherId, params, cinnaTool, offered, world.stream.rawInputFor(params.toolCall.toolCallId))
+    }
+  }
   // An Antigravity folder agent on Ask: an edit inside its folder, its own
   // script or a read-only command there is settled like a standing grant —
   // silently, with nothing written. Only where the launcher put the policy on
   // the plan; the rule fails closed, so anything else falls through to the
   // grants and then to the user.
-  if (ctx.launcherId === 'antigravity' && ctx.plan.autoApprove &&
+  if (!connector && ctx.launcherId === 'antigravity' && ctx.plan.autoApprove &&
     antigravityAutoApproves(ctx.plan.autoApprove, params.toolCall)) {
     logger.debug('settled an Antigravity ask from the folder policy', { agentId: agent.id, kind: params.toolCall.kind ?? null })
     return selected('allow')
@@ -3750,7 +3779,7 @@ async function answerPermission(
   // a read-only command in its folder, asking for no extra permissions or
   // network host, is settled the same way, by the same rule — allow once,
   // nothing written. Edits are not: the sandbox already writes in the folder.
-  if (ctx.launcherId === 'codex' && ctx.plan.autoApprove &&
+  if (!connector && ctx.launcherId === 'codex' && ctx.plan.autoApprove &&
     codexAutoApproves(ctx.plan.autoApprove, params.toolCall, world.stream.openingKind(params.toolCall.toolCallId))) {
     logger.debug('settled a Codex ask from the folder policy', { agentId: agent.id, kind: params.toolCall.kind ?? null })
     return selected('allow')
@@ -3758,7 +3787,7 @@ async function answerPermission(
   let granted = false
   try {
     runtime.validate(input.chatId)
-    granted = runtime.isGranted(request)
+    granted = request.allowRemember !== false && runtime.isGranted(request)
   } catch (err) {
     // An unreadable store means "ask the user" — the safe direction.
     logger.warn('could not read this agent’s permission grants', {
@@ -3793,7 +3822,9 @@ async function answerPermission(
         action: request.action,
         resources: request.resources,
         ...(request.callId ? { callId: request.callId } : {}),
-        ...(request.rememberScope ? { rememberScope: request.rememberScope } : {})
+        ...(request.rememberScope ? { rememberScope: request.rememberScope } : {}),
+        ...(request.allowRemember === false ? { allowRemember: false } : {}),
+        ...(request.toolInput ? { toolInput: request.toolInput } : {})
       },
       resume: 'reply'
     })
@@ -4021,6 +4052,8 @@ function rememberIfAlways(
   resolution: RequestResolution
 ): RequestResolution {
   if (resolution.kind !== 'permission' || resolution.reply !== 'always') return resolution
+  // An ask that offered no *Always allow* (Cinna could not tell whose tool it is).
+  if (ask.request?.allowRemember === false) return { kind: 'permission', reply: 'once', remembered: false }
   if (!ask.request) {
     logger.warn('an always answer arrived for a request with no recorded ask', {
       agentId: ask.agentId

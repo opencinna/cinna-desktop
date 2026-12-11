@@ -273,6 +273,13 @@ export interface AcpLaunchPlan {
    */
   autoApprove?: OwnCommandPolicy
   /**
+   * The agent's Approvals setting is Ask every time (Codex and Antigravity:
+   * Ask for approval): a connected MCP server's tool, served through Cinna's
+   * own, is asked about too. Absent on an agent that is not, and on OpenCode,
+   * which has no such setting. Read per ask by the driver's permission gate.
+   */
+  asksConnectorTools?: true
+  /**
    * The authentication the engine is expected to report
    * (`_auth/status_update`'s `kind`): Claude's `account` on the subscription,
    * `api_key` in API mode. Anything else is noted in the transcript as a
@@ -1194,6 +1201,7 @@ export function createClaudeLauncher(deps: ClaudeLauncherDeps): AcpLauncher {
           }
         },
         requestedModel: usersOwnModel ? null : model || null,
+        ...(approval === 'ask' ? { asksConnectorTools: true as const } : {}),
         setup: {
           // **After every `new` *and* every `load`, on both branches.** The
           // adapter reads `defaultMode` from the user's own settings and the

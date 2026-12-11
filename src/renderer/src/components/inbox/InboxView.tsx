@@ -575,7 +575,8 @@ function AskBody({
           savable: [],
           callId: request.callId,
           ...(request.allowRemember === false ? { allowRemember: false } : {}),
-          ...(request.rememberScope === 'chat' ? { rememberScope: 'chat' as const } : {})
+          ...(request.rememberScope === 'chat' ? { rememberScope: 'chat' as const } : {}),
+          ...(request.toolInput ? { toolInput: request.toolInput } : {})
         }}
         requestId={entry.requestId}
         // False only once this row has settled — a live ask is always

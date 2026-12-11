@@ -63,6 +63,7 @@ function shortHash(s: string): string {
 
 export class A2AAsMcpProvider implements ToolProvider {
   readonly providerType = 'agent' as const
+  readonly toolSource = { kind: 'cinna' } as const
 
   constructor(
     /** Chat the agent turn belongs to (drives `a2a_sessions` continuity). */

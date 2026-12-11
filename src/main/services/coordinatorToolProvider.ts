@@ -45,6 +45,7 @@ const stringSchema = (description: string, maxLength: number) => ({ type: 'strin
 /** Offered only by an explicitly runner-owned coordinator model turn. */
 export class CoordinatorToolProvider implements ToolProvider {
   readonly providerType = 'coordinator' as const
+  readonly toolSource = { kind: 'cinna' } as const
   readonly displayName = 'Task coordinator'
   constructor(private readonly taskId: string, private readonly agents: readonly CoordinatorAgent[], private readonly actions: CoordinatorActions) {}
 

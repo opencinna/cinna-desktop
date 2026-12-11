@@ -6,6 +6,7 @@ import {
   describeGrantScope,
   describePermissionAction,
   describePermissionResource,
+  isConnectorAction,
   permissionGrantPatterns,
   type LocalPermissionRequest
 } from '../../../../shared/localAgentRequests'
@@ -107,7 +108,9 @@ export function PermissionRequestBlock({
   // (ux_rules §7). It survives for the two cases where the grant genuinely
   // covers more than what is on screen: a URL widened to its origin, and an ask
   // with no resources at all, which can only be remembered as the whole action.
-  const scopeIsWider = grantPatterns.some((entry) => entry.scope !== 'exact')
+  // A connected server's tool is the third: its rule covers the tool with any
+  // input, and the block shows one.
+  const scopeIsWider = isConnectorAction(request.action) || grantPatterns.some((entry) => entry.scope !== 'exact')
   // A chat runtime keeps its grants for the chat, not for an agent.
   const keptFor = request.rememberScope === 'chat' ? 'chat' : 'agent'
 
@@ -173,6 +176,22 @@ export function PermissionRequestBlock({
                 )
               })}
             </ul>
+          )}
+
+          {/*
+            What a connected server would be sent. Scrolls inside its own box:
+            a long input must not push the buttons off the screen.
+          */}
+          {request.toolInput && (
+            <pre
+              tabIndex={0}
+              role="group"
+              aria-label="What it would send"
+              className="mt-2 max-h-48 overflow-auto rounded-md border border-[var(--color-border)] bg-[var(--color-bg-secondary)]
+                px-2.5 py-2 text-[11px] font-mono leading-relaxed text-[var(--color-text-secondary)] whitespace-pre-wrap break-words"
+            >
+              {request.toolInput}
+            </pre>
           )}
 
           {(answered || decision) && (

@@ -41,7 +41,11 @@ export class ConductorToolCorrelation {
   observe(notification: SessionNotification): boolean {
     const update = notification.update
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return false
-    if (this.calls.has(update.toolCallId)) {
+    const known = this.calls.get(update.toolCallId)
+    if (known) {
+      // Refused before it reached the server (a denied ask): no call is coming
+      // for it, and the next one of that tool must not be given its id.
+      if (update.status === 'failed') known.claimed = true
       this.see(update.toolCallId)
       return true
     }
@@ -72,7 +76,11 @@ export class ConductorToolCorrelation {
   owns(id: string): boolean { return this.calls.has(id) }
 
   /** The turn ended: no Code Mode call of it is still running (see {@link codeMode}). */
-  endTurn(): void { this.codeMode.clear() }
+  endTurn(): void {
+    this.codeMode.clear()
+    // Nor is a call the turn ended without (Codex ends its prompt on a denied ask).
+    for (const call of this.calls.values()) call.claimed = true
+  }
 
   claim(name: string, fallbackId: string, explicit = false): string {
     if (explicit) {

@@ -95,10 +95,27 @@ const app = agent({ name: 'script-e2e-acp' })
             const results = []
             for (const call of reply.tools) {
               const id = call.id ?? randomUUID()
-              await ctx.client.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: id,
-                title: `mcp__cinna__${call.name}`, kind: 'other', status: 'pending', rawInput: call.args ?? {} } })
+              // `title`, `rawInput` and `meta` spell the call as an engine does (Claude's
+              // `_meta.claudeCode.toolName`, Antigravity's `_meta.mcp` and `{arguments}`).
+              const shown = { toolCallId: id, title: call.title ?? `mcp__cinna__${call.name}`, kind: 'other',
+                rawInput: call.rawInput ?? call.args ?? {}, ...(call.meta ? { _meta: call.meta } : {}) }
+              await ctx.client.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call', ...shown, status: 'pending' } })
+              // `ask`: the engine's own permission request before the call, and the call only when it is allowed.
+              let outcome = null
+              if (call.ask) {
+                const answer = await ctx.client.request('session/request_permission', { sessionId, toolCall: { ...shown, status: 'pending' },
+                  options: [{ optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+                    { optionId: 'allow_always', name: 'Always allow', kind: 'allow_always' },
+                    { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }] })
+                outcome = answer?.outcome?.outcome === 'selected' ? answer.outcome.optionId : 'cancelled'
+                if (!outcome.startsWith('allow')) {
+                  results.push({ name: call.name, outcome })
+                  await ctx.client.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'failed' } })
+                  continue
+                }
+              }
               const result = await mcp.callTool({ name: call.name, arguments: call.args ?? {}, _meta: { 'claudecode/toolUseId': id } }, undefined, { signal: controller.signal })
-              results.push({ name: call.name, result })
+              results.push({ name: call.name, result, outcome })
               await ctx.client.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: id,
                 status: result.isError ? 'failed' : 'completed', rawOutput: result } })
             }

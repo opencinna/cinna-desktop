@@ -170,6 +170,7 @@ function stringField(input: Record<string, unknown>, key: string, min: number, m
 
 export class ArtifactToolProvider implements ToolProvider {
   readonly providerType = 'mcp' as const
+  readonly toolSource = { kind: 'cinna' } as const
   readonly displayName = ARTIFACTS_PROVIDER_NAME
 
   constructor(private readonly session: ArtifactToolSession, private readonly deps: ArtifactToolDeps) {}

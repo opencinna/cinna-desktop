@@ -542,6 +542,11 @@ export class AcpMessageStream {
     return this.toolEvidence.get(toolCallId)?.firstKind ?? null
   }
 
+  /** The call's last complete `rawInput`, for showing what an MCP call would send. */
+  rawInputFor(toolCallId: string): Record<string, unknown> | undefined {
+    return this.toolEvidence.get(toolCallId)?.rawInput
+  }
+
   /**
    * Whether an Antigravity call is an MCP call, in either shape: `_meta.mcp`
    * (an asked call), or `Running <name>` of kind `other` where the name is no

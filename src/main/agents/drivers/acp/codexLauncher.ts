@@ -294,6 +294,7 @@ export function createCodexLauncher(deps: CodexLauncherDeps): AcpLauncher {
           // turn's plan (rebuilt every turn, so a changed set of pinned skills
           // applies on the next one); it never reaches the process, so it stays
           // out of the `key`, as Antigravity's does. Under `auto` nothing is settled here.
+          ...(settings.approval === 'ask' ? { asksConnectorTools: true as const } : {}),
           ...(settings.approval === 'ask' && settings.autoApprove
             ? { autoApprove: { folder: ctx.folder.path, scriptRoots: [...settings.autoApprove.scriptRoots],
               ...(settings.autoApprove.workshopKit ? { workshopKit: settings.autoApprove.workshopKit } : {}),

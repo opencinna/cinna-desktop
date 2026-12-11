@@ -156,6 +156,7 @@ const NO_SESSION = 'This chat is no longer this agent’s conversation.'
 
 export class CapabilitiesToolProvider implements ToolProvider {
   readonly providerType = 'mcp' as const
+  readonly toolSource = { kind: 'cinna' } as const
   readonly displayName = CAPABILITIES_PROVIDER_NAME
 
   constructor(

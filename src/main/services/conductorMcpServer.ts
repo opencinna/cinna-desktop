@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server as HttpServer, type Ser
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, CallToolResultSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import type { ToolCallOptions, ToolExecutionResult, ToolProvider } from '../llm/toolProvider'
+import type { ToolCallOptions, ToolExecutionResult, ToolProvider, ToolSource } from '../llm/toolProvider'
 
 /** Main-only ACP descriptor. Its bearer credential must never cross IPC. */
 export interface ConductorMcpDescriptor {
@@ -48,6 +48,21 @@ export interface ConductorMcpSession {
    */
   offers(name: string): boolean
   /**
+   * The offered tool `name` means, and who serves it: the provider record of
+   * the last `tools/list`, never anything a server or a model wrote. `name`
+   * may be spelled as an engine spells a tool name (Claude replaces every
+   * character outside `[A-Za-z0-9_-]` with `_`). Null when nothing offered
+   * matches, or more than one tool does; `source` null when its provider does
+   * not say who it is.
+   */
+  offered(name: string): OfferedTool | null
+  /**
+   * The permission gate let the offered `tool` run as `source`'s. Until the
+   * session is prepared again, a call of it that a different source would now
+   * serve runs nothing: the user's yes was for the server they were shown.
+   */
+  allow(tool: string, source: ToolSource | null): void
+  /**
    * How many `tools/list` requests this session has answered, on any of its
    * connections. A mark taken before `session/new` or `session/load`, for
    * {@link ConductorMcpSession.toolsListed}.
@@ -63,6 +78,18 @@ export interface ConductorMcpSession {
   dispose(): Promise<void>
 }
 
+export interface OfferedTool {
+  /** The name as served. */
+  tool: string
+  source: ToolSource | null
+}
+
+const sourceKey = (source: ToolSource | null | undefined): string =>
+  !source ? 'unknown' : source.kind === 'connector' ? `connector:${source.id}` : source.kind
+
+/** A tool name as Claude's CLI spells it. */
+const engineSpelling = (name: string): string => name.replace(/[^A-Za-z0-9_-]/g, '_')
+
 interface Connection {
   server: Server
   transport: StreamableHTTPServerTransport
@@ -74,8 +101,10 @@ interface SessionState {
   options: ConductorMcpSessionOptions
   connections: Map<string, Connection>
   calls: Set<AbortController>
-  /** The names the last `tools/list` served, on any of the session's connections. */
-  offered: ReadonlySet<string>
+  /** The names the last `tools/list` served, on any of the session's connections, and who serves each. */
+  offered: Map<string, ToolSource | null>
+  /** Tool name → the {@link sourceKey} the permission gate allowed it as. */
+  allowed: Map<string, string>
   /** `tools/list` requests answered so far, and when the last one was. */
   listings: number
   listedAt: number
@@ -138,12 +167,13 @@ export class ConductorMcpServer {
     const authorization = `Bearer ${randomBytes(32).toString('base64url')}`
     const state: SessionState = {
       path, authorization: Buffer.from(authorization), options,
-      connections: new Map(), calls: new Set(), offered: new Set(), listings: 0, listedAt: 0, listeners: new Set(), disposed: false,
+      connections: new Map(), calls: new Set(), offered: new Map(), allowed: new Map(), listings: 0, listedAt: 0, listeners: new Set(), disposed: false,
       handle: {
         descriptor: { type: 'http', name: 'cinna', url: `${this.origin}${path}`, headers: [{ name: 'Authorization', value: authorization }] },
         updateOptions: (next) => {
           if (state.disposed) throw new Error('Conductor MCP session is closed')
           state.options = next
+          state.allowed.clear()
         },
         refreshTools: async () => {
           if (state.disposed) return
@@ -152,6 +182,13 @@ export class ConductorMcpServer {
           await Promise.allSettled([...state.connections.values()].map(({ server }) => server.sendToolListChanged()))
         },
         offers: (name) => !state.disposed && state.offered.has(name),
+        offered: (name) => {
+          if (state.disposed) return null
+          const spelling = engineSpelling(name)
+          const matches = [...state.offered].filter(([tool]) => tool === name || engineSpelling(tool) === spelling)
+          return matches.length === 1 ? { tool: matches[0][0], source: matches[0][1] } : null
+        },
+        allow: (tool, source) => { state.allowed.set(tool, sourceKey(source)) },
         toolsListings: () => state.listings,
         toolsListed: (after, timeoutMs, signal) => new Promise<number | null>((resolve) => {
           if (state.listings > after) { resolve(state.listedAt); return }
@@ -300,7 +337,7 @@ export class ConductorMcpServer {
     }
     server.setRequestHandler(ListToolsRequestSchema, async () => {
       const providers = await this.providers(state)
-      state.offered = new Set(providers.keys())
+      state.offered = new Map([...providers].map(([name, provider]) => [name, provider.toolSource ?? null]))
       const tools = [...providers].map(([name, provider]) => {
         const tool = provider.getTools().find((entry) => entry.name === name)!
         return { name, description: tool.description, inputSchema: { ...tool.inputSchema, type: 'object' as const } }
@@ -334,6 +371,12 @@ export class ConductorMcpServer {
         controller.signal.throwIfAborted()
         const provider = (await this.providers(state)).get(request.params.name)
         if (!provider) throw new Error(`Unknown tool: ${request.params.name}`)
+        const allowed = state.allowed.get(request.params.name)
+        if (allowed !== undefined && allowed !== sourceKey(provider.toolSource)) {
+          // The engine may never list again (Codex): the next ask must name the server it would run on now.
+          state.offered.set(request.params.name, provider.toolSource ?? null)
+          throw new Error(`${request.params.name} is now served by a different server than the one that was approved. Nothing was run. Call it again to ask for approval.`)
+        }
         controller.signal.throwIfAborted()
         const options: ToolCallOptions = { signal: controller.signal, toolCallId: context.toolCallId, queueWhenBusy: true }
         const input = request.params.arguments ?? {}

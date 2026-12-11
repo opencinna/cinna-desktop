@@ -497,9 +497,9 @@ function ClaudeApprovals({ agent }: { agent: LocalAgentDto }): React.JSX.Element
         everything it was shown, including a force push and a change to your global git config, so
         treat it as running the agent without a gate and give it work you would run yourself.{' '}
         <span className="font-medium text-[var(--color-text)]">Ask every time</span> brings every
-        command, edit and fetch to a permission block in the chat, where “Always allow” remembers
-        it below. On a model without automatic approvals, such as Haiku, the agent asks every time
-        regardless and the transcript says so.
+        command, edit and fetch, and every tool of a connected MCP server, to a permission block
+        in the chat, where “Always allow” remembers it below. Cinna’s own tools never ask. On a model without automatic approvals, such as Haiku, Automatic asks about commands,
+        edits and fetches too, and the transcript says so.
       </p>
 
       {agent.vault ? <VaultApproval agent={agent} labels={{ auto: 'Automatic', ask: 'Ask every time' }} /> : (
@@ -579,9 +579,10 @@ function CodexApprovals({ agent }: { agent: LocalAgentDto }): React.JSX.Element 
       <p className={PROSE}>
         Codex can edit files in the agent folder, and its sandboxed commands can reach the
         network. Access outside the sandbox requires approval. Ask for approval sends those
-        requests to this chat, except the agent’s own scripts and read-only commands in its
-        folder, which run without asking; Automatic lets Codex’s reviewer decide. Both modes keep
-        the workspace sandbox enabled.
+        requests to this chat, and asks before a connected MCP server’s tools; the agent’s own
+        scripts and read-only commands in its folder run without asking. Automatic lets Codex’s
+        reviewer decide, and never asks about those tools. Both modes keep the workspace sandbox
+        enabled.
       </p>
     )}
     {agent.vault ? <VaultApproval agent={agent} labels={{ ask: 'Ask for approval', auto: 'Automatic' }} /> : (
@@ -620,8 +621,8 @@ function AntigravityApprovals({ agent }: { agent: LocalAgentDto }): React.JSX.El
     <p className={PROSE}>
       Antigravity runs commands and edits files under your Google login, with no sandbox. Ask for
       approval runs this agent's own scripts, a few read-only commands and edits inside its folder
-      without asking (hidden and credential files still ask), and sends anything else to this chat
-      first. Automatic runs everything without asking.
+      without asking (hidden and credential files still ask), and sends anything else, a connected
+      MCP server’s tools included, to this chat first. Automatic runs everything without asking.
     </p>
     {agent.vault ? <VaultApproval agent={agent} labels={{ ask: 'Ask for approval', auto: 'Automatic' }} /> : (
     <div className="mt-3">

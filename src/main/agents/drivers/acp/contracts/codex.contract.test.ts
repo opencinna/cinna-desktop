@@ -162,7 +162,7 @@ const seen = {
   workspace: { error: null as unknown, prepared: null as AcpLaunchPlan | null, chats: [] as string[], processDir: '',
     steps: {} as Record<string, { asks: number; outputs: string[]; tools: string[]; systemText: string; wrote: boolean | null }>, mcpCalls: 0 },
   permission: null as AdapterMessage | null,
-  permissionCount: 0, mcpCalls: 0,
+  permissionCount: 0, mcpCalls: 0, mcpCallsAtFirstAsk: null as number | null,
   toolCall: null as Json | null,
   /** Every `session_info_update` title the folder session reported after its first prompt, in order. */
   infoTitles: [] as string[],
@@ -417,7 +417,7 @@ async function policyScenario(binary: string, versionOutput: string): Promise<vo
     seen.policy.marker = prepared.conductorPolicy
     seen.policy.configOptionSet = (prepared.setup.configOptions ?? []).some((option) => option.configId === 'collaboration_mode' && option.value === 'default')
     connection = spawnAdapter({ adapterPath: adapter, cwd: scratch.cwd, env: prepared.spec.env, answer: (request) => {
-      if (request.method === 'session/request_permission') { seen.permissionCount++; seen.permission ??= request }
+      if (request.method === 'session/request_permission') { seen.permissionCount++; seen.permission ??= request; seen.mcpCallsAtFirstAsk ??= seen.mcpCalls }
       return allowOnce(request)
     } })
     await connection.rpc('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'cinna-contract', version: '1' } })
@@ -1357,6 +1357,9 @@ describe.skipIf(!binaryRef)('Codex interface contract', () => {
   it(entry('codex.permission.mcp-call-asks'), () => {
     expect(seen.mcpCalls).toBeGreaterThan(0)
     expect(seen.permissionCount).toBeGreaterThanOrEqual(seen.mcpCalls)
+    // The call reaches Cinna's server only once the ask is answered, so no
+    // MCP call timeout runs while a person decides.
+    expect(seen.mcpCallsAtFirstAsk).toBe(0)
     // The ask itself does not name the tool: it carries a kind and the id of
     // the `tool_call` update that did. That id is the whole correlation.
     const toolCall = (seen.permission?.params?.toolCall ?? {}) as Json

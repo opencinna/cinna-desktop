@@ -56,6 +56,8 @@ export type InputRequest =
       resources: string[]
       /** The tool call that raised it, when the engine named one. */
       callId?: string
+      /** A connected server's tool: the input it would be sent, as readable text. Display only. */
+      toolInput?: string
     }
   | { kind: 'question'; questions: InputQuestion[] }
   | { kind: 'auth'; message: string; method?: string; url?: string }

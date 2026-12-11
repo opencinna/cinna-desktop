@@ -41,6 +41,28 @@
  */
 export const PERMISSION_TOOL_NAME = 'cinna_permission_request'
 
+/**
+ * The action of an ask for a connected MCP server's tool: `connector:<the
+ * server's id>`, or bare when Cinna could not tell which server serves it (no
+ * grant is kept then). Its one resource is `{server, tool}` as JSON.
+ */
+export const CONNECTOR_ACTION = 'connector'
+
+export function isConnectorAction(action: string): boolean {
+  return action === CONNECTOR_ACTION || action.startsWith(`${CONNECTOR_ACTION}:`)
+}
+
+/** The `{server, tool}` of a connector ask's resource; null for any other. */
+function connectorResource(action: string, resource: string): { server: string | null; tool: string } | null {
+  if (!isConnectorAction(action)) return null
+  try {
+    const { server, tool } = JSON.parse(resource) as { server?: unknown; tool?: unknown }
+    return typeof tool === 'string' ? { server: typeof server === 'string' ? server : null, tool } : null
+  } catch {
+    return null
+  }
+}
+
 /** Reserved tool name for a question. Matches what the renderer already looks for. */
 export const QUESTION_TOOL_NAME = 'askuserquestion'
 
@@ -312,6 +334,10 @@ export function describePermissionResource(
   action: string,
   resource: string
 ): { text: string; cwd?: string; note?: string } {
+  const connector = connectorResource(action, resource)
+  if (connector) {
+    return { text: connector.tool, note: connector.server === null ? 'on a server Cinna could not identify' : `on ${connector.server}` }
+  }
   if ((action !== 'codex:execute' && action !== 'antigravity:execute') || !resource.startsWith('{')) {
     return { text: resource }
   }
@@ -386,6 +412,7 @@ function extraScope(fields: Record<string, unknown>): string | undefined {
  * gets.
  */
 export function describePermissionAction(action: string): string {
+  if (isConnectorAction(action)) return 'use a connected MCP server’s tool'
   switch (action) {
     // OpenCode's coarse operations.
     case 'codex:execute':
@@ -479,6 +506,12 @@ export function describeGrantScope(
   if (patterns.length === 1 && patterns[0].scope === 'action') {
     return `any request to ${describePermissionAction(action)}`
   }
+  if (isConnectorAction(action)) {
+    return patterns.map((entry) => {
+      const shown = describePermissionResource(action, entry.pattern)
+      return `${[shown.text, shown.note].filter(Boolean).join(' ')}, with any input,`
+    }).join(' ')
+  }
   return patterns.map((entry) => entry.pattern).join(', ')
 }
 
@@ -561,6 +594,8 @@ export interface LocalPermissionRequest {
   savable: string[]
   /** The tool call that raised it, when the engine named one. */
   callId?: string
+  /** A connected server's tool: the input it would be sent, as readable text. Display only, never matched. */
+  toolInput?: string
 }
 
 /** Narrow an untyped `toolInput` into a {@link LocalPermissionRequest}. */
@@ -578,5 +613,6 @@ export function parsePermissionRequest(
     : []
   const callId = typeof toolInput.callId === 'string' ? toolInput.callId : undefined
   return { action, resources, savable, callId, ...(toolInput.allowRemember === false ? { allowRemember: false } : {}),
-    ...(toolInput.rememberScope === 'chat' ? { rememberScope: 'chat' as const } : {}) }
+    ...(toolInput.rememberScope === 'chat' ? { rememberScope: 'chat' as const } : {}),
+    ...(typeof toolInput.toolInput === 'string' ? { toolInput: toolInput.toolInput } : {}) }
 }

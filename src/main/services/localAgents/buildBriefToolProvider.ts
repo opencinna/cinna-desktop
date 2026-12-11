@@ -27,6 +27,7 @@ export const BUILD_BRIEF_TOOL_DESCRIPTION =
 
 export class BuildBriefToolProvider implements ToolProvider {
   readonly providerType = 'mcp' as const
+  readonly toolSource = { kind: 'cinna' } as const
   readonly displayName = BUILD_BRIEF_PROVIDER_NAME
 
   /** Local, instant, no outside work: never counted against a task's tool-call budget. */

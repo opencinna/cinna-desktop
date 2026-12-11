@@ -13,6 +13,18 @@ describe('Cinna tool correlation', () => {
     expect(tracker.claim('search', 'fallback')).toBe('two')
     expect(tracker.claim('search', 'next')).toBe('next')
   })
+  it('gives a denied call’s id to no later call', () => {
+    const tracker = new ConductorToolCorrelation()
+    tracker.observe(frame('denied', 'search'))
+    tracker.observe({ sessionId: 's', update: { sessionUpdate: 'tool_call_update', toolCallId: 'denied', status: 'failed' } })
+    tracker.observe(frame('next', 'search'))
+    expect(tracker.claim('search', 'fallback')).toBe('next')
+    // Codex ends its prompt on a denied ask, with no update for the call.
+    tracker.observe(frame('cut-off', 'search'))
+    tracker.endTurn()
+    tracker.observe(frame('after', 'search'))
+    expect(tracker.claim('search', 'fallback')).toBe('after')
+  })
   it('suppresses delayed ACP echoes after MCP has already assigned its own id', () => {
     const tracker = new ConductorToolCorrelation()
     expect(tracker.claim('search', 'mcp-first')).toBe('mcp-first')

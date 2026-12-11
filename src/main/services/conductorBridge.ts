@@ -11,10 +11,10 @@ import { messageRepo } from '../db/messages'
 import { mcpManager } from '../mcp/manager'
 import { onMcpToolsChanged } from '../mcp/toolChanges'
 import { createLogger } from '../logger/logger'
-import { McpToolProvider, type ToolProvider, type ToolExecutionResult } from '../llm/toolProvider'
+import { McpToolProvider, type ToolProvider, type ToolExecutionResult, type ToolSource } from '../llm/toolProvider'
 import { buildAgentToolProviders } from './a2aAsMcpProvider'
 import { taskToolCallBudgetForChat } from '../tasks/toolCallBudget'
-import { ConductorMcpServer, type ConductorMcpSession } from './conductorMcpServer'
+import { ConductorMcpServer, type ConductorMcpSession, type OfferedTool } from './conductorMcpServer'
 import { canConduct, conductorContext, isChatConductor } from './chatConductorService'
 import { installChatSessionForgetter } from './chatSessionRelease'
 import type { RunInput } from '../agents/drivers/driver'
@@ -120,6 +120,10 @@ export interface ConductorLease {
    * server happens to spell with a `cinna` prefix was never offered.
    */
   offers?(toolName: string): boolean
+  /** {@link ConductorMcpSession.offered} of this lease's session. */
+  offered?(toolName: string): OfferedTool | null
+  /** {@link ConductorMcpSession.allow} of this lease's session. */
+  allow?(tool: string, source: ToolSource | null): void
   /**
    * A finished OpenCode 2 Code Mode call that ran Cinna's tools alone is this
    * lease's, hidden behind its blocks — a chat runtime's only. The driver then
@@ -332,6 +336,8 @@ export const conductorBridge = {
       owns: (id) => entry!.correlation.owns(id),
       ownsCodeModeCalls: !nested && isChatConductor(agent),
       offers: (toolName) => entry!.session.offers(toolName),
+      offered: (toolName) => entry!.session.offered(toolName),
+      allow: (tool, source) => entry!.session.allow(tool, source),
       toolsListings: () => entry!.session.toolsListings(),
       toolsListed: (after, timeoutMs, signal) => entry!.session.toolsListed(after, timeoutMs, signal),
       hasCalls: () => binding.pending > 0,

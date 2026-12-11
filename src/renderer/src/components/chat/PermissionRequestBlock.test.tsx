@@ -56,6 +56,15 @@ describe('PermissionRequestBlock', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
     expect(answer).not.toHaveBeenCalled()
   })
+  it('shows a connected MCP server’s tool, its server, what it would send and what Always allow covers', () => {
+    render(<PermissionRequestBlock request={request({ action: 'connector:p1', resources: ['{"server":"Atlassian","tool":"createJiraIssue"}'],
+      toolInput: '{\n  "projectKey": "ABC"\n}' })} requestId="per_1" interactive onAnswer={async () => {}} />)
+    expect(screen.getByText('The agent is asking to use a connected MCP server’s tool')).toBeTruthy()
+    expect(screen.getByText('createJiraIssue')).toBeTruthy()
+    expect(screen.getByText('on Atlassian')).toBeTruthy()
+    expect(screen.getByLabelText('What it would send').textContent).toBe('{\n  "projectKey": "ABC"\n}')
+    expect(screen.getByText('Always allow remembers createJiraIssue on Atlassian, with any input, for this agent only.')).toBeTruthy()
+  })
   it('offers Allow once and Deny while the request is live', () => {
     render(
       <PermissionRequestBlock

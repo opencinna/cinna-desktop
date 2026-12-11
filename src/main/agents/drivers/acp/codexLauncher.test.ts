@@ -214,6 +214,8 @@ describe('Codex ACP launcher', () => {
     expect(none).not.toHaveProperty('autoApprove')
     expect(other.spec.key).toBe(ask.spec.key)
     expect(ask.spec.env.CODEX_CONFIG).not.toContain('/cache/skill')
+    expect(ask).toMatchObject({ asksConnectorTools: true })
+    expect(auto).not.toHaveProperty('asksConnectorTools')
   })
 
   it('passes the chosen model and uses automatic review only when selected', async () => {

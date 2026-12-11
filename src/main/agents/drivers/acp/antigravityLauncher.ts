@@ -489,6 +489,7 @@ export function createAntigravityLauncher(deps: AntigravityLauncherDeps): AcpLau
             ...(settings.model && settings.modelDeclared ? { modelDeclared: true } : {})
           },
           // Read per ask by the driver's permission gate; under `yolo` nothing asks.
+          ...(settings.approval === 'ask' ? { asksConnectorTools: true as const } : {}),
           ...(settings.approval === 'ask' && settings.autoApprove
             ? { autoApprove: { folder: ctx.folder.path, scriptRoots: [...settings.autoApprove.scriptRoots],
               ...(settings.autoApprove.workshopKit ? { workshopKit: settings.autoApprove.workshopKit } : {}),

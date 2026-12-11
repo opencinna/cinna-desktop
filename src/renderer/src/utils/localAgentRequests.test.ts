@@ -9,6 +9,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   describeGrantScope,
+  describePermissionAction,
+  describePermissionResourceLine,
   isEngineRequestId,
   isPermissionGranted,
   isPermissionRequestTool,
@@ -176,6 +178,27 @@ describe('isPermissionGranted', () => {
 
   it('answers no for an empty store', () => {
     expect(isPermissionGranted(ask('bash', ['ls']), [])).toBe(false)
+  })
+})
+
+describe('a connected MCP server’s tool', () => {
+  const resource = '{"server":"Atlassian","tool":"createJiraIssue"}'
+  it('names the tool and the server in plain words', () => {
+    expect(describePermissionAction('connector:p1')).toBe('use a connected MCP server’s tool')
+    expect(describePermissionResourceLine('connector:p1', resource)).toBe('createJiraIssue · on Atlassian')
+    expect(describePermissionResourceLine('connector', '{"server":null,"tool":"x"}')).toBe('x · on a server Cinna could not identify')
+  })
+  it('remembers that tool of that server alone', () => {
+    const request = ask('connector:p1', [resource])
+    const grants = permissionGrantPatterns(request).map((entry) => ({ ...entry, action: request.action, decidedAt: 1 }))
+    expect(grants).toMatchObject([{ pattern: resource, scope: 'exact' }])
+    expect(isPermissionGranted(request, grants)).toBe(true)
+    expect(isPermissionGranted(ask('connector:p2', [resource]), grants)).toBe(false)
+    expect(isPermissionGranted(ask('connector:p1', ['{"server":"Atlassian","tool":"other"}']), grants)).toBe(false)
+    expect(describeGrantScope(request.action, grants)).toBe('createJiraIssue on Atlassian, with any input,')
+  })
+  it('carries the input to the block', () => {
+    expect(parsePermissionRequest({ action: 'connector:p1', resources: [resource], toolInput: '{}' })?.toolInput).toBe('{}')
   })
 })
 

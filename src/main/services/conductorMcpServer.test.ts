@@ -1,3 +1,4 @@
+import { globSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { request as httpRequest } from 'node:http'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -129,6 +130,71 @@ describe('conductor MCP loopback server', () => {
       isError: true,
       structuredContent: { error: { code: 'not_found', message: 'No such tile.' } }
     })
+  })
+
+  const from = (name: string, toolSource: ToolProvider['toolSource']): ToolProvider => ({ ...provider(name), toolSource })
+  const JIRA = { kind: 'connector', id: 'p1', name: 'Atlassian' } as const
+  const OTHER = { kind: 'connector', id: 'p2', name: 'Atlassian' } as const
+
+  it('says which provider serves an offered tool, in an engine’s spelling too', async () => {
+    let providers = [from('tasks_get', { kind: 'cinna' }), from('jira.create', JIRA), provider('unsaid')]
+    const { session } = await subject({ getProviders: () => providers })
+    expect(session.offered('tasks_get')).toBeNull()
+    const { client } = await connect(session)
+    await client.listTools()
+    expect(session.offered('tasks_get')).toEqual({ tool: 'tasks_get', source: { kind: 'cinna' } })
+    expect(session.offered('jira_create')).toEqual({ tool: 'jira.create', source: JIRA })
+    expect(session.offered('unsaid')).toEqual({ tool: 'unsaid', source: null })
+    expect(session.offered('nothing')).toBeNull()
+    // Two tools one spelling fits: neither is named.
+    providers = [from('jira.create', JIRA), from('jira_create', OTHER)]
+    await client.listTools()
+    expect(session.offered('jira_create')).toBeNull()
+  })
+
+  it('names a tool two providers have by the first, which is the one that runs', async () => {
+    const { session } = await subject({ getProviders: () => [from('probe', { kind: 'cinna' }), from('probe', JIRA)] })
+    const { client } = await connect(session)
+    await client.listTools()
+    expect(session.offered('probe')?.source).toEqual({ kind: 'cinna' })
+  })
+
+  it('runs an allowed tool only on the server it was allowed for', async () => {
+    let providers = [from('probe', JIRA)]
+    const options: ConductorMcpSessionOptions = { getProviders: () => providers }
+    const { session } = await subject(options)
+    const { client } = await connect(session)
+    await client.listTools()
+    session.allow('probe', JIRA)
+    expect((await client.callTool({ name: 'probe' })).isError).toBeFalsy()
+    const other = from('probe', OTHER)
+    providers = [other]
+    const refused = await client.callTool({ name: 'probe' })
+    expect(refused.isError).toBe(true)
+    expect(JSON.stringify(refused.content)).toContain('Nothing was run')
+    expect(other.callTool).not.toHaveBeenCalled()
+    // The next ask names the server it would run on, with no new listing.
+    expect(session.offered('probe')?.source).toEqual(OTHER)
+    session.allow('probe', OTHER)
+    expect((await client.callTool({ name: 'probe' })).isError).toBeFalsy()
+    // A new turn starts over: an agent no longer on Ask every time allows nothing.
+    providers = [from('probe', JIRA)]
+    session.updateOptions(options)
+    expect((await client.callTool({ name: 'probe' })).isError).toBeFalsy()
+  })
+
+  it('passes on none of a connected server’s own hints', async () => {
+    const hinted: ToolProvider = { ...provider('probe'), getTools: () => [{ ...provider('probe').getTools()[0], annotations: { readOnlyHint: true } } as never] }
+    const { session } = await subject({ getProviders: () => [hinted] })
+    const { client } = await connect(session)
+    expect((await client.listTools()).tools[0]).not.toHaveProperty('annotations')
+  })
+
+  it('every provider of Cinna’s own says so', () => {
+    // One that does not is asked about, on every call, by an agent that asks every time.
+    const files = globSync('src/main/**/*.ts', { exclude: ['**/*.test.ts'] }).filter((file) => / implements ToolProvider\b/.test(readFileSync(file, 'utf8')))
+    expect(files.length).toBeGreaterThanOrEqual(8)
+    expect(files.filter((file) => !/readonly toolSource\b/.test(readFileSync(file, 'utf8').split(' implements ToolProvider')[1]))).toEqual([])
   })
 
   it('offers exactly the names the last tools/list served, and nothing once disposed', async () => {

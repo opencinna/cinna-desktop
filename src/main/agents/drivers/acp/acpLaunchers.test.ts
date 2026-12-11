@@ -879,6 +879,8 @@ describe('the Claude launcher', () => {
       await createClaudeLauncher({ ...deps, approval: () => 'auto' as const }).plan(CTX)
     )
     expect(auto.setup.modeId).toBe('auto')
+    expect(await createClaudeLauncher(deps).plan(CTX)).toMatchObject({ asksConnectorTools: true })
+    expect(await createClaudeLauncher({ ...deps, approval: () => 'auto' as const }).plan(CTX)).not.toHaveProperty('asksConnectorTools')
   })
 
   it('refuses with the resolver’s own sentence when the pinned Claude Code could not be had', async () => {

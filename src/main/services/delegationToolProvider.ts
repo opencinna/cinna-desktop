@@ -151,6 +151,7 @@ export const UNCHANGED_NOTICE = 'Nothing has changed since your last call in thi
  */
 export class DelegationToolProvider implements ToolProvider {
   readonly providerType = 'mcp' as const
+  readonly toolSource = { kind: 'cinna' } as const
   readonly displayName = 'Cinna tasks'
   private lastList: string | null = null
 

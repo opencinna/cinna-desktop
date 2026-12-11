@@ -62,7 +62,20 @@ export interface ToolExecutionResult {
   structuredContent?: Record<string, unknown>
 }
 
+/**
+ * Who serves a provider's tools, by Cinna's own wiring: `cinna` for a built-in
+ * tool or another agent, `connector` for a connected MCP server (a plugin's or
+ * the user's own), by its `mcp_providers` id.
+ */
+export type ToolSource = { kind: 'cinna' } | { kind: 'connector'; id: string; name: string }
+
 export interface ToolProvider {
+  /**
+   * Read by the permission gate of an agent that asks every time: a connector's
+   * tool is asked about, a `cinna` one is not. A provider that does not say is
+   * asked about. `providerType` cannot answer this: most built-ins say `mcp`.
+   */
+  readonly toolSource?: ToolSource
   /** Transcript/presentation identity; live delivery is owned by eventSink. */
   readonly providerType: 'mcp' | 'agent' | 'coordinator'
   /**
@@ -102,11 +115,14 @@ export interface ToolProvider {
  */
 export class McpToolProvider implements ToolProvider {
   readonly providerType = 'mcp' as const
+  readonly toolSource: ToolSource
 
   constructor(
     private readonly providerId: string,
     readonly displayName: string
-  ) {}
+  ) {
+    this.toolSource = { kind: 'connector', id: providerId, name: displayName }
+  }
 
   getTools(): ToolDefinition[] {
     return mcpManager.getToolsForProviders([this.providerId])
