@@ -90,7 +90,7 @@ export const MESSAGES_TOOL_SCHEMAS = {
           maxItems: 20,
           items: { type: 'string', minLength: 1, maxLength: 1024 },
           description:
-            'Files to attach, as paths relative to your workspace root. They must be inside your own folder; symlinks, folders and secrets (`.env`, keys, `credentials/`, `.git/`) are refused. At most 25 MiB each, 50 MiB in total.'
+            'Files to attach, as paths relative to your workspace root. They must be inside your own folder; files under `app-data/storage/` are allowed, the rest of `app-data/` is not. Symlinks, folders and secrets (`.env`, keys, `credentials/`, `.git/`) are refused. At most 25 MiB each, 50 MiB in total.'
         }
       }
     }

@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `bb94377d18c29b82`.
+Your current kit is version `ad2329e3f4789dd0`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,23 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.43.0 — message files from storage
+
+Additive, Cinna Desktop only. Every 1.x folder stays valid, and nothing in it
+changes.
+
+### Changed
+
+- **`protocols/messages.schema.json`**: the `files` description now says that
+  files under `app-data/storage/` can be attached; the rest of `app-data/` is
+  still refused, as are secrets inside storage (`credentials/`, `.git/`,
+  `.claude/`, `.env*`, `.pem`/`.key`, `node_modules/`). The match
+  is case-insensitive. The tool's input shape is the same.
+
+### Hosts
+
+- Cinna Desktop lets those paths through its own file check, as the server does.
 
 ## 1.42.0 — messages to another person
 
