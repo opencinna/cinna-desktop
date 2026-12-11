@@ -238,10 +238,15 @@ export interface Arranged { acp: FakeAcpEngine; agentId: string; agentPath: stri
  * fake engine on a keyless credential, the fake gh on `PATH`, and a restart so the shell
  * environment is probed again and the composer sees the agent.
  */
-export async function arrange(cinna: CinnaApp, commands: Record<string, string> = GH_CHECK): Promise<Arranged> {
+export async function arrange(
+  cinna: CinnaApp,
+  commands: Record<string, string> = GH_CHECK,
+  options: { /** What the fake engine answers each prompt. */ reply?: string; /** Runs first, once the onboarding is out of the way: a spec that needs its own profile makes it here. */ before?: () => Promise<void> } = {}
+): Promise<Arranged> {
   await cinna.skipOnboarding()
+  await options.before?.()
   const acp = await installFakeAcpEngine(cinna, {
-    prompt: { emit: [{ kind: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: REPLY } } }] }
+    prompt: { emit: [{ kind: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: options.reply ?? REPLY } } }] }
   })
   await cinna.page.evaluate(async ({ host, model }) => {
     const { id } = await window.api.providers.upsert({ type: 'ollama', name: 'Ollama', baseUrl: host, enabled: true })
