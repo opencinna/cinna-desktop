@@ -7,12 +7,11 @@ import { userMessageOriginRepo } from '../../db/userMessages'
 import { publishEvent } from '../../host/events'
 import { runtimeHost } from '../../host/runtimeHost'
 import { createLogger } from '../../logger/logger'
-import { isVaultAgent } from '../../vault/isVaultAgent'
 import { cinnaFetch, cinnaFetchBytes, cinnaSend } from '../cinna-http'
-import { agentService } from '../agentService'
 import { chatService } from '../chatService'
 import { coreEvents } from '../dashboards/remote/coreEvents'
 import { MESSAGES_CHANGED_CHANNEL, type MessageAgentChoice, type MessagesChangedPayload, type UserMessage } from '../../../shared/messages'
+import { localAgentService } from '../localAgents/localAgentService'
 import { messagesSupport } from './messageService'
 import { createMessageSync } from './messageSync'
 import { createMessageActions } from './messageActions'
@@ -75,9 +74,8 @@ export const messageSync = createMessageSync({
 
 /** The folder agents on this computer that take files, and their recent chats. */
 function folderAgents(profileId: string): MessageAgentChoice[] {
-  const agents = agentService
-    .listMerged(getSettingsScopeUserId(), profileId)
-    .filter((agent) => agent.enabled && agent.source === 'folder' && agent.capabilities.attachments === 'local' && !isVaultAgent(agent.id))
+  // Folder agents only (vault agents are left out by the default list): they take the files as attachments.
+  const agents = localAgentService.list(getSettingsScopeUserId()).agents.filter((agent) => agent.enabled)
   const chats = chatService.list(profileId).filter((chat) => !chat.deletedAt && !chat.hiddenFromList && chat.agentId)
   return agents
     .map((agent) => ({
