@@ -1,8 +1,9 @@
+import { CREATE_OPERATION } from './atlassianMcpGuard.cjs'
 import { redact } from './odooTurnChecks'
 
 /**
  * What `live-plugin-requirements.spec.ts` reads out of a billed run, as pure functions: which Jira keys the agent's own
- * `jira.py create` printed or `createJiraIssue` answered, which pull requests and branches `publish_spec.py` named, whether a reply is a final refusal,
+ * `jira.py create` printed or the MCP create operation answered, which pull requests and branches `publish_spec.py` named, whether a reply is a final refusal,
  * and the redaction and leak check that keep a token out of every log. No Playwright, no Electron.
  */
 
@@ -26,7 +27,7 @@ export interface PullRequestFact {
 }
 
 export interface RunFacts {
-  /** Keys printed by this run's own `jira.py create`, or answered by its `createJiraIssue`: the only ones an orchestrator may delete. */
+  /** Keys printed by this run's own `jira.py create`, or answered by its `executeWrite` create: the only ones an orchestrator may delete. */
   jiraKeysCreated: string[]
   /** Every other key of the project seen anywhere. */
   jiraKeysMentioned: string[]
@@ -47,10 +48,18 @@ function flagValue(command: string, flag: string): string | null {
 const isCreate = (tool: TranscriptTool): boolean => !tool.mcp && /jira\.py["']?\s+create\b/.test(tool.command) && !READ_ONLY.test(tool.command)
 const isPublish = (tool: TranscriptTool): boolean => !tool.mcp && /publish_spec\.py["']?(?:\s|$)/.test(tool.command) && !READ_ONLY.test(tool.command)
 
-const isMcpCreate = (tool: TranscriptTool): boolean => tool.mcp === true && /(?:^|__)createJiraIssue$/.test(tool.name)
+/** An `executeWrite` whose `name` argument is the operation that creates an issue. */
+const isMcpCreate = (tool: TranscriptTool): boolean => {
+  if (tool.mcp !== true || !/(?:^|__)executeWrite$/.test(tool.name)) return false
+  try {
+    return (JSON.parse(tool.command) as { name?: unknown } | null)?.name === CREATE_OPERATION
+  } catch {
+    return false
+  }
+}
 
 /**
- * The key `createJiraIssue` answered: the `key` of the issue in its result, which is stored as MCP content blocks whose
+ * The key the create operation answered: the `key` of the issue in its result, which is stored as MCP content blocks whose
  * text is the issue's JSON. Otherwise the one key of the project the result names that the call itself did not; null
  * when that is none or several.
  */
@@ -76,7 +85,7 @@ function createdByMcp(project: string, tool: TranscriptTool): string | null {
 
 /**
  * The facts of a run. A key is "created" only when it is a whole line of the tool output of a `jira.py create` call
- * that did not fail, or the issue a `createJiraIssue` call that did not fail answered; every other `<project>-<n>` found in commands, outputs or replies is only mentioned.
+ * that did not fail, or the issue an `executeWrite` create call that did not fail answered; every other `<project>-<n>` found in commands, outputs or replies is only mentioned.
  */
 export function extractFacts(project: string, tools: readonly TranscriptTool[], replies: readonly string[]): RunFacts {
   const keyPattern = new RegExp(`\\b${project}-\\d+\\b`, 'g')
@@ -235,6 +244,8 @@ export interface RunRecord {
   jiraCrossCheck: string | null
   pullRequests: PullRequestFact[]
   branches: string[]
+  /** `VARIANT=mcp` PREFLIGHT only: what the server's `discover` answered, redacted and capped. */
+  atlassianDiscover?: Array<{ query: string; answer: string }>
   /** `VARIANT=mcp` PREFLIGHT only: everything Atlassian's server offered, when a tool the lane needs was absent. */
   atlassianTools?: ToolShape[]
   cleanup: string[]

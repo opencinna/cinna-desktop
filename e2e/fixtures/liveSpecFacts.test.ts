@@ -1,5 +1,7 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { describe, expect, it } from 'vitest'
-import { createRequire } from 'node:module'
+import { atlassianToolVerdict, guardedFetch, refusedAsk, WRITE_OPERATIONS } from './atlassianMcpGuard.cjs'
 import { extractFacts, inRepo, isAtlassianAuthorizeUrl, isFinalRefusal, isLocalServer, leakPlaces, normalizeSite, redactAll, redactOAuth, secretForms, toolShapeLines, withTimeout, type TranscriptTool } from './liveSpecFacts'
 
 const tool = (command: string, result: string | null, stream: string | null = 'stdout'): TranscriptTool => ({ name: 'Bash', command, result, stream })
@@ -95,7 +97,7 @@ describe('withTimeout', () => {
 
 describe('the MCP variant', () => {
   const create = (result: string, stream: string | null = 'stdout', input: unknown = { projectKey: 'IHC', summary: 'Cool new feature' }): TranscriptTool =>
-    ({ name: 'createJiraIssue', command: JSON.stringify(input), result, stream, mcp: true })
+    ({ name: 'executeWrite', command: JSON.stringify({ cloudId: 'c', name: 'createJiraIssue', inputs: input }), result, stream, mcp: true })
   const block = (value: unknown): string => JSON.stringify([{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }])
   const created = (...tools: TranscriptTool[]): string[] => extractFacts('IHC', tools, []).jiraKeysCreated
 
@@ -125,40 +127,89 @@ describe('the MCP variant', () => {
   })
 
   interface Log { requests: number; calls: Array<{ tool: string; verdict: string }> }
-  const guard = createRequire(import.meta.url)('./atlassianMcpGuard.cjs') as {
-    atlassianToolVerdict(tool: string): string
-    refusedAsk(text: string, connectorTools?: readonly string[]): string | null
-    guardedFetch(real: typeof fetch, log: Log): typeof fetch
-  }
+  const url = 'https://mcp.atlassian.com/v2/mcp'
 
-  it('allows the three tools and reads, and refuses every other tool', () => {
-    for (const tool of ['getAccessibleAtlassianResources', 'createJiraIssue', 'addCommentToJiraIssue', 'getTransitionsForJiraIssue', 'searchJiraIssuesUsingJql', 'lookupJiraAccountId', 'atlassianUserInfo', 'search', 'fetch']) expect(guard.atlassianToolVerdict(tool), tool).toBe('allow')
-    for (const tool of ['editJiraIssue', 'transitionJiraIssue', 'deleteJiraIssue', 'createConfluencePage', 'updateConfluencePage', 'addWorklogToJiraIssue', 'getOrCreateThing', 'somethingNew', 'getaway']) expect(guard.atlassianToolVerdict(tool), tool).toBe('refuse')
-  })
-
-  it('denies an ask only for an Atlassian tool that is not allowed', () => {
-    const ask = (action: string): string => `The agent is asking to ${action}\nAllow once\nDeny`
-    expect(guard.refusedAsk(ask('run a command'))).toBeNull()
-    expect(guard.refusedAsk(ask('mcp__cinna__tasks_create'), ['editJiraIssue'])).toBeNull()
-    expect(guard.refusedAsk(ask('mcp__cinna__editJiraIssue'), ['editJiraIssue'])).toBe('editJiraIssue')
-    expect(guard.refusedAsk(ask('mcp__atlassian__createJiraIssue'))).toBeNull()
-    expect(guard.refusedAsk(ask('mcp__claude_ai_Atlassian__createConfluencePage'))).toBe('createConfluencePage')
-  })
-
-  it('answers a refused tool call itself and passes everything else on', async () => {
+  /** A guarded `fetch` over a stand-in MCP server; `sent` holds the bodies that got through. */
+  const fakeServer = (): { log: Log; sent: string[]; fetch: typeof fetch } => {
     const log: Log = { requests: 0, calls: [] }
     const sent: string[] = []
-    const guarded = guard.guardedFetch((async (input: unknown, init?: RequestInit) => { sent.push(`${String(input)} ${String(init?.body ?? '')}`); return new Response('ok') }) as typeof fetch, log)
-    const url = 'https://mcp.atlassian.com/v2/mcp'
-    const call = (name: string): RequestInit => ({ method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name } }) })
-    expect(await (await guarded(url, call('editJiraIssue'))).json()).toMatchObject({ id: 3, error: { code: -32000 } })
-    expect(sent).toEqual([])
-    await guarded(url, call('createJiraIssue'))
-    await guarded('https://example.com/mcp', call('editJiraIssue'))
-    await guarded(url, { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token' }) })
-    await expect(guarded(url, { method: 'POST', body: new Blob(['x']) })).rejects.toThrow('refused')
-    expect(sent).toHaveLength(3)
-    expect(log).toEqual({ requests: 4, calls: [{ tool: 'editJiraIssue', verdict: 'refuse' }, { tool: 'createJiraIssue', verdict: 'allow' }, { tool: '(unreadable request)', verdict: 'refuse' }] })
+    const real = (async (_input: unknown, init?: RequestInit) => {
+      if (init?.method !== 'POST') return new Response(null, { status: 405 })
+      if (init.body instanceof URLSearchParams) return new Response('ok')
+      sent.push(String(init.body))
+      const parsed = JSON.parse(String(init.body)) as unknown
+      const answers = (Array.isArray(parsed) ? parsed : [parsed]).filter((m) => m.id !== undefined).map((m) => ({
+        jsonrpc: '2.0', id: m.id,
+        result: m.method === 'initialize'
+          ? { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 's', version: '1' } }
+          : { content: [{ type: 'text', text: 'done' }] }
+      }))
+      if (answers.length === 0) return new Response(null, { status: 202 })
+      return new Response(JSON.stringify(Array.isArray(parsed) ? answers : answers[0]), { headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+    return { log, sent, fetch: guardedFetch(real, log) }
+  }
+
+  it('allows reads and the write operations, and refuses everything else', () => {
+    for (const tool of ['getAccessibleAtlassianResources', 'getJiraIssue', 'searchJiraIssuesUsingJql', 'atlassianUserInfo', 'search', 'discover', 'executeRead']) expect(atlassianToolVerdict(tool), tool).toBe('allow')
+    for (const name of WRITE_OPERATIONS) expect(atlassianToolVerdict('executeWrite', { name }), name).toBe('allow')
+    for (const args of [undefined, {}, { name: 1 }, { name: ['createJiraIssue'] }, { name: 'editJiraIssue' }, { name: 'createJiraIssue ' }, { inputs: { name: 'createJiraIssue' } }]) expect(atlassianToolVerdict('executeWrite', args), JSON.stringify(args)).toBe('refuse')
+    for (const tool of ['executeDestructive', 'createJiraIssue', 'addCommentToJiraIssue', 'getSomethingNew', 'fetch', 'somethingNew']) expect(atlassianToolVerdict(tool, { name: 'createJiraIssue' }), tool).toBe('refuse')
+  })
+
+  it('judges an ask by the same rule', () => {
+    const ask = (action: string, args = ''): string => `The agent is asking to ${action}\n${args}\nAllow once\nDeny`
+    expect(refusedAsk(ask('run a command'))).toBeNull()
+    expect(refusedAsk(ask('mcp__cinna__tasks_create'), ['executeWrite'])).toBeNull()
+    expect(refusedAsk(ask('mcp__cinna__executeWrite', '{"name":"createJiraIssue","inputs":{"name":"x"}}'), ['executeWrite'])).toBeNull()
+    expect(refusedAsk(ask('mcp__cinna__executeWrite', '{"name":"editJiraIssue"}'), ['executeWrite'])).toBe('executeWrite(editJiraIssue)')
+    expect(refusedAsk(ask('mcp__atlassian__executeWrite', '{"name":7}'))).toBe('executeWrite(no operation)')
+    expect(refusedAsk(ask('mcp__atlassian__executeWrite'))).toBe('executeWrite(no operation)')
+    expect(refusedAsk(ask('mcp__atlassian__executeDestructive', '{"name":"createJiraIssue"}'))).toBe('executeDestructive')
+    expect(refusedAsk(ask('mcp__atlassian__discover'))).toBeNull()
+    expect(refusedAsk(ask('mcp__claude_ai_Atlassian__createConfluencePage'))).toBe('createConfluencePage')
+  })
+
+  it('reads what the MCP client sends', async () => {
+    const server = fakeServer()
+    const client = new Client({ name: 't', version: '1' })
+    await client.connect(new StreamableHTTPClientTransport(new URL(url), { fetch: server.fetch }))
+    const call = (name: string, args: Record<string, unknown>): Promise<unknown> => client.callTool({ name, arguments: args })
+    await call('executeWrite', { name: 'createJiraIssue', inputs: {} })
+    await expect(call('executeWrite', { name: 'editJiraIssue' })).rejects.toThrow('Refused by the test lane')
+    await expect(call('executeWrite', {})).rejects.toThrow('Refused by the test lane')
+    await expect(call('executeDestructive', { name: 'createJiraIssue' })).rejects.toThrow('Refused by the test lane')
+    await client.close()
+    expect(server.log.calls).toEqual([
+      { tool: 'executeWrite(createJiraIssue)', verdict: 'allow' },
+      { tool: 'executeWrite(editJiraIssue)', verdict: 'refuse' },
+      { tool: 'executeWrite(no operation)', verdict: 'refuse' },
+      { tool: 'executeDestructive', verdict: 'refuse' }
+    ])
+    expect(server.sent.filter((body) => body.includes('tools/call'))).toHaveLength(1)
+  })
+
+  it('refuses a whole batch that holds one refused call', async () => {
+    const server = fakeServer()
+    const call = (id: number, name: string): { jsonrpc: '2.0'; id: number; method: string; params: Record<string, unknown> } =>
+      ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'executeWrite', arguments: { name } } })
+    const transport = new StreamableHTTPClientTransport(new URL(url), { fetch: server.fetch })
+    const answers: unknown[] = []
+    transport.onmessage = (message) => answers.push(message)
+    await transport.start()
+    await transport.send([call(1, 'createJiraIssue'), call(2, 'deleteJiraIssue')])
+    await transport.close()
+    expect(server.sent).toEqual([])
+    expect(answers).toMatchObject([{ id: 1, error: { code: -32000 } }, { id: 2, error: { code: -32000 } }])
+    expect(server.log.calls.map((c) => c.verdict)).toEqual(['allow', 'refuse'])
+  })
+
+  it('passes other requests on and refuses a body it cannot read', async () => {
+    const server = fakeServer()
+    await server.fetch('https://example.com/mcp', { method: 'POST', body: '{}' })
+    await server.fetch(url, { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token' }) })
+    await expect(server.fetch(url, { method: 'POST', body: new Blob(['x']) })).rejects.toThrow('refused')
+    expect(server.log).toEqual({ requests: 2, calls: [{ tool: '(unreadable request)', verdict: 'refuse' }] })
   })
 })
 

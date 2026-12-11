@@ -95,10 +95,13 @@ import { repoRoot } from '../playwright.config'
  *   the sandbox. The sign-in there is readable by anyone who can read the folder (mock keychain).
  * - **Tools.** The app never asks about a connector's tools, "Ask every time" included (`acpDriver.ts`: Cinna's own MCP
  *   server's tools are allowed unasked). `atlassianMcpGuard.cjs`, loaded into main, therefore refuses every Atlassian
- *   call outside the skill's three tools and reads before it leaves this computer, and the run then fails; an ask for
+ *   call that is not a known read or an `executeWrite` of an allowed operation before it leaves this computer, and the run then fails; an ask for
  *   such a tool is denied too.
  * - **JIRA_*** stay required: the site's host in the prompt, and the cross-check, which here asks for any reporter's
- *   tickets, since the MCP account need not be the token's. `jiraKeysCreated` is what `createJiraIssue` answered.
+ *   tickets, since the MCP account need not be the token's. `jiraKeysCreated` is what an `executeWrite` of
+ *   `createJiraIssue` answered.
+ * - **Discover.** A PREFLIGHT asks the server's `discover` for the two write operations and records the answers as
+ *   `atlassianDiscover`: a direct MCP call from main, free and read-only.
  * - **Secret scan.** The connector's tokens are read from the app's database (decrypted in main) after the sign-in and at
  *   the end, and searched for like the Jira token. A token rotated and replaced in between is not known.
  *
@@ -137,7 +140,10 @@ const PLUGIN = MCP ? 'product-feature-management-mcp' : 'product-feature-managem
 const SKILL = MCP ? 'feature-spec-mcp' : 'feature-spec'
 const MCP_SERVER = 'atlassian'
 const MCP_URL = 'https://mcp.atlassian.com/v2/mcp'
-const MCP_TOOLS = ['getAccessibleAtlassianResources', 'createJiraIssue', 'addCommentToJiraIssue']
+const MCP_TOOLS = ['getAccessibleAtlassianResources', 'executeWrite']
+/** What a PREFLIGHT asks the server's `discover`, to learn the names of the write operations. */
+const DISCOVER_QUERIES = ['create a Jira issue', 'add a comment to a Jira issue']
+const DISCOVER_CAP = 30 * 1024
 const KEPT_CONNECTOR = 'Atlassian (kept by the E2E lane)'
 const GUARD = join(repoRoot, 'e2e', 'fixtures', 'atlassianMcpGuard.cjs')
 const { refusedAsk } = createRequire(join(repoRoot, 'package.json'))(GUARD) as { refusedAsk(text: string, connectorTools: readonly string[]): string | null }
@@ -331,6 +337,39 @@ test.describe(`a Claude agent runs the ${PLUGIN} plugin: Jira ticket, spec, pull
       }
       atlassianTokensRead = read.length > 0
     }
+    /**
+     * One `discover` call and nothing else, with no model: the app has no way to call a connector's tool without a turn,
+     * so this is an MCP client of the app's own SDK in main, with the connector's token and the guarded `fetch`.
+     */
+    const discover = (from: PersonApp, providerId: string, query: string): Promise<string> =>
+      from.electronApp.evaluate(async ({ app: electron, safeStorage }, input) => {
+        if (electron.getPath('userData') !== input.userData) throw new Error('not the kept sandbox')
+        const requireFromApp = process.getBuiltinModule('node:module').createRequire(`${electron.getAppPath()}/package.json`)
+        const Database = requireFromApp('better-sqlite3') as typeof import('better-sqlite3')
+        const db = new Database(`${input.userData}/cinna.db`, { fileMustExist: true, readonly: true })
+        let row: { enc: Buffer | null; url: string } | undefined
+        try {
+          row = db.prepare('SELECT auth_tokens_enc AS enc, url FROM mcp_providers WHERE id = ?').get(input.providerId) as typeof row
+        } finally {
+          db.close()
+        }
+        if (!row?.enc || row.url.replace(/\/+$/, '') !== input.url) throw new Error('the connector has no sign-in for the MCP server')
+        const tokens = JSON.parse((await safeStorage.decryptStringAsync(Buffer.from(row.enc))).result) as { access_token: string }
+        const { Client } = requireFromApp('@modelcontextprotocol/sdk/client/index.js') as typeof import('@modelcontextprotocol/sdk/client/index.js')
+        const { StreamableHTTPClientTransport } = requireFromApp('@modelcontextprotocol/sdk/client/streamableHttp.js') as typeof import('@modelcontextprotocol/sdk/client/streamableHttp.js')
+        const client = new Client({ name: 'cinna-e2e-preflight', version: '1.0.0' })
+        try {
+          await client.connect(new StreamableHTTPClientTransport(new URL(input.url), {
+            requestInit: { headers: { Authorization: `Bearer ${tokens.access_token}` } },
+            fetch: (url, init) => globalThis.fetch(url, init)
+          }))
+          const result = await client.callTool({ name: 'discover', arguments: { query: input.query } })
+          const blocks = result.content as Array<{ type: string; text?: string }>
+          return `${result.isError ? '(isError) ' : ''}${blocks.map((b) => b.type === 'text' ? b.text ?? '' : JSON.stringify(b)).join('\n')}`
+        } finally {
+          await client.close().catch(() => undefined)
+        }
+      }, { userData: sandboxUserData, providerId, query, url: MCP_URL })
     /** Throws when a call to Atlassian was refused by the guard, or when the guard is not in main. */
     const checkAtlassianGuard = async (from: PersonApp): Promise<{ requests: number }> => {
       const log = await from.electronApp.evaluate(() => (globalThis as unknown as { __cinnaAtlassianMcp?: { requests: number; calls: Array<{ tool: string; verdict: string }> } }).__cinnaAtlassianMcp ?? null)
@@ -718,6 +757,16 @@ test.describe(`a Claude agent runs the ${PLUGIN} plugin: Jira ticket, spec, pull
         if ((await checkAtlassianGuard(A)).requests === 0) throw new Error('the connector is connected, yet no request passed atlassianMcpGuard.cjs: it would not hold')
         await readAtlassianTokens(A)
         say(`    Atlassian: signed in, ${connectorTools.length} tools`)
+        if (PREFLIGHT) {
+          if (standing.providerId === null || !atlassianTokensRead) throw new Error('no connector or token to call discover with')
+          record.atlassianDiscover = []
+          for (const query of DISCOVER_QUERIES) {
+            const answer = await withTimeout(discover(A, standing.providerId, query), 90_000, 'discover')
+            record.atlassianDiscover.push({ query, answer: redactAll(redactOAuth(answer), forms).slice(0, DISCOVER_CAP) })
+            say(`    discover "${query}": ${answer.length} characters recorded`)
+          }
+          await checkAtlassianGuard(A)
+        }
       }
 
       /* ------------------------------------------------ GitHub, specs, product */

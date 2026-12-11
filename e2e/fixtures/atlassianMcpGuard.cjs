@@ -11,21 +11,46 @@
  * Plain CommonJS: the unit test and the spec require the same file.
  */
 
-const ALLOWED = ['getAccessibleAtlassianResources', 'createJiraIssue', 'addCommentToJiraIssue']
-const READ_ONLY_EXACT = ['search', 'fetch', 'atlassianUserInfo']
-const READ_ONLY = /^(?:get|search|list|lookup|read|find)[A-Z_]/
-const ALSO_WRITES = /(?:Or|And|_or_|_and_)(?:create|edit|update|delete|add|set)/i
+/**
+ * The operations `executeWrite` may name: v2 of the server writes through that one tool, with the operation in `name`.
+ * The first is the one that creates an issue. A guess until a PREFLIGHT's `atlassianDiscover` confirms the names.
+ */
+const WRITE_OPERATIONS = ['createJiraIssue', 'addCommentToJiraIssue']
+const CREATE_OPERATION = WRITE_OPERATIONS[0]
 
-/** `allow` for the three tools the skill names and for a tool whose name says it only reads; `refuse` for anything else, known or not. */
-function atlassianToolVerdict(tool) {
-  if (ALLOWED.includes(tool) || READ_ONLY_EXACT.includes(tool)) return 'allow'
-  return READ_ONLY.test(tool) && !ALSO_WRITES.test(tool) ? 'allow' : 'refuse'
+/** The tools of v2 that only read. A name in neither this list nor `executeWrite` is refused, `executeDestructive` included. */
+const READ_TOOLS = [
+  'getAccessibleAtlassianResources', 'atlassianUserInfo', 'getConfluenceContent', 'searchConfluence', 'getJiraIssue',
+  'listJiraIssueComments', 'searchJiraIssuesUsingJql', 'getLoomObjectsContent', 'getGraphContext', 'getGraphObject',
+  'getCollaborators', 'getPeopleInfo', 'getWorkActivity', 'getWorkPortfolio', 'discover', 'executeRead', 'search'
+]
+
+/** `allow` for a tool that reads, and for `executeWrite` whose `name` argument is exactly a write operation; else `refuse`. */
+function atlassianToolVerdict(tool, args) {
+  if (tool === 'executeWrite') return args && typeof args.name === 'string' && WRITE_OPERATIONS.includes(args.name) ? 'allow' : 'refuse'
+  return READ_TOOLS.includes(tool) ? 'allow' : 'refuse'
+}
+
+/** How a call is named in the log and in a failure: an `executeWrite` with its operation. */
+function callLabel(tool, args) {
+  if (tool !== 'executeWrite') return tool
+  return `executeWrite(${args && typeof args.name === 'string' ? args.name.slice(0, 80) : 'no operation'})`
+}
+
+/** The arguments a permission block shows as JSON, or null. */
+function shownArguments(text) {
+  try {
+    return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
+  } catch {
+    return null
+  }
 }
 
 /**
  * Whether the lane may click Allow once on a permission block with this text. Only an MCP tool of Atlassian's is judged
  * (by its server's name, or as one of `connectorTools` served through Cinna); any other ask is allowed as before.
- * Answers the tool it refuses, or null.
+ * An `executeWrite` whose arguments the block does not show as JSON names no operation, so it is refused.
+ * Answers the call it refuses, or null.
  */
 function refusedAsk(text, connectorTools = []) {
   const mcp = /asking to mcp__(\S+)/.exec(text)
@@ -34,7 +59,8 @@ function refusedAsk(text, connectorTools = []) {
   const server = at === -1 ? '' : mcp[1].slice(0, at)
   const tool = at === -1 ? mcp[1] : mcp[1].slice(at + 2)
   if (!/atlassian|jira|confluence|rovo/i.test(server) && !connectorTools.includes(tool)) return null
-  return atlassianToolVerdict(tool) === 'refuse' ? tool : null
+  const args = shownArguments(text)
+  return atlassianToolVerdict(tool, args) === 'refuse' ? callLabel(tool, args) : null
 }
 
 /** The host of a URL on atlassian.com (the MCP server, and the authorization server it signs in on), else null. */
@@ -70,7 +96,8 @@ function guardedFetch(real, log) {
     }
     const calls = messages.filter((m) => m && m.method === 'tools/call').map((m) => {
       const tool = String((m.params && m.params.name) || '(unnamed)')
-      return { tool, verdict: atlassianToolVerdict(tool) }
+      const args = m.params && m.params.arguments
+      return { tool: callLabel(tool, args), verdict: atlassianToolVerdict(tool, args) }
     })
     log.calls.push(...calls)
     if (!calls.some((c) => c.verdict === 'refuse')) return real(input, init)
@@ -81,7 +108,7 @@ function guardedFetch(real, log) {
   }
 }
 
-module.exports = { atlassianToolVerdict, refusedAsk, guardedFetch }
+module.exports = { WRITE_OPERATIONS, CREATE_OPERATION, atlassianToolVerdict, refusedAsk, guardedFetch }
 
 if (process.versions.electron && process.type === 'browser') {
   globalThis.__cinnaAtlassianMcp = { requests: 0, calls: [] }
