@@ -37,20 +37,24 @@ function refusedAsk(text, connectorTools = []) {
   return atlassianToolVerdict(tool) === 'refuse' ? tool : null
 }
 
-const isAtlassian = (url) => {
+/** The host of a URL on atlassian.com (the MCP server, and the authorization server it signs in on), else null. */
+const atlassianHost = (url) => {
   try {
-    return /(?:^|\.)atlassian\.com$/.test(new URL(url).hostname)
+    const { hostname } = new URL(url)
+    return /(?:^|\.)atlassian\.com$/.test(hostname) ? hostname : null
   } catch {
-    return false
+    return null
   }
 }
 
-/** `fetch` with the refusals; `log` collects `{ requests, calls: [{ tool, verdict }] }`. */
+/** `fetch` with the refusals; `log` collects `{ requests, calls: [{ tool, verdict }] }`, `requests` counting the MCP server's only. */
 function guardedFetch(real, log) {
   return async function fetch(input, init) {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : String(input && input.url)
-    if (!isAtlassian(url)) return real(input, init)
-    log.requests += 1
+    const host = atlassianHost(url)
+    if (host === null) return real(input, init)
+    // The sign-in's requests to auth.atlassian.com would not show that the MCP transport passes through here.
+    if (host === 'mcp.atlassian.com') log.requests += 1
     const body = init && init.body
     const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase()
     // A form is the OAuth token exchange; every MCP message is a JSON string.

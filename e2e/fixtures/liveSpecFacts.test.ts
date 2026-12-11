@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createRequire } from 'node:module'
-import { extractFacts, inRepo, isAtlassianAuthorizeUrl, isFinalRefusal, isLocalServer, leakPlaces, normalizeSite, redactAll, redactOAuth, secretForms, withTimeout, type TranscriptTool } from './liveSpecFacts'
+import { extractFacts, inRepo, isAtlassianAuthorizeUrl, isFinalRefusal, isLocalServer, leakPlaces, normalizeSite, redactAll, redactOAuth, secretForms, toolShapeLines, withTimeout, type TranscriptTool } from './liveSpecFacts'
 
 const tool = (command: string, result: string | null, stream: string | null = 'stdout'): TranscriptTool => ({ name: 'Bash', command, result, stream })
 const SKILL = '/x/skills/feature-spec/scripts'
@@ -115,9 +115,12 @@ describe('the MCP variant', () => {
 
   it('tells the sign-in address from any other, and redacts a failed sign-in', () => {
     const back = encodeURIComponent('http://127.0.0.1:51234/oauth/callback')
-    expect(isAtlassianAuthorizeUrl(`https://mcp.atlassian.com/v1/authorize?response_type=code&redirect_uri=${back}`)).toBe(true)
+    expect(isAtlassianAuthorizeUrl(`https://auth.atlassian.com/authorize?response_type=code&redirect_uri=${back}`)).toBe(true)
+    for (const other of ['https://mcp.atlassian.com/v1/authorize', 'https://auth.atlassian.com/oauth/token', 'http://auth.atlassian.com/authorize', 'https://auth.atlassian.com:8443/authorize']) {
+      expect(isAtlassianAuthorizeUrl(`${other}?response_type=code&redirect_uri=${back}`), other).toBe(false)
+    }
     expect(isAtlassianAuthorizeUrl(`https://atlassian.com.evil.example/authorize?response_type=code&redirect_uri=${back}`)).toBe(false)
-    expect(isAtlassianAuthorizeUrl('https://mcp.atlassian.com/v1/authorize?response_type=code&redirect_uri=https://elsewhere.example')).toBe(false)
+    expect(isAtlassianAuthorizeUrl('https://auth.atlassian.com/authorize?response_type=code&redirect_uri=https://elsewhere.example')).toBe(false)
     expect(redactOAuth('x?code=abc&state=def {"access_token":"tok"}')).toBe('x?code=[redacted]&state=[redacted] {"access_token":"[redacted]"}')
   })
 
@@ -146,7 +149,7 @@ describe('the MCP variant', () => {
     const log: Log = { requests: 0, calls: [] }
     const sent: string[] = []
     const guarded = guard.guardedFetch((async (input: unknown, init?: RequestInit) => { sent.push(`${String(input)} ${String(init?.body ?? '')}`); return new Response('ok') }) as typeof fetch, log)
-    const url = 'https://mcp.atlassian.com/v1/mcp'
+    const url = 'https://mcp.atlassian.com/v2/mcp'
     const call = (name: string): RequestInit => ({ method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name } }) })
     expect(await (await guarded(url, call('editJiraIssue'))).json()).toMatchObject({ id: 3, error: { code: -32000 } })
     expect(sent).toEqual([])
@@ -156,5 +159,11 @@ describe('the MCP variant', () => {
     await expect(guarded(url, { method: 'POST', body: new Blob(['x']) })).rejects.toThrow('refused')
     expect(sent).toHaveLength(3)
     expect(log).toEqual({ requests: 4, calls: [{ tool: 'editJiraIssue', verdict: 'refuse' }, { tool: 'createJiraIssue', verdict: 'allow' }, { tool: '(unreadable request)', verdict: 'refuse' }] })
+  })
+})
+
+describe('toolShapeLines', () => {
+  it('names each tool with its input properties', () => {
+    expect(toolShapeLines([{ name: 'a', properties: ['x', 'y'] }, { name: 'b', properties: [] }])).toBe('a(x, y)\nb()')
   })
 })

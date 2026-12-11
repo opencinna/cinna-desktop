@@ -12,7 +12,7 @@ import { PersonApp, openAgent, syncCredentials, type SharingPerson, type TeamFix
 import { claimKeptRoot, filesHolding, keptRoot, prepareKeptSandbox, removeTree, staleAgentFolders } from '../fixtures/keptSandbox'
 import { TurnBudget, TurnBudgetError, costCapFromEnv, COST_CAP_ENV, COST_CAP_USD, MAX_TURNS } from '../fixtures/turnBudget'
 import {
-  extractFacts, inRepo, isAtlassianAuthorizeUrl, isFinalRefusal, isLocalServer, leakPlaces, newRunRecord, normalizeSite, redactAll, redactOAuth,
+  extractFacts, inRepo, isAtlassianAuthorizeUrl, isFinalRefusal, isLocalServer, leakPlaces, newRunRecord, normalizeSite, redactAll, redactOAuth, toolShapeLines,
   secretForms, withTimeout, type RunRecord, type RunVariant, type TranscriptTool
 } from '../fixtures/liveSpecFacts'
 import { repoRoot } from '../playwright.config'
@@ -136,7 +136,7 @@ const VARIANT: RunVariant = MCP ? 'mcp' : 'api-token'
 const PLUGIN = MCP ? 'product-feature-management-mcp' : 'product-feature-management'
 const SKILL = MCP ? 'feature-spec-mcp' : 'feature-spec'
 const MCP_SERVER = 'atlassian'
-const MCP_URL = 'https://mcp.atlassian.com/v1/mcp'
+const MCP_URL = 'https://mcp.atlassian.com/v2/mcp'
 const MCP_TOOLS = ['getAccessibleAtlassianResources', 'createJiraIssue', 'addCommentToJiraIssue']
 const KEPT_CONNECTOR = 'Atlassian (kept by the E2E lane)'
 const GUARD = join(repoRoot, 'e2e', 'fixtures', 'atlassianMcpGuard.cjs')
@@ -655,7 +655,8 @@ test.describe(`a Claude agent runs the ${PLUGIN} plugin: Jira ticket, spec, pull
           return {
             state: need.state, step: need.step ?? null, message: need.message ?? null, providerId: need.mcpProviderId ?? null,
             status: row?.status ?? 'absent', connecting: row?.connecting === true, error: row?.error ?? null, managed: row?.managedBy !== undefined,
-            url: row?.url ?? '', tools: (row?.tools ?? []).map((t) => t.name)
+            url: row?.url ?? '', tools: (row?.tools ?? []).map((t) => t.name),
+            shapes: (row?.tools ?? []).map((t) => ({ name: t.name, properties: Object.keys((t.inputSchema?.properties ?? {}) as object) }))
           }
         }, { id: agent.id, plugin: PLUGIN, server: MCP_SERVER })
         type Standing = NonNullable<Awaited<ReturnType<typeof now>>>
@@ -709,6 +710,10 @@ test.describe(`a Claude agent runs the ${PLUGIN} plugin: Jira ticket, spec, pull
         if (standing.url.replace(/\/+$/, '') !== MCP_URL) throw new Error(`the "${MCP_SERVER}" connector is at ${standing.url}, not ${MCP_URL}`)
         connectorTools = standing.tools
         const absent = MCP_TOOLS.filter((tool) => !connectorTools.includes(tool))
+        if (PREFLIGHT && absent.length > 0) {
+          record.atlassianTools = standing.shapes
+          say(`    Atlassian offers ${standing.shapes.length} tools:\n${toolShapeLines(standing.shapes)}`)
+        }
         if (absent.length > 0) throw new Error(`Atlassian's MCP server does not offer ${absent.join(', ')} (it offers: ${connectorTools.join(', ') || 'nothing'})`)
         if ((await checkAtlassianGuard(A)).requests === 0) throw new Error('the connector is connected, yet no request passed atlassianMcpGuard.cjs: it would not hold')
         await readAtlassianTokens(A)

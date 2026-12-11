@@ -180,11 +180,11 @@ export function redactOAuth(text: string): string {
     .replace(/(["'])(code|state|code_challenge|code_verifier|access_token|refresh_token|id_token|client_secret)\1\s*:\s*(["'])[^"']*\3/gi, '"$2":"[redacted]"')
 }
 
-/** Whether `value` is the authorize URL of a sign-in on Atlassian that comes back to this computer. */
+/** Whether `value` is the authorize URL of the MCP server's (v2) sign-in on Atlassian that comes back to this computer. */
 export function isAtlassianAuthorizeUrl(value: string): boolean {
   try {
     const url = new URL(value)
-    return url.protocol === 'https:' && /(?:^|\.)atlassian\.com$/.test(url.hostname) &&
+    return url.origin === 'https://auth.atlassian.com' && url.pathname === '/authorize' &&
       url.searchParams.get('response_type') === 'code' && /^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/.test(url.searchParams.get('redirect_uri') ?? '')
   } catch {
     return false
@@ -203,6 +203,17 @@ export function leakPlaces(places: Readonly<Record<string, string>>, forms: read
 /* ------------------------------------------------------------ run record */
 
 export type RunVariant = 'api-token' | 'mcp'
+
+/** One tool of a connector as recorded: its name and the property names of its input schema. */
+export interface ToolShape {
+  name: string
+  properties: string[]
+}
+
+/** `name(property, …)`, one tool a line. */
+export function toolShapeLines(tools: readonly ToolShape[]): string {
+  return tools.map((tool) => `${tool.name}(${tool.properties.join(', ')})`).join('\n')
+}
 
 export interface RunRecord {
   runId: string
@@ -224,6 +235,8 @@ export interface RunRecord {
   jiraCrossCheck: string | null
   pullRequests: PullRequestFact[]
   branches: string[]
+  /** `VARIANT=mcp` PREFLIGHT only: everything Atlassian's server offered, when a tool the lane needs was absent. */
+  atlassianTools?: ToolShape[]
   cleanup: string[]
   notes: string[]
 }
