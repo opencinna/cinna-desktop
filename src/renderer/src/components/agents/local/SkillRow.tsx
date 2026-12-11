@@ -133,13 +133,16 @@ function slotHealth(credential: LocalAgentSkillCredential): CredentialHealth | n
  * The Needs line of a skill or plugin: each declared slot as code with its own glyph once the scan judged it, `+N`
  * past {@link MAX_SLOT_CHIPS}. The Plugins row draws it the same way. Finish setup is the title line's first action.
  */
-export function SlotNeedsLine({ slots, title, dataAttr }: {
+export function SlotNeedsLine({ slots, title, dataAttr, others = [] }: {
   slots: readonly LocalAgentSkillCredential[]
+  /** What else it needs, after the slots: a plugin's repositories. */
+  others?: ReadonlyArray<{ name: string; label: string }>
   title: string
   dataAttr: 'data-skill-slots' | 'data-plugin-credentials'
 }): React.JSX.Element {
   const shown = slots.slice(0, MAX_SLOT_CHIPS)
-  const hidden = slots.length - shown.length
+  const shownOthers = others.slice(0, MAX_SLOT_CHIPS - shown.length)
+  const hidden = slots.length + others.length - shown.length - shownOthers.length
   return (
     <div {...{ [dataAttr]: '' }} title={title} className="-mt-1 flex min-w-0 items-center gap-1.5 px-4 pb-2.5 text-[12px]">
       <span className="shrink-0 text-[var(--color-text-muted)]">Needs</span>
@@ -154,6 +157,14 @@ export function SlotNeedsLine({ slots, title, dataAttr }: {
           </span>
         )
       })}
+      {shownOthers.map(({ name, label }) => (
+        <span key={name} className="flex min-w-0 items-center gap-1">
+          <CredentialStatusGlyph health={{ tone: 'warning', label }} size={12} />
+          <code className="min-w-0 truncate rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]">
+            {name}
+          </code>
+        </span>
+      ))}
       {hidden > 0 && <span className="shrink-0 text-[var(--color-text-muted)]">+{hidden}</span>}
     </div>
   )

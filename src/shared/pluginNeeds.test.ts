@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { isGithubRepoUrl, isOutstanding, normalizeRepoUrl, pluginNeedNotes, pluginNeedSteps, repoUrlParts, SETUP_WAITING_PHRASE, type PluginMcpNeedDto, type PluginRepoNeedDto, type RepoNeedState } from './pluginNeeds'
+import { isGithubRepoUrl, isOutstanding, normalizeRepoUrl, pluginNeedNotes, pluginNeedSteps, repoUrlParts, SETUP_WAITING_PHRASE, SETUP_WAITING_SENTENCE, type PluginMcpNeedDto, type PluginRepoNeedDto, type RepoNeedState } from './pluginNeeds'
 
 const repo = (state: RepoNeedState, over: Partial<PluginRepoNeedDto> = {}): PluginRepoNeedDto => ({
   role: 'specs', declaredUrl: 'https://github.com/acme/specs', url: 'https://github.com/acme/specs', chosen: false, ownerHint: null,
@@ -49,8 +49,15 @@ describe('the steps left', () => {
     expect(isOutstanding(idle, 'signed_out')).toBe(false)
     expect(pluginNeedNotes(idle).map((note) => note.kind)).toEqual(['mcp_blocked', 'unsupported_host', 'owner_chooses'])
   })
+
+  it('does not say the owner chooses while who may change the agent is not known', () => {
+    const unread = { ...needs([choice()], [], false), chooseUnknown: true as const }
+    expect(pluginNeedNotes(unread)).toEqual([])
+    expect(isOutstanding(unread, 'connected')).toBe(false)
+  })
 })
 
 it('the bundled repositories helper says the words a waiting turn is told by', () => {
   expect(readFileSync('resources/cinna-agent-kit/templates/agent/scripts/cinna_repos.py', 'utf8')).toContain(SETUP_WAITING_PHRASE)
+  expect(readFileSync('resources/cinna-agent-kit/templates/agent/scripts/cinna_repos.py', 'utf8')).toContain(`"${SETUP_WAITING_SENTENCE}"`)
 })

@@ -16,6 +16,10 @@ import { settingsInputClass } from '../../settings/SettingsLayout'
 import { ADDON_KIND } from './AddonRow'
 import { useServiceCredentials } from '../../../hooks/useServiceCredentials'
 import { credentialHealth, noMatchingOAuthAppText } from '../../settings/credentialPresentation'
+import type { DirectoryMcpNeed, PluginRepositoryNeed } from '../../../../../shared/pluginNeeds'
+import { repoUrlParts } from '../../../../../shared/pluginNeeds'
+import { usePluginNeeds, useRepoPreview } from '../../../hooks/usePluginNeeds'
+import { REPO_STATE_TEXT, REPO_STATE_TONE } from '../../../utils/pluginNeedsText'
 import { isOAuthAuthorizableType, type ServiceCredentialDto } from '../../../../../shared/serviceCredentials'
 
 export const PICKER_PRIMARY =
@@ -189,6 +193,91 @@ function CredentialNeeds({ credentials, added = false }: { credentials: Record<s
   )
 }
 
+/** What a declared connector or repository says under "What it needs". */
+export const SETUP_NEED_TEXT = {
+  connectsTo: (host: string) => `Connects to ${host}`,
+  local: 'Runs on this computer',
+  remote: 'Remote server',
+  chooseAfterAdd: 'You choose it after Add',
+  access: { read: 'read', write: 'write' },
+  connector: { ready: null, needs_sign_in: 'Not set up yet', error: 'It did not connect', blocked: 'Not available' }
+} as const
+
+function hostOf(url: string | null): string | null {
+  try {
+    return url ? new URL(url).host : null
+  } catch {
+    return null
+  }
+}
+
+/** One need: its name as code, what it is, and, once known, where it stands as a glyph and text. */
+function NeedLine({ name, facts, description, state, data }: {
+  name: string
+  facts: string
+  description: string | null
+  state: { tone: 'ok' | 'warning' | null; text: string } | null
+  data: Record<string, string>
+}): React.JSX.Element {
+  return (
+    <li {...data} className="min-w-0 py-0.5">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <code className="max-w-[45%] shrink-0 truncate rounded bg-[var(--color-bg-tertiary)] px-1.5 py-px font-mono text-[12px] text-[var(--color-text-secondary)]" title={name}>
+          {name}
+        </code>
+        {facts && <span className="min-w-0 truncate text-[12px] text-[var(--color-text-muted)]" title={facts}>{facts}</span>}
+        {state?.tone && <CredentialStatusGlyph health={{ tone: state.tone, label: state.text }} size={12} />}
+        {state && state.tone !== 'ok' && <span className="min-w-0 truncate text-[12px] text-[var(--color-text-muted)]" title={state.text}>{state.text}</span>}
+      </div>
+      {description && <p className="truncate text-[12px] text-[var(--color-text-muted)]" title={description}>{description}</p>}
+    </li>
+  )
+}
+
+/**
+ * The connectors and repositories a plugin's manifest declares, under "What it needs". Before Add a
+ * connector says only where it connects, never that it will ask for a sign-in (nobody knows yet),
+ * and a fixed repository where it stands for this account; once added, both say where they stand
+ * for the agent. A state is drawn when it is known, so a line never says one thing and then another.
+ */
+function SetupNeeds({ mcp, repositories, agentId, entryUuid, added }: {
+  mcp: readonly DirectoryMcpNeed[]
+  repositories: readonly PluginRepositoryNeed[]
+  agentId: string
+  entryUuid: string
+  added: boolean
+}): React.JSX.Element {
+  const fixed = repositories.filter((repo) => repo.url !== null)
+  const preview = useRepoPreview(added ? [] : fixed)
+  const needs = usePluginNeeds(added ? agentId : null).data?.find((need) => need.entryUuid.toLowerCase() === entryUuid.toLowerCase())
+  return (
+    <>
+      {mcp.map((server) => {
+        const at = needs?.mcp.find((need) => need.server === server.server)
+        const text = at ? at.message && at.state === 'blocked' ? at.message : SETUP_NEED_TEXT.connector[at.state] ?? 'Ready' : ''
+        const host = hostOf(server.url)
+        return (
+          <NeedLine key={`mcp:${server.server}`} data={{ 'data-mcp-need': server.server }} name={server.server} description={server.description}
+            facts={host ? SETUP_NEED_TEXT.connectsTo(host) : server.transport === 'stdio' ? SETUP_NEED_TEXT.local : SETUP_NEED_TEXT.remote}
+            state={at ? { tone: at.state === 'ready' ? 'ok' : 'warning', text } : null} />
+        )
+      })}
+      {repositories.map((repo) => {
+        const at = needs?.repositories.find((need) => need.role === repo.role)
+        const state = added ? at?.state : preview.data?.[fixed.indexOf(repo)]?.state
+        const parts = repoUrlParts(at?.url ?? repo.url)
+        const where = parts ? `${parts.owner}/${parts.name}` : added ? '' : SETUP_NEED_TEXT.chooseAfterAdd
+        return (
+          <NeedLine key={`repo:${repo.role}`} data={{ 'data-repository-need': repo.role }} name={repo.role} description={repo.description}
+            facts={[where, SETUP_NEED_TEXT.access[repo.access]].filter(Boolean).join(' · ')}
+            // Not known (or not knowable now) says nothing, rather than a doubt nobody can act on.
+            state={state && state !== 'unknown' ? { tone: REPO_STATE_TONE[state], text: REPO_STATE_TEXT[state] } : null} />
+        )
+      })}
+    </>
+  )
+}
+
 const RUNTIME_LABEL = { node: 'Node.js', python: 'Python', docker: 'Docker' } as const
 
 /** Lowercase plural nouns for "Works with": "skills and connectors only". */
@@ -332,7 +421,10 @@ export function AddonPickerDetail({
   // A runtime the blocked plugin or directory connector lacks is said once, beside its Add, with where to get it and
   // a Check again; not again under What it needs (a connector's needs list never names a runtime).
   const missingRuntime = state === 'blocked' ? runtimeLink(reason) : null
-  const needs = pluginNeeds(entry).filter((need) => need.key !== missingRuntime?.runtime)
+  const requiredMcp = entry.requires.mcp ?? []
+  const requiredRepos = entry.requires.repositories ?? []
+  // A connector the plugin itself says it needs has a line of its own, which promises no sign-in.
+  const needs = pluginNeeds(entry).filter((need) => need.key !== missingRuntime?.runtime && !requiredMcp.some((server) => need.key === `oauth:${server.server}`))
   const credentials = entry.requires.credentials
   const needsKit = !agentKit && entry.kind !== 'mcp'
   const setupNeed = state === 'addable_with_setup' ? reason : null
@@ -534,11 +626,14 @@ export function AddonPickerDetail({
         </section>
       )}
 
-      {(credentials.length > 0 || needsKit || setupNeed || needs.length > 0) && (
+      {(credentials.length > 0 || needsKit || setupNeed || needs.length > 0 || requiredMcp.length > 0 || requiredRepos.length > 0) && (
         <section className="mt-4">
           <h4 className={SUBHEADING}>What it needs</h4>
           <ul className="space-y-0.5 text-[13px] text-[var(--color-text)]">
             {credentials.length > 0 && <CredentialNeeds credentials={credentials} added={state === 'added'} />}
+            {(requiredMcp.length > 0 || requiredRepos.length > 0) && (
+              <SetupNeeds mcp={requiredMcp} repositories={requiredRepos} agentId={agentId} entryUuid={entry.ref.id} added={state === 'added'} />
+            )}
             {needs.map((need) => (
               <li key={need.key}>
                 {need.text}

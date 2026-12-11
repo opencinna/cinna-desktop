@@ -50,7 +50,7 @@ export function GithubCodeSentence({ code, copyButton }: { code: string; copyBut
 }
 
 /** The account need's sentence and its one action, for a phase of the device flow. */
-function accountRow(kind: 'sign_in' | 'reconnect', signIn: GithubSignIn): Pick<ComposerNotice, 'text' | 'title' | 'action' | 'actionBelow' | 'singleLine'> {
+export function accountRow(kind: 'sign_in' | 'reconnect', signIn: GithubSignIn): Pick<ComposerNotice, 'text' | 'title' | 'action' | 'actionBelow' | 'singleLine'> {
   const { phase } = signIn
   const startButton = (label: string, Icon: typeof LogIn) => (
     <NoticeButton aria-disabled={phase.kind === 'starting' || undefined} aria-busy={phase.kind === 'starting'} title={label}

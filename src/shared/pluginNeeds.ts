@@ -45,6 +45,8 @@ export interface PluginMcpNeedDto {
   /** With `error` and `blocked`: why, for the user. */
   message?: string
   mcpProviderId?: string
+  /** The connector is connecting or waiting for authorization: `ready` is not known yet. */
+  pending?: true
 }
 
 export interface PluginRepoNeedDto {
@@ -74,6 +76,8 @@ export interface PluginNeedsDto {
   entryUuid: string
   /** The person may change this agent, so may choose its repositories. */
   canChoose: boolean
+  /** With `canChoose: false`: who may change the agent is not known yet (its listing is unread), so no one is said to choose. */
+  chooseUnknown?: true
   mcp: PluginMcpNeedDto[]
   repositories: PluginRepoNeedDto[]
 }
@@ -95,6 +99,8 @@ export type PluginNeedsResult<T> = { ok: true; value: T } | { ok: false; error: 
 
 /** The words every sentence of the kit's `scripts/cinna_repos.py` that asks for setup contains: a turn saying them is waiting. */
 export const SETUP_WAITING_PHRASE = 'Finish setup under the message box'
+/** The end of every such sentence, whole: what a line must hold to be the helper speaking (its source holds it too, in a quoted constant). */
+export const SETUP_WAITING_SENTENCE = `${SETUP_WAITING_PHRASE}, then say continue.`
 
 /* ------------------------------------------------------ repository URLs */
 
@@ -159,7 +165,7 @@ export type PluginNeedStep =
  * picker needs. Not steps: an unsupported host, a blocked server, an unknown state, and a choice
  * that is not this person's ({@link pluginNeedNotes}).
  */
-export function pluginNeedSteps(needs: Pick<PluginNeedsDto, 'canChoose' | 'mcp' | 'repositories'>, github?: GithubSignInState | null): PluginNeedStep[] {
+export function pluginNeedSteps(needs: Pick<PluginNeedsDto, 'canChoose' | 'chooseUnknown' | 'mcp' | 'repositories'>, github?: GithubSignInState | null): PluginNeedStep[] {
   const steps: PluginNeedStep[] = needs.mcp
     .filter((need) => need.state === 'needs_sign_in' || need.state === 'error')
     .map((need) => ({ kind: 'mcp', key: `mcp:${need.server}`, need }))
@@ -183,7 +189,7 @@ export function pluginNeedSteps(needs: Pick<PluginNeedsDto, 'canChoose' | 'mcp' 
 }
 
 /** Whether anything is left for the person to do, credentials apart. */
-export function isOutstanding(needs: Pick<PluginNeedsDto, 'canChoose' | 'mcp' | 'repositories'>, github?: GithubSignInState | null): boolean {
+export function isOutstanding(needs: Pick<PluginNeedsDto, 'canChoose' | 'chooseUnknown' | 'mcp' | 'repositories'>, github?: GithubSignInState | null): boolean {
   return pluginNeedSteps(needs, github).length > 0
 }
 
@@ -193,11 +199,11 @@ export type PluginNeedNote =
   | { kind: 'owner_chooses'; need: PluginRepoNeedDto }
   | { kind: 'mcp_blocked'; need: PluginMcpNeedDto }
 
-export function pluginNeedNotes(needs: Pick<PluginNeedsDto, 'canChoose' | 'mcp' | 'repositories'>): PluginNeedNote[] {
+export function pluginNeedNotes(needs: Pick<PluginNeedsDto, 'canChoose' | 'chooseUnknown' | 'mcp' | 'repositories'>): PluginNeedNote[] {
   return [
     ...needs.mcp.filter((need) => need.state === 'blocked').map((need): PluginNeedNote => ({ kind: 'mcp_blocked', need })),
     ...needs.repositories.flatMap((need): PluginNeedNote[] =>
       need.state === 'unsupported_host' ? [{ kind: 'unsupported_host', need }]
-        : need.state === 'needs_choice' && !needs.canChoose ? [{ kind: 'owner_chooses', need }] : [])
+        : need.state === 'needs_choice' && !needs.canChoose && !needs.chooseUnknown ? [{ kind: 'owner_chooses', need }] : [])
   ]
 }

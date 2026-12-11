@@ -14,6 +14,9 @@ import { AddonRow, agentSwitchName } from './AddonRow'
 import { SlotNeedsLine } from './SkillRow'
 import { EMPTY_SETUP_DRAFT, SetupStep, type SetupDraft } from './AddonPickerDetail'
 import { ADDONS_KEY } from '../../../hooks/useAddonDirectory'
+import { ConnectorTryAgain, PluginRepositories, type PluginNeedsActions } from './PluginRepositories'
+import { isOutstanding, type PluginMcpNeedDto, type PluginNeedsDto, type PluginRepoNeedDto } from '../../../../../shared/pluginNeeds'
+import { REPO_STATE_TEXT } from '../../../utils/pluginNeedsText'
 import { heldByUnavailableAccount, type LocalAgentPluginCredentials, type LocalAgentSkillCredential } from '../../../../../shared/localAgents'
 
 export const PLUGIN_ROW_TEXT = {
@@ -137,13 +140,14 @@ export function pluginFact(plugin: PluginPinStatus): string | null {
  * Whether the plugin counts toward the tab badge's problems: its copy here
  * cannot be used, it is no longer available, or a connector of it that is on
  * needs a step, is blocked, or failed to connect. Partly compatible is a fact of the engine, not
- * something to fix, and does not count.
+ * something to fix, and does not count. A repository the person still has to choose or open counts (`needs`).
  */
-export function pluginHasProblem(plugin: PluginPinStatus, providers?: readonly McpProviderData[], credentials?: LocalAgentPluginCredentials | null): boolean {
+export function pluginHasProblem(plugin: PluginPinStatus, providers?: readonly McpProviderData[], credentials?: LocalAgentPluginCredentials | null, needs?: PluginNeedsDto | null): boolean {
   // Turned off for the agent: nothing of it runs, so nothing of it needs attention.
   if (plugin.off) return false
   return (
     pluginMissingCredentials(credentials).length > 0 ||
+    (!!needs && isOutstanding(needs)) ||
     plugin.availability === 'unavailable' ||
     plugin.cache === 'failed' ||
     plugin.mcpServers.some((server) => !server.disabled && (!!server.blocked || !!server.setup || connectorFailure(server, providers) !== null))
@@ -151,15 +155,21 @@ export function pluginHasProblem(plugin: PluginPinStatus, providers?: readonly M
 }
 
 /** Whether the row goes to the top of the list: a problem, or an Update waiting. */
-export function pluginNeedsAttention(plugin: PluginPinStatus, providers?: readonly McpProviderData[], credentials?: LocalAgentPluginCredentials | null): boolean {
+export function pluginNeedsAttention(plugin: PluginPinStatus, providers?: readonly McpProviderData[], credentials?: LocalAgentPluginCredentials | null, needs?: PluginNeedsDto | null): boolean {
   if (plugin.off) return false
-  return plugin.availability === 'update_available' || pluginHasProblem(plugin, providers, credentials)
+  return plugin.availability === 'update_available' || pluginHasProblem(plugin, providers, credentials, needs)
 }
 
-function pluginHealth(issues: readonly PluginIssue[], plugin: PluginPinStatus): CredentialHealth {
+/** The repositories the person still has something to do for: choose one, sign in, allow access. */
+export function pluginMissingRepositories(needs: PluginNeedsDto | null | undefined): PluginRepoNeedDto[] {
+  return needs?.repositories.filter((need) => need.state === 'needs_sign_in' || need.state === 'needs_reconnect' || need.state === 'needs_access' || (need.state === 'needs_choice' && needs.canChoose)) ?? []
+}
+
+function pluginHealth(issues: readonly PluginIssue[], plugin: PluginPinStatus, repositories: readonly PluginRepoNeedDto[]): CredentialHealth {
   const error = issues.find((issue) => issue.tone === 'error')
   if (error) return { tone: 'error', label: error.text }
   if (issues.length > 0) return { tone: 'warning', label: issues.map((issue) => issue.text).join('. ') }
+  if (repositories.length > 0) return { tone: 'warning', label: repositories.map((need) => `${need.role}: ${REPO_STATE_TEXT[need.state]}`).join('. ') }
   // Partly compatible is healthy: the glyph says what this engine takes, without a warning.
   return { tone: 'ok', label: pluginFact(plugin) ?? PLUGIN_ROW_TEXT.ok }
 }
@@ -212,6 +222,7 @@ function PartLine({
   label,
   detail,
   glyph,
+  action,
   checked,
   disabled,
   title,
@@ -222,6 +233,8 @@ function PartLine({
   label: React.ReactNode
   detail?: React.ReactNode
   glyph?: React.ReactNode
+  /** A verb before the switch. */
+  action?: React.ReactNode
   checked: boolean
   disabled: boolean
   title: string
@@ -238,6 +251,7 @@ function PartLine({
         </span>
         {detail && <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--color-text-muted)]">{detail}</span>}
         {!detail && <span className="flex-1" />}
+        {action}
         <SettingsSwitch id={id} checked={checked} disabled={disabled} onToggle={onToggle} title={title} labelledBy={`${id}-name`} />
       </div>
       {children}
@@ -252,6 +266,8 @@ function ConnectorPart({
   provider,
   disabled,
   setup,
+  required,
+  needsActions,
   onSetup,
   onToggle
 }: {
@@ -261,6 +277,9 @@ function ConnectorPart({
   disabled: boolean
   /** Its form, kept by the row so a collapse loses nothing typed. */
   setup: ConnectorSetup
+  /** The plugin's own declaration that it needs this connector, with where it stands; absent otherwise. */
+  required?: PluginMcpNeedDto
+  needsActions?: PluginNeedsActions
   onSetup: (setup: ConnectorSetup) => void
   onToggle: () => void
 }): React.JSX.Element {
@@ -294,8 +313,10 @@ function ConnectorPart({
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <Plug size={12} aria-hidden className="shrink-0 text-[var(--color-text-muted)]" />
           <span className="truncate">{server.name}</span>
+          {required && <SettingsBadge title={required.description ?? `The plugin needs ${server.name}`}>Required</SettingsBadge>}
         </span>
       }
+      action={required?.state === 'error' && required.mcpProviderId && needsActions ? <ConnectorTryAgain name={server.name} providerId={required.mcpProviderId} connectors={needsActions.connectors} /> : undefined}
       glyph={health ? <CredentialStatusGlyph health={health} size={12} /> : <span className="w-3 shrink-0" />}
       detail={
         need ? (
@@ -366,6 +387,8 @@ export function PluginRow({
   actions,
   estimate,
   credentials,
+  needs,
+  needsActions,
   onFinishSetup
 }: {
   plugin: PluginPinStatus
@@ -376,6 +399,9 @@ export function PluginRow({
   estimate?: { label: string; tooltip: string | null } | null
   /** Its entry in the agent's `pluginCredentials` (delivered plugins only); absent otherwise. */
   credentials?: LocalAgentPluginCredentials | null
+  /** The repositories and connectors it declares (`plugin-needs:list`); absent for a plugin that declares none. */
+  needs?: PluginNeedsDto | null
+  needsActions?: PluginNeedsActions
   /** Opens the agent's Finish setting up dialog; offered beside a credential slot nothing fills. */
   onFinishSetup?: () => void
 }): React.JSX.Element {
@@ -386,6 +412,10 @@ export function PluginRow({
   const issues: PluginIssue[] = [...pluginIssues(plugin, providers), ...(problem ? [{ tone: 'warning' as const, text: problem, code: PLUGIN_ROW_TEXT.manifestFile }] : [])]
   const missing = pluginMissingCredentials(credentials)
   const missingTitle = missing.map((slot) => `${slot.slot} (${slot.type})${slot.description ? ` — ${slot.description}` : ''}`).join('\n')
+  const repositories = pluginMissingRepositories(needs)
+  // Open, the Repositories group says each one's state: the Needs line keeps to credentials then.
+  const listedRepositories = expanded ? [] : repositories
+  const needsTitle = [missingTitle, ...listedRepositories.map((need) => `${need.role}: ${REPO_STATE_TEXT[need.state]}`)].filter(Boolean).join('\n')
   // Open, a connector says its own problem on its line: the row does not say it again.
   const shownIssues = expanded ? issues.filter((issue) => !issue.part) : issues
   const fact = pluginFact(plugin)
@@ -409,7 +439,7 @@ export function PluginRow({
       source={
         <SettingsBadge title={MARKETPLACE_SKILL_TEXT.fromTitle(plugin.marketplaceName)}>{MARKETPLACE_SKILL_TEXT.from(plugin.marketplaceName)}</SettingsBadge>
       }
-      status={<CredentialStatusGlyph health={pluginHealth(issues, plugin)} />}
+      status={<CredentialStatusGlyph health={pluginHealth(issues, plugin, repositories)} />}
       expandable={{ expanded, onToggle: () => setExpanded((open) => !open) }}
       estimate={estimate}
       muted={off}
@@ -463,7 +493,7 @@ export function PluginRow({
       }
       subline={
         // Off for the agent is the title line's badge, not this line: toggling never grows or shrinks the row.
-        (summary || fact || missing.length > 0) && (
+        (summary || fact || missing.length > 0 || listedRepositories.length > 0) && (
           <div className="-mt-1 px-4 pb-2.5">
             {summary && (
               <p data-plugin-summary className="truncate text-[13px] text-[var(--color-text-secondary)]">
@@ -475,13 +505,14 @@ export function PluginRow({
                 {fact}
               </p>
             )}
-            {missing.length > 0 && (
+            {(missing.length > 0 || listedRepositories.length > 0) && (
               // The Skills row's Needs line itself: the slots as code with their glyphs, +N. Finish setup is the title line's first action.
               <div className="-mx-4 -mb-2.5 mt-1">
                 <SlotNeedsLine
                   dataAttr="data-plugin-credentials"
                   slots={missing}
-                  title={missingTitle}
+                  title={needsTitle}
+                  others={listedRepositories.map((need) => ({ name: need.role, label: REPO_STATE_TEXT[need.state] }))}
                 />
               </div>
             )}
@@ -522,6 +553,8 @@ export function PluginRow({
                     provider={providers?.find((p) => p.id === server.mcpProviderId) ?? null}
                     disabled={partsLocked}
                     setup={setups[server.name] ?? CLOSED_SETUP}
+                    required={needs?.mcp.find((need) => need.server === server.name)}
+                    needsActions={needsActions}
                     onSetup={(setup) => setSetups((all) => ({ ...all, [server.name]: setup }))}
                     onToggle={() => actions.onSetDisabled({ mcpServers: toggled(offServers, server.name) })}
                   />
@@ -529,6 +562,7 @@ export function PluginRow({
               </ul>
             </section>
           )}
+          {needs && needsActions && <PluginRepositories title={title} needs={needs} actions={needsActions} />}
           {plugin.commands.length > 0 && (
             <p className="text-[13px] text-[var(--color-text)]">
               <span className="mr-1.5 text-[12px] font-medium text-[var(--color-text-muted)]">Commands</span>

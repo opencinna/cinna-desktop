@@ -13,9 +13,9 @@ import { isSkillFinding } from '../../../../shared/kit/findings'
 import { folderReadinessBlocksTurn, missingCredentialSlots, missingCredentialsReason, otherBuildCredentialsReason, sealedByOtherBuild, type LocalAgentDto, type LocalAgentSkillCredential } from '../../../../shared/localAgents'
 import { useFinishSetup, type FinishSetupOpenOptions } from '../agents/local/FinishSetupDialog'
 import type { HelperFlavor } from '../../../../shared/vault/protocol'
-import { useSlotAuthorize, type SlotAuthorizeState } from '../../hooks/useSlotAuthorize'
+import { useSlotAuthorize, type SlotAuthorize, type SlotAuthorizeState } from '../../hooks/useSlotAuthorize'
 import { credentialTypeName } from '../settings/LocalCredentialForm'
-import { isOAuthAuthorizableType, slotSignInKey, slotSignInKeys, type CredentialSetupDto, type OAuthAppDto, type SlotOAuthAction, type SlotOAuthAppsDto } from '../../../../shared/serviceCredentials'
+import { isOAuthAuthorizableType, PLUGIN_SETTLE_PREFIX, pluginSettleKey, slotSignInKey, slotSignInKeys, type CredentialSetupDto, type OAuthAppDto, type SlotOAuthAction, type SlotOAuthAppsDto } from '../../../../shared/serviceCredentials'
 import { useCredentialSetup, useOAuthApps, useSlotOAuthApps } from '../../hooks/useServiceCredentials'
 import { useCredentialsLockStatus } from '../../hooks/useCredentialsLock'
 import { useAccountNotices } from './composerAccountNotices'
@@ -793,6 +793,16 @@ export function openAgentCredentials(agentId: string): void {
   ui.setActiveView('local-agent')
 }
 
+/** The agent page in Settings mode on its Addons tab, where its plugins' connectors are set up. */
+export function openAgentAddons(agentId: string): void {
+  const ui = useUIStore.getState()
+  ui.setAgentPageTabRequest('addons')
+  ui.setActiveLocalAgentId(agentId)
+  ui.setAgentPageMode('settings')
+  ui.setSidebarTab('agents')
+  ui.setActiveView('local-agent')
+}
+
 /** Settings → AI Credentials, where a first credential is added. */
 function openAiCredentialsSettings(): void {
   const ui = useUIStore.getState()
@@ -934,6 +944,51 @@ export interface ComposerNotices {
   notices: ComposerNotice[]
   /** Finish setup, opened from the credentials row; rendered by the composer (it portals). */
   dialog: ReactNode
+  /** What a plugin checklist's credentials step acts through; null without a folder agent. */
+  credentialSetup?: ComposerCredentialSetup | null
+}
+
+/** Finish setup and the agent's OAuth sign-ins, owned by {@link useComposerNotices}. */
+export interface ComposerCredentialSetup {
+  google: SlotAuthorize
+  openFinishSetup: () => void
+}
+
+/**
+ * The credentials step of one plugin's checklist (`usePluginSetup`), said as the skill-credentials
+ * row would: the one slot or how many, with Finish setup, the direct sign-in of a lone OAuth slot,
+ * or the administrator's sentence. Reads only; what it starts is the composer's.
+ */
+export function PluginCredentialStep({ folder, plugin, setup: { google, openFinishSetup }, children }: {
+  folder: LocalAgentDto
+  plugin: string
+  setup: ComposerCredentialSetup
+  children: (content: { text: ReactNode; title?: string; action?: ReactNode }) => ReactNode
+}): React.JSX.Element {
+  const prompted = [pluginSettleKey(plugin)]
+  const missing = skillsLackingCredentials(folder, prompted)[0]?.missing ?? []
+  const candidate = skillOAuthSlot(folder, prompted)
+  const setup = useCredentialSetup(folder.id, candidate !== null)
+  const slotApps = useSlotOAuthApps(folder.id, candidate?.slotKey ?? '', !!setup.data?.oauthAccount && candidate?.type === 'oauth2_app')
+  const direct = directOAuthSlot(candidate, setup.data, slotApps.data)
+  const unserved = unservedOAuthSlot(candidate, setup.data, slotApps.data)
+  const sentence = (code: boolean): string =>
+    missing.length === 1 ? `Needs ${code ? `\`${missing[0].slot}\`` : missing[0].slot}.` : `Needs ${missing.length} credentials.`
+  const said = { text: <FindingText text={sentence(true)} />, title: sentence(false) }
+  if (awaitsOAuthAnswer(candidate, setup.isLoading, slotApps.isLoading)) return <>{children(said)}</>
+  if (unserved) {
+    const { text, title } = unservedNotice(plugin, unserved.slotKey.slice('skill:'.length))
+    return <>{children({ text, title })}</>
+  }
+  if (direct) {
+    const { slot, action, appId } = direct
+    const row = authorizeNotice('plugin-credentials', plugin, {
+      slot, action, state: google.stateOf(slot.slotKey),
+      onAuthorize: () => google.authorize(slot.slotKey, appId), onReopen: () => google.reopen(slot.slotKey)
+    })
+    return <>{children({ text: row.text, title: row.title, action: row.action })}</>
+  }
+  return <>{children({ ...said, action: <NoticeButton onClick={() => openFinishSetup()}><KeyRound size={12} aria-hidden="true" />Finish setup</NoticeButton> })}</>
 }
 
 /**
@@ -947,6 +1002,18 @@ export function useDropSettledPrompts(folder: LocalAgentDto | null, prompted: re
     const done = prompted.filter((name) => !lacking.has(name))
     if (done.length) useSkillCredentialPromptStore.getState().drop(folder.id, done)
   }, [folder, prompted])
+}
+
+/** The agent's plugins that declare repositories or MCP servers, whose credentials their checklist tells. */
+export interface PluginChecklists {
+  plugins: readonly string[]
+  /** Not read yet: no plugin is prompted for until it is, so the row never turns into a checklist. */
+  loading: boolean
+}
+
+function withoutChecklistPlugins(prompted: readonly string[] | undefined, checklists: PluginChecklists | null): readonly string[] | undefined {
+  if (!prompted || !checklists) return prompted
+  return prompted.filter((key) => !(key.startsWith(PLUGIN_SETTLE_PREFIX) && (checklists.loading || checklists.plugins.includes(key.slice(PLUGIN_SETTLE_PREFIX.length)))))
 }
 
 /** The rows {@link useComposerNotices} has gathered, before it puts them in order. */
@@ -1031,11 +1098,15 @@ export function assembleNoticeRows(parts: NoticeRowParts): ComposerNotice[] {
  * non-blocking `invalid` by the findings row), and takes over its id so Send's
  * `aria-describedby` still names a line on screen.
  *
+ * A plugin that has a setup checklist (`pluginChecklists`) tells its missing credentials there, and
+ * never in the skill-credentials row.
+ *
  * Finish setup is owned here, so by the composer (which outlives the click),
  * and opens only when clicked: the agent page answers team library requests.
  */
 export function useComposerNotices(target: AgentData | null, readiness: ComposerReadiness, reasonId: string, draftKey: string | null = null, turnRunning = false,
-  tellAgent: ((text: string) => void) | null = null, chat: { id: string | null; sending: boolean } | null = null): ComposerNotices {
+  tellAgent: ((text: string) => void) | null = null, chat: { id: string | null; sending: boolean } | null = null,
+  pluginChecklists: PluginChecklists | null = null): ComposerNotices {
   const folder = useComposerFolder(target)
   const folderId = folder?.id ?? null
   const runtimeConflict = useRuntimeConflictRow(folder, turnRunning)
@@ -1055,8 +1126,9 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   // Credentials Lock round 2: what it protected on its own, or could not; Tell the agent sends through the composer.
   const credentialsProtection = useCredentialsProtectionNotice(folder, tellAgent)
   const { data: providers } = useProviders()
-  const prompted = useSkillCredentialPromptStore((s) => (folderId ? s.prompts[folderId] : undefined))
-  useDropSettledPrompts(folder, prompted)
+  const raised = useSkillCredentialPromptStore((s) => (folderId ? s.prompts[folderId] : undefined))
+  useDropSettledPrompts(folder, raised)
+  const prompted = withoutChecklistPlugins(raised, pluginChecklists)
   // One missing OAuth slot is authorized from the row itself, as main judges it (`setupState`): only
   // with an account to authorize in, and Reconnect where the dialog says Reconnect. Until main has
   // answered, and without an account, the row stays Finish setup, whose dialog says to sign in.
@@ -1116,7 +1188,8 @@ export function useComposerNotices(target: AgentData | null, readiness: Composer
   })
   return {
     notices,
-    dialog: <>{finishSetup.dialog}{accounts.prompt}</>
+    dialog: <>{finishSetup.dialog}{accounts.prompt}</>,
+    credentialSetup: folder ? { google, openFinishSetup: () => finishSetup.open() } : null
   }
 }
 

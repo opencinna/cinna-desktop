@@ -45,6 +45,8 @@ function mcpNeedOf(need: PluginMcpNeed, standing: { status: PluginServerStatus; 
   if (step) return { ...base, ...row, state: 'needs_sign_in', step }
   const connection = status.mcpProviderId ? mcpManager.getConnection(status.mcpProviderId) : undefined
   if (connection?.status === 'error') return { ...base, ...row, state: 'error', message: (connection.error || PLUGIN_NEEDS_TEXT.connectFailed).slice(0, MAX_MESSAGE) }
+  // Connecting or waiting for the person's authorization: not known to be ready yet, though nothing is asked either.
+  if (status.mcpProviderId && (mcpManager.connecting(status.mcpProviderId) !== undefined || connection?.status === 'awaiting-auth')) return { ...base, ...row, state: 'ready', pending: true }
   return { ...base, ...row, state: 'ready' }
 }
 
@@ -101,6 +103,7 @@ export const pluginNeedsService = {
         ...(title ? { title } : {}),
         entryUuid: plugin.pin.entry_uuid,
         canChoose: access === 'ok',
+        ...(access === 'access_unknown' ? { chooseUnknown: true as const } : {}),
         mcp: plugin.tree!.mcp.map((need) => mcpNeedOf(need, servers?.get(need.server))),
         repositories: repositories.filter((item) => item.plugin === plugin).map((item) => item.dto)
       }

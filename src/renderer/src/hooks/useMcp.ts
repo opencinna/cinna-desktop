@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ADDON_CONTEXT_ESTIMATE_KEY, addonPluginStatusKey } from './useAddonDirectory'
+import { PLUGIN_NEEDS_KEY, pluginNeedsKey } from './usePluginNeeds'
 import { createLogger } from '../stores/logger.store'
 
 const onDemandLog = createLogger('on-demand-mcp')
@@ -67,6 +68,8 @@ export function useUpsertMcpProvider() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['mcp-providers'] })
+      // A connector turned on or off, or given its key: what a plugin still needs of it.
+      queryClient.invalidateQueries({ queryKey: PLUGIN_NEEDS_KEY })
     }
   })
 }
@@ -247,6 +250,7 @@ function useAgentMcpMutation(
       call(agentId, mcpProviderId),
     onSuccess: (_data, { agentId, mcpProviderId }) => {
       queryClient.invalidateQueries({ queryKey: ['agent-mcp', agentId] })
+      queryClient.invalidateQueries({ queryKey: pluginNeedsKey(agentId) })
       queryClient.invalidateQueries({ queryKey: ['mcp-agents-using', mcpProviderId] })
       // The addon directory and a kit agent's manifest connectors (`mcp_servers[]`, which a detach drops) follow the link.
       queryClient.invalidateQueries({ queryKey: ['addons'] })

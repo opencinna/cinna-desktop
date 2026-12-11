@@ -15,17 +15,18 @@ export function githubValue<T>(result: GithubResult<T>): T {
 
 /**
  * The active profile's GitHub sign-in, coverage, device flow and needs, re-read whenever main
- * publishes `github:changed` (for any profile: the query is the active one's anyway).
+ * publishes `github:changed` (for any profile: the query is the active one's anyway). `enabled`
+ * false: reads and listens to nothing.
  */
-export function useGithubStatus() {
+export function useGithubStatus(enabled = true) {
   const userId = useAuthStore((s) => s.currentUser?.id)
   const queryClient = useQueryClient()
-  useEffect(() => window.api.github.onChanged(() => {
+  useEffect(() => enabled ? window.api.github.onChanged(() => {
     void queryClient.invalidateQueries({ queryKey: GITHUB_KEY })
-  }), [queryClient])
+  }) : undefined, [queryClient, enabled])
   return useQuery({
     queryKey: [...GITHUB_KEY, 'status', userId],
-    enabled: !!userId,
+    enabled: enabled && !!userId,
     queryFn: async (): Promise<GithubStatusDto> => githubValue(await window.api.github.status())
   })
 }

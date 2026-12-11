@@ -13,6 +13,7 @@ import { INBOX_QUERY_KEY } from './useInbox'
 import { LOCAL_AGENTS_KEY, localAgentKey } from './useLocalAgents'
 import { readCatalogItemsFromCache } from './useCatalog'
 import { marketplaceSkillStatusKey } from './useMarketplaceSkills'
+import { PLUGIN_NEEDS_KEY, pluginNeedsKey } from './usePluginNeeds'
 
 /**
  * The addon directory of one folder agent (`window.api.addons`): every skill
@@ -25,6 +26,13 @@ import { marketplaceSkillStatusKey } from './useMarketplaceSkills'
  * callback: they must run even when the picker that asked has gone (a
  * TanStack mutate-level callback is dropped on unmount).
  */
+
+/** Keep the policy a directory answer carried; a changed one may block (or free) a connector a plugin needs. */
+function storeAddonPolicy(queryClient: QueryClient, profileId: string | null, policy: AddonPolicy): void {
+  const before = queryClient.getQueryData<AddonPolicy>(addonPolicyKey(profileId))
+  queryClient.setQueryData(addonPolicyKey(profileId), policy)
+  if (before && JSON.stringify(before) !== JSON.stringify(policy)) void queryClient.invalidateQueries({ queryKey: PLUGIN_NEEDS_KEY })
+}
 
 /** Every query of this module. */
 export const ADDONS_KEY = ['addons'] as const
@@ -65,6 +73,7 @@ export function refreshAfterAddonChange(queryClient: QueryClient, agentId: strin
   void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
   void queryClient.invalidateQueries({ queryKey: marketplaceSkillStatusKey(agentId) })
   void queryClient.invalidateQueries({ queryKey: ['agent-mcp', agentId] })
+  void queryClient.invalidateQueries({ queryKey: pluginNeedsKey(agentId) })
   void queryClient.invalidateQueries({ queryKey: ['mcp-providers'] })
   void queryClient.invalidateQueries({ queryKey: ['mcp-agents-using'] })
   // The composer's `/` list carries the agent's plugin commands (and Run again reads it).
@@ -90,7 +99,7 @@ export function useAddonDirectory(agentId: string | null, options: { enabled?: b
       refreshed.current = true
       const result = await window.api.addons.directory(agentId as string, refresh ? { refresh: true } : {})
       if (!result.ok) throw new AddonDirectoryReadError(result.code, result.message)
-      queryClient.setQueryData(addonPolicyKey(profileId), result.policy)
+      storeAddonPolicy(queryClient, profileId, result.policy)
       return result
     },
     enabled: !!agentId && options.enabled !== false,
@@ -111,7 +120,7 @@ export function useRefreshAddonDirectory(agentId: string): () => Promise<unknown
       queryFn: async () => {
         const result = await window.api.addons.directory(agentId, { refresh: true })
         if (!result.ok) throw new AddonDirectoryReadError(result.code, result.message)
-        queryClient.setQueryData(addonPolicyKey(profileId), result.policy)
+        storeAddonPolicy(queryClient, profileId, result.policy)
         return result
       },
       staleTime: 0
@@ -341,6 +350,8 @@ export function useSetAgentAddonOff() {
     // asked value never flicks back for a moment; the rest (the plugin status may ask the marketplace) follow.
     onSettled: async (_result, _error, { agentId }) => {
       void queryClient.invalidateQueries({ queryKey: addonPluginStatusKey(agentId) })
+      // A switched-off connector or plugin leaves nothing to set up; no push says so.
+      void queryClient.invalidateQueries({ queryKey: pluginNeedsKey(agentId) })
       void queryClient.invalidateQueries({ queryKey: addonContextEstimateKey(agentId) })
       void queryClient.invalidateQueries({ queryKey: ['agent-mcp', agentId] })
       void queryClient.invalidateQueries({ queryKey: ['mcp-providers'] })

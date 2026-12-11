@@ -35,6 +35,7 @@ import { useAppSettingsWatch } from './hooks/useAppSettings'
 import { useSharingWatch } from './hooks/useSharing'
 import { useCatalogItemsWatch } from './hooks/useCatalog'
 import { useSkillCredentialsWatch } from './hooks/useServiceCredentials'
+import { usePluginNeedsWatch } from './hooks/usePluginNeeds'
 import { useEngineWatch } from './hooks/useEngine'
 import { useRuntimeSetupWatch } from './hooks/useRuntimeSetup'
 import { useAppShortcuts } from './hooks/useAppShortcuts'
@@ -162,6 +163,8 @@ function Shell(): React.JSX.Element {
   useCatalogItemsWatch()
   // Skill slots main fills in the background after a catalog skill is added or updated.
   useSkillCredentialsWatch()
+  // What the agents' plugins need set up (repositories, connectors) moves with GitHub, the connectors and the folders.
+  usePluginNeedsWatch()
   // The engine's slow transitions — a first-use download, a crash between two
   // turns — happen while nobody is watching a particular screen, so the
   // subscription is here rather than in the card that renders the state.

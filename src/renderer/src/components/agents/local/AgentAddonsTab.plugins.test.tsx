@@ -721,3 +721,82 @@ describe('AgentAddonsTab — per-agent switches', () => {
   })
 })
 
+describe('AgentAddonsTab: a plugin’s repositories and required connectors', () => {
+  const repo = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    role: 'specs', declaredUrl: null, url: null, chosen: true, ownerHint: null, owner: null, name: null, access: 'read', description: null, state: 'needs_choice', ...over
+  })
+  const chosen = { url: 'https://github.com/acme/specs', owner: 'acme', name: 'specs' }
+  const openAccess = vi.fn(async () => ({ ok: true, value: null }))
+  const signIn = vi.fn(async () => ({ ok: true, value: {} }))
+  const connect = vi.fn(async () => ({ success: true }))
+  /** One quiet plugin whose declared needs main answers with; `account`: the GitHub sign-in. */
+  function declare(needs: Record<string, unknown>, account: string | null = 'connected'): void {
+    plugins = [pin({ mcpServers: [{ name: 'ledger', transport: 'stdio', disabled: false, mcpProviderId: 'p-ledger' }] })]
+    Object.assign(window.api as unknown as Record<string, unknown>, {
+      pluginNeeds: { list: async () => ({ ok: true, value: [{ plugin: 'ledger-tools', entryUuid: 'e-ledger', canChoose: true, mcp: [], repositories: [], ...needs }] }) },
+      github: {
+        status: async () => ({ ok: true, value: { account: account ? { login: 'me', state: account, coverage: [], coverageFetchedAt: 1 } : null, device: null, needs: [], dismissed: [] } }),
+        onChanged: () => () => {}, openAccess, signIn, checkAgain: vi.fn(), listRepos: async () => ({ ok: true, value: { repos: [], truncated: false } })
+      }
+    })
+    ;(window.api as unknown as { mcp: Record<string, unknown> }).mcp.connect = connect
+    useAuthStore.getState().setCurrentUser({ id: 'alice', type: 'cinna_user', username: 'alice', displayName: 'Alice', hasPassword: false, cinnaServerUrl: 'https://core.test' } as never)
+  }
+  const line = async (role: string): Promise<HTMLElement> => {
+    const plugin = await row()
+    fireEvent.click(within(plugin).getAllByRole('button', { expanded: false })[0])
+    await waitFor(() => expect(plugin.querySelector(`[data-plugin-repository="${role}"]`)).toBeTruthy())
+    return plugin.querySelector<HTMLElement>(`[data-plugin-repository="${role}"]`)!
+  }
+
+  it('collapsed, names what is left on the Needs line and counts as a problem', async () => {
+    declare({ repositories: [repo(), repo({ role: 'site', state: 'ready', chosen: false, ...chosen })] })
+    renderTab()
+    const plugin = await row()
+    await waitFor(() => expect(plugin.querySelector('[data-plugin-credentials]')?.textContent).toBe('Needsspecs'))
+    expect(within(plugin).getAllByLabelText(/Not chosen yet/).length).toBeGreaterThan(0)
+  })
+
+  it('expanded, opens the picker to choose one, and to change the chosen one', async () => {
+    declare({ repositories: [repo(), repo({ role: 'site', state: 'ready', ...chosen })] })
+    renderTab()
+    const specs = await line('specs')
+    expect(specs.textContent).toContain('Not chosen yet')
+    const site = document.querySelector<HTMLElement>('[data-plugin-repository="site"]')!
+    expect(site.textContent).toContain('acme/specs')
+    fireEvent.click(within(site).getByRole('button', { name: 'Change the site repository' }))
+    expect(await screen.findByRole('dialog', { name: 'Choose the site repository' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(within(specs).getByRole('button', { name: 'Choose the specs repository' }))
+    expect(await screen.findByRole('dialog', { name: 'Choose the specs repository' })).toBeTruthy()
+  })
+
+  it('opens GitHub for access, and tries a required connector that failed again', async () => {
+    declare({ mcp: [{ server: 'ledger', description: 'Books', state: 'error', message: 'x', mcpProviderId: 'p-ledger' }], repositories: [repo({ state: 'needs_access', ...chosen })] })
+    renderTab()
+    const specs = await line('specs')
+    fireEvent.click(within(specs).getByRole('button', { name: 'Allow access' }))
+    expect(openAccess).toHaveBeenCalledWith('acme')
+    expect(screen.getByText('Required').title).toBe('Books')
+    fireEvent.click(screen.getByRole('button', { name: 'Try ledger again' }))
+    expect(connect).toHaveBeenCalledWith('p-ledger')
+  })
+
+  it('signed out, one sign-in under the lines; nothing is chosen before it', async () => {
+    declare({ repositories: [repo(), repo({ role: 'shop', chosen: false, state: 'needs_sign_in', ...chosen })] }, null)
+    renderTab()
+    const specs = await line('specs')
+    await waitFor(() => expect(within(specs).getByRole('button', { name: 'Choose the specs repository' }).getAttribute('aria-disabled')).toBe('true'))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in to GitHub' }))
+    await waitFor(() => expect(signIn).toHaveBeenCalledTimes(1))
+  })
+
+  it('on an agent shared to use only, the choice is its owner’s and nothing is left to do', async () => {
+    declare({ canChoose: false, repositories: [repo(), repo({ role: 'site', state: 'ready', ...chosen })] })
+    renderTab()
+    const specs = await line('specs')
+    expect(specs.textContent).toContain('The agent’s owner chooses it')
+    expect(screen.queryByRole('button', { name: /the (specs|site) repository/ })).toBeNull()
+    expect(document.querySelector('[data-plugin-credentials]')).toBeNull()
+  })
+})

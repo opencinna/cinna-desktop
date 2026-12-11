@@ -46,6 +46,10 @@ import {
   useSetPluginDisabled,
   useUpdatePlugin
 } from '../../../hooks/useAddonDirectory'
+import { useGithubCheckOnFocus, useGithubSignIn, useGithubStatus } from '../../../hooks/useGithub'
+import { githubSignInState, useConnectorRuns, useOpenRepoAccess, usePluginNeeds } from '../../../hooks/usePluginNeeds'
+import type { PluginNeedsDto } from '../../../../../shared/pluginNeeds'
+import { useRepositoryPicker } from './RepositoryPickerDialog'
 import type { AddonMcpRequirement, AddonRef } from '../../../../../shared/addons/directory'
 import { RequirementRow, type RequirementRowActions } from './RequirementRow'
 import { mcpOffKey, pluginOffKey } from '../../../../../shared/addons/agentOff'
@@ -116,10 +120,15 @@ export function connectorOff(item: AddonListItem, off: ReadonlySet<string> | und
   return item.kind === 'mcp' && !!off?.has(mcpOffKey(item.provider.id))
 }
 
+/** A plugin's declared repositories and connectors, by its pin; null for one that declares none. */
+function needsOf(needs: readonly PluginNeedsDto[] | undefined, plugin: PluginPinStatus): PluginNeedsDto | null {
+  return needs?.find((entry) => entry.plugin === plugin.name) ?? null
+}
+
 /** Whether a row counts toward the tab badge's problems: a connector sessions run without, a skill with an issue, a plugin with a problem — never one turned off for the agent. */
-function isProblem(item: AddonListItem, providers: readonly McpProviderData[] | undefined, off: ReadonlySet<string> | undefined, pluginCredentials?: readonly LocalAgentPluginCredentials[]): boolean {
+function isProblem(item: AddonListItem, providers: readonly McpProviderData[] | undefined, off: ReadonlySet<string> | undefined, pluginCredentials?: readonly LocalAgentPluginCredentials[], needs?: readonly PluginNeedsDto[]): boolean {
   if (item.kind === 'requirement') return true
-  if (item.kind === 'plugin') return pluginHasProblem(item.plugin, providers, pluginCredentials?.find((entry) => entry.entryUuid === item.plugin.entryUuid))
+  if (item.kind === 'plugin') return pluginHasProblem(item.plugin, providers, pluginCredentials?.find((entry) => entry.entryUuid === item.plugin.entryUuid), needsOf(needs, item.plugin))
   if (connectorOff(item, off)) return false
   return item.kind === 'mcp' ? mcpProblem(item.provider) !== null : needsAttention(item.skill)
 }
@@ -148,10 +157,11 @@ export function useAddonsBadge(
   const { data: pluginStatus } = useAddonPluginStatus(agentId, { enabled: agentSkills !== undefined })
   const { data: requirements } = useAddonMcpRequirements(agentSkills !== undefined ? agentId : null)
   const { data: off } = useAgentAddonOff(agentId)
+  const { data: needs } = usePluginNeeds(agentSkills !== undefined ? agentId : null)
   const items = addonListItems(ids, providers, agentSkills, pluginsOf(pluginStatus), requirements?.items)
   return {
     count: items.length,
-    problems: items.filter((item) => isProblem(item, providers, off, pluginCredentials)).length,
+    problems: items.filter((item) => isProblem(item, providers, off, pluginCredentials, needs)).length,
     skills: items.filter((item) => item.kind === 'skill').length
   }
 }
@@ -252,6 +262,15 @@ export function AgentAddonsTab({
   const pluginStatus = useAddonPluginStatus(agent.id, { enabled: agent.skills !== undefined })
   // The connectors the manifest names (`mcp_servers[]`), as this computer meets them; a kit agent only.
   const requirements = useAddonMcpRequirements(agent.skills !== undefined ? agent.id : null)
+  // What the plugins need besides credentials, and what answers it, owned here like the other verbs.
+  const pluginNeeds = usePluginNeeds(agent.skills !== undefined ? agent.id : null)
+  const needs = pluginNeeds.data
+  const github = useGithubStatus((needs ?? []).some((entry) => entry.repositories.length > 0)).data
+  const githubSignIn = useGithubSignIn(github)
+  const repoAccess = useOpenRepoAccess()
+  const connectors = useConnectorRuns()
+  const repositoryPicker = useRepositoryPicker(agent.id)
+  useGithubCheckOnFocus((needs ?? []).some((entry) => entry.repositories.some((repo) => repo.state === 'needs_access')))
   const setPluginDisabled = useSetPluginDisabled()
   const updatePlugin = useUpdatePlugin()
   const removeAddon = useRemoveAddon()
@@ -553,7 +572,7 @@ export function AgentAddonsTab({
     // Turned off for the agent: nothing of it runs, so it does not need attention.
     if (connectorOff(item, offKeys)) return false
     if (item.kind === 'mcp') return mcpProblem(item.provider) !== null
-    if (item.kind === 'plugin') return pluginNeedsAttention(item.plugin, providers, agent.pluginCredentials?.find((entry) => entry.entryUuid === item.plugin.entryUuid))
+    if (item.kind === 'plugin') return pluginNeedsAttention(item.plugin, providers, agent.pluginCredentials?.find((entry) => entry.entryUuid === item.plugin.entryUuid), needsOf(needs, item.plugin))
     const skill = item.skill
     if (needsAttention(skill) || skill.updatable) return true
     const status = skill.source === 'marketplace' ? statusOf(skill) : null
@@ -562,7 +581,7 @@ export function AgentAddonsTab({
   // Needs attention first (setup, update, unavailable, not connected), then by name — decided when
   // the tab opens and when an add or a remove changes what is listed, never while the user works a
   // row: a toggle, an update or a connect does not move the row from under the pointer (rule 1).
-  const sorted = useFrozenOrder(items, attention, marketplaceStatus.data !== undefined)
+  const sorted = useFrozenOrder(items, attention, marketplaceStatus.data !== undefined && !pluginNeeds.isLoading)
   const kinds = KIND_ORDER.filter((kind) => items.some((item) => addonItemKind(item) === kind))
   const filtering = items.length > ADDON_FILTER_THRESHOLD && kinds.length > 1
   const filter = filtering && kinds.includes(kindFilter as AddonKind) ? kindFilter : 'all'
@@ -664,6 +683,15 @@ export function AgentAddonsTab({
                     actions={pluginActionsFor(item.plugin)}
                     estimate={estimateOf(pluginOffKey(item.plugin.name))}
                     credentials={agent.pluginCredentials?.find((entry) => entry.entryUuid === item.plugin.entryUuid) ?? null}
+                    needs={needsOf(needs, item.plugin)}
+                    needsActions={{
+                      signIn: githubSignIn,
+                      github: githubSignInState(github),
+                      onChoose: (need) => repositoryPicker.open(item.plugin.name, need),
+                      onAllowAccess: repoAccess.open,
+                      allowError: repoAccess.error,
+                      connectors
+                    }}
                     onFinishSetup={onFinishSetup}
                   />
                 ) : item.kind === 'requirement' ? (
@@ -733,6 +761,7 @@ export function AgentAddonsTab({
           onClose={() => setPeopleOf(null)}
         />
       )}
+      {repositoryPicker.dialog}
       {picking && (
         <AddonPicker
           initial={picking.initial}

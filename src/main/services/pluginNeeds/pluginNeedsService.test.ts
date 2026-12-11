@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const at = vi.hoisted(() => ({
   plugins: [] as unknown[], standings: new Map<unknown, Map<string, unknown>>(), access: 'ok', kit: { rootId: 'r', dir: '/agent' } as unknown,
-  vault: new Set<string>(), connections: {} as Record<string, unknown>,
+  vault: new Set<string>(), connections: {} as Record<string, unknown>, attempts: new Set<string>(),
   states: vi.fn(async (_user: string | null, repos: readonly unknown[]): Promise<unknown[]> => repos.map(() => ({ state: 'ready' }))),
   offAsked: [] as unknown[]
 }))
@@ -12,7 +12,7 @@ vi.mock('../../logger/logger', () => ({ createLogger: () => ({ debug: () => {}, 
 vi.mock('../../auth/scope', () => ({ getProfileScopeUserId: () => 'profile' }))
 vi.mock('../../db/agentAddonOff', () => ({ pluginsOffFor: () => new Set(['off-plugin']) }))
 vi.mock('../../kit/manifestIo', () => ({ manifestPath: (dir: string) => dir, readManifest: () => ({}) }))
-vi.mock('../../mcp/manager', () => ({ mcpManager: { getConnection: (id: string) => at.connections[id] } }))
+vi.mock('../../mcp/manager', () => ({ mcpManager: { getConnection: (id: string) => at.connections[id], connecting: (id: string) => (at.attempts.has(id) ? Promise.resolve({}) : undefined) } }))
 vi.mock('../../vault/isVaultAgent', () => ({ isVaultAgent: (id: string) => at.vault.has(id) }))
 vi.mock('../catalogSkillService', () => ({ locateKit: () => at.kit, changeability: async () => at.access }))
 vi.mock('../catalogSkillUpdates', () => ({ activeListing: () => null }))
@@ -39,7 +39,7 @@ const jira = async (value: unknown): Promise<unknown> => {
 
 beforeEach(() => {
   at.plugins = []; at.standings = new Map(); at.access = 'ok'; at.kit = { rootId: 'r', dir: '/agent' }
-  at.vault.clear(); at.connections = {}; at.offAsked = []
+  at.vault.clear(); at.connections = {}; at.attempts.clear(); at.offAsked = []
   at.states.mockReset().mockImplementation(async (_user, repos) => repos.map(() => ({ state: 'ready' })))
 })
 
@@ -82,10 +82,29 @@ describe('forAgent', () => {
 
   it('an agent shared to use only is not this person’s to choose for', async () => {
     at.plugins = [plugin({ repositories: [chosen] })]
-    for (const access of ['read_only', 'access_unknown']) {
-      at.access = access
-      expect((await pluginNeedsService.forAgent('user', 'agent'))[0].canChoose).toBe(false)
-    }
+    at.access = 'read_only'
+    expect((await pluginNeedsService.forAgent('user', 'agent'))[0]).not.toHaveProperty('chooseUnknown')
+    expect((await pluginNeedsService.forAgent('user', 'agent'))[0].canChoose).toBe(false)
+  })
+
+  it('an agent whose listing is not read yet is neither the person’s to choose for nor the owner’s', async () => {
+    at.plugins = [plugin({ repositories: [chosen] })]
+    at.access = 'access_unknown'
+    expect((await pluginNeedsService.forAgent('user', 'agent'))[0]).toMatchObject({ canChoose: false, chooseUnknown: true })
+    at.access = 'ok'
+    expect((await pluginNeedsService.forAgent('user', 'agent'))[0]).not.toHaveProperty('chooseUnknown')
+  })
+
+  it('a connector that is connecting or waiting for its sign-in is not said to be ready', async () => {
+    const base = { server: 'jira', description: 'Tickets', mcpProviderId: 'm1' }
+    at.connections.m1 = { status: 'disconnected' }
+    at.attempts.add('m1')
+    expect(await jira(standing({ mcpProviderId: 'm1' }))).toEqual({ ...base, state: 'ready', pending: true })
+    at.attempts.clear()
+    at.connections.m1 = { status: 'awaiting-auth' }
+    expect(await jira(standing({ mcpProviderId: 'm1' }))).toEqual({ ...base, state: 'ready', pending: true })
+    at.connections.m1 = { status: 'connected' }
+    expect(await jira(standing({ mcpProviderId: 'm1' }))).toEqual({ ...base, state: 'ready' })
   })
 
   it('judges a server by its switch, the policy, its step, then its connection', async () => {

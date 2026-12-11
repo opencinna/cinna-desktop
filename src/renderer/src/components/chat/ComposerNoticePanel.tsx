@@ -79,6 +79,8 @@ export interface ComposerNotice {
    * chevron), never a text link on the line (ux_rules rule 20).
    */
   detailsName?: string
+  /** The details are open when the row appears (a checklist's steps); read once, the toggle is the user's from then on. */
+  detailsOpen?: boolean
 }
 
 /** A composer notice's ×, shared by the panel's rows and the cache-expiry strip. */
@@ -208,7 +210,8 @@ export function ComposerNoticePanel({ notices, leaving: panelLeaving = false, on
       className={`composer-notice-panel relative mx-3 -mb-3 rounded-t-xl pb-3 ${panelLeaving ? 'composer-notice-panel-leave' : ''}`}
       onAnimationEnd={(e) => { if (e.target === e.currentTarget && e.animationName === 'composer-notice-sink') onPanelLeft?.() }}>
       <span aria-hidden="true" className="composer-notice-border" />
-      <ul className="relative divide-y divide-[var(--color-border)]/50">
+      {/* Capped to the window: a panel of many rows scrolls inside, so the box under it is never pushed off a short window. */}
+      <ul className="relative max-h-[40vh] divide-y divide-[var(--color-border)]/50 overflow-y-auto">
         {rows.map(({ notice, leaving: isLeaving }) => (
           <NoticeRow key={notice.key} notice={notice} unfold={shownRef.current} leaving={isLeaving} onLeft={onLeft} />
         ))}
@@ -224,12 +227,15 @@ function NoticeRow({ notice, unfold, leaving, onLeft }: {
   leaving: boolean
   onLeft: (key: string) => void
 }): React.JSX.Element {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(notice.detailsOpen ?? false)
+  // Details open from the start leave the line as it is (one line) until the user's own toggle.
+  const [toggled, setToggled] = useState(false)
   // Details folding up: the sentence stays unclamped until they have gone.
   const [closing, setClosing] = useState(false)
   const closingTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (closingTimer.current !== null) clearTimeout(closingTimer.current) }, [])
   const toggleDetails = (): void => {
+    setToggled(true)
     if (closingTimer.current !== null) clearTimeout(closingTimer.current)
     closingTimer.current = null
     if (!open) {
@@ -254,7 +260,7 @@ function NoticeRow({ notice, unfold, leaving, onLeft }: {
   // thing the user opened it to read (ux_rules rule 20). This growth is the
   // user's own click, not the row reflowing under them, so rule 1 (and a
   // single-line row's promise never to grow a line by itself) still holds.
-  const wrapped = hasDetails && (open || closing)
+  const wrapped = hasDetails && (open || closing) && (toggled || !notice.detailsOpen)
   const clamp = wrapped ? 'break-words' : notice.singleLine ? 'truncate' : 'line-clamp-2 break-words'
   return (
     <li className={`px-3 py-2 ${motion}`} inert={leaving || undefined} aria-hidden={leaving || undefined}

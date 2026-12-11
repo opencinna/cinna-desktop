@@ -68,13 +68,15 @@ import { PastedTextPreviewModal } from './PastedTextPreviewModal'
 import { ComposerPlusMenu, type PlusModeMenu } from './ComposerPlusMenu'
 import { AgentPickerModal } from '../agents/AgentPickerModal'
 import { NotePreviewModal } from '../notes/NotePreviewModal'
-import { useActiveSessionNotices, useComposerNotices, useComposerReadiness, usePlainChatLoginEngine } from './ComposerReadiness'
+import { useActiveSessionNotices, useComposerFolder, useComposerNotices, useComposerReadiness, usePlainChatLoginEngine } from './ComposerReadiness'
 import { useVaultAvailability, useVaultStatus, useVaultTouch } from '../../hooks/useVault'
 import { vaultOtherChatNotice } from './VaultOtherChatNotice'
 import { useProcessWaitNotice } from './composerRunModelNotices'
 import { ComposerNoticePanel, useNoticePanelPresence, type ComposerNotice } from './ComposerNoticePanel'
 import { useComposerSendError, useComposerTargetStream } from './useComposerTarget'
 import { useGithubNotices } from './composerGithubNotices'
+import { setupWaitingSince, usePluginSetup } from './composerPluginSetup'
+import { usePluginNeeds } from '../../hooks/usePluginNeeds'
 import { useSkillLinkNotice } from './SkillLinkNotice'
 import { useGuidedBuildNotice } from './GuidedBuildNotice'
 import { skillLinkChatKey, useSkillLinkOfferStore } from '../../stores/skillLinkOffer.store'
@@ -1305,8 +1307,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   // optimistic bubble, which stands until the message's own row (or a refusal).
   const userRows = chatData?.messages?.filter((message) => message.role === 'user').length ?? 0
   const sentUnseen = useChatStore((s) => s.activeChatId === chatId && s.pendingUserMessage !== null && userRows <= s.pendingUserMessage.baselineUserCount)
-  const { notices: readinessNotices, dialog: finishSetupDialog } = useComposerNotices(directTarget, readiness, readinessReasonId, draftKey, isStreaming, tellAgent,
-    { id: chatId, sending: sending || (chatId !== null && sentUnseen) })
+  // What the agent's plugins need besides credentials: only a kit agent outside a vault gets plugins.
+  const setupFolder = useComposerFolder(directTarget)
+  const pluginNeeds = usePluginNeeds(setupFolder && !setupFolder.vault && setupFolder.skills ? setupFolder.id : null)
+  const messageOnItsWay = sending || (chatId !== null && sentUnseen)
+  const { notices: readinessNotices, dialog: finishSetupDialog, credentialSetup } = useComposerNotices(directTarget, readiness, readinessReasonId, draftKey, isStreaming, tellAgent,
+    { id: chatId, sending: messageOnItsWay },
+    { plugins: pluginNeeds.data?.map((need) => need.plugin) ?? [], loading: pluginNeeds.isLoading })
   // This chat's turn cannot start until another chat's lets go of the agent's process.
   const processWaitNotice = useProcessWaitNotice(chatId, isStreaming)
   // Only on the new-chat screen, before the session exists: each picked agent
@@ -1324,11 +1331,25 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   // Continue, which sends its fixed message on the composer's own send (a refused agent sends nothing).
   const githubNotices = useGithubNotices(chatId, directTarget?.id ?? null,
     (text) => (blocksSendRef.current ? false : composer.submit(text)))
+  // One checklist per plugin that still needs a repository, a connector or a credential set up, and
+  // "is ready" + Continue once it does not.
+  const setupBusy = isStreaming || messageOnItsWay
+  const waiting = useMemo(
+    () => (chatId === null || setupBusy ? null : setupWaitingSince(chatData?.messages, { agentId: setupFolder?.id ?? null, rootAgentId: chatData?.agentId ?? null })),
+    [chatId, setupBusy, chatData?.messages, chatData?.agentId, setupFolder?.id]
+  )
+  const pluginSetup = usePluginSetup({
+    chatId, folder: setupFolder, needs: pluginNeeds.data, credentialSetup: credentialSetup ?? null, waiting, busy: setupBusy,
+    awaitingSignIn: (id) => allMcps?.find((provider) => provider.id === id)?.status === 'awaiting-auth',
+    send: (text) => (blocksSendRef.current ? false : composer.submit(text))
+  })
   const notices = [
     ...(guidedBuildNotice ? [guidedBuildNotice] : []),
     ...(skillLinkNotice ? [skillLinkNotice] : []),
     // Unlocking or logging in would not let this chat send: the row that does is the only one.
-    ...(vaultOtherChat ? [vaultOtherChat] : [...readinessNotices, ...githubNotices]),
+    // A GitHub row that says what a checklist's step says waits while that step is on screen.
+    ...(vaultOtherChat ? [vaultOtherChat]
+      : [...readinessNotices, ...pluginSetup.notices, ...githubNotices.filter((row) => !pluginSetup.hiddenKeys.has(row.key))]),
     ...sessionNotices,
     ...(processWaitNotice ? [processWaitNotice] : []),
     // The caller's rows last, nearest the box (the task page's strip).
@@ -2681,6 +2702,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           : cacheNotice && <CacheExpiryNotice notice={cacheNotice.notice} onNewChat={onNewChatLike} onDismiss={cacheNotice.dismiss} />}
       </div>
       {finishSetupDialog}
+      {pluginSetup.dialog}
 
       <div
         // Takes its turn in the secondary buttons' border glow (useAmbientButtons).
