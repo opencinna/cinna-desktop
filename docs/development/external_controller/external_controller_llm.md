@@ -48,7 +48,7 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 | `mode` | `mode: idle \| quicknav \| recording \| sending` | In every fresh session and on every change. |
 | `scr` | `eye: 1 \| 2` plus `kind` fields | In every fresh session and on every change. |
 | `mic` | `cmd: start \| stop \| cancel` | The device never records on its own. `start` is sent when dictation began; `stop` on click; `cancel` on long click, a mic error or a dictation ended elsewhere. |
-| `snd` | `cue: done \| error \| attention \| cancel \| edge` | `edge` at a list end, `done`/`error` after a send, `cancel` after a cancel, `error` for voice unavailable. |
+| `snd` | `cue: done \| error \| attention \| cancel \| edge` | `edge` at a list end, `done`/`error` after a send, `cancel` after a cancel, `error` for voice unavailable, `attention` when a session starts waiting (below). |
 | `scroll` | `on: true \| false` | Only to a link whose latest hello caps include `scroll`. `on` when a session is open and Quick Navigation closed (voice phases and an unfocused window included), `off` on leaving; `on` again after every welcome (the device resets to off on `welcome` and `bye`); re-sent to a new primary. |
 | `time` | `epoch` (whole Unix seconds, UTC), `tz` (current UTC offset in minutes **east**, DST included, within ±840) | Only to a link whose latest hello has `caps.clock: true`: after every welcome, once more on that session's first pong (a starting controller can be slow to take the first), then every 60 min. Both are computed at each send. Cleared whenever the link closes; a new hello restarts it. Not re-sent on wake from sleep. |
 | `ping` | `n` | Every 2 s while live. |
@@ -84,6 +84,14 @@ Protocol v1 (`PROTO_VERSION = 1`, `src/shared/externalController/protocol.ts`). 
 Scroll context = chat view, an active chat, Quick Navigation closed; the up/down rule applies first, in every voice phase. A scroll-capable controller scrolls by streamed speed (host: 3000 px/s at |v| = 1 per animation frame; 250 ms watchdog without an update; halt on a link or primary change and on leaving the context; one `edge` cue per push, re-armed by `v: 0`, a change of direction or the watchdog). Moving up inside the 64 px bottom band only suspends sticking like an upward wheel; past it, it leaves the bottom; reaching the bottom re-pins. Eye 2 shows `status` with `value` 0–100 (100 = latest), `unit: "%"`, at most 5 Hz, lingering 1.5 s; voice screens and notices win.
 
 "Open session" means the chat view with an active chat. Quick Navigation opens with focus on the first recent session; Recent sessions are Chats-list chats (hidden ones excluded), latest first; Tasks are root tasks, latest first; at most 20 rows each, tasks refreshed every 5 s while the overlay is open.
+
+## The `attention` cue
+- Sent once per wait: a live session turns `waiting`, or a chat gets a new `needs_input` result (open or not, read or not, desktop in front or not). It ignores the rotation's 12 cut and `activeOnly`, so every controller gets it.
+- **One wait per chat.** It opens on the first of the two signals and the other joins it (the 3 s hold, or the session being absent in between, changes nothing). It closes when the session is seen working again, or a newer result of another status arrives while it is not waiting. A second `needs_input` result in an unclosed wait is a new question.
+- Waits starting within 1 s sound once. While voice is not idle the cue is dropped, not deferred.
+- **Silent baseline:** whatever waits when a controller connects or reconnects, a link becomes primary, or the sessions and chats are first read (also after a profile switch). Opening or reading a chat never cues.
+- A chat kept out of the Chats list cues only while it is open.
+- While a controller is connected the chat list keeps polling behind a hidden window, so a run that ends asking is still heard.
 
 ## Live session eyes
 

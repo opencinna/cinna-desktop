@@ -8,8 +8,8 @@ const live = (chatId: string, over: Partial<LiveSession> = {}): LiveSession => (
 })
 const asking = (id = 'a'): LiveSession => live(id, { waiting: true, activity: 'input' })
 const ended = (id = 'a'): LiveSession => live(id, { ended: true, activity: 'done' })
-const chat = (id = 'a', runId?: string, status: ChatRunResultStatus = 'needs_input', hidden = false): AttentionChat => ({
-  id, hiddenFromList: hidden, lastRunResult: runId ? { runId, status, unread: true } : null
+const chat = (id = 'a', runId?: string, status: ChatRunResultStatus = 'needs_input'): AttentionChat => ({
+  id, lastRunResult: runId ? { runId, status, unread: true } : null
 })
 
 /** Feeds the observations in order; answers which of them started a wait. */
@@ -78,16 +78,34 @@ describe('observeAttention', () => {
   })
 
   it('is silent on opening a chat and on reading the list again', () => {
-    expect(
-      run([[], [chat('a', 'r1')]], [[], [chat('a', 'r1')], 'a'], [[], [chat('a', 'r1')], 'a'], [[], [chat('a', 'r1', 'needs_input', true)], 'a'])
-    ).toEqual([false, false, false, false])
+    expect(run([[], [chat('a', 'r1')]], [[], [chat('a', 'r1')], 'a'], [[], [chat('a', 'r1')], 'a'])).toEqual([false, false, false])
   })
 
-  it('leaves out a chat kept out of the list unless it is open', () => {
-    expect(run([[], []], [[], [chat('a', 'r1', 'needs_input', true)]], [[], [chat('a', 'r1', 'needs_input', true)], 'a'])).toEqual(
-      [false, false, false]
+  /** Steps of a chat the list leaves out: whether main says it waits (null: neither), and its record while open. */
+  const hidden = (...steps: [boolean | null, boolean, (AttentionChat | null)?][]): boolean[] => {
+    let state: AttentionState | null = null
+    return steps.map(([waits, open, record = null]) => {
+      const unlisted = waits === null ? [] : [{ chatId: 'h', waiting: waits }]
+      const next = observeAttention(state, {
+        live: { sessions: [], unlisted, plan: null }, chats: [], openChatId: open ? 'h' : null, openUnlisted: record
+      })
+      state = next.state
+      return next.started
+    })
+  }
+
+  it('cues a hidden chat only while it is open', () => {
+    expect(hidden([false, false], [true, false])).toEqual([false, false])
+    expect(hidden([false, true], [true, true], [true, true])).toEqual([false, true, false])
+    // Opened while already waiting, then answered and asked again.
+    expect(hidden([false, false], [true, false], [true, true, chat('h', 'r1')], [false, true], [true, true])).toEqual(
+      [false, false, false, false, true]
     )
-    expect(run([[], []], [[], [chat('a', 'r1', 'needs_input', true)], 'a'])).toEqual([false, true])
+  })
+
+  it('cues a hidden open chat whose run ends asking, not one opened on an old question', () => {
+    expect(hidden([null, false], [null, true, chat('h', 'r1')])).toEqual([false, false])
+    expect(hidden([null, true, chat('h')], [null, true, chat('h', 'r1')])).toEqual([false, true])
   })
 
   it('has no limit on how many sessions it follows', () => {

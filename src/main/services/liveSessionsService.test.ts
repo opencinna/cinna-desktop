@@ -37,6 +37,7 @@ function world(patch: Partial<LiveSessionsDeps> = {}) {
     runs: hub, subagents: activity,
     telemetry: { onChange: (l) => { listening.add(l); return () => { listening.delete(l) } }, get: (id) => told.get(id) ?? null },
     listed: (userId, chatId) => userId === USER && !hidden.has(chatId),
+    unlisted: (userId, chatId) => userId === USER && hidden.has(chatId),
     openAsks: () => asks,
     inVault: (chatId) => vaulted.has(chatId),
     recentTelemetry: () => stored,
@@ -235,6 +236,11 @@ describe('who is listed', () => {
     w.hidden.add('b')
     expect(w.listed()).toEqual(['a thinking'])
     expect(w.service.snapshot('other').sessions).toEqual([])
+    // The hidden one is only named, with whether it waits.
+    expect(w.service.snapshot(USER).unlisted).toEqual([{ chatId: 'b', waiting: false }])
+    w.asks.push({ chatId: 'b', since: 0 })
+    expect(w.service.snapshot(USER).unlisted).toEqual([{ chatId: 'b', waiting: true }])
+    expect(w.service.snapshot('other').unlisted).toEqual([])
   })
 
   it('drops a deleted chat and, with the profile, what was held for it', () => {

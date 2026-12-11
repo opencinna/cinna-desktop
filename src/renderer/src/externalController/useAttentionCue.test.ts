@@ -12,6 +12,7 @@ vi.mock('./store', () => ({
     return () => link.delete(listener)
   }
 }))
+vi.mock('../hooks/useChat', () => ({ useChatDetail: () => ({ isFetchedAfterMount: false, data: undefined }) }))
 vi.mock('./voiceBridge', async () => {
   const { create } = await import('zustand')
   return { useControllerVoiceStore: create(() => ({ phase: 'idle' })) }

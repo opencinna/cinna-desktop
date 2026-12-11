@@ -106,6 +106,11 @@ export function liveTelemetryOf(telemetry: SessionTelemetry | null, inVault: boo
 export interface LiveSessionsSnapshot {
   /** Oldest `since` first. Only chats the active profile sees. */
   sessions: LiveSession[]
+  /**
+   * Chats kept out of the Chats list that work or wait. The screens show none
+   * of them; the `attention` cue needs one that is open.
+   */
+  unlisted?: { chatId: string; waiting: boolean }[]
   plan: PlanUsage | null
 }
 

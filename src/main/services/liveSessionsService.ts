@@ -38,6 +38,8 @@ export interface LiveSessionsDeps {
   }
   /** The chat is one the profile sees in its list: its own or a shared one, not trashed, not hidden. */
   listed(userId: string, chatId: string): boolean
+  /** The same, of a chat kept out of the list. */
+  unlisted(userId: string, chatId: string): boolean
   /** The profile's open asks that wait for the user, oldest last or in any order. */
   openAsks(userId: string): { chatId: string; since: number }[]
   /** The chat runs in an Agent Vault, whose login may be its own: it neither feeds nor shows the plan usage. */
@@ -337,14 +339,20 @@ export function createLiveSessionsService(deps: LiveSessionsDeps) {
     snapshot(userId: string): LiveSessionsSnapshot {
       const asks = asksOf(userId)
       const sessions: LiveSession[] = []
+      const unlisted: NonNullable<LiveSessionsSnapshot['unlisted']> = []
       let askWaits = false
       for (const chatId of new Set([...runs.keys(), ...agents.keys(), ...asks.keys(), ...ended.keys()])) {
-        if (!deps.listed(userId, chatId)) continue
+        const listed = deps.listed(userId, chatId)
+        if (!listed && !deps.unlisted(userId, chatId)) continue
         const run = runs.get(chatId)
         const hold = ended.get(chatId)
         const waiting = asks.has(chatId) || (run?.asks.size ?? 0) > 0
         const active = waiting || run !== undefined || agents.has(chatId)
         if (waiting && !run) askWaits = true
+        if (!listed) {
+          if (active) unlisted.push({ chatId, waiting })
+          continue
+        }
         sessions.push({
           chatId,
           since: listedSince.get(chatId) ?? run?.since ?? hold?.since ?? agents.get(chatId) ?? asks.get(chatId)!,
@@ -361,7 +369,7 @@ export function createLiveSessionsService(deps: LiveSessionsDeps) {
         recheck.unref?.()
       }
       sessions.sort((a, b) => a.since - b.since || (a.chatId < b.chatId ? -1 : 1))
-      return { sessions, plan: structuredClone(planOf(userId)) }
+      return { sessions, unlisted, plan: structuredClone(planOf(userId)) }
     },
 
     /** Told, a moment later, that a snapshot may read differently now. */
@@ -402,6 +410,10 @@ export const liveSessionsService = createLiveSessionsService({
   listed: (userId, chatId) => {
     const chat = visibleChat(userId, chatId)
     return !!chat && !chat.deletedAt && !chat.hiddenFromList
+  },
+  unlisted: (userId, chatId) => {
+    const chat = visibleChat(userId, chatId)
+    return !!chat && !chat.deletedAt && chat.hiddenFromList
   },
   openAsks,
   inVault: (chatId) => !!chatVaultId(chatId),
