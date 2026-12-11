@@ -67,9 +67,15 @@ Fired synchronously at the start of every `activate()` (login, profile switch an
 - `read(event)` → `closeFor(chatId)`: whatever is shown for the chat is that run or an older one, stale either way.
 - `closeAll()` — closes every live notification and clears `pendingOpenChat`.
 
+### Desktop: a received message
+
+- `showUserMessage(profileId, message)` — subscribed through `onUserMessagesWaiting` (`services/messages/messageInbox.ts`), which the message sync feeds only with messages that started waiting after its first read, never archived or muted ones. Gates, in order: `desktopNotifications`, an activated profile that is the active one, no focused window, not in `shownMessages` (`SHOWN_RUNS_LIMIT`, oldest dropped). Live ones are kept by message id in `liveMessages`, closed by `closeAll`.
+- `userMessageNotificationContent(message)` — title `personName(sender)`, body the title or **Sent you a message**. Never the summary, body or files. Under `BACKGROUND_WINDOW` it is logged with `kind: 'user_message'`, not shown.
+- Click → `openInbox()`: sets `pendingOpenChat` to `{view: 'inbox'}`, focuses, `ensureMainWindow()`, pushes it. `takePendingOpenChat` returns an Inbox target only while a profile is activated (a chat target must be `openable`). `NotificationOpenChat` is therefore `{chatId}` or `{view: 'inbox'}` (`src/shared/desktopNotifications.ts`).
+
 ### Renderer: `useNotificationOpenChat`
 
-Subscribes to `onOpenChat`; on a push opens the chat and then takes the pending chat (so a delivered click does not reopen at the next mount); on mount takes it once. Opening clears the console (`setLogsOpen(false)`) and the Agent Status overlay and detail, sets the active chat and `activeView = 'chat'`. A taken chat is opened even if the effect was torn down meanwhile (StrictMode remount), since taking it cleared it for everyone else.
+Takes the target either way: a chat as below, or `{view: 'inbox'}`, which closes the console and Agent Status and sets `activeView = 'inbox'`. Subscribes to `onOpenChat`; on a push opens the chat and then takes the pending chat (so a delivered click does not reopen at the next mount); on mount takes it once. Opening clears the console (`setLogsOpen(false)`) and the Agent Status overlay and detail, sets the active chat and `activeView = 'chat'`. A taken chat is opened even if the effect was torn down meanwhile (StrictMode remount), since taking it cleared it for everyone else.
 
 ## Renderer Components
 

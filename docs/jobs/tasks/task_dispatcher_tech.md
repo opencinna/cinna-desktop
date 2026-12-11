@@ -96,6 +96,7 @@ Hub core: it imports no Electron. Everything it needs from the app is a `TaskDis
 
 ## Security
 
+- **A message task's gate digest** is `taskService.ts:outsideContentDigest` — the file's digest, else `tasks.outsideDigest` — read by every gate comparison in `taskDispatchService.ts` through `outsideDigestOf`; `hasUntrustedContent` and `outsideContentRefusal` word the refusal by origin; `taskToolService.ts:bindToChat` refuses an untrusted task with no file and passes `allowOutsideContent` only for a file task. See [User Messages (tech)](../../chat/user_messages/user_messages_tech.md).
 - **Outside content never runs unapproved.** `answerGate` calls `trust` for the digest the card showed and the file still has; `approveForUserStart` is the one other caller, reached only from the task page's own start (`task:start` after an `outside_content` refusal, or `runNext` with `approveContent`), and trusts the row's current digest, settling an open card for it. It returns false when the trust cannot be saved, and the caller falls back to the gate. A Cinna write onto untrusted content stays untrusted (see [Folder Tasks (tech)](folder_tasks_tech.md)).
 - **The renderer decides nothing.** It sends an agent id, an optional task id, a mode and N, or a gate id. Main resolves the profile, re-derives eligibility, and rechecks after every wait.
 - **No digest or binding state reaches the renderer.** A gate item carries the title, the path and the body that would be sent.

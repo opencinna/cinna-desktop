@@ -32,6 +32,12 @@ Tell the user, through the operating system's notification centre, that a conver
 2. That turn, and every turn continuing the same run, notifies on its outcome like a chat of their own.
 3. Once the queue picks the task up on its own, or a delegation or handover starts it, its turns are quiet again.
 
+### A message someone sent
+
+1. Another person sends the user a [message](../../chat/user_messages/user_messages.md) while Cinna is not in front.
+2. The OS shows the **sender's name** as the heading and the message's **title** as its line (**Sent you a message** when it has none). Never the summary, the body or a file name.
+3. A click brings Cinna forward — reopening its window if it was closed — and opens the **Inbox**, where the message waits as a card.
+
 ### Turning it off
 
 1. Settings → Features → OS Integration → **Desktop notifications**, right after **Enable Tray Icon** (on by default). What it does is behind the row's (?) tip.
@@ -46,6 +52,7 @@ Tell the user, through the operating system's notification centre, that a conver
 - **Only the user's own chats.** A chat they opened, or the chat of a task they started by hand. A chat the user opened stays theirs when the Inbox attaches a task to it on its first ask, because a chat's origin never changes.
 - **Never for work Cinna started.** Queue auto-runs, runs started by **Approve and Run** on an Inbox card, delegations, handovers and jobs (including their script steps) are quiet, however the user reaches their chats. They are reviewed in the Inbox, the Tasks view and the Jobs list, which exist for that; a notification per automatic run would train the user to ignore all of them.
 - **An autonomous task the user ran notifies when it asks for input, finishes or fails** — once per outcome, not per specialist turn inside it. Resuming one whose question was already waiting announces nothing new. **Script controllers and scheduled jobs never notify**: they write their results without passing through the turn notice.
+- **A message notifies only when it starts waiting.** One that was already waiting when Cinna started or the profile opened, an archived one and a muted sender's never do, and one message is announced once. It has the same setting and the same "no Cinna window is focused" rule as a turn, and it is not withdrawn by reading, since there is no chat result to read; it goes when clicked or dismissed, or when the profile is left.
 - **Only for the active profile.** A chat the open profile cannot see, or one in the trash, is never announced; no notification is shown before a profile is open (first run, sign-in, a locked profile).
 
 ### When one is shown
@@ -69,7 +76,7 @@ Tell the user, through the operating system's notification centre, that a conver
 
 ## What this deliberately does not do
 
-- **No history, badge count or notification list.** The sidebar's unread results and the Inbox are the record; a notification is only a pointer to them.
+- **No history or notification list of its own.** (A message's notice counts in the Inbox badge like its card; the badge is the Inbox's.)  The sidebar's unread results and the Inbox are the record; a notification is only a pointer to them.
 - **No per-chat or per-agent switches.** One switch; the rules above decide the rest.
 - **Nothing for remote events the desktop did not run** — a cinna-core task changing on the server, a peer device's turn. Only turns this app recorded.
 - **Not synced.** The setting is this installation's, and whether a task was started by hand is this device's business; neither travels with [device sync](../../sync/data_sync/data_sync.md).
@@ -95,6 +102,7 @@ Profile switch / sign-out -> userActivation.onProfileClosing -> every notificati
 - [A Chat's First Ask Creates Its Task](../../jobs/tasks/chat_tasks.md) — why a hand-opened chat with a task stays the user's.
 - [Handover Bus](../../jobs/tasks/handover_bus.md), [File Handovers](../../jobs/tasks/file_handovers.md), [Jobs](../../jobs/jobs/jobs.md) — work whose chats never notify.
 - [Settings](../settings/settings.md) — the Features → OS Integration switch.
+- [User Messages](../../chat/user_messages/user_messages.md) — the notice for a received message.
 - [Menu-Bar Tray](../tray/tray.md) — a focused tray popover counts as Cinna being in front.
 - [User Accounts](../../auth/user_accounts/user_accounts.md) — profile switches and sign-out close every notification.
 - [Hub Core Ownership](../../development/hub_core/hub_core_llm.md) — the decision is core's; showing it is the desktop host's.

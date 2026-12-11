@@ -99,10 +99,10 @@ Implementation reference for [Cloud Tiles](cloud_tiles.md). Local tiles, the fra
 `coreEvents` (socket.io-client, path `/ws`, transports websocket then polling, reconnection on, at most 30 s between retries):
 
 - `auth` is asked on every (re)connect and fetches a fresh access token (`getCinnaAccessToken`), because core checks the token only at connect.
-- Open while `want(userId, true)`; closed `CLOSE_DEBOUNCE_MS` after the last `want(…, false)`, on `closeAll`, when another profile wants one, and when the profile's Cinna session generation changed (the next reconnect opens a new one).
+- Open while any **reason** wants it: `want(userId, on, reason)` with `dashboards` (the default: a dashboard with cloud tiles is on screen) or `messages` (the profile's core carries [user messages](../../chat/user_messages/user_messages_tech.md)). One reason letting go never closes another's connection; a session change reopens it for every reason the old connection held. Closed `CLOSE_DEBOUNCE_MS` after the last reason's `want(…, false)`, on `closeAll`, when another profile wants one, and when the profile's Cinna session generation changed (the next reconnect opens a new one).
 - A session that needs a sign-in stops it until the session changes.
 - Core closing the socket (`io server disconnect`) is retried after 5 s. Core refusing at connect (`connect` returns false → `CONNECT_ERROR`) makes socket.io-client destroy the socket and never reconnect, so `connect_error` with `!socket.active` schedules `connect()` itself: 5 s doubling to 5 minutes, one pending, reset by a successful connect.
-- Core emits every event as `event` `{type, model_id, meta}`; `dashboard_tile_updated` and `dashboard_tile_highlight` are routed by `meta.block_id` (and `meta.ids`); matching a block to a tile is the handler's.
+- Core emits every event as `event` `{type, model_id, meta}`; `dashboard_tile_updated` and `dashboard_tile_highlight` are routed by `meta.block_id` (and `meta.ids`); matching a block to a tile is the handler's. `user_message_received` and `user_message_updated` carry `meta.message_id` only and go to the message sync's handlers.
 - `connected(userId)` fires on every connect. Never logs the server URL or a token.
 
 ### References
