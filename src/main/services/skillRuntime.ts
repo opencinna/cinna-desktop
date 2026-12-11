@@ -140,7 +140,8 @@ export function withSkillRuntime(env: Record<string, string>, dir: string): Reco
  * `GIT_CONFIG_GLOBAL` the user set; ours goes without the endpoint.
  *
  * For a kit agent (`reposFile`), `CINNA_REPOS_FILE` names the file of the repositories its plugins
- * need; an inherited value is always dropped. Its path never changes, so it is no part of a pool key.
+ * need; an inherited value is always dropped. The path is per agent and profile, so it is part of a
+ * pool key (`reposKeySuffix` in `drivers/index.ts`); for one profile it never changes.
  *
  * Credentials Lock (`broker`): `CINNA_SLOTS_BROKER_URL` (the full `POST /credentials/all` URL),
  * `CINNA_SLOTS_BEARER` (the same per-agent bearer) and `CINNA_SLOTS_SCRATCH` (the
@@ -185,6 +186,16 @@ export function engineCredentialEnv(
  */
 export function credentialKeySuffix(prepared: { generation: string; broker?: unknown }): string {
   return `:credentials:${prepared.generation}${prepared.broker ? ':broker' : ''}`
+}
+
+/**
+ * The pool-key part for the repositories file: its path is per agent and profile and sits in the
+ * engine's env, so a warm engine started for one profile must not serve another's turn. Empty
+ * without `CINNA_REPOS_FILE`. Consecutive turns for the same profile give the same suffix.
+ */
+export function reposKeySuffix(env: Record<string, string | undefined>): string {
+  const file = env[REPOS_FILE_ENV]
+  return file ? `:repos:${file.split(/[\\/]/).pop()}` : ''
 }
 
 /** A locked agent's credential broker: the full `/credentials/all` URL, its bearer and scratch directory. */

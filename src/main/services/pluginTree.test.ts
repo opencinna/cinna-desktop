@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { declaredPathIn, pluginTitleOf, readPluginTree } from './pluginTree'
+import { declaredPathIn, parseWithSchemaKind, pluginTitleOf, readPluginTree } from './pluginTree'
 
 /**
  * A cached plugin's agents and hook events as its row lists them: agents by
@@ -133,6 +133,49 @@ describe('readPluginCommand', () => {
     expect(readPluginCommand(join(dir, 'commands/d.md'))?.args).toEqual(['first', 'second'])
     write('commands/e.md', 'No frontmatter')
     expect(readPluginCommand(join(dir, 'commands/e.md'))).toEqual({ template: 'No frontmatter', description: null, argumentHint: null, args: [] })
+  })
+})
+
+describe('.cinna-plugin/plugin.json as core reads it', () => {
+  const slot = { slot: 'https://erp.example.com', type: 'api_token' }
+  const problemOf = (text: string): string | null => { write('.cinna-plugin/plugin.json', text); return readPluginTree(dir).credentialsProblem }
+
+  it.each([
+    ['1', null], ['1 ', null], ['2', 'is not supported'], ['0', 'must be 1'], ['-1', 'must be 1'],
+    ['1.0', "needs an integer 'schema'"], ['1e0', "needs an integer 'schema'"], ['1E0', "needs an integer 'schema'"], ['1.5', "needs an integer 'schema'"], ['2.0', "needs an integer 'schema'"],
+    ['true', "needs an integer 'schema'"], ['"1"', "needs an integer 'schema'"], ['null', "needs an integer 'schema'"]
+  ])('schema %s', (schema, problem) => {
+    const text = `{"schema": ${schema}, "credentials": [${JSON.stringify(slot)}]}`
+    if (problem === null) expect(problemOf(text)).toBeNull()
+    else expect(problemOf(text)).toContain(problem)
+  })
+
+  it('takes the root schema only, and the last of a duplicate key', () => {
+    expect(problemOf(`{"x": {"schema": 1.0}, "schema": 1, "credentials": [${JSON.stringify(slot)}]}`)).toBeNull()
+    expect(problemOf(`{"schema": 1, "x": {"schema": 1.0}}`)).toBeNull()
+    expect(problemOf(`{"credentials": [], "x": [{"schema": 1}]}`)).toContain("needs an integer 'schema'")
+    expect(problemOf(`{"schema": 1.0, "schema": 1}`)).toBeNull()
+    expect(problemOf(`{"schema": 1, "schema": 1.0}`)).toContain("needs an integer 'schema'")
+    expect(problemOf(`{"schema": 1, "schema": "1"}`)).toContain("needs an integer 'schema'")
+  })
+
+  it('reports how the root schema was written, and nothing for a non-object', () => {
+    expect(parseWithSchemaKind('{"schema": 1.0}')).toEqual({ value: { schema: 1 }, schemaIsInteger: false })
+    expect(parseWithSchemaKind('[1]').schemaIsInteger).toBeNull()
+  })
+
+  it('reads a file with a UTF-8 BOM, and none that is not UTF-8', () => {
+    const bom = '\uFEFF'
+    expect(problemOf(`${bom}{"schema": 1, "credentials": [${JSON.stringify(slot)}]}`)).toBeNull()
+    expect(readPluginTree(dir).credentials).toHaveLength(1)
+    write('.claude-plugin/plugin.json', `${bom}{"name": "bommed"}`)
+    write('.mcp.json', `${bom}{"mcpServers": {"files": {"command": "node"}}}`)
+    expect(pluginTitleOf(dir)).toBe('bommed')
+    expect(readPluginTree(dir).mcpServers.map((server) => server.name)).toEqual(['files'])
+    expect(problemOf(`${bom}${bom}{"schema": 1}`)).toContain('not a readable JSON object')
+    mkdirSync(join(dir, '.cinna-plugin'), { recursive: true })
+    writeFileSync(join(dir, '.cinna-plugin/plugin.json'), Buffer.concat([Buffer.from('{"schema": 1, "credentials": [], "x": "'), Buffer.from([0xff, 0xfe]), Buffer.from('"}')]))
+    expect(readPluginTree(dir).credentialsProblem).toContain('not a readable JSON object')
   })
 })
 

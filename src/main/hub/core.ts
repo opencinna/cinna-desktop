@@ -57,9 +57,9 @@ import { installAddonPolicyFollow } from '../services/addonDirectory/policyFollo
 import { installScaffoldPrewarm } from '../services/localAgents/scaffoldService'
 import { prewarm, prewarmState, uvPrewarm } from '../services/localAgents/uvPrewarm'
 import { agentsHomeService } from '../services/localAgents/agentsHomeService'
-import { agentRepo } from '../db/agents'
+import { agentRepo, installAgentsRemovedListener } from '../db/agents'
 import { vaultService } from '../vault/vaultService'
-import { prepareReposFile } from '../services/pluginNeeds/reposFile'
+import { prepareReposFile, removeReposFiles } from '../services/pluginNeeds/reposFile'
 import { githubAuthService, setGithubGhMissingHook, setGithubSignedInHook } from '../services/github/githubAuthService'
 import { homedir } from 'node:os'
 import { managedGh } from '../shell/managedGh'
@@ -148,6 +148,8 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
   })
   // The repositories a kit agent's plugins need, for its `cinna_repos.py`, as that same profile sees them.
   serviceCredentialService.installPluginRepos(prepareReposFile)
+  // Its files go when the agent's row does (delete, root removal, a folder gone from disk).
+  installAgentsRemovedListener((ids) => ids.forEach(removeReposFiles))
   // Its loopback routes ride the credential token endpoint (same listener, bearer and held rule).
   for (const [path, handle] of Object.entries(githubLoopbackRoutes(githubAuthService))) serviceCredentialService.registerTokenRoute(path, handle)
   // Credentials Lock: a locked agent's scripts read its credentials from this broker route (same

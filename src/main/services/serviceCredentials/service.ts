@@ -66,8 +66,8 @@ const signedOut = new Set<string>()
 let unlocked: (userId: string) => boolean = () => false
 /** The profile whose GitHub commit identity an agent's git gets, installed by the hub (null: none). */
 let githubIdentityProfile: (agentId: string) => Promise<string | null> = async () => null
-/** Writes a kit agent's plugin repositories file for a profile (`pluginNeeds/reposFile.ts`, installed by the hub): its path, or null. */
-let pluginRepos: (agent: { id: string; path: string }, profile: string | null) => Promise<string | null> = async () => null
+/** Writes a kit agent's plugin repositories file for a profile (`pluginNeeds/reposFile.ts`, installed by the hub): its path, always. */
+let pluginRepos: (agent: { id: string; path: string }, profile: string | null) => Promise<string> = async () => ''
 /**
  * The account key each Cinna profile's stored token derived to at the last refresh (null: none),
  * eligible or not, so an unavailable account can be told from one whose identity is gone.
@@ -2746,7 +2746,7 @@ export const serviceCredentialService = {
   /** Supplies the session unlock state; installed by the activation owner. */
   installUnlockCheck(fn: (userId: string) => boolean): void { unlocked = fn },
   /** Which profile's GitHub commit identity a kit agent's git gets (and bring its file up to date); installed by the hub. */
-  installPluginRepos(fn: (agent: { id: string; path: string }, profile: string | null) => Promise<string | null>): void { pluginRepos = fn },
+  installPluginRepos(fn: (agent: { id: string; path: string }, profile: string | null) => Promise<string>): void { pluginRepos = fn },
   installGithubIdentityProfile(fn: (agentId: string) => Promise<string | null>): void { githubIdentityProfile = fn },
   /** Recompute eligible accounts after unlock, lock, logout, deletion or renewal. */
   refreshAccounts,

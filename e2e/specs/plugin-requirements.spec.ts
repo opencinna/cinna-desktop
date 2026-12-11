@@ -35,7 +35,7 @@ const MCP_PLUGIN = 'acme-specs'
 const REPO_PLUGIN = 'specs-only'
 const PLAIN_PLUGIN = 'plain-notes'
 const SERVER = 'notion'
-const WAITING = 'The specs repository isn\'t connected yet. Finish setup under the message box, then say continue.'
+const WAITING = 'The specs repository isn\'t connected yet. Finish setup by the message box, then say continue.'
 const CONTINUE = 'Setup is finished, go on'
 const SHOTS = join(repoRoot, 'drafts', 'plugin_requirements', 'shots')
 const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex')

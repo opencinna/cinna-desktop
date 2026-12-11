@@ -118,13 +118,43 @@ function realFile(path: string): boolean {
   }
 }
 
+/**
+ * Core reads every plugin JSON file as `utf-8-sig`, strictly: one leading BOM is dropped and bytes that
+ * are not UTF-8 make the file unreadable. A fatal `TextDecoder` does both (it strips one BOM).
+ */
+function decodeJsonFile(path: string): string {
+  return new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path))
+}
+
 function readJson(path: string): Json | null {
   if (!realFile(path)) return null
   try {
-    return rec(JSON.parse(readFileSync(path, 'utf8')))
+    return rec(JSON.parse(decodeJsonFile(path)))
   } catch {
     return null
   }
+}
+
+/**
+ * Parse `text` and say whether the root object's `schema` was written as a JSON integer, which
+ * `JSON.parse` loses (`1.0` and `1e0` are the number 1): Python's `json` reads those as floats and
+ * core rejects them. The source text of each number comes with the reviver's third argument, kept
+ * per holder object so a nested `schema` key is not mistaken for the root's; a duplicate key is
+ * revived once, as its last value, as in Python. Null when the engine gives no source text (then
+ * the caller keeps the plain number rule).
+ */
+export function parseWithSchemaKind(text: string): { value: unknown; schemaIsInteger: boolean | null } {
+  const written = new WeakMap<object, boolean>()
+  let supported = true
+  const value = JSON.parse(text, function (this: unknown, key: string, val: unknown, context?: { source?: string }) {
+    if (key === 'schema' && typeof val === 'number' && this !== null && typeof this === 'object') {
+      if (typeof context?.source === 'string') written.set(this, /^-?\d+$/.test(context.source))
+      else supported = false
+    }
+    return val
+  })
+  const root = value !== null && typeof value === 'object' ? (value as object) : null
+  return { value, schemaIsInteger: supported && root !== null && written.has(root) ? written.get(root)! : null }
 }
 
 function entries(dir: string): Dirent[] {
@@ -396,16 +426,19 @@ export function readCinnaPluginManifest(dir: string, servers: ReadonlySet<string
   const none = (problem: string | null): CinnaPluginManifest => ({ credentials: [], problem, repositories: [], mcp: [] })
   if (!exists) return none(null)
   let data: Json | null = null
+  let schemaIsInteger: boolean | null = null
   if (realFile(path)) {
     try {
-      data = rec(JSON.parse(readFileSync(path, 'utf8')))
+      const parsed = parseWithSchemaKind(decodeJsonFile(path))
+      data = rec(parsed.value)
+      schemaIsInteger = parsed.schemaIsInteger
     } catch {
       data = null
     }
   }
   if (!data) return none(`${CINNA_PLUGIN_FILE} is not a readable JSON object`)
   const schema = data.schema
-  if (typeof schema !== 'number' || !Number.isInteger(schema)) return none(`${CINNA_PLUGIN_FILE} needs an integer 'schema'`)
+  if (typeof schema !== 'number' || !Number.isInteger(schema) || schemaIsInteger === false) return none(`${CINNA_PLUGIN_FILE} needs an integer 'schema'`)
   if (schema > CINNA_PLUGIN_SCHEMA) {
     if (!loggedNewerSchema.has(dir)) {
       loggedNewerSchema.add(dir)

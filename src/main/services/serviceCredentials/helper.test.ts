@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, copyFileSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -127,6 +127,43 @@ it('updates an older repositories helper with the reader, and only what is old',
   await credentialHelper.update('both-old', credentialHelper.status('both-old')!.stamp!)
   expect(read(both, 'cinna_credentials.py')).toContain('1.7.0')
   expect(read(both, 'cinna_repos.py')).toContain('1.40.0')
+})
+
+it('offers an outdated repositories helper in a folder with no reader, and never creates a reader', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'repos-helper-noreader-')); folders.push(root)
+  const agent = (id: string, files: Record<string, string>): string => {
+    const path = join(root, id)
+    mkdirSync(join(path, 'scripts'), { recursive: true })
+    for (const [name, body] of Object.entries(files)) writeFileSync(join(path, 'scripts', name), body)
+    kit.agents.push({ id, kind: 'kit', path })
+    return path
+  }
+  const old = 'HELPER_VERSION = "0.1.0"\n'
+  kit.templateRoot = agent('bundle-3', { 'cinna_credentials.py': 'HELPER_VERSION = "1.7.0"\n', 'cinna_repos.py': 'HELPER_VERSION = "1.40.0"\n' })
+  const heard: string[] = []
+  const off = credentialHelper.onUpdated((id) => heard.push(id))
+  try {
+    const stale = agent('nr-old', { 'cinna_repos.py': old })
+    const status = credentialHelper.status('nr-old')
+    expect(status).toMatchObject({ needsUpdate: true, stamp: expect.objectContaining({ size: old.length }) })
+    await credentialHelper.update('nr-old', status!.stamp!)
+    expect(readFileSync(join(stale, 'scripts/cinna_repos.py'), 'utf8')).toContain('1.40.0')
+    expect(existsSync(join(stale, 'scripts/cinna_credentials.py'))).toBe(false)
+    expect(heard).toEqual([])
+    expect(credentialHelper.status('nr-old')).toBeNull()
+    agent('nr-current', { 'cinna_repos.py': 'HELPER_VERSION = "99.0.0"\n' }); agent('nr-mine', { 'cinna_repos.py': 'print(1)\n' }); agent('nr-none', {})
+    for (const id of ['nr-current', 'nr-mine', 'nr-none']) expect(credentialHelper.status(id)).toBeNull()
+    // The reader appears between status and update: the stamp is of another file, so it is refused.
+    const raced = agent('nr-race', { 'cinna_repos.py': old })
+    const first = credentialHelper.status('nr-race')!
+    writeFileSync(join(raced, 'scripts/cinna_credentials.py'), 'HELPER_VERSION = "0.1.0"\n')
+    await expect(credentialHelper.update('nr-race', first.stamp!)).rejects.toThrow('changed since it was opened')
+    expect(readFileSync(join(raced, 'scripts/cinna_repos.py'), 'utf8')).toBe(old)
+    // With a reader, a reader update still fires the listeners.
+    const status2 = credentialHelper.status('nr-race')!
+    await credentialHelper.update('nr-race', status2.stamp!)
+    expect(heard).toEqual(['nr-race'])
+  } finally { off() }
 })
 
 it('resolves a plugin slot the agent declares too by its slot name and its Service URI', () => {

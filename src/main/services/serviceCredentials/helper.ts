@@ -33,6 +33,17 @@ function reposHelperOutdated(agentDir: string): boolean {
   } catch { return false }
 }
 
+/**
+ * The file an update is stamped against, one rule for `status` and `update`: the credentials reader
+ * where there is one, else an outdated repositories helper, else null. An update never creates a
+ * reader where there is none.
+ */
+function stampedFile(agentDir: string): string | null {
+  const reader = join(agentDir, HELPER_PATH)
+  if (existsSync(reader)) return reader
+  return reposHelperOutdated(agentDir) ? join(agentDir, REPOS_HELPER_PATH) : null
+}
+
 /** A kit agent's helper on disk, or null (not a kit agent, or no helper). */
 function kitHelperPath(id: string): string | null {
   const a = localAgentService.get('__default__', id)
@@ -56,10 +67,13 @@ export const credentialHelper = {
     return () => { updatedListeners.delete(listener) }
   },
   status(id: string) {
-    const path = kitHelperPath(id)
+    const a = localAgentService.get('__default__', id)
+    if (a.kind !== 'kit') return null
+    const path = stampedFile(a.path)
     if (!path) return null
-    // Older than the bundled reader, or too old to carry a version at all; or the repositories helper is.
-    return { needsUpdate: readerOutdated(path) || reposHelperOutdated(join(path, '..', '..')), stamp: readStamp(path) }
+    // Older than the bundled reader, or too old to carry a version at all; or the repositories helper is
+    // (the only one there is when the folder has no reader).
+    return { needsUpdate: path === join(a.path, HELPER_PATH) ? readerOutdated(path) || reposHelperOutdated(a.path) : true, stamp: readStamp(path) }
   },
   /**
    * The `HELPER_VERSION` of a kit agent's helper on disk: undefined when the agent is
@@ -90,12 +104,13 @@ export const credentialHelper = {
     return version === null || compareVersionStrings(version, CREDENTIALS_FILE_MIN_HELPER_VERSION) < 0
   },
   async update(id: string, stamp: ManifestStamp): Promise<void> {
+    let replacedReader = false
     await turnLock.withLock(id, 'credential-helper', () => {
       const a = localAgentService.get('__default__', id)
       if (a.kind !== 'kit') throw new Error('This folder does not use the kit helper.')
-      const path = join(a.path, HELPER_PATH)
+      const path = stampedFile(a.path)
       if (lstatSync(join(a.path, 'scripts')).isSymbolicLink()) throw new Error('The kit scripts directory must not be a symbolic link.')
-      if (!stampsMatch(readStamp(path), stamp)) throw new Error('The helper changed since it was opened. Reload before updating.')
+      if (path === null || !stampsMatch(readStamp(path), stamp)) throw new Error('The helper changed since it was opened. Reload before updating.')
       const replace = (rel: string): void => {
         const target = join(a.path, rel), mode = statSync(target).mode & 0o777
         atomicSecret(target, readFileSync(join(getTemplateRoot('agent'), rel), 'utf8'))
@@ -103,9 +118,12 @@ export const credentialHelper = {
       }
       const repos = reposHelperOutdated(a.path)
       // A reader that is current is left alone when the repositories helper is what is old.
-      if (!repos || readerOutdated(path)) replace(HELPER_PATH)
+      // With no reader, only the repositories helper is replaced; a reader is never created.
+      replacedReader = path === join(a.path, HELPER_PATH) && (!repos || readerOutdated(path))
+      if (replacedReader) replace(HELPER_PATH)
       if (repos) replace(REPOS_HELPER_PATH)
     })
+    if (!replacedReader) return
     for (const listener of updatedListeners) {
       try { listener(id) } catch { /* a listener's failure is never the update's */ }
     }

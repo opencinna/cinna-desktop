@@ -24,7 +24,7 @@ vi.mock('./client', () => ({
   }
 }))
 
-const { agentRepo, agentSessionRepo } = await import('./agents')
+const { agentRepo, agentSessionRepo, installAgentsRemovedListener } = await import('./agents')
 type FolderIndexEntry = Parameters<typeof agentRepo.replaceFolderIndex>[2][number]
 
 const USER = '__default__'
@@ -226,6 +226,27 @@ describe('pruneFolderIndexForRoot', () => {
 
     expect(agentRepo.pruneFolderIndexForRoot(USER, 'r1')).toBe(2)
     expect(ids(agentRepo.listFolder(USER))).toEqual(['folder:c'])
+  })
+
+  it('tells the removal listener once, with the ids, for a root removal, a scan prune and a delete', () => {
+    const told: string[][] = []
+    installAgentsRemovedListener((removed) => { told.push([...removed]) })
+    try {
+      agentRepo.replaceFolderIndex(USER, 'r1', [entry('folder:a'), entry('folder:b'), entry('folder:d')])
+      agentRepo.replaceFolderIndex(USER, 'r1', [entry('folder:a'), entry('folder:b'), entry('folder:d')])
+      expect(told).toEqual([])
+      agentRepo.replaceFolderIndex(USER, 'r1', [entry('folder:a'), entry('folder:b')])
+      expect(told).toEqual([['folder:d']])
+      expect(agentRepo.delete(USER, 'folder:b')).toBe(true)
+      expect(agentRepo.delete(USER, 'folder:b')).toBe(false)
+      expect(agentRepo.pruneFolderIndexForRoot(USER, 'r1')).toBe(1)
+      expect(told).toEqual([['folder:d'], ['folder:b'], ['folder:a']])
+      installAgentsRemovedListener(() => { throw new Error('boom') })
+      agentRepo.replaceFolderIndex(USER, 'r3', [entry('folder:x')])
+      expect(agentRepo.pruneFolderIndexForRoot(USER, 'r3')).toBe(1)
+    } finally {
+      installAgentsRemovedListener(() => {})
+    }
   })
 })
 

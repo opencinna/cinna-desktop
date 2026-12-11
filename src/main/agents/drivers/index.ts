@@ -133,7 +133,7 @@ import { cachedPlugins } from '../../services/pluginSkills'
 import { pluginsOffFor } from '../../db/agentAddonOff'
 import { addonPolicies } from '../../services/addonDirectory/policy'
 import { pinnedSkillAutoFetch } from '../../services/pinnedSkillAutoFetch'
-import { credentialKeySuffix, engineCredentialEnv } from '../../services/skillRuntime'
+import { credentialKeySuffix, engineCredentialEnv, reposKeySuffix } from '../../services/skillRuntime'
 import { githubIdentityKeySuffix } from '../../shell/githubGitConfig'
 import type { AgentDriver, ParkedAsk, RespondOutcome, ReadinessOptions } from './driver'
 import { isVaultAgent } from '../../vault/isVaultAgent'
@@ -1560,8 +1560,11 @@ export const acpDriver = createAcpDriver({
     // serves only turns held for the profile it was launched for (sign-in and sign-out rewrite the
     // file, not the key).
     const identity = githubIdentityKeySuffix(env, prepared.githubEndpoint?.identityProfile)
+    // Likewise the plugin repositories file: per agent and profile, named in the env. It is no part of
+    // `keyParts`, so the next-turn restart check and the passive display do not see it move.
+    const repos = reposKeySuffix(env)
     const credentials = credentialKeySuffix(prepared)
-    return { ...plan, credentialPrompt: prepared.prompt, keyParts: { launcher: plan.spec.key, credentials }, spec: { ...plan.spec, env, key: `${plan.spec.key}${credentials}${identity}` } }
+    return { ...plan, credentialPrompt: prepared.prompt, keyParts: { launcher: plan.spec.key, credentials }, spec: { ...plan.spec, env, key: `${plan.spec.key}${credentials}${identity}${repos}` } }
   },
   credentialsKey: async (agent) => {
     if (isVaultAgent(agent.id)) return null

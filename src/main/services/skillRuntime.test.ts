@@ -9,7 +9,7 @@ vi.mock('../host/runtimeHost', () => ({ runtimeHost: {
   get isPackaged() { return host.isPackaged }, get resourcesPath() { return host.resourcesPath },
   getAppPath: () => host.appPath, getPath: () => host.userData
 } }))
-import { CREDENTIAL_ENV, engineCredentialEnv, ensureSkillRuntime, prepareGithubGitConfig, skillRuntimeCopiesDir, skillRuntimeSourceDir, withSkillRuntime } from './skillRuntime'
+import { CREDENTIAL_ENV, engineCredentialEnv, ensureSkillRuntime, prepareGithubGitConfig, reposKeySuffix, skillRuntimeCopiesDir, skillRuntimeSourceDir, withSkillRuntime } from './skillRuntime'
 
 const repoRoot = process.cwd()
 const SHIM = join(repoRoot, 'resources', 'skill-runtime')
@@ -32,6 +32,15 @@ describe('the engine env of a folder agent', () => {
   it('names the plugin repositories file, always dropping an inherited one', () => {
     expect(engineCredentialEnv({ CINNA_REPOS_FILE: '/stale' }, { skillRuntime: false }, dir)).toEqual({})
     expect(engineCredentialEnv({ CINNA_REPOS_FILE: '/stale' }, { skillRuntime: false, reposFile: '/ud/plugin-repos/a.json' }, dir)).toEqual({ CINNA_REPOS_FILE: '/ud/plugin-repos/a.json' })
+  })
+
+  it('keys a pooled engine by the repositories file: the same profile gives the same key, another does not', () => {
+    const a = (file: string): string => reposKeySuffix(engineCredentialEnv({}, { skillRuntime: false, reposFile: file }, dir))
+    expect(a('/ud/plugin-repos/agent-p1.json')).toBe(':repos:agent-p1.json')
+    expect(a('/ud/plugin-repos/agent-p1.json')).toBe(a('/ud/plugin-repos/agent-p1.json'))
+    expect(a('/ud/plugin-repos/agent-p2.json')).not.toBe(a('/ud/plugin-repos/agent-p1.json'))
+    expect(reposKeySuffix({})).toBe('')
+    expect(reposKeySuffix({ CINNA_REPOS_FILE: 'C:\\ud\\a.json' })).toBe(':repos:a.json')
   })
 
   const stale = Object.fromEntries(Object.values(CREDENTIAL_ENV).flat().map((name) => [name, 'stale']))

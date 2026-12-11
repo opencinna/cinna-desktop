@@ -98,7 +98,7 @@ export const MAX_REPO_PREVIEWS = 10
 export type PluginNeedsResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
 /** The words every sentence of the kit's `scripts/cinna_repos.py` that asks for setup contains: a turn saying them is waiting. */
-export const SETUP_WAITING_PHRASE = 'Finish setup under the message box'
+export const SETUP_WAITING_PHRASE = 'Finish setup by the message box'
 /** The end of every such sentence, whole: what a line must hold to be the helper speaking (its source holds it too, in a quoted constant). */
 export const SETUP_WAITING_SENTENCE = `${SETUP_WAITING_PHRASE}, then say continue.`
 

@@ -1,14 +1,16 @@
 /**
  * `CINNA_REPOS_FILE` (kit contract 1.40.0): the repositories an agent's plugins need, and where
- * each stands, for the agent's `scripts/cinna_repos.py`. One JSON file per agent outside its
- * folder, rewritten before every turn, kit command, scheduled run and dashboard refresh. The
- * path never changes, so a warm engine process reads what a plugin added later needs. Also
- * creates the helper in an agent made before it existed.
+ * each stands, for the agent's `scripts/cinna_repos.py`. One JSON file per agent and profile
+ * (the profile changes what GitHub says) outside the agent's folder, rewritten before every
+ * turn, kit command, scheduled run and dashboard refresh. For one profile the path never
+ * changes, so a warm engine process reads what a plugin added later needs; a different profile
+ * gets another path, which is why it is part of the engine's pool key (`drivers/index.ts`).
+ * Also creates the helper in an agent made before it existed.
  *
  * Core: no Electron.
  */
 import { createHash } from 'node:crypto'
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync } from 'node:fs'
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { getProfileScopeUserId } from '../../auth/scope'
 import { pluginsOffFor } from '../../db/agentAddonOff'
@@ -44,9 +46,33 @@ export interface ReposFileEntry {
   status: RepoNeedState
 }
 
-/** `<userData>/plugin-repos/<key>.json`: the agent's file, the same for the life of its id. */
-export function reposFilePath(agentId: string): string {
-  return join(runtimeHost.getPath('userData'), 'plugin-repos', `${createHash('sha256').update(agentId).digest('hex').slice(0, 32)}.json`)
+const REPOS_DIR = 'plugin-repos'
+const hashOf = (value: string, length: number): string => createHash('sha256').update(value).digest('hex').slice(0, length)
+
+/**
+ * `<userData>/plugin-repos/<agent>-<profile>.json`: the file of an agent for the profile it is held
+ * for (`null`: none). `<agent>` is the first 32 hex digits of sha256(agent id), so all of an
+ * agent's files share a prefix; `<profile>` the first 16 of sha256(profile id, or '').
+ */
+export function reposFilePath(agentId: string, userId: string | null): string {
+  return join(runtimeHost.getPath('userData'), REPOS_DIR, `${hashOf(agentId, 32)}-${hashOf(userId ?? '', 16)}.json`)
+}
+
+/** Remove every repositories file of an agent, whatever the profile. Best effort: never throws. */
+export function removeReposFiles(agentId: string): void {
+  try {
+    const dir = join(runtimeHost.getPath('userData'), REPOS_DIR), key = hashOf(agentId, 32)
+    let names: string[]
+    try { names = readdirSync(dir) } catch { return }
+    for (const name of names) {
+      if (name !== `${key}.json` && !(name.startsWith(`${key}-`) && name.endsWith('.json'))) continue
+      try { rmSync(join(dir, name), { force: true }) } catch (error) {
+        logger.warn('A plugin repositories file could not be removed', { name, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+  } catch (error) {
+    logger.warn('Plugin repositories files could not be removed', { agentId, error: error instanceof Error ? error.message : String(error) })
+  }
 }
 
 function cloned(agentDir: string, path: string | null): boolean {
@@ -89,12 +115,15 @@ async function ensureHelper(agentDir: string): Promise<void> {
 }
 
 /**
- * Write the agent's repositories file and answer its path, or null when it could not be written
- * (logged: the run goes on without it). `userId`: the profile what holds the agent works for;
- * null when there is no one such profile, and every repository on GitHub then reads `unknown`.
- * An agent with no plugin that declares a repository gets an empty list, and GitHub is not asked.
+ * Write the agent's repositories file for `userId` and answer its path. The path is always
+ * answered: when the list could not be built or written (logged, the run goes on) a stale file at
+ * that path is removed best effort, so the helper says the list couldn't be read instead of reading
+ * old data. `userId`: the profile what holds the agent works for; null when there is no one such
+ * profile, and every repository on GitHub then reads `unknown`. An agent with no plugin that
+ * declares a repository gets an empty list, and GitHub is not asked.
  */
-export async function prepareReposFile(agent: { id: string; path: string }, userId: string | null): Promise<string | null> {
+export async function prepareReposFile(agent: { id: string; path: string }, userId: string | null): Promise<string> {
+  const path = reposFilePath(agent.id, userId)
   try {
     const plugins = cachedPlugins(readManifest(manifestPath(agent.path)), pluginsOffFor(agent.id)).filter((plugin) => plugin.tree !== null && plugin.tree.repositories.length > 0)
     const repositories = plugins.length > 0 ? await entriesOf(agent.path, plugins, userId) : []
@@ -102,12 +131,11 @@ export async function prepareReposFile(agent: { id: string; path: string }, user
       await ensureHelper(agent.path).catch((error) =>
         logger.warn('The repository helper could not be created', { agentId: agent.id, error: error instanceof Error ? error.message : String(error) }))
     }
-    const path = reposFilePath(agent.id)
     mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 })
     atomicSecret(path, `${JSON.stringify({ schema: REPOS_FILE_SCHEMA, repositories }, null, 2)}\n`)
-    return path
   } catch (error) {
     logger.warn('The plugin repositories file could not be written', { agentId: agent.id, error: error instanceof Error ? error.message : String(error) })
-    return null
+    try { rmSync(path, { force: true }) } catch { /* nothing more to do */ }
   }
+  return path
 }

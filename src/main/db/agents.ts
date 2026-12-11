@@ -296,6 +296,7 @@ export const agentRepo = {
       .delete(agents)
       .where(and(eq(agents.id, agentId), eq(agents.userId, userId)))
       .run()
+    if (result.changes > 0) announceRemoved([agentId])
     return result.changes > 0
   },
 
@@ -553,7 +554,8 @@ export const agentRepo = {
     rootPath?: string
   ): ReplaceFolderIndexResult {
     const db = getDb()
-    return db.transaction((tx) => {
+    const removedIds: string[] = []
+    const result = db.transaction((tx) => {
       const protectedPaths = new Set(unresolvedPaths)
       const seen = new Set<string>()
       let indexed = 0
@@ -627,9 +629,11 @@ export const agentRepo = {
         indexed++
       }
 
-      const pruned = pruneFolderRows(tx, userId, rootId, seen, protectedPaths, rootPath)
+      const pruned = pruneFolderRows(tx, userId, rootId, seen, protectedPaths, rootPath, removedIds)
       return { indexed, pruned }
     })
+    announceRemoved(removedIds)
+    return result
   },
 
   /**
@@ -879,8 +883,27 @@ export const agentRepo = {
    */
   pruneFolderIndexForRoot(userId: string, rootId: string): number {
     const db = getDb()
-    return db.transaction((tx) => pruneFolderRows(tx, userId, rootId, new Set(), new Set()))
+    const removedIds: string[] = []
+    const pruned = db.transaction((tx) => pruneFolderRows(tx, userId, rootId, new Set(), new Set(), undefined, removedIds))
+    announceRemoved(removedIds)
+    return pruned
   }
+}
+
+let onAgentsRemoved: (agentIds: readonly string[]) => void = () => {}
+
+/**
+ * Told after an agent row is deleted (agent delete, root removal, or a folder the scan no longer
+ * finds), once the transaction has committed. Installed by the hub, so this layer imports no
+ * service: it drops what lives outside the database for the agent (its plugin repositories file).
+ */
+export function installAgentsRemovedListener(fn: (agentIds: readonly string[]) => void): void {
+  onAgentsRemoved = fn
+}
+
+function announceRemoved(agentIds: readonly string[]): void {
+  if (agentIds.length === 0) return
+  try { onAgentsRemoved(agentIds) } catch { /* best effort: never fails a delete */ }
 }
 
 /**
@@ -904,7 +927,8 @@ function pruneFolderRows(
   rootId: string,
   keep: ReadonlySet<string>,
   protectedPaths: ReadonlySet<string>,
-  rootPath?: string
+  rootPath?: string,
+  removedIds?: string[]
 ): number {
   const rows = tx
     .select()
@@ -934,6 +958,7 @@ function pruneFolderRows(
     tx.delete(agents)
       .where(and(eq(agents.id, row.id), eq(agents.userId, userId)))
       .run()
+    removedIds?.push(row.id)
     pruned++
   }
   return pruned
