@@ -456,6 +456,60 @@ describe('sharing an agent folder', () => {
     expect((await pullRebaseClean(b, EXTERNAL)).done).toBe(true)
   }, 60_000)
 
+  it('removes the repositories helper Cinna wrote itself when the team adds the same file, and nothing else', async () => {
+    const helper = 'scripts/cinna_repos.py'
+    // A pair of its own, so the test stands alone.
+    const hteam = bare(join(box, 'helper-team.git'))
+    const ha = join(box, 'helperA', 'Local', 'alpha')
+    const hb = join(box, 'helperB', 'Local', 'alpha')
+    mkdirSync(ha, { recursive: true })
+    kitAgent(ha, 'Alpha')
+    expect((await initWithRemote(ha, hteam, EXTERNAL)).done).toBe(true)
+    expect((await cloneAgent(hteam, hb, EXTERNAL)).done).toBe(true)
+    const bundled = readFileSync(join(repoRoot, 'resources/cinna-agent-kit/templates/agent/scripts', 'cinna_repos.py'), 'utf8')
+    const publish = async (content: string | null): Promise<void> => {
+      if (content === null) rmSync(join(ha, helper), { force: true })
+      else { mkdirSync(join(ha, 'scripts'), { recursive: true }); writeFileSync(join(ha, helper), content) }
+      expect((await shareChanges(ha, 'helper', EXTERNAL)).done).toBe(true)
+    }
+    // The bundled template, written by Cinna: replaced by the team's version.
+    await publish('# the team version\n')
+    mkdirSync(join(hb, 'scripts'), { recursive: true })
+    writeFileSync(join(hb, helper), bundled)
+    expect((await pullRebaseClean(hb, EXTERNAL)).done).toBe(true)
+    expect(readFileSync(join(hb, helper), 'utf8')).toBe('# the team version\n')
+    await publish(null)
+    expect((await pullRebaseClean(hb, EXTERNAL)).done).toBe(true)
+    expect(existsSync(join(hb, helper))).toBe(false)
+    // The incoming bytes themselves.
+    await publish('# a second version\n')
+    mkdirSync(join(hb, 'scripts'), { recursive: true })
+    writeFileSync(join(hb, helper), '# a second version\n')
+    expect((await pullRebaseClean(hb, EXTERNAL)).done).toBe(true)
+    expect(git(hb, 'status', '--porcelain')).toBe('')
+    await publish(null)
+    expect((await pullRebaseClean(hb, EXTERNAL)).done).toBe(true)
+    // Anything else is the person's: refused, and kept.
+    await publish('# a third version\n')
+    mkdirSync(join(hb, 'scripts'), { recursive: true })
+    writeFileSync(join(hb, helper), '# my own edit\n')
+    expect((await pullRebaseClean(hb, EXTERNAL)).refusal).toBe('dirty')
+    expect(readFileSync(join(hb, helper), 'utf8')).toBe('# my own edit\n')
+    rmSync(join(hb, helper))
+    expect((await pullRebaseClean(hb, EXTERNAL)).done).toBe(true)
+    await publish(null)
+    expect((await pullRebaseClean(hb, EXTERNAL)).done).toBe(true)
+    // A refusal after the helper was found to be Cinna's own leaves it where it was.
+    await publish('# a fourth version\n')
+    mkdirSync(join(hb, 'scripts'), { recursive: true })
+    writeFileSync(join(hb, helper), bundled)
+    writeFileSync(join(hb, 'mine.md'), 'mine\n')
+    git(hb, 'add', 'mine.md')
+    git(hb, 'commit', '-q', '-m', 'local')
+    expect((await pullRebaseClean(hb, EXTERNAL)).refusal).toBe('dirty')
+    expect(readFileSync(join(hb, helper), 'utf8')).toBe(bundled)
+  }, 120_000)
+
   it('rebases a teammate\'s unrelated change cleanly when sending', async () => {
     writeFileSync(join(a, 'from-a.md'), 'a\n')
     expect((await shareChanges(a, 'A adds a file', EXTERNAL)).done).toBe(true)

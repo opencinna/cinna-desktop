@@ -45,6 +45,7 @@ import {
   appendFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -1233,6 +1234,27 @@ export interface PullRebaseOptions {
   combine?: boolean
 }
 
+/** The helper Cinna creates for a plugin's repositories (`serviceCredentials/helper.ts` names it too; not imported, as that module reaches this one). */
+const REPOS_HELPER_PATH = 'scripts/cinna_repos.py'
+
+/**
+ * Whether the untracked `scripts/cinna_repos.py` is Cinna's own copy: its bytes are the bundled
+ * template's or the incoming version's. Anything else is the person's, and is never removed.
+ */
+async function ownHelperCopy(gitPath: string, dir: string, ref: string): Promise<boolean> {
+  try {
+    const path = join(dir, REPOS_HELPER_PATH)
+    // A link or a folder is no file Cinna wrote.
+    if (lstatSync(path).isSymbolicLink() || !statSync(path).isFile()) return false
+    const mine = readFileSync(path, 'utf8')
+    if (mine === readFileSync(join(getTemplateRoot('agent'), REPOS_HELPER_PATH), 'utf8')) return true
+    const theirs = await run(gitPath, dir, ['show', `${ref}:${REPOS_HELPER_PATH}`], LOCAL_TIMEOUT_MS)
+    return theirs.ok && theirs.stdout === mine
+  } catch {
+    return false
+  }
+}
+
 /** {@link pullRebaseClean}'s git work. */
 async function bringInTeamChanges(
   gitPath: string,
@@ -1258,6 +1280,16 @@ async function bringInTeamChanges(
 
   const status = await run(gitPath, dir, ['status', '--porcelain', '--untracked-files=no'], LOCAL_TIMEOUT_MS)
   if (status.ok && status.stdout.trim() !== '') return refuse('dirty')
+  // The helper Cinna wrote itself is not the person's work: the team's copy replaces it, but only
+  // once nothing can refuse any more; if the merge fails it is written back.
+  let ownHelper: Buffer | null = null
+  const dropOwnHelper = (): void => {
+    if (ownHelper === null) return
+    rmSync(join(dir, REPOS_HELPER_PATH), { force: true })
+  }
+  const restoreOwnHelper = (): void => {
+    if (ownHelper !== null) writeFileSync(join(dir, REPOS_HELPER_PATH), ownHelper)
+  }
   const untracked = new Set(
     lines((await run(gitPath, dir, ['ls-files', '--others', '--exclude-standard'], LOCAL_TIMEOUT_MS)).stdout)
   )
@@ -1265,13 +1297,18 @@ async function bringInTeamChanges(
     const incoming = head === null
       ? lines((await run(gitPath, dir, ['ls-tree', '-r', '--name-only', ref], LOCAL_TIMEOUT_MS)).stdout)
       : lines((await run(gitPath, dir, ['diff', '--name-only', `HEAD...${ref}`], LOCAL_TIMEOUT_MS)).stdout)
-    if (incoming.some((path) => untracked.has(path))) return refuse('dirty')
+    const colliding = incoming.filter((path) => untracked.has(path))
+    if (colliding.length === 1 && colliding[0] === REPOS_HELPER_PATH && (await ownHelperCopy(gitPath, dir, ref))) {
+      ownHelper = readFileSync(join(dir, REPOS_HELPER_PATH))
+    } else if (colliding.length > 0) return refuse('dirty')
   }
 
   const ahead = head === null ? 0 : count((await run(gitPath, dir, ['rev-list', '--count', `${ref}..HEAD`], LOCAL_TIMEOUT_MS)).stdout)
   if (ahead === 0) {
+    dropOwnHelper()
     const merge = await run(gitPath, dir, ['merge', '--ff-only', '--quiet', ref], LOCAL_TIMEOUT_MS)
     if (!merge.ok) {
+      restoreOwnHelper()
       logger.warn('share fast-forward refused', { stderr: scrubCredentials(merge.stderr).slice(0, 400) })
       return refuse('failed', scrubCredentials(lastLine(merge.stderr)).slice(0, MAX_DETAIL_CHARS))
     }
@@ -1287,14 +1324,12 @@ async function bringInTeamChanges(
     const rewritten = await rewriteUnsent(gitPath, dir, neverTravelPaths(workshopRoot))
     if (rewritten) return rewritten
   }
-  const rebase = await run(
-    gitPath,
-    dir,
-    [...(await commitFlags(gitPath, dir, identity)), 'rebase', '--quiet', '--no-autostash', ref],
-    LOCAL_TIMEOUT_MS
-  )
+  const rebaseFlags = [...(await commitFlags(gitPath, dir, identity)), 'rebase', '--quiet', '--no-autostash', ref]
+  dropOwnHelper()
+  const rebase = await run(gitPath, dir, rebaseFlags, LOCAL_TIMEOUT_MS)
   if (!rebase.ok) {
     await run(gitPath, dir, ['rebase', '--abort'], LOCAL_TIMEOUT_MS)
+    restoreOwnHelper()
     logger.info('share rebase did not apply cleanly; aborted')
     return refuse('diverged_conflict')
   }
