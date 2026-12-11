@@ -4,7 +4,8 @@ import { useUIStore } from '../stores/ui.store'
 import { useEffect } from 'react'
 import { type ChatRouter } from '../../../shared/chatRouting'
 
-export function useChatList() {
+/** `background`: keep polling while the window is hidden. */
+export function useChatList({ background = false }: { background?: boolean } = {}) {
   const queryClient = useQueryClient()
 
   // Subscribe to main-process background chat-title autogen completions so
@@ -22,7 +23,8 @@ export function useChatList() {
     queryFn: () => window.api.chat.list(),
     // Main owns runs even when their chat is not selected (or they start in
     // the background). Keep every sidebar row's interrupt action current.
-    refetchInterval: 1_000
+    refetchInterval: 1_000,
+    refetchIntervalInBackground: background
   })
 }
 

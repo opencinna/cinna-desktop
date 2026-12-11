@@ -13,6 +13,7 @@ import { useSessionTelemetries } from '../hooks/useSessionTelemetry'
 import { buildLiveView, rotationSessions, type RotationInput } from './liveEyes'
 import { useLiveFeedStore } from './liveFeed'
 import { useLiveRotation } from './useLiveRotation'
+import { useAttentionCue } from './useAttentionCue'
 import { inScrollContext, startControllerRouter, type ControllerRouter, type RouterState } from './router'
 import { createScrollDriver, useControllerScrollStore, type ScrollDriver } from './scrollDriver'
 import { getTranscriptScroller } from '../components/chat/transcriptScroller'
@@ -66,7 +67,10 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
   const voice = useControllerVoiceStore()
   const scrollPosition = useControllerScrollStore((s) => s.position)
   const scrollContext = inScrollContext({ activeView, activeChatId, quickNav: { open: quickNavOpen } })
-  const { data: chats } = useChatList()
+  // With a controller the list is read behind a hidden window too: a run that
+  // ends asking must still be heard.
+  const controlled = useExternalControllerStore((s) => s.primaryId !== null)
+  const { data: chats } = useChatList({ background: controlled })
   // Same cache entry as the Tasks view's roots; read only while the overlay is open.
   const { data: tasks } = useQuery({
     queryKey: taskListKey(ROOT_TASKS),
@@ -176,9 +180,9 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
   const kinds = useExternalControllerStore(primaryControllerKinds)
   const feed = useLiveFeedStore((s) => s.feed)
   const openChatId = activeView === 'chat' ? activeChatId : null
+  useAttentionCue(chats, openChatId)
   // With no link yet the kinds are a default: a first handshake must not be built from it.
-  const linked = useExternalControllerStore((s) => s.primaryId !== null)
-  const activeOnly = linked && !(kinds.includes('gauge') && kinds.includes('where'))
+  const activeOnly = controlled && !(kinds.includes('gauge') && kinds.includes('where'))
   const rotationInput = useMemo<RotationInput>(
     () => ({ live: feed?.live, chats, agents: feed?.agents, openChatId, limited: feed?.limited, activeOnly }),
     [feed, chats, openChatId, activeOnly]

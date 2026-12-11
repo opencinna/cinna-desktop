@@ -4,6 +4,7 @@ import WebSocket from 'ws'
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import type { SpeechStatus, SpeechStreamEvent } from '../../src/shared/speech'
 import { scriptAcpEngine, type ScriptAcpEngine } from '../fixtures/scriptAcpEngine'
+import { customAcpCommand, CUSTOM_ANSWER, CUSTOM_PROMPT } from '../fixtures/customAcpCommand'
 
 /**
  * The experimental external controller API (`src/main/host/desktop/externalController/`,
@@ -826,6 +827,59 @@ test.describe('external controller', () => {
         engine.calls[6].release('Plain done.')
         expect(fake.messages.filter((m) => m.t === 'scr' && (m.kind === 'gauge' || m.kind === 'where'))).toEqual([])
       })
+      fake.close()
+    })
+
+    test('a session that starts waiting for the user sounds the attention cue once', async ({ cinna }) => {
+      test.setTimeout(180_000)
+      const peer = customAcpCommand(cinna)
+      await cinna.skipOnboarding()
+      await cinna.page.evaluate(() => window.api.settings.set('autoChatTitles', false))
+      await cinna.page.evaluate(async ({ config, name }) => {
+        const probe = await window.api.customAgents.test({ config })
+        return window.api.customAgents.save({ name, config, testToken: probe.token })
+      }, { config: peer.config, name: AGENT })
+      await cinna.relaunch()
+      await cinna.skipOnboarding()
+      await cinna.page.evaluate(() => window.api.settings.set('experimentalControllerApi', true))
+      await expect.poll(() => existsSync(join(cinna.sandbox.userData, 'external-controller.json'))).toBe(true)
+      let fake = await connectWhenReady(cinna, caps(KINDS))
+      const cues = (): number => fake.messages.filter((m) => m.t === 'snd' && m.cue === 'attention').length
+      // The cue's baseline is the first read of the sessions: let the screens settle.
+      await expect.poll(() => eye(fake, 2)?.kind).toBe('where')
+
+      await cinna.page.getByRole('button', { name: 'Agents', exact: true }).click()
+      await cinna.page.getByRole('button', { name: AGENT, exact: true }).click()
+      const input = cinna.page.getByRole('combobox', { name: 'Type a message...', exact: true })
+      await input.fill(CUSTOM_PROMPT)
+      await input.press('Enter')
+      const allow = cinna.page.getByRole('button', { name: 'Allow once', exact: true })
+      await expect(allow).toBeVisible({ timeout: 60_000 })
+      await expect.poll(cues).toBe(1)
+
+      // A controller that connects while it waits is told nothing new.
+      fake.close()
+      await expect.poll(() => fake.closed !== null).toBe(true)
+      expect(cues()).toBe(1)
+      fake = await connectWhenReady(cinna, caps(KINDS))
+      await expect.poll(() => eye(fake, 2)?.dots).toEqual(['input'])
+      // A negative: longer than the list's 1 s refetch.
+      await cinna.page.waitForTimeout(2_500)
+      expect(cues()).toBe(0)
+
+      // Answered and finished: still nothing.
+      await allow.click()
+      await expect(cinna.page.getByText(CUSTOM_ANSWER).first()).toBeVisible({ timeout: 30_000 })
+      await cinna.page.waitForTimeout(5_000)
+      expect(cues()).toBe(0)
+
+      // The next question is a new wait.
+      const followUp = cinna.page.getByRole('combobox', { name: /^Send a follow-up/ }).or(cinna.page.getByRole('combobox', { name: 'Type a message...', exact: true }))
+      await followUp.fill(CUSTOM_PROMPT)
+      await followUp.press('Enter')
+      await expect.poll(cues, { timeout: 60_000 }).toBe(1)
+      await cinna.page.waitForTimeout(2_500)
+      expect(cues()).toBe(1)
       fake.close()
     })
   })
