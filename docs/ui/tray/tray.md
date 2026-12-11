@@ -6,7 +6,7 @@ A macOS menu-bar (status-bar) icon with a small popover window that surfaces age
 
 ## Core Concepts
 
-- **Tray Icon** — The menu-bar icon (Electron `Tray`). The monochrome Cinna mark plus a severity dot reflecting the **worst** status across the user's unmuted agents (see Mute in [Agent Status](../../agents/agent_status/agent_status.md)). Mirrors the top-bar `AgentStatusButton`. Without a dot the mark is a macOS template image, so the system draws it light or dark to match the menu bar like its own icons.
+- **Tray Icon** — The menu-bar icon (Electron `Tray`). The monochrome Cinna mark plus a severity dot reflecting the **worst** status across the user's unmuted agents (see Mute in [Agent Status](../../agents/agent_status/agent_status.md)). Mirrors the top-bar `AgentStatusButton`. Without a dot the mark is a macOS template image, so the system draws it light or dark to match the menu bar like its own icons. With a dot it is not a template, and its colour follows the system appearance rather than the menu bar, so dark mode over a light wallpaper draws a light mark on a light bar. A fix that puts the dot beside the icon is kept for future UI evaluation (see the tech doc).
 - **Tray Popup** — A frameless, always-on-top popover window anchored under the icon. On macOS it uses native vibrancy (frosted-glass material) with rounded corners and a native shadow; it fades in and out.
 - **Severity Dot** — Colored badge on the icon: error→red, warning→amber, info→sky, ok→emerald, unknown→muted. Absent when no agent has published a status.
 - **Renderer-push icon** — The main window computes the worst severity and pushes a rendered icon image to the main process. There is **no** main-process polling.
