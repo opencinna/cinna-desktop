@@ -8,7 +8,7 @@
  *  - the previous turn never finished (it timed out: the run ends there),
  *  - the previous turn's cost could not be read (fail closed),
  *  - `maxTurns` turns were already begun (the 7th throws), or
- *  - the cost reported so far is at or above `capUsd`.
+ *  - the cost reported so far is at or above `capUsd` (a lane takes it from {@link costCapFromEnv}).
  *
  * Cost is the chat's **cumulative** figure: `sessionTelemetry.get(chatId).totals.costUsd`, which main builds by adding
  * each turn's growth of the runtime's running total (see the header of `acpTelemetry.ts`). A turn's own cost is the
@@ -17,6 +17,20 @@
 
 export const MAX_TURNS = 6
 export const COST_CAP_USD = 0.025
+export const COST_CAP_ENV = 'CINNA_E2E_COST_CAP_USD'
+/** The highest cap the environment may ask for. */
+export const COST_CAP_MAX_USD = 0.5
+
+/** The run's cost stop: {@link COST_CAP_USD}, or the environment's. Throws on a value no run may use. */
+export function costCapFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const given = (env[COST_CAP_ENV] ?? '').trim()
+  if (given === '') return COST_CAP_USD
+  const value = Number(given)
+  if (!Number.isFinite(value) || value <= 0 || value > COST_CAP_MAX_USD) {
+    throw new TurnBudgetError(`${COST_CAP_ENV} must be a number above 0 and at most ${COST_CAP_MAX_USD}`)
+  }
+  return value
+}
 
 export class TurnBudgetError extends Error {
   constructor(message: string) {

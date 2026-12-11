@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { COST_CAP_USD, MAX_TURNS, TurnBudget, TurnBudgetError } from './turnBudget'
+import { COST_CAP_ENV, COST_CAP_USD, costCapFromEnv, MAX_TURNS, TurnBudget, TurnBudgetError } from './turnBudget'
 
 const run = (budget: TurnBudget, label: string, cumulative: number | null | undefined): void => {
   budget.begin(label)
@@ -74,5 +74,30 @@ describe('TurnBudget', () => {
     expect(budget.snapshot().turns).toBe(4)
     expect(budget.addUnsent(3, 'follow-up')).toBe(7)
     expect(() => budget.begin('again')).toThrow(/exceed the budget/)
+  })
+})
+
+describe('costCapFromEnv', () => {
+  const from = (value?: string): number => costCapFromEnv(value === undefined ? {} : { [COST_CAP_ENV]: value })
+
+  it('keeps the default when unset, and takes a value above 0 up to 0.5', () => {
+    expect(from()).toBe(0.025)
+    expect(from('')).toBe(COST_CAP_USD)
+    expect(from('0.1')).toBe(0.1)
+    expect(from('0.5')).toBe(0.5)
+  })
+
+  it('refuses anything else', () => {
+    for (const bad of ['0', '-0.1', '0.51', '5', 'abc', '0,1', 'NaN', 'Infinity', '$0.1']) {
+      expect(() => from(bad), bad).toThrow(TurnBudgetError)
+    }
+  })
+
+  it('is the cap the budget stops at', () => {
+    const budget = new TurnBudget({ preflight: false, capUsd: from('0.1') })
+    run(budget, 'prompt', 0.05)
+    expect(() => budget.begin('continue')).not.toThrow()
+    budget.finish(0.1)
+    expect(() => budget.begin('again')).toThrow(/cap of 0.1 USD/)
   })
 })

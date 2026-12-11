@@ -1,15 +1,15 @@
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test, expect } from '../fixtures/app'
 import { LIVE_REQUESTED } from '../fixtures/live'
 import { claudeBinary } from '../fixtures/liveEngine'
 import { liveCinnaConfig, preflight, signIn, type LiveCinnaConfig } from '../fixtures/liveCinna'
 import { PersonApp, openAgent, syncCredentials, type SharingPerson, type TeamFixtureBase } from '../fixtures/liveTeamSharing'
-import { filesHolding, keptRoot, prepareKeptSandbox, removeTree, staleAgentFolders } from '../fixtures/keptSandbox'
-import { TurnBudget, TurnBudgetError, COST_CAP_USD, MAX_TURNS } from '../fixtures/turnBudget'
+import { claimKeptRoot, filesHolding, keptRoot, prepareKeptSandbox, removeTree, staleAgentFolders } from '../fixtures/keptSandbox'
+import { TurnBudget, TurnBudgetError, costCapFromEnv, COST_CAP_ENV, COST_CAP_USD, MAX_TURNS } from '../fixtures/turnBudget'
 import {
   extractFacts, inRepo, isFinalRefusal, isLocalServer, leakPlaces, newRunRecord, normalizeSite, redactAll, secretForms, withTimeout,
   type RunRecord, type TranscriptTool
@@ -38,7 +38,8 @@ import { repoRoot } from '../playwright.config'
  * Env (names only): `CINNA_E2E_SERVER_URL` / `_EMAIL` / `_PASSWORD` (superuser on a LOCAL core: other hosts are
  * refused), `JIRA_SITE`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, and for a billed run a `claude setup-token` token in
  * `CINNA_E2E_CLAUDE_OAUTH_TOKEN`, else `CLAUDE_CODE_OAUTH_TOKEN`, else `ANTHROPIC_OAUTH_TOKEN` (`sk-ant-oat…`). Optional:
- * `CINNA_E2E_CLAUDE_PATH`, `CINNA_E2E_KEEP_DIR`, `CINNA_E2E_RESULT_FILE`, `FRESH=1`. A real `gh` on PATH is required.
+ * `CINNA_E2E_CLAUDE_PATH`, `CINNA_E2E_KEEP_DIR`, `CINNA_E2E_RESULT_FILE`, `CINNA_E2E_COST_CAP_USD` (the run's cost
+ * stop in USD, default 0.025, above 0 and at most 0.5), `FRESH=1`. A real `gh` on PATH is required.
  * The skill's own code and the repository come from `../cinna-test-marketplace` through core's marketplace sync.
  *
  * ## Gates, in this order (the first false one wins)
@@ -93,10 +94,11 @@ import { repoRoot } from '../playwright.config'
  * Read from the app: `window.api.sessionTelemetry.get(chatId).totals.costUsd`, the chat's **cumulative** USD, which
  * main builds by summing each turn's growth of the runtime's running `total_cost_usd` (`acpTelemetry.ts`). A turn's
  * cost is the difference of two readings. A missing, falling or non-finite reading fails closed (`turnBudget.ts`): no
- * further turn. Budget: ${MAX_TURNS} turns, ${COST_CAP_USD} USD.
+ * further turn. Budget: ${MAX_TURNS} turns, ${COST_CAP_USD} USD unless `CINNA_E2E_COST_CAP_USD` says otherwise.
  *
  * ## The result
- * `<keep dir>/results/<run id>.json` (+ `.log`, redacted), written after each turn and in `finally`. The lane never
+ * `<keep dir>/results/<run id>.json` (+ `.log`, redacted; under the temp folder's `cinna-e2e-results` when the keep dir
+ * is refused), written after each turn and in `finally`. The lane never
  * deletes Jira tickets, pull requests or branches: the orchestrator must delete only the keys in `jiraKeysCreated`
  * (keys this run's own `jira.py create` printed), cross-checked against `jiraKeysCreatedSinceStart` (Jira's own list of
  * tickets titled as this run's, made by the account since the start; a mismatch is also printed), never a key that is
@@ -212,7 +214,15 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
     }
 
     const root = keptRoot(LANE)
-    const resultFile = (process.env.CINNA_E2E_RESULT_FILE ?? '').trim() !== '' ? resolve(process.env.CINNA_E2E_RESULT_FILE as string) : join(root, 'results', `${RUN_ID}.json`)
+    // Claimed before anything is written into it: a result file there must not make the folder look foreign.
+    let resultRoot = join(root, 'results')
+    try {
+      claimKeptRoot(root, LANE)
+    } catch {
+      // Refused: leave it untouched. prepareKeptSandbox refuses it again below, with the reason in the result.
+      resultRoot = join(tmpdir(), 'cinna-e2e-results')
+    }
+    const resultFile = (process.env.CINNA_E2E_RESULT_FILE ?? '').trim() !== '' ? resolve(process.env.CINNA_E2E_RESULT_FILE as string) : join(resultRoot, `${RUN_ID}.json`)
     const logFile = resultFile.replace(/\.json$/, '') + '.log'
     const record: RunRecord = newRunRecord(RUN_ID, PREFLIGHT ? 'PREFLIGHT' : 'BILLED', MODEL)
     const startedMs = Date.now()
@@ -225,7 +235,14 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
         // the result is best effort; the stdout lines above are the fallback
       }
     }
-    const budget = new TurnBudget({ preflight: PREFLIGHT })
+    let costCap = COST_CAP_USD
+    let costCapProblem = ''
+    try {
+      costCap = costCapFromEnv()
+    } catch (error) {
+      costCapProblem = error instanceof Error ? error.message : `${COST_CAP_ENV} is not usable`
+    }
+    const budget = new TurnBudget({ preflight: PREFLIGHT, capUsd: costCap })
     let firstError: unknown = null
     let app: PersonApp | null = null
     let sandboxRoot = ''
@@ -257,6 +274,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
       BINARY === null ? 'no Claude Code binary' : '',
       !PREFLIGHT ? claudeTokenProblem() ?? '' : '',
       GH === null ? 'no real `gh` on PATH' : '',
+      costCapProblem,
       config !== null && !isLocalServer(config.serverUrl) ? 'CINNA_E2E_SERVER_URL must be localhost or 127.0.0.1 (this lane creates credentials and a Jira ticket)' : ''
     ].filter((m) => m !== '')
     if (missing.length > 0) {
@@ -268,6 +286,8 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
       throw clean
     }
     const live = config as LiveCinnaConfig
+    say(`    cost stop: ${costCap} USD, at most ${MAX_TURNS} turns`)
+    record.notes.push(`cost stop: ${costCap} USD`)
 
     /* ------------------------------------------------ arrange on core (creates nothing) */
     const arrange = async (): Promise<{ skip: string } | { slot: string; person: SharingPerson }> => {
@@ -620,10 +640,10 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
       /* ------------------------------------------------ engine and model, before the prompt */
       const runtime = await page().evaluate(async (id) => {
         const got = await window.api.localAgents.get(id)
-        return got.ok ? { engine: got.value.resolvedRuntime.engine, modelId: got.value.runtime?.modelId ?? null } : { engine: got.message, modelId: null }
+        return got.ok ? { engine: got.value.resolvedRuntime.engine, model: got.value.runtime?.model ?? null } : { engine: got.message, model: null }
       }, agent.id)
-      if (runtime.engine !== 'claude' || runtime.modelId !== MODEL) throw new Error(`the agent runs on ${runtime.engine} / ${runtime.modelId}, not claude / ${MODEL}`)
-      say(`    engine: ${runtime.engine}, model: ${runtime.modelId}`)
+      if (runtime.engine !== 'claude' || runtime.model !== MODEL) throw new Error(`the agent runs on ${runtime.engine} / ${runtime.model}, not claude / ${MODEL}`)
+      say(`    engine: ${runtime.engine}, model: ${runtime.model}`)
       authorized = true
 
       if (PREFLIGHT) {
@@ -735,7 +755,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
           refreshFacts()
           flush()
           if (snap.turns > MAX_TURNS) throw new Error(`${snap.turns} turns ran (${record.unsentTurns} not sent by the lane), above the budget of ${MAX_TURNS}`)
-          say(`    cost so far: ${snap.costUsd === null ? 'UNREADABLE' : `${snap.costUsd.toFixed(4)} USD`} (cap ${COST_CAP_USD}); models: ${read.models.join(', ') || 'none reported'}`)
+          say(`    cost so far: ${snap.costUsd === null ? 'UNREADABLE' : `${snap.costUsd.toFixed(4)} USD`} (cap ${costCap}); models: ${read.models.join(', ') || 'none reported'}`)
           const foreign = read.models.filter((m) => !/haiku/i.test(m))
           if (foreign.length > 0) throw new Error(`a model other than haiku ran: ${foreign.join(', ')}`)
           return state.replySinceUser

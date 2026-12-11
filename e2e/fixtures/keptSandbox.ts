@@ -92,6 +92,23 @@ export interface KeptSandboxOptions {
   home?: string
 }
 
+/**
+ * Makes the folder this lane's: creates it and writes the marker when it is missing or empty. Throws on an unsafe
+ * folder, or on one that holds anything and has no marker, leaving it untouched. A lane calls it before it writes
+ * anything of its own under the folder.
+ */
+export function claimKeptRoot(root: string, lane: string, home?: string): void {
+  assertSafeKeptRoot(root, home)
+  const marker = join(root, KEPT_MARKER)
+  if (existsSync(marker)) return
+  // A folder that exists and is not ours (and is not empty) is never adopted.
+  if (existsSync(root) && readdirSync(root).length > 0) {
+    throw new Error(`${root} exists and was not made by this lane (no ${KEPT_MARKER}); pick another CINNA_E2E_KEEP_DIR`)
+  }
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  writeFileSync(marker, `${lane}\n`, { mode: 0o600 })
+}
+
 /** Builds (or reuses) the folder and answers a {@link Sandbox} for it. Throws on an unsafe folder. */
 export function prepareKeptSandbox(options: KeptSandboxOptions): Sandbox {
   const { root, lane } = options
@@ -105,12 +122,7 @@ export function prepareKeptSandbox(options: KeptSandboxOptions): Sandbox {
     // marker-checked folder is made writable, as e2e/fixtures/app.ts does at its own sandbox removal.
     removeTree(root)
   }
-  if (existsSync(root) && !existsSync(marker)) {
-    // A folder that exists and is not ours (and is not empty) is never adopted.
-    if (readdirSync(root).length > 0) throw new Error(`${root} exists and was not made by this lane (no ${KEPT_MARKER}); pick another CINNA_E2E_KEEP_DIR`)
-  }
-  mkdirSync(root, { recursive: true, mode: 0o700 })
-  if (!existsSync(marker)) writeFileSync(marker, `${lane}\n`, { mode: 0o600 })
+  claimKeptRoot(root, lane, options.home)
   const home = join(root, 'home')
   const userData = join(root, 'userData')
   mkdirSync(home, { recursive: true })

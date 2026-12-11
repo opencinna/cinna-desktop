@@ -2,7 +2,7 @@ import { existsSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { assertSafeKeptRoot, filesHolding, KEPT_MARKER, keptRoot, prepareKeptSandbox, removeTree, staleAgentFolders } from './keptSandbox'
+import { assertSafeKeptRoot, claimKeptRoot, filesHolding, KEPT_MARKER, keptRoot, prepareKeptSandbox, removeTree, staleAgentFolders } from './keptSandbox'
 
 const made: string[] = []
 const temp = (): string => {
@@ -62,6 +62,25 @@ describe('prepareKeptSandbox', () => {
     expect(() => prepareKeptSandbox(options(root, { fresh: true }))).toThrow(/not removed/)
     expect(() => prepareKeptSandbox(options(root))).toThrow(/not made by this lane/)
     expect(readFileSync(join(root, 'precious.txt'), 'utf8')).toBe('mine')
+  })
+
+  it('accepts a folder the lane claimed before writing results into it, with and without FRESH', () => {
+    for (const fresh of [false, true]) {
+      const root = join(temp(), 'kept')
+      claimKeptRoot(root, 'lane', '/nonexistent-home-for-test')
+      mkdirSync(join(root, 'results'))
+      writeFileSync(join(root, 'results', 'run.json'), '{}')
+      expect(() => prepareKeptSandbox(options(root, { fresh }))).not.toThrow()
+      expect(existsSync(join(root, 'results', 'run.json'))).toBe(!fresh)
+    }
+  })
+
+  it('does not claim a foreign folder, and writes nothing into it', () => {
+    const root = join(temp(), 'foreign')
+    mkdirSync(root)
+    writeFileSync(join(root, 'precious.txt'), 'mine')
+    expect(() => claimKeptRoot(root, 'lane', '/nonexistent-home-for-test')).toThrow(/not made by this lane/)
+    expect(existsSync(join(root, KEPT_MARKER))).toBe(false)
   })
 
   it('refuses a marker of another lane for FRESH', () => {
