@@ -93,8 +93,8 @@ import { repoRoot } from '../playwright.config'
  * - **Kept.** The plugins' shared connector goes with the last agent that uses it, so after the sign-in the lane adds
  *   the person's own connector for the same URL; the app folds the shared one and its sign-in into it, and it stays in
  *   the sandbox. The sign-in there is readable by anyone who can read the folder (mock keychain).
- * - **Tools.** The app never asks about a connector's tools, "Ask every time" included (`acpDriver.ts`: Cinna's own MCP
- *   server's tools are allowed unasked). `atlassianMcpGuard.cjs`, loaded into main, therefore refuses every Atlassian
+ * - **Tools.** On "Ask every time" the app asks about each of a connector's tools, and the lane answers Allow once only
+ *   to one it allows. Behind that, `atlassianMcpGuard.cjs`, loaded into main, refuses every Atlassian
  *   call before it leaves this computer unless it is a known read, a `createJiraIssue` into IHC, or an
  *   `addOrEditJiraIssueComment` without a `commentId` (never `executeWrite` or `executeDestructive`), and the run then
  *   fails; an ask for such a call is denied too. A sign-in that granted only reading offers neither write tool, which

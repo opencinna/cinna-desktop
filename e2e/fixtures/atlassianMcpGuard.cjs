@@ -2,9 +2,9 @@
  * What the billed `VARIANT=mcp` lane (`live-plugin-requirements.spec.ts`) lets an agent call on Atlassian's MCP server,
  * and the guard that holds it to that.
  *
- * The guard is needed because the app never asks about a connector's tools: they reach the agent through Cinna's own
- * MCP server, whose offered tools main allows unasked (`acpDriver.ts`), on "Ask every time" too. So there is no ask for
- * the lane to deny, and reading the transcript afterwards is too late for a write. Loaded into the app's main process
+ * On "Ask every time" the app asks about a connector's tool, and the lane denies one outside the list
+ * (`refusedAsk`). The guard is the second lock, for a call no ask was raised for: reading the transcript afterwards is
+ * too late for a write. Loaded into the app's main process
  * as `-r <this file>`, it wraps the global `fetch` the MCP client uses: a `tools/call` outside the list is answered
  * here with an error and never leaves this computer. The lane reads `globalThis.__cinnaAtlassianMcp` and fails the run.
  *
@@ -46,7 +46,9 @@ function callLabel(tool, args) {
 /** The arguments a permission block shows as JSON, or null. */
 function shownArguments(text) {
   try {
-    return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
+    // The block shows a value's line breaks as line breaks, which JSON does not allow inside a string.
+    const json = text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)
+    return JSON.parse(json.replace(/"(?:\\[\s\S]|[^"\\])*"/g, (value) => value.replace(/\r?\n/g, '\\n')))
   } catch {
     return null
   }
@@ -59,11 +61,13 @@ function shownArguments(text) {
  * Answers the call it refuses, or null.
  */
 function refusedAsk(text, connectorTools = []) {
-  const mcp = /asking to mcp__(\S+)/.exec(text)
-  if (!mcp) return null
-  const at = mcp[1].lastIndexOf('__')
-  const server = at === -1 ? '' : mcp[1].slice(0, at)
-  const tool = at === -1 ? mcp[1] : mcp[1].slice(at + 2)
+  // The app's own words for a connected server's tool, then an MCP server the engine itself runs.
+  const connector = /asking to use a connected MCP server’s tool\s*\n\s*(\S+)\s*\n\s*on ([^\n]+)/.exec(text)
+  const mcp = connector ? null : /asking to mcp__(\S+)/.exec(text)
+  if (!connector && !mcp) return null
+  const at = mcp ? mcp[1].lastIndexOf('__') : -1
+  const server = connector ? connector[2] : at === -1 ? '' : mcp[1].slice(0, at)
+  const tool = connector ? connector[1] : at === -1 ? mcp[1] : mcp[1].slice(at + 2)
   if (!/atlassian|jira|confluence|rovo/i.test(server) && !connectorTools.includes(tool)) return null
   const args = shownArguments(text)
   return atlassianToolVerdict(tool, args) === 'refuse' ? callLabel(tool, args) : null

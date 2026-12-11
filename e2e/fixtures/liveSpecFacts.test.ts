@@ -174,6 +174,13 @@ describe('the MCP variant', () => {
     expect(refusedAsk(ask('mcp__atlassian__executeWrite', { name: 'createJiraIssue' }))).toBe('executeWrite')
     expect(refusedAsk(ask('mcp__atlassian__executeDestructive'))).toBe('executeDestructive')
     expect(refusedAsk(ask('mcp__atlassian__discover'))).toBeNull()
+    const connected = (tool: string, server: string, args: object): string => `The agent is asking to use a connected MCP server’s tool\n${tool}\non ${server}\n\n${JSON.stringify(args, null, 2)}\n\nAllow once\nAlways allow\nDeny\nAlways allow remembers ${tool} on ${server}, with any input, for this agent only.`
+    expect(refusedAsk(connected('createJiraIssue', 'Atlassian', issue))).toBeNull()
+    expect(refusedAsk(connected('createJiraIssue', 'Atlassian', { ...issue, projectKey: 'ABC' }))).toBe('createJiraIssue(ABC)')
+    const multiline = connected('createJiraIssue', 'Atlassian', { ...issue, description: 'First "quoted"\nSecond' }).replace(/\\n/g, '\n')
+    expect(refusedAsk(multiline)).toBeNull()
+    expect(refusedAsk(connected('executeWrite', 'mine', {}), ['executeWrite'])).toBe('executeWrite')
+    expect(refusedAsk(connected('send', 'Mail', {}))).toBeNull()
     expect(refusedAsk(ask('mcp__claude_ai_Atlassian__createConfluencePage'))).toBe('createConfluencePage')
   })
 
