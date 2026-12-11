@@ -25,14 +25,15 @@ loadEnv({ path: join(repoRoot, '.env'), quiet: true })
  * account workspace on disk — so a developer who has filled in `.env` for
  * `make e2e-integration` must not then get it as part of every `make e2e`.
  * `make e2e-integration`, `make e2e-integration-notes` and
- * `make e2e-integration-oauth2-app` are the only make targets that set the
+ * `make e2e-integration-oauth2-app` (and `make e2e-integration-messages`, for
+ * `user-messages-integration.spec.ts`) are the only make targets that set the
  * variable; the glob covers every `cinna-integration*` spec.
  */
 const integrationOnly = process.env.CINNA_E2E_INTEGRATION === '1'
 
 export default defineConfig({
   testDir: './specs',
-  testIgnore: integrationOnly ? [] : ['**/cinna-integration*.spec.ts'],
+  testIgnore: integrationOnly ? [] : ['**/cinna-integration*.spec.ts', '**/user-messages-integration.spec.ts'],
   // Fills the per-machine engine cache once (see fixtures/engine-cache.ts).
   globalSetup: './global-setup.ts',
   outputDir: './test-results',
