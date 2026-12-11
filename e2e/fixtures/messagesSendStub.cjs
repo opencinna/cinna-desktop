@@ -12,6 +12,9 @@
  *  - `promptAssembly.desktopContextSection()`: adds the prompt line, above
  *    and outside the building-mode section.
  *
+ * Where the app offers its own `messages_send` (a core with `messages: 1`),
+ * the stub adds neither the tool nor the line: the real ones stand.
+ *
  * Every stubbed call is one JSON line in `CINNA_E2E_MESSAGES_LOG`. Nothing is sent.
  */
 if (process.versions.electron && process.type === 'browser' && process.env.CINNA_E2E_MESSAGES_LOG) {
@@ -63,9 +66,15 @@ if (process.versions.electron && process.type === 'browser' && process.env.CINNA
 
   globalThis.__cinnaStep0 = {
     line: promptLine,
+    /** The stub's prompt line, unless the app's own `messages_send` line is already in this prompt. */
+    lines(context) {
+      return context && context.messagesSend && context.agentId ? [] : [`- ${promptLine}`, '']
+    },
     extend(result, entry) {
       // The same session the artifact tools are offered to: a folder agent's own.
       if (!entry.binding?.artifacts) return
+      // The app offers the real tool here (its core carries messages): the stub stays out of the way.
+      if (result.some((each) => each.getTools().some((tool) => tool.name === 'messages_send'))) return
       const { chatId } = entry
       const root = path.resolve(entry.agent.localPath)
       result.push(provider('Cinna messages', definition('messages_send', description, inputSchema, 'cinna-messages'), async (_name, input) => {
@@ -95,7 +104,8 @@ if (process.versions.electron && process.type === 'browser' && process.env.CINNA
   const ANCHORS = [
     [/^(\tconst names = new Set\(result\.flatMap\(\(provider\) => provider\.getTools\(\))/m, '\tglobalThis.__cinnaStep0.extend(result, entry);\n$1'],
     // A section of its own, ahead of building mode: inside it, a model read the line as a building rule.
-    [/^(\s*)(\.\.\.buildingModeSection\()/m, '$1"- " + globalThis.__cinnaStep0.line,\n$1"",\n$1$2']
+    // `context` is desktopContextSection's own parameter; the app's real line (when offered) is not doubled.
+    [/^(\s*)(\.\.\.buildingModeSection\()/m, '$1...globalThis.__cinnaStep0.lines(context),\n$1$2']
   ]
   const missing = new Set(ANCHORS)
   registerHooks({

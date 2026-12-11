@@ -18,6 +18,7 @@ import { AgentColorsProvider } from './components/agents/AgentColorsProvider'
 import { FilePreviewModal } from './components/chat/FilePreviewModal'
 import { TablePreviewModal } from './components/chat/TablePreviewModal'
 import { ArtifactsHost } from './components/artifacts/ArtifactsHost'
+import { MessagesHost } from './components/messages/MessagesHost'
 import { RunScriptModal } from './components/chat/RunScriptModal'
 import { useAuthStore } from './stores/auth.store'
 import { useUIStore } from './stores/ui.store'
@@ -250,6 +251,7 @@ function App(): React.JSX.Element {
         <FilePreviewModal />
         <TablePreviewModal />
         <ArtifactsHost />
+        <MessagesHost />
         <RunScriptModal />
         </AgentColorsProvider>
       </AuthGate>

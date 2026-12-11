@@ -5,7 +5,8 @@ import { encodeTaskTarget, type TaskTargetRef } from '../../shared/taskTargets'
 const world = vi.hoisted(() => ({
   rows: new Map<string, DelegationRow>(), tasks: new Map<string, any>(), requests: new Map<string, any>(), parent: null as DelegationRow | null,
   task: null as { id: string } | null, active: 'profile', ownCreated: 0, handover: undefined as { id: string; taskId: string } | undefined, sourceAuto: false, targetAuto: false,
-  briefs: new Set<string>(), chatCreate: vi.fn((..._args: unknown[]) => ({ id: 'gate-chat' })), start: vi.fn(), cloud: vi.fn(), result: vi.fn(), scan: vi.fn(), file: vi.fn(), permission: vi.fn(), refusal: null as string | null
+  briefs: new Set<string>(), chatCreate: vi.fn((..._args: unknown[]) => ({ id: 'gate-chat' })), start: vi.fn(), cloud: vi.fn(), result: vi.fn(), scan: vi.fn(), file: vi.fn(), permission: vi.fn(), refusal: null as string | null,
+  opened: new Map<string, string>()
 }))
 vi.mock('../db/delegations', () => ({ delegationRepo: {
   createWithTask: (input: any, createTask: () => { id: string }) => { const row = delegationRepo.insert(input); const task = createTask(); return delegationRepo.update(input.userId, row.id, { taskId: task.id }) },
@@ -20,7 +21,7 @@ vi.mock('../db/delegations', () => ({ delegationRepo: {
 } }))
 vi.mock('../db/handovers', () => ({ handoverRepo: { byAgentAndHandoverId: () => world.handover } }))
 vi.mock('../db/tasks', () => ({ taskRepo: { getByChatId: () => world.task, countCreatedInChat: () => world.ownCreated, setProvenance: vi.fn(), list: () => [] } }))
-vi.mock('../db/chats', () => ({ chatRepo: { create: (...args: unknown[]) => world.chatCreate(...args), getOwned: () => ({ id: 'gate-chat' }), permanentDelete: vi.fn() } }))
+vi.mock('../db/chats', () => ({ chatRepo: { create: (...args: unknown[]) => world.chatCreate(...args), getOwned: (_user: string, chatId: string) => ({ id: chatId, openedMessageId: world.opened.get(chatId) ?? null }), permanentDelete: vi.fn() } }))
 vi.mock('../db/agents', () => ({ agentOverrideRepo: { get: () => undefined } }))
 vi.mock('../db/taskInputRequests', () => ({ taskInputRequestRepo: {
   open: (input: any) => { const row = { ...input, status: 'open' }; world.requests.set(input.requestId, row); return row },
@@ -56,7 +57,7 @@ const input = { target: { kind: 'kit', agentId: 'kit' }, id: 'request-one', titl
 /** The same request as `tasks_create` arguments: the encoded target as `assignee`, `description` for `brief`. */
 const asTaskCreate = ({ target, brief, ...rest }: Record<string, unknown>) => ({ ...rest, assignee: encodeTaskTarget(target as TaskTargetRef), description: brief })
 beforeEach(() => {
-  world.briefs.clear(); world.rows.clear(); world.tasks.clear(); world.requests.clear(); world.parent = null; world.task = null; world.active = 'profile'; world.ownCreated = 0; world.handover = undefined; world.sourceAuto = false; world.targetAuto = false; world.refusal = null
+  world.briefs.clear(); world.rows.clear(); world.tasks.clear(); world.requests.clear(); world.parent = null; world.task = null; world.active = 'profile'; world.ownCreated = 0; world.handover = undefined; world.sourceAuto = false; world.targetAuto = false; world.refusal = null; world.opened.clear()
   vi.clearAllMocks()
   world.start.mockResolvedValue({ runId: 'run', completed: new Promise(() => {}) })
   world.file.mockReturnValue({ status: 'ready', briefPath: '/tmp/brief.md' })
@@ -167,6 +168,26 @@ describe('delegation bus session authority and gates', () => {
     const created = await delegationService.create(session, { ...input, target: { kind: 'cloud', agentId: 'cloud-agent', adapter: 'remote' } }) as { state: string }
     expect(world.cloud).not.toHaveBeenCalled()
     expect(created.state).toBe('gated')
+  })
+  it('asks before a cloud request from a chat where a user message was opened, grant or no grant', async () => {
+    world.sourceAuto = true
+    world.opened.set('chat', 'message-1')
+    const cloud = { target: { kind: 'cloud', agentId: 'cloud-agent', adapter: 'remote' } }
+    const created = await delegationService.create(session, { ...input, ...cloud, execution: 'auto' }) as { state: string }
+    expect(world.cloud).not.toHaveBeenCalled()
+    expect(created.state).toBe('gated')
+    // Deeper in a chain: the root delegation's chat decides.
+    world.opened.clear(); world.opened.set('root-chat', 'message-1')
+    world.task = { id: 'parent-task' }
+    world.parent = { id: 'root', depth: 1, channel: 'local', originKind: 'local_chat', originChatId: 'root-chat', rootDelegationId: 'root' } as DelegationRow
+    world.rows.set('root', world.parent)
+    const deeper = await delegationService.create(session, { ...input, ...cloud, id: 'deeper', execution: 'auto' }) as { state: string }
+    expect(world.cloud).not.toHaveBeenCalled()
+    expect(deeper.state).toBe('gated')
+    // Without the opened message the grant applies.
+    world.opened.clear()
+    await delegationService.create(session, { ...input, ...cloud, id: 'plain', execution: 'auto' })
+    expect(world.cloud).toHaveBeenCalledTimes(1)
   })
   it('writes no execution into a bare brief unless the requester said one', async () => {
     await delegationService.create(session, { ...input, target: { kind: 'bare', agentId: 'bare' } })

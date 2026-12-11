@@ -339,6 +339,16 @@ import {
   type PublishArtifactInput
 } from '../shared/artifacts'
 import {
+  MESSAGES_APPROVALS_CHANNEL,
+  MESSAGES_SUPPORT_CHANGED_CHANNEL,
+  type MessageApprovalAnswer,
+  type MessageApprovalAnswerInput,
+  type MessageApprovalSummary,
+  type MessageSearchOutcome,
+  type MessagesSupport,
+  type MessagesSupportChangedPayload
+} from '../shared/messages'
+import {
   DASHBOARDS_TILE_CHANGED_CHANNEL,
   DASHBOARDS_TILE_HIGHLIGHT_CHANNEL,
   type AddTileInput,
@@ -2980,6 +2990,36 @@ const api = {
       const listener = (_event: IpcRendererEvent, payload: ArtifactsSupportChangedPayload): void => handler(payload)
       ipcRenderer.on(ARTIFACTS_SUPPORT_CHANGED_CHANNEL, listener)
       return () => ipcRenderer.off(ARTIFACTS_SUPPORT_CHANGED_CHANNEL, listener)
+    }
+  },
+
+  /**
+   * User messages, part A: an agent's `messages_send` waits on a card for the
+   * person's Send / Edit / Cancel. No token crosses; every answer, refusals
+   * included, is data. See `src/shared/messages.ts`.
+   */
+  messages: {
+    /** Whether the active profile can send messages; false hides every message surface. */
+    support: (): Promise<MessagesSupport> => ipcRenderer.invoke('messages:support'),
+    /** A chat's pending sends, for the transcript card. */
+    approvals: (chatId: string): Promise<MessageApprovalSummary[]> => ipcRenderer.invoke('messages:approvals', chatId),
+    /** One pending send by its Inbox address (`msg_…`), or null once it no longer waits. */
+    approval: (requestId: string): Promise<MessageApprovalSummary | null> => ipcRenderer.invoke('messages:approval', requestId),
+    answerApproval: (input: MessageApprovalAnswerInput): Promise<MessageApprovalAnswer> =>
+      ipcRenderer.invoke('messages:answer-approval', input),
+    /** People on the active profile's Cinna by name or email (≥ 2 characters). */
+    searchUsers: (query: string): Promise<MessageSearchOutcome> => ipcRenderer.invoke('messages:search-users', query),
+    /** A pending send opened, changed or settled in this chat. */
+    onApprovalsChanged: (handler: (payload: { chatId: string }) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: { chatId: string }): void => handler(payload)
+      ipcRenderer.on(MESSAGES_APPROVALS_CHANNEL, listener)
+      return () => ipcRenderer.off(MESSAGES_APPROVALS_CHANNEL, listener)
+    },
+    /** Main's support answer for a profile changed. */
+    onSupportChanged: (handler: (payload: MessagesSupportChangedPayload) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: MessagesSupportChangedPayload): void => handler(payload)
+      ipcRenderer.on(MESSAGES_SUPPORT_CHANGED_CHANNEL, listener)
+      return () => ipcRenderer.off(MESSAGES_SUPPORT_CHANGED_CHANNEL, listener)
     }
   },
 

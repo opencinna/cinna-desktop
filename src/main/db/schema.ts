@@ -221,6 +221,13 @@ export const chats = sqliteTable('chats', {
    */
   vaultId: text('vault_id'),
   /**
+   * The user message (core `/messages`) opened in this chat, or null (user
+   * messages D7). Set once, when the person opens a received message with an
+   * agent; such a chat offers `messages_send` its `reply_to`, and a delegation
+   * from it never takes the standing Cloud grant.
+   */
+  openedMessageId: text('opened_message_id'),
+  /**
    * A placeholder title main gave the chat at creation (a dashboard panel's
    * "<dashboard> · <agent>"), or null. While `title` still equals it, auto
    * titling treats the title as untouched, as it does `'New Chat'`.
@@ -1666,3 +1673,34 @@ export const capabilitySourceTrust = sqliteTable('capability_source_trust', {
   sourceName: text('source_name').notNull(),
   createdAt: integer('created_at').notNull()
 })
+
+/**
+ * The last supported messages answer per (profile, server): a relaunch offers
+ * `messages_send` before core answers again. See `migrations/user-messages.ts`.
+ */
+export const messageSupport = sqliteTable(
+  'message_support',
+  {
+    profileUserId: text('profile_user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    serverUrl: text('server_url').notNull(),
+    instanceName: text('instance_name'),
+    updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull()
+  },
+  (table) => [primaryKey({ columns: [table.profileUserId, table.serverUrl] })]
+)
+
+/**
+ * Which chat a sent user message came from (local only), so a reply to it
+ * links back there. Written on every successful send from a chat.
+ */
+export const userMessageOrigins = sqliteTable(
+  'user_message_origins',
+  {
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    messageId: text('message_id').notNull(),
+    threadId: text('thread_id'),
+    chatId: text('chat_id').notNull(),
+    createdAt: integer('created_at').notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.messageId] })]
+)

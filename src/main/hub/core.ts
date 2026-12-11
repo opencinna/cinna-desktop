@@ -41,6 +41,7 @@ import { aiSourceDetectionService } from '../services/localAgents/aiSourceDetect
 import { watcherService } from '../services/localAgents/watcherService'
 import { conductorBridge } from '../services/conductorBridge'
 import { artifactService } from '../services/artifacts/artifactService'
+import { messagesSupport } from '../services/messages/messageService'
 import { dashboardRefreshService } from '../services/dashboards/dashboardRefreshService'
 import { coreEvents } from '../services/dashboards/remote/coreEvents'
 import { cloudFrames } from '../services/dashboards/remote/cloudFrames'
@@ -187,6 +188,8 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
   // Whether this profile's instance keeps artifacts, read now rather than when
   // a window first asks: an agent's session offers `artifacts_publish` from it.
   userActivation.onProfileReady(() => { void artifactService.support() })
+  // The same for user messages: an agent's session offers `messages_send` from it.
+  userActivation.onProfileReady(() => { void messagesSupport.support() })
   // Leaving a profile stops its dashboards' runs and forgets which tiles were on screen.
   userActivation.onProfileClosing(() => { void dashboardRefreshService.cancelAll() })
   // Core's events for cloud tiles (D6.7): matched to the active profile's tiles by block id; the socket closes with the profile.

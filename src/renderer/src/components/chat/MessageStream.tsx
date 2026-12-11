@@ -30,6 +30,8 @@ import { ComponentRefScopeContext } from '../dashboards/ComponentCard'
 import { ArtifactPublishToolBlock, parsePublishResult } from '../artifacts/ArtifactPublishTool'
 import { ArtifactCardsSource, useArtifactsSupport } from '../../hooks/useArtifacts'
 import { ARTIFACTS_PROVIDER_NAME, ARTIFACTS_PUBLISH_TOOL, type ArtifactCardDto } from '../../../../shared/artifacts'
+import { MESSAGES_PROVIDER_NAME, MESSAGES_SEND_TOOL } from '../../../../shared/messages'
+import { MessageSendToolBlock } from '../messages/MessageSendToolBlock'
 import { StreamingDots } from './StreamingDots'
 import { useMessageContextMenu } from './MessageContextMenu'
 import { ToolCallBlock } from './ToolCallBlock'
@@ -1224,6 +1226,21 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
           })
           continue
         }
+        // An agent's `messages_send`: its approval card, or what became of the request.
+        if (msg.toolName === MESSAGES_SEND_TOOL && msg.toolProvider === MESSAGES_PROVIDER_NAME) {
+          renderNodes.push({
+            slot: 'plain',
+            key: msg.id,
+            node: (
+              <>
+                <MessageSendToolBlock chatId={chatId} toolCallId={msg.toolCallId ?? msg.id} input={msg.toolInput as Record<string, unknown> | undefined}
+                  status={msg.toolError ? 'error' : 'done'} result={msg.content} />
+                {footer}
+              </>
+            )
+          })
+          continue
+        }
         // Agent-backed tool call (orchestrated mode): the rich agent
         // `parts[]` were persisted on the row — render the nested,
         // expandable sub-thread instead of the bare tool block. Plain
@@ -2055,6 +2072,16 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
                 slot: 'plain',
                 key: `stream-artifact-${block.id}`,
                 node: <ArtifactPublishToolBlock chatId={chatId} toolCallId={block.id} input={block.input} status={block.status}
+                  result={block.result} error={block.error} />
+              })
+              return
+            }
+            // An agent's `messages_send`: its approval card while it waits.
+            if (block.name === MESSAGES_SEND_TOOL && block.provider === MESSAGES_PROVIDER_NAME) {
+              renderNodes.push({
+                slot: 'plain',
+                key: `stream-message-${block.id}`,
+                node: <MessageSendToolBlock chatId={chatId} toolCallId={block.id} input={block.input} status={block.status}
                   result={block.result} error={block.error} />
               })
               return

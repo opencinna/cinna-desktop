@@ -165,6 +165,12 @@ async function providers(entry: Entry): Promise<ToolProvider[]> {
     const artifacts = artifactToolProviderFor(entry.binding.artifacts)
     if (artifacts) result.push(artifacts)
   }
+  // User messages (D11): the folder agent's own session, while its profile's core carries messages.
+  if (entry.binding?.artifacts && chat.agentId === entry.agent.id) {
+    const { messageToolProviderFor } = await import('./messages/messageAgentTools')
+    const messages = messageToolProviderFor(entry.binding.artifacts)
+    if (messages) result.push(messages)
+  }
   // Capability discovery (DD2): the folder agent's own session, always offered;
   // each call reads the chat again and refuses until the person switches it to building.
   if (entry.binding?.artifacts && chat.agentId === entry.agent.id) {

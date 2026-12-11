@@ -30,6 +30,8 @@ export interface CinnaEndpoints {
   instance_name?: string
   /** Present (≥ 1) on instances that keep published artifacts; absent hides every artifact surface. */
   artifacts?: number
+  /** Present (≥ 1) on instances that carry user messages; absent hides `messages_send` and every message surface. */
+  messages?: number
   /** Present (≥ 1) on instances that serve Agent Details; absent hides every Details button. */
   agent_details?: number
   /**

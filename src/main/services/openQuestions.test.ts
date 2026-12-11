@@ -17,11 +17,12 @@ describe('createOpenQuestions', () => {
     expect(open.any).toBe(false)
   })
 
-  it('ignores permission asks, next-message questions and the artifact Publish card', () => {
+  it('ignores permission asks, next-message questions and the artifact Publish and message Send cards', () => {
     const open = createOpenQuestions()
     open.track({ type: 'needs_input', requestId: 'p', resume: 'reply', request: { kind: 'permission', action: 'bash', resources: [] } })
     open.track(question('n', 'next_message'))
     open.track(question('art_call-1'))
+    open.track(question('msg_call-1'))
     expect(open.any).toBe(false)
   })
 })

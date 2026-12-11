@@ -1109,6 +1109,34 @@ describe('chats.guided_build', () => {
   })
 })
 
+describe('user messages on an install that predates them', () => {
+  it('adds chats.opened_message_id as null, creates both tables, replays as a no-op and goes with the profile', () => {
+    const fresh = freshDatabase()
+    expect(columnNames(fresh, 'chats')).toContain('opened_message_id')
+    for (const col of ['profile_user_id', 'server_url', 'instance_name', 'updated_at']) expect(columnNames(fresh, 'message_support')).toContain(col)
+    for (const col of ['user_id', 'message_id', 'thread_id', 'chat_id', 'created_at']) expect(columnNames(fresh, 'user_message_origins')).toContain(col)
+    fresh.close()
+
+    const raw = freshDatabase()
+    raw.exec(`ALTER TABLE chats DROP COLUMN opened_message_id; DROP TABLE message_support; DROP TABLE user_message_origins;
+      INSERT INTO users (id, type, username, display_name, created_at) VALUES ('p', 'cinna_user', 'p', 'P', 1);
+      INSERT INTO chats (id, user_id, title, router, hidden_from_list, created_at, updated_at) VALUES ('old', 'p', 'Old', 'direct', 0, 1, 1);`)
+    runAllMigrations(adaptDatabase(raw))
+    expect(raw.prepare("SELECT opened_message_id FROM chats WHERE id = 'old'").get()).toEqual({ opened_message_id: null })
+    raw.exec(`UPDATE chats SET opened_message_id = 'm-1' WHERE id = 'old';
+      INSERT INTO message_support (profile_user_id, server_url, instance_name, updated_at) VALUES ('p', 'https://a', 'Acme', 1);
+      INSERT INTO user_message_origins (user_id, message_id, thread_id, chat_id, created_at) VALUES ('p', 'm-2', 't-1', 'old', 1);`)
+    runAllMigrations(adaptDatabase(raw))
+    expect(raw.prepare("SELECT opened_message_id FROM chats WHERE id = 'old'").get()).toEqual({ opened_message_id: 'm-1' })
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM message_support').get()).toEqual({ n: 1 })
+    expect(() => raw.exec("INSERT INTO user_message_origins (user_id, message_id, chat_id, created_at) VALUES ('p', 'm-2', 'other', 2)")).toThrow(/UNIQUE|PRIMARY/)
+    raw.exec("DELETE FROM users WHERE id = 'p'")
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM message_support').get()).toEqual({ n: 0 })
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM user_message_origins').get()).toEqual({ n: 0 })
+    raw.close()
+  })
+})
+
 describe('chats.vault_id', () => {
   it('exists on a fresh install, and is added as null to an install that predates it', () => {
     const fresh = freshDatabase()

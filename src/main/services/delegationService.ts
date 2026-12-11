@@ -565,7 +565,11 @@ export const delegationService = {
       // A chain somebody outside the app started (a terminal-written brief, later a cloud task) never
       // inherits the standing cloud grant: nobody in the app chose what is about to leave the machine.
       const root = parent ? delegationRepo.getById(profileUserId, parent.rootDelegationId) ?? parent : undefined
-      const outside = [parent, root].some((link) => link && isOutsideOrigin(link.originKind))
+      // So does work started from a user message opened in a chat (user messages D7): its content came from
+      // another person. The chain's root chat decides, and this session's own chat when it has no chain.
+      const openedMessage = [session.chatId, root?.originChatId]
+        .some((chatId) => !!chatId && !!visibleChat(profileUserId, chatId)?.openedMessageId)
+      const outside = openedMessage || [parent, root].some((link) => link && isOutsideOrigin(link.originKind))
       const allowed = target.kind === 'cloud'
         ? !outside && fresh.source.desktop.cloudDelegations === 'auto'
         : localAgentService.get(settingsUserId, target.agentId).desktop.delegations === 'auto'

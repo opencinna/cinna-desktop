@@ -350,6 +350,8 @@ export const chatRepo = {
       originDashboardId: init?.originDashboardId ?? null,
       // Never at insert: main binds a chat to a vault (`bindVault`).
       vaultId: null,
+      // Never at insert: Open with agent marks it (`setOpenedMessageId`).
+      openedMessageId: null,
       initialTitle: init?.initialTitle ?? null,
       pinnedRank: null,
       sortKey: null,
@@ -443,6 +445,19 @@ export const chatRepo = {
     const result = getDb()
       .update(chats)
       .set({ guidedBuild: true })
+      .where(and(eq(chats.id, chatId), eq(chats.userId, userId)))
+      .run()
+    return result.changes > 0
+  },
+
+  /**
+   * The user message opened in this chat (user messages D7). Written once, by
+   * Open with agent (part B); leaves `updatedAt`. Answers whether it changed.
+   */
+  setOpenedMessageId(userId: string, chatId: string, messageId: string): boolean {
+    const result = getDb()
+      .update(chats)
+      .set({ openedMessageId: messageId })
       .where(and(eq(chats.id, chatId), eq(chats.userId, userId)))
       .run()
     return result.changes > 0

@@ -17,6 +17,8 @@ import { GithubNeedCard } from './InboxGithubCard'
 import { CredentialsLockedCard } from './InboxCredentialsLockCard'
 import { ASK_NO_LONGER_WAITING, disconnectedKey } from '../../../../shared/inbox'
 import { describeQuestionAnswers } from '../../../../shared/localAgentRequests'
+import { MESSAGE_APPROVAL_PREFIX } from '../../../../shared/messages'
+import { MessageApprovalForRequest } from '../messages/MessageApprovalCard'
 import type {
   CredentialsLockedInboxItem,
   GithubNeedInboxItem,
@@ -585,6 +587,15 @@ function AskBody({
         interactive={settledAs === null}
         decision={settledAs ?? undefined}
         onAnswer={(requestId, reply) => onDeliver({ requestId, reply })}
+      />
+    )
+  }
+  // An agent's `messages_send`: the same card as in its transcript (Send / Edit / Cancel), while it waits.
+  if (request.kind === 'question' && settledAs === null && entry.requestId.startsWith(MESSAGE_APPROVAL_PREFIX)) {
+    return (
+      <MessageApprovalForRequest
+        requestId={entry.requestId}
+        fallback={<AskUserQuestionBlock questions={request.questions} interactive={false} chatId={entry.chatId} />}
       />
     )
   }

@@ -13,6 +13,7 @@ import {
   type DesktopPromptContext
 } from './promptAssembly'
 import { installRuntimeHost } from '../../host/runtimeHost'
+import { installMessagesPromptGate } from '../messages/messagesPromptGate'
 import type { CinnaAgentManifest } from '../../../shared/kit/manifest'
 
 /** Where the catalog skill cache says a pinned revision is; `missing` unless a test puts one there. */
@@ -246,6 +247,35 @@ describe('assembleAgentPrompt', () => {
       const prompt = assembleAgentPrompt(dir, manifest(), context)
       expect(prompt).not.toContain(line)
       expect(prompt).toContain('In conversation mode, write files only under `app-data/`. Everything else')
+    }
+  })
+
+  it('carries the messages_send line ahead of building mode only where the tool is offered', () => {
+    write('docs/WORKFLOW_PROMPT.md', '# A\n\nreal text')
+    const line = "- When the user explicitly asks you to send, share or forward something to a person, use Cinna's `messages_send` tool; if it isn't listed, search for `messages_send`. Never call it on your own initiative."
+    const offered = assembleAgentPrompt(dir, manifest(), { ...CONTEXT, agentId: 'folder:invoices', messagesSend: true })
+    expect(offered).toContain(`${line}\n\n## Building mode`)
+    expect(offered.split(line)).toHaveLength(2)
+    // No messages on this core, or no agent id (not the folder agent's own session): nothing about it.
+    for (const context of [{ ...CONTEXT, agentId: 'folder:invoices' }, { ...CONTEXT, messagesSend: true }]) {
+      expect(assembleAgentPrompt(dir, manifest(), context)).not.toContain('messages_send')
+    }
+    // Bare agents are offered no tool, so they get no line.
+    write('AGENTS.md', '# Bare')
+    expect(assembleBareAgentPrompt(dir, 'Bare', { ...CONTEXT, agentId: 'folder:bare', messagesSend: true })).not.toContain('messages_send')
+  })
+
+  it('offers the messages_send line from the support gate, and only for a named engine', () => {
+    installMessagesPromptGate(() => true)
+    try {
+      expect(resolveDesktopPromptContext('claude').messagesSend).toBe(true)
+      expect('messagesSend' in resolveDesktopPromptContext()).toBe(false)
+      installMessagesPromptGate(() => false)
+      expect('messagesSend' in resolveDesktopPromptContext('codex')).toBe(false)
+      installMessagesPromptGate(() => { throw new Error('no db') })
+      expect('messagesSend' in resolveDesktopPromptContext('codex')).toBe(false)
+    } finally {
+      installMessagesPromptGate(() => false)
     }
   })
 

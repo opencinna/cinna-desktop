@@ -39,6 +39,7 @@ import {
 import { resolveBareInstructionsFile } from './externalScan'
 import { tasksSkillDeliveryFor, type TasksSkillEngine } from '../tasksSkillService'
 import { artifactsFolderRole, artifactsSkillDeliveryFor, cinnaArtifactsSection, type ArtifactsSkillDelivery } from '../artifacts/artifactsSkill'
+import { messagesSendOffered } from '../messages/messagesPromptGate'
 import { agentReferencePrefix, cinnaDashboardsSection, dashboardsSkillDeliveryFor, dashboardsSkillInfo, type DashboardsSkillDelivery } from '../dashboards/dashboardsSkill'
 import { dashboardDesignGuide, type DashboardDesignGuide } from '../dashboards/designPack'
 import { desktopStateService } from './desktopStateService'
@@ -107,6 +108,13 @@ export interface DesktopPromptContext {
    * `app-data/`, which is never published. Only with `artifactsSkill`.
    */
   artifactsFolder?: string | null
+  /**
+   * The session's profile can send user messages (its core advertises
+   * `messages >= 1`), so a folder agent's own session is offered
+   * `messages_send`; the prompt then carries its one line. Absent/false says
+   * nothing about it.
+   */
+  messagesSend?: boolean
   /**
    * How this engine's agent opens `cinna-dashboards`, or null/absent when this
    * build has no skill. No profile gate: a desktop feature, for every kit
@@ -517,6 +525,20 @@ function capabilitiesBullets(context: DesktopPromptContext): string[] {
   ]
 }
 
+/** The prompt line of `messages_send` (user messages, "Wording to ship"). */
+export const MESSAGES_SEND_PROMPT_LINE =
+  "When the user explicitly asks you to send, share or forward something to a person, use Cinna's `messages_send` tool; if it isn't listed, search for `messages_send`. Never call it on your own initiative."
+
+/**
+ * `messages_send`'s line, a paragraph of its own ahead of building mode
+ * (inside it, a model read the line as a building rule). Only where the tool
+ * is offered: a folder agent's own session — where its id is known — on a
+ * profile whose core carries messages.
+ */
+function messagesSendBullets(context: DesktopPromptContext): string[] {
+  return context.messagesSend && context.agentId ? [`- ${MESSAGES_SEND_PROMPT_LINE}`, ''] : []
+}
+
 /**
  * What only the desktop knows: how this local turn receives requests and
  * asks for human input, what this machine's rules are, and when the
@@ -546,6 +568,7 @@ function desktopContextSection(agentDir: string, context: DesktopPromptContext):
     '- Long output goes to a file under `app-data/storage/` with a short summary in your reply, not into the reply itself.',
     ...agentIdBullets(context),
     '',
+    ...messagesSendBullets(context),
     ...buildingModeSection(
       guide,
       'whatever in this folder the change needs — `docs/`, `scripts/`, `knowledge/`, `config/`, `cinna-agent.json`, `pyproject.toml` — but never `app-data/desktop.json`, which belongs to Cinna Desktop',
@@ -1042,6 +1065,7 @@ export function resolveDesktopPromptContext(engine?: TasksSkillEngine): DesktopP
   // Antigravity's instructions are its first prompt, screened by Google's filter.
   const credentials = engine === 'antigravity' ? 'pointer' : 'inline'
   const artifactsFolder = artifactsSkill ? artifactsFolderRole() : null
+  const messagesSend = engine ? messagesSendOffered() : false
   return {
     locale,
     timeZone,
@@ -1051,6 +1075,7 @@ export function resolveDesktopPromptContext(engine?: TasksSkillEngine): DesktopP
           ownSkills,
           credentials,
           ...(artifactsSkill ? { artifactsSkill, ...(artifactsFolder ? { artifactsFolder } : {}) } : {}),
+          ...(messagesSend ? { messagesSend } : {}),
           ...(dashboardsSkill && dashboardsCheckScript ? { dashboardsSkill, dashboardsCheckScript, ...(dashboardsDesign ? { dashboardsDesign } : {}) } : {})
         }
       : {})
