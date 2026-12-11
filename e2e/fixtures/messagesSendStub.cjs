@@ -9,7 +9,8 @@
  *    is connected, a stub `artifacts_publish` with the kit's real schema) to
  *    a folder agent's own session, and answers a delegating `tasks_create`
  *    itself: a real one would run a second agent, which is a paid turn.
- *  - `promptAssembly.capabilitiesBullets()`: adds the prompt line.
+ *  - `promptAssembly.desktopContextSection()`: adds the prompt line, above
+ *    and outside the building-mode section.
  *
  * Every stubbed call is one JSON line in `CINNA_E2E_MESSAGES_LOG`. Nothing is sent.
  */
@@ -32,8 +33,7 @@ if (process.versions.electron && process.type === 'browser' && process.env.CINNA
       title: text(200, 'Subject line.'),
       summary: text(500, 'One to three sentences for the person.'),
       body: text(200 * 1024, 'The brief in Markdown, for the recipient’s agent: goal, current state, decisions and why, what failed, next steps. Not a transcript.'),
-      files: { type: 'array', maxItems: 20, items: text(1024, 'A path'), description: 'Files to attach, relative to your workspace folder.' },
-      reply_to: text(64, 'Only to answer a message opened in this chat: its id.')
+      files: { type: 'array', maxItems: 20, items: text(1024, 'A path'), description: 'Files to attach, relative to your workspace folder.' }
     }
   }
 
@@ -47,7 +47,6 @@ if (process.versions.electron && process.type === 'browser' && process.env.CINNA
       const max = inputSchema.properties[key].maxLength
       if (typeof value !== 'string' || !value.trim() || value.length > max) return `\`${key}\` must be nonempty text of at most ${max} characters.`
     }
-    if (input.reply_to !== undefined) return 'No message was opened in this chat: leave `reply_to` out.'
     if (input.files === undefined) return null
     if (!Array.isArray(input.files) || input.files.length > 20) return '`files` must be a list of at most 20 paths.'
     for (const file of input.files) {
@@ -95,7 +94,8 @@ if (process.versions.electron && process.type === 'browser' && process.env.CINNA
 
   const ANCHORS = [
     [/^(\tconst names = new Set\(result\.flatMap\(\(provider\) => provider\.getTools\(\))/m, '\tglobalThis.__cinnaStep0.extend(result, entry);\n$1'],
-    [/(\treturn \[)(["'`]- A request to connect a system or add a capability)/, '$1"- " + globalThis.__cinnaStep0.line, $2']
+    // A section of its own, ahead of building mode: inside it, a model read the line as a building rule.
+    [/^(\s*)(\.\.\.buildingModeSection\()/m, '$1"- " + globalThis.__cinnaStep0.line,\n$1"",\n$1$2']
   ]
   const missing = new Set(ANCHORS)
   registerHooks({

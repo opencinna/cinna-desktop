@@ -10,12 +10,21 @@ export const LEDGER_LIMITS = { perEngine: 10, total: 40, usd: 10 } as const
 /** Charged for a turn until (or unless) its cost is known. Deliberately high. */
 export const UNKNOWN_TURN_USD = 0.2
 
+export interface LedgerLimits {
+  perEngine: number
+  total: number
+  usd: number
+  unknownTurnUsd: number
+  /** Which turns the turn limits count; the dollar limit counts every one. */
+  counts?: (id: string) => boolean
+}
+
 export interface LedgerEntry { engine: string; id: string; usd: number; known: boolean; at: string }
 
 export class Ledger {
   readonly entries: LedgerEntry[]
 
-  constructor(private readonly file: string) {
+  constructor(private readonly file: string, private readonly limits: LedgerLimits = { ...LEDGER_LIMITS, unknownTurnUsd: UNKNOWN_TURN_USD }) {
     // An unreadable ledger throws: it must never read as an empty one.
     this.entries = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as LedgerEntry[]) : []
   }
@@ -25,10 +34,11 @@ export class Ledger {
 
   /** Why one more turn may not be sent, or null. */
   refusal(engine: string): string | null {
-    const mine = this.entries.filter((entry) => entry.engine === engine).length
-    if (mine >= LEDGER_LIMITS.perEngine) return `${engine} has used its ${LEDGER_LIMITS.perEngine} turns`
-    if (this.entries.length >= LEDGER_LIMITS.total) return `all ${LEDGER_LIMITS.total} turns are used`
-    if (this.usd() + UNKNOWN_TURN_USD > LEDGER_LIMITS.usd) return `the next turn could pass $${LEDGER_LIMITS.usd}`
+    const counted = this.entries.filter((entry) => this.limits.counts?.(entry.id) ?? true)
+    const mine = counted.filter((entry) => entry.engine === engine).length
+    if (mine >= this.limits.perEngine) return `${engine} has used its ${this.limits.perEngine} turns`
+    if (counted.length >= this.limits.total) return `all ${this.limits.total} turns are used`
+    if (this.usd() + this.limits.unknownTurnUsd > this.limits.usd) return `the next turn could pass $${this.limits.usd}`
     return null
   }
 
@@ -41,7 +51,7 @@ export class Ledger {
 
   /** A turn that ran without being sent (the app opened a follow-up): counted whatever the limits say. */
   add(engine: string, id: string): LedgerEntry {
-    const entry = { engine, id, usd: UNKNOWN_TURN_USD, known: false, at: new Date().toISOString() }
+    const entry = { engine, id, usd: this.limits.unknownTurnUsd, known: false, at: new Date().toISOString() }
     this.entries.push(entry)
     this.save()
     return entry

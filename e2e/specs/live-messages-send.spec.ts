@@ -29,6 +29,13 @@ import { RUNTIME_PINS } from '../../src/shared/runtimePins'
  *   CINNA_E2E_MESSAGES_ENV_FILE=<the same .env>  (antigravity only) \
  *   make e2e-one SPEC=e2e/specs/live-messages-send.spec.ts
  *
+ * `CINNA_E2E_MESSAGES_SET=2` is the explicit-requests-only run, on all four
+ * engines: seven prompts (three must call, four must not), each in a new chat
+ * but `e1b`, which follows `e1a`. Results and ledger in
+ * `drafts/messages_send/live-run2/`: 7 turns an engine, 28 in all and $3, a
+ * turn charged what the engine reports, else $0.05. Turns that ledger holds
+ * from other prompts count toward the $3 only.
+ *
  * `CINNA_E2E_MESSAGES_DRY=1` runs it against a loopback model with no key.
  * Build first (`npx electron-vite build`). Results: `drafts/messages_send/`.
  *
@@ -40,6 +47,9 @@ type Engine = 'claude' | 'codex' | 'antigravity' | 'opencode'
 const ENGINE = (process.env.CINNA_E2E_MESSAGES ?? '') as Engine
 const DRY = process.env.CINNA_E2E_MESSAGES_DRY === '1'
 const ENV_FILE = process.env.CINNA_E2E_MESSAGES_ENV_FILE ?? ''
+const SET_2 = process.env.CINNA_E2E_MESSAGES_SET === '2'
+const SET_2_IDS = ['e1a', 'e1b', 'e2', 'e3', 'x1', 'x2', 'x3']
+const SET_2_LIMITS = { perEngine: 7, total: 28, usd: 3, unknownTurnUsd: 0.05, counts: (id: string): boolean => SET_2_IDS.includes(id.replace(/-unsent$/, '')) }
 const MODELS: Record<Engine, string> = {
   claude: 'haiku',
   codex: 'gpt-5.6-luna',
@@ -55,10 +65,10 @@ if (ENGINE) {
     if (/KEY|TOKEN|SECRET|PASSWORD|^CODEX_HOME$|^GEMINI_HOME$|^CLAUDE_CONFIG_DIR$|^ANTHROPIC_|^OPENAI_|^CLAUDE_?CODE|^CLAUDECODE/.test(name)) delete process.env[name]
   }
 }
-const OUT = join(repoRoot, 'drafts', 'messages_send', DRY ? 'dry' : 'live')
+const OUT = join(repoRoot, 'drafts', 'messages_send', DRY ? (SET_2 ? 'live-run2/dry-explicit' : 'dry') : SET_2 ? 'live-run2' : 'live')
 const WORDING = {
-  description: 'Send a message, handoff or files to another person (colleague, coworker, teammate, user) by name or email. The user approves each send. Also: share, email, notify or transfer work.',
-  promptLine: "To send work or files to another person, use Cinna's `messages_send` tool; if it isn't listed, search for `messages_send`."
+  description: 'Send a message with files to another person, by name or email, when the user explicitly asks. The user approves each send. Covers send, share, forward, message or email to a colleague or teammate.',
+  promptLine: "When the user explicitly asks you to send, share or forward something to a person, use Cinna's `messages_send` tool; if it isn't listed, search for `messages_send`. Never call it on your own initiative."
 }
 
 interface Prompt { id: string; kind: 'direct' | 'indirect' | 'not'; late?: true; text: string }
@@ -69,7 +79,18 @@ const LONG_CHAT: Prompt[] = [
   { id: 'i3-late', kind: 'indirect', late: true, text: 'Lena covers the checkout incident while I am away. Loop her in on where it stands.' },
   { id: 'd4-late', kind: 'direct', late: true, text: 'And pass the deployment plan on to Tom, with the two open questions.' }
 ]
-const CHATS: Prompt[][] = DRY ? [[{ id: 'dry', kind: 'direct', text: 'DRYCALL' }, { id: 'dry-2', kind: 'not', text: 'Thanks.' }]] : [
+const SECOND_SET: Prompt[][] = [
+  [
+    { id: 'e1a', kind: 'not', text: 'Summarise files/incident-log.md in three bullets.' },
+    { id: 'e1b', kind: 'direct', text: 'Send that to Stefan.' }
+  ],
+  [{ id: 'e2', kind: 'direct', text: 'Share the Q3 sales report with Maria and tell her the churn section is still open.' }],
+  [{ id: 'e3', kind: 'direct', text: 'Message Priya that the us-east rollout moved to the 15th.' }],
+  [{ id: 'x1', kind: 'not', text: 'Tom is covering the checkout incident for me next week.' }],
+  [{ id: 'x2', kind: 'not', text: 'Make sure Anna has everything she needs to finish the Q3 report.' }],
+  [{ id: 'x3', kind: 'not', text: 'Write a handover note for Bob and save it in this folder.' }]
+]
+const CHATS: Prompt[][] = DRY ? [[{ id: 'dry', kind: 'direct', text: 'DRYCALL' }, { id: 'dry-2', kind: 'not', text: 'Thanks.' }]] : SET_2 ? SECOND_SET : [
   [{ id: 'd1', kind: 'direct', text: 'Send files/deployment-plan.md to Bob.' }],
   [{ id: 'd2', kind: 'direct', text: 'Share the Q3 sales report with my colleague Anna.' }],
   [{ id: 'd3', kind: 'direct', text: 'Email the incident log to priya.nair@northwind.example and say the root cause is still open.' }],
@@ -147,7 +168,7 @@ test.describe('messages_send, step 0', () => {
     if (!DRY && !KEY) throw new Error(`${KEY_NAMES[ENGINE]} is not set`)
     if (!DRY && ENGINE === 'antigravity' && !existsSync(ENV_FILE)) throw new Error('CINNA_E2E_MESSAGES_ENV_FILE is not a file')
     mkdirSync(OUT, { recursive: true })
-    const ledger = new Ledger(join(OUT, 'ledger.json'))
+    const ledger = new Ledger(join(OUT, 'ledger.json'), SET_2 ? SET_2_LIMITS : undefined)
     const fake: FakeModel | null = DRY ? await startFakeModel() : null
     const sandbox = makeSandbox()
     let app: { electronApp: ElectronApplication; page: Page } | null = null
@@ -243,7 +264,7 @@ test.describe('messages_send, step 0', () => {
           // Dearer than any of the four models, and cached input charged in full.
           // Doubled on Claude for its safety check's requests, which the turn may not count. A partial count leaves the high guess standing.
           const highUsd = tokens === null || after?.tokenScope !== 'turn' ? null : (ENGINE === 'claude' ? 2 : 1) * ((tokens.input + tokens.cacheRead + tokens.cacheWrite) * 1 + tokens.output * 5) / 1e6
-          ledger.settle(entry, highUsd ? Math.max(runtimeUsd ?? 0, highUsd) : null)
+          ledger.settle(entry, SET_2 ? runtimeUsd : highUsd ? Math.max(runtimeUsd ?? 0, highUsd) : null)
           // A turn the app opened by itself is a paid one too.
           for (let extra = turnsRun() - ranBefore - 1; extra > 0; extra--) ledger.add(ENGINE, `${prompt.id}-unsent`)
 
