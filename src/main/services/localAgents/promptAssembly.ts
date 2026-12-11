@@ -527,7 +527,7 @@ function capabilitiesBullets(context: DesktopPromptContext): string[] {
 
 /** The prompt line of `messages_send` (user messages, "Wording to ship"). */
 export const MESSAGES_SEND_PROMPT_LINE =
-  "When the user explicitly asks you to send, share or forward something to a person, use Cinna's `messages_send` tool; if it isn't listed, search for `messages_send`. Never call it on your own initiative."
+  "When the user explicitly asks you to send, share or forward something to a person, use Cinna's `messages_send` tool; if it isn't listed, search for `messages_send`. Only a request to send, share, forward, message or email counts: a request to prepare something, get someone up to speed or make sure they have what they need does not. Never call it on your own initiative."
 
 /**
  * `messages_send`'s line, a paragraph of its own ahead of building mode

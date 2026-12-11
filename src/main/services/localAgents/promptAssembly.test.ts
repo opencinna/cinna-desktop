@@ -252,7 +252,7 @@ describe('assembleAgentPrompt', () => {
 
   it('carries the messages_send line ahead of building mode only where the tool is offered', () => {
     write('docs/WORKFLOW_PROMPT.md', '# A\n\nreal text')
-    const line = "- When the user explicitly asks you to send, share or forward something to a person, use Cinna's `messages_send` tool; if it isn't listed, search for `messages_send`. Never call it on your own initiative."
+    const line = "- When the user explicitly asks you to send, share or forward something to a person, use Cinna's `messages_send` tool; if it isn't listed, search for `messages_send`. Only a request to send, share, forward, message or email counts: a request to prepare something, get someone up to speed or make sure they have what they need does not. Never call it on your own initiative."
     const offered = assembleAgentPrompt(dir, manifest(), { ...CONTEXT, agentId: 'folder:invoices', messagesSend: true })
     expect(offered).toContain(`${line}\n\n## Building mode`)
     expect(offered.split(line)).toHaveLength(2)
