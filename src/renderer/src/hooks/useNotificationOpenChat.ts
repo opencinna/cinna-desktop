@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useChatStore } from '../stores/chat.store'
 import { useUIStore, navigate } from '../stores/ui.store'
+import type { NotificationOpenChat } from '../../../shared/desktopNotifications'
 
 /**
  * Answers a click on an OS desktop notification: main has raised the window
@@ -33,13 +34,24 @@ export function useNotificationOpenChat(): void {
     // nobody. Taken on mount, and on every push so a delivered click does not
     // reopen at the next mount. Opened even if this effect was torn down
     // meanwhile (a StrictMode remount): taking it cleared it, so nobody else will.
+    // A message's notification opens the Inbox, where it waits.
+    const openTarget = (target: NotificationOpenChat): void => {
+      if (target.view === 'inbox') {
+        navigate(() => {
+          setLogsOpen(false)
+          setAgentStatusOpen(false)
+          setAgentStatusDetailId(null)
+          setActiveView('inbox')
+        })
+      } else if (target.chatId) open(target.chatId)
+    }
     const takePending = (): void => {
       void window.api.notifications.takePendingOpenChat().then((pending) => {
-        if (pending) open(pending.chatId)
+        if (pending) openTarget(pending)
       }).catch(() => { /* nothing to open */ })
     }
-    const unsubscribe = window.api.notifications.onOpenChat(({ chatId }) => {
-      open(chatId)
+    const unsubscribe = window.api.notifications.onOpenChat((target) => {
+      openTarget(target)
       takePending()
     })
     takePending()

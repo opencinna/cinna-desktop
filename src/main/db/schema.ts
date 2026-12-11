@@ -950,6 +950,12 @@ export const tasks = sqliteTable('tasks', {
   deviceLocal: integer('device_local', { mode: 'boolean' }).notNull().default(false),
   /** sha256 of file content Cinna wrote. Never synced. */
   trustedDigest: text('trusted_digest'),
+  /**
+   * sha256 of content that came from outside Cinna with no file behind it (a
+   * task made from a received user message): untrusted until `trustedDigest`
+   * equals it, as a folder file's content is. Never synced.
+   */
+  outsideDigest: text('outside_digest'),
   /** The file a folder task lives in, as last read. Never synced. */
   localFile: text('local_file', { mode: 'json' }).$type<TaskLocalFile | null>(),
   /** The agent whose `tasks_create` made this task. Device-local; never synced. */

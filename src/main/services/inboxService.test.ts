@@ -74,6 +74,9 @@ vi.mock('./agentService', () => ({ agentService: { findAgent: () => ({ row: {}, 
 vi.mock('../mcp/manager', () => ({ mcpManager: {} }))
 vi.mock('./fileStore', () => ({ attachmentToMediaPart: async () => null }))
 vi.mock('../auth/scope', () => ({ getSettingsScopeUserId: () => '__default__' }))
+/** Messages main holds as waiting, per profile (user messages, part B). */
+const waitingMessages = new Map<string, unknown[]>()
+vi.mock('./messages/messageInbox', () => ({ messageSync: { waiting: (userId: string) => waitingMessages.get(userId) ?? [] } }))
 
 const { inboxService } = await import('./inboxService')
 const { taskService } = await import('./taskService')
@@ -1015,6 +1018,16 @@ describe('remote inbox', () => {
     } finally { scheduledLockMisses.reset() }
   })
 
+  it('lists the messages waiting on this profile, and only its own', async () => {
+    // Mutation: drop `userMessages` from the snapshot → a received message never reaches the Inbox or its badge.
+    const message = { id: 'm1', title: 'Deployment handover', direction: 'received', handledAt: null, archived: false }
+    waitingMessages.set(USER, [message])
+    try {
+      expect((await inboxService.list(USER)).userMessages).toEqual([message])
+      expect((await inboxService.list('someone-else')).userMessages).toEqual([])
+    } finally { waitingMessages.clear() }
+  })
+
   it('names a failed or unavailable service instead of losing the list to it', async () => {
     // This used to reject, which is the bug the snapshot exists to fix: one
     // service being unreachable is not the list failing, and the reason is
@@ -1022,11 +1035,11 @@ describe('remote inbox', () => {
     const { adapter } = remote()
     vi.mocked(adapter.listOpenAsks).mockRejectedValue(new Error('offline'))
     expect(await inboxService.list(USER)).toEqual({
-      entries: [], unreadable: [{ adapter: 'service', reason: 'offline' }], dispatch: [], updates: [], disconnected: [], github: [], credentialsLocked: []
+      entries: [], unreadable: [{ adapter: 'service', reason: 'offline' }], dispatch: [], updates: [], disconnected: [], github: [], credentialsLocked: [], userMessages: []
     })
     adapter.availability = async () => ({ ready: false, reason: 'Sign in again.' })
     expect(await inboxService.list(USER)).toEqual({
-      entries: [], unreadable: [{ adapter: 'service', reason: 'Sign in again.' }], dispatch: [], updates: [], disconnected: [], github: [], credentialsLocked: []
+      entries: [], unreadable: [{ adapter: 'service', reason: 'Sign in again.' }], dispatch: [], updates: [], disconnected: [], github: [], credentialsLocked: [], userMessages: []
     })
   })
 

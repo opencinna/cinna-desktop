@@ -1,5 +1,5 @@
 import { isAbsolute } from 'path'
-import { taskService } from './taskService'
+import { outsideContentRefusal, taskService } from './taskService'
 import { handingOffTasks, taskOperationKey } from './taskOperationState'
 import { taskHandoffRepo } from '../db/taskHandoffs'
 import { taskRepo } from '../db/tasks'
@@ -230,7 +230,7 @@ export const taskExecutionService = {
       if (!canTransition(task.status, 'in_progress')) {
         throw new TaskError('invalid_transition', `A ${task.status} task cannot be started.`)
       }
-      if (task.fromOutside) throw new TaskError('outside_content', 'This task’s file changed outside Cinna. Approve it in the Inbox to run it.')
+      if (task.fromOutside) throw new TaskError('outside_content', outsideContentRefusal(task))
       if (task.router === 'script' || task.script != null) throw new TaskError('invalid_input', 'This task needs its script runner.')
       if (task.chatId && task.chatId !== acceptingChatId && runExecutionService.isRunning(task.chatId)) {
         throw new TaskError('invalid_input', 'This task already has a turn running. Stop it before starting another.')

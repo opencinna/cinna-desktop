@@ -34,12 +34,14 @@ import {
   type TurnResultRead,
   type TurnSettledNotice
 } from '../../services/turnNotices'
+import { onUserMessagesWaiting } from '../../services/messages/messageInbox'
 import { BACKGROUND_WINDOW, ensureMainWindow, focusMainWindow } from '../../window/focus'
 import {
   NOTIFICATION_OPEN_CHAT_CHANNEL,
   type NotificationOpenChat
 } from '../../../shared/desktopNotifications'
 import type { ChatRunResultStatus } from '../../../shared/chatRunResult'
+import { personName, type UserMessage } from '../../../shared/messages'
 
 const logger = createLogger('notifications')
 
@@ -59,6 +61,10 @@ interface Shown {
 
 /** The chat's live notification, by chat id. */
 const live = new Map<string, Shown>()
+/** A received message's live notification, by message id. */
+const liveMessages = new Map<string, Notification>()
+/** Message ids already announced, oldest first. */
+const shownMessages = new Set<string>()
 /** Run ids already announced, oldest first. */
 const shownRuns = new Set<string>()
 let unsubscribe: (() => void)[] = []
@@ -103,6 +109,10 @@ function openable(chatId: string): boolean {
 
 function closeAll(): void {
   for (const chatId of [...live.keys()]) closeFor(chatId)
+  for (const [id, notification] of [...liveMessages]) {
+    liveMessages.delete(id)
+    try { notification.close() } catch { /* already gone */ }
+  }
   pendingOpenChat = null
 }
 
@@ -129,6 +139,58 @@ async function openChat(chatId: string): Promise<void> {
   if (!win || win.isDestroyed()) return
   focusMainWindow()
   win.webContents.send(NOTIFICATION_OPEN_CHAT_CHANNEL, payload)
+}
+
+/** Raise the main window (reopening it if it was closed) and open the Inbox there. */
+async function openInbox(): Promise<void> {
+  const payload: NotificationOpenChat = { view: 'inbox' }
+  pendingOpenChat = payload
+  focusMainWindow()
+  const win = await ensureMainWindow()
+  if (!win || win.isDestroyed()) return
+  focusMainWindow()
+  win.webContents.send(NOTIFICATION_OPEN_CHAT_CHANNEL, payload)
+}
+
+/** A message's notification: who sent it, and its title. Never the summary, body or files. */
+export function userMessageNotificationContent(message: Pick<UserMessage, 'sender' | 'title'>): { title: string; body: string } {
+  return { title: personName(message.sender), body: message.title.trim() || 'Sent you a message' }
+}
+
+/**
+ * A message someone sent started waiting (the sync never hands over the first
+ * read, an archived or a muted one). The same gate as a turn's: the setting,
+ * an open profile, no focused Cinna window. A click opens the Inbox.
+ */
+function showUserMessage(profileId: string, message: UserMessage): void {
+  if (!appSettingsRepo.get('desktopNotifications')) return
+  if (!userActivation.isActivated() || getProfileScopeUserId() !== profileId) return
+  if (BrowserWindow.getFocusedWindow() !== null) return
+  if (shownMessages.has(message.id)) return
+  shownMessages.add(message.id)
+  if (shownMessages.size > SHOWN_RUNS_LIMIT) {
+    const oldest = shownMessages.values().next().value
+    if (oldest !== undefined) shownMessages.delete(oldest)
+  }
+  const content = userMessageNotificationContent(message)
+  if (BACKGROUND_WINDOW) {
+    logger.info('desktop notification suppressed under the test harness', { messageId: message.id, kind: 'user_message', ...content })
+    return
+  }
+  if (!Notification.isSupported()) return
+  const notification = new Notification({ title: content.title, body: content.body })
+  liveMessages.set(message.id, notification)
+  notification.on('click', () => {
+    if (liveMessages.get(message.id) === notification) liveMessages.delete(message.id)
+    void openInbox().catch((error) => {
+      logger.warn('could not open the Inbox a notification named', { error: String(error) })
+    })
+  })
+  notification.on('close', () => {
+    if (liveMessages.get(message.id) === notification) liveMessages.delete(message.id)
+  })
+  notification.show()
+  logger.info('desktop notification shown', { messageId: message.id, kind: 'user_message' })
 }
 
 function show(notice: TurnSettledNotice): void {
@@ -179,6 +241,7 @@ export const notificationService = {
     unsubscribe = [
       turnNotices.onSettled((notice) => show(notice)),
       turnNotices.onResultRead((event) => read(event)),
+      onUserMessagesWaiting((profileId, messages) => { for (const message of messages) showUserMessage(profileId, message) }),
       userActivation.onProfileClosing(() => closeAll())
     ]
   },
@@ -187,8 +250,12 @@ export const notificationService = {
   takePendingOpenChat(): NotificationOpenChat | null {
     const pending = pendingOpenChat
     pendingOpenChat = null
-    return pending && openable(pending.chatId) ? pending : null
+    if (pending?.view === 'inbox') return userActivation.isActivated() ? pending : null
+    return pending?.chatId && openable(pending.chatId) ? pending : null
   },
+
+  /** A waiting message's notification, as the sync's listener shows it (exported for tests). */
+  showUserMessage,
 
   /** Tests only: drop every subscription and everything remembered. */
   resetForTests(): void {
@@ -197,5 +264,7 @@ export const notificationService = {
     unsubscribe = []
     live.clear()
     shownRuns.clear()
+    liveMessages.clear()
+    shownMessages.clear()
   }
 }

@@ -9,7 +9,7 @@ import { delegationRepo } from '../db/delegations'
 import { handoverRepo } from '../db/handovers'
 import { agentOverrideRepo } from '../db/agents'
 import { visibleChat } from '../auth/chatScope'
-import { taskService } from './taskService'
+import { outsideContentDigest, outsideContentRefusal, taskService } from './taskService'
 import { taskContinuationPrompt, taskExecutionService } from './taskExecutionService'
 import { inboxService } from './inboxService'
 import { onRunClosed, onRunOpened } from './runExecutionState'
@@ -401,12 +401,17 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
 
   // ---- the gate ------------------------------------------------------------
 
+  /** The digest of a task's outside content (its file, or a message's text); null without any. */
+  function outsideDigestOf(row: Parameters<typeof outsideContentDigest>[0] | undefined): string | null {
+    return row ? outsideContentDigest(row) : null
+  }
+
   /** Whether an unanswered card asks about the current content of one of these gated tasks. */
   function hasOpenGate(userId: string, agentId: string, list: Candidate[]): boolean {
     const open = taskDispatchGateRepo.listOpen(userId).filter((gate) => gate.agentId === agentId)
     if (open.length === 0) return false
     return list.some((candidate) => candidate.gated && open.some((gate) =>
-      gate.taskId === candidate.task.id && gate.digest === taskRepo.getById(userId, candidate.task.id)?.localFile?.digest))
+      gate.taskId === candidate.task.id && gate.digest === outsideDigestOf(taskRepo.getById(userId, candidate.task.id))))
   }
 
   /**
@@ -416,7 +421,7 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
    */
   function gateFor(userId: string, agentId: string, task: TaskDto, reopenSkipped: boolean): TaskDispatchGateRow | null {
     const row = taskRepo.getById(userId, task.id)
-    const digest = row?.localFile?.digest
+    const digest = outsideDigestOf(row)
     if (!row || !digest) return null
     const existing = taskDispatchGateRepo.forDigest(userId, task.id, digest)
     if (existing) {
@@ -582,7 +587,7 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
     if (reason) throw new NoLongerEligibleError(reason)
     if (task.fromOutside) {
       gateFor(flight.userId, flight.agentId, task, false)
-      throw new NoLongerEligibleError('This task’s file changed outside Cinna. Approve it in the Inbox to run it.')
+      throw new NoLongerEligibleError(outsideContentRefusal(task))
     }
     return task
   }
@@ -1226,7 +1231,7 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
     async approveForUserStart(runScope: RunScope, taskId: string): Promise<boolean> {
       const userId = runScope.profileUserId
       const row = taskRepo.getById(userId, taskId)
-      const digest = row?.localFile?.digest
+      const digest = outsideDigestOf(row)
       if (!row || row.deletedAt || !digest || row.trustedDigest === digest) return true
       try {
         await deps.trust(userId, taskId, digest)
@@ -1275,7 +1280,7 @@ export function createTaskDispatchService(deps: TaskDispatchDeps) {
         taskDispatchGateRepo.settle(userId, gate.id, 'superseded')
         return { ok: false, code: 'no_longer_waiting', reason: 'This task is gone.' }
       }
-      if (row.localFile?.digest !== gate.digest) {
+      if (outsideDigestOf(row) !== gate.digest) {
         taskDispatchGateRepo.settle(userId, gate.id, 'superseded')
         deps.publish(gate.agentId)
         wake()

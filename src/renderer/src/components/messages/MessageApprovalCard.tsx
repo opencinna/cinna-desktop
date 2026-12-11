@@ -118,7 +118,11 @@ function RecipientPicker({ requestId, candidates, selected, onPick }: {
  * the Inbox alike. Edit turns the text editable and lets files be removed,
  * never added. A refused send says why under the buttons and the card stays.
  */
-export function MessageApprovalCard({ summary }: { summary: MessageApprovalSummary }): React.JSX.Element {
+export function MessageApprovalCard({ summary, onAnswered }: {
+  summary: MessageApprovalSummary
+  /** Sent, declined or failed for good: the sentence that settled it (the Inbox keeps its row with it). */
+  onAnswered?: (sentence: string) => void
+}): React.JSX.Element {
   const [editing, setEditing] = useState(false)
   const [picked, setPicked] = useState<MessageRecipient | null>(null)
   const [title, setTitle] = useState(summary.title)
@@ -156,6 +160,7 @@ export function MessageApprovalCard({ summary }: { summary: MessageApprovalSumma
     try {
       const result = await window.api.messages.answerApproval({ requestId: id, action, ...(action === 'send' ? { edits: edits() } : {}) })
       if (!result.ok) setError(result.message)
+      else onAnswered?.(result.message)
     } catch (err) {
       setError(unwrapIpcError(err, 'Could not answer the request.'))
     } finally {
@@ -251,9 +256,13 @@ export function MessageApprovalCard({ summary }: { summary: MessageApprovalSumma
  * its address. Once it no longer waits (another window answered, the turn
  * ended), the row's own rendering (`fallback`) stands until the row settles.
  */
-export function MessageApprovalForRequest({ requestId, fallback }: { requestId: string; fallback: React.ReactNode }): React.JSX.Element {
+export function MessageApprovalForRequest({ requestId, fallback, onAnswered }: {
+  requestId: string
+  fallback: React.ReactNode
+  onAnswered?: (sentence: string) => void
+}): React.JSX.Element {
   const { approval, loading } = useMessageApproval(requestId)
-  if (approval) return <MessageApprovalCard summary={approval} />
+  if (approval) return <MessageApprovalCard summary={approval} onAnswered={onAnswered} />
   // Nothing while it loads, so the generic question never flashes before the card.
   return <>{loading ? null : fallback}</>
 }

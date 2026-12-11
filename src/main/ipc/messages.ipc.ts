@@ -1,7 +1,13 @@
 import { userActivation } from '../auth/activation'
 import { getProfileScopeUserId } from '../auth/scope'
 import { messageApprovals, messagesSupport, searchMessageRecipients } from '../services/messages/messageService'
+import { messageActions, messageSync } from '../services/messages/messageInbox'
 import type {
+  MessageActionOutcome,
+  MessageAgentChoice,
+  OpenWithAgentResult,
+  UserMessageFull,
+  UserMessagesHistory,
   MessageApprovalAnswer,
   MessageApprovalEdits,
   MessageApprovalSummary,
@@ -48,6 +54,68 @@ export function registerMessageHandlers(): void {
   ipcHandle('messages:search-users', (_event, query: unknown): Promise<MessageSearchOutcome> => {
     userActivation.requireActivated()
     return searchMessageRecipients(getProfileScopeUserId(), query)
+  })
+
+  // ---- Part B: received messages. The Inbox lists them through `inbox:list`. ----
+
+  /** A window took focus: one delta of the active profile's messages. */
+  ipcHandle('messages:refresh', async (): Promise<void> => {
+    userActivation.requireActivated()
+    await messageSync.refresh(getProfileScopeUserId())
+  })
+
+  /** The folder agents a message can be opened with or made a task for, with their recent chats. */
+  ipcHandle('messages:agents', (): MessageAgentChoice[] => {
+    userActivation.requireActivated()
+    return messageActions.agents(getProfileScopeUserId())
+  })
+
+  /** Opening a card marks it read, once. */
+  ipcHandle('messages:mark-read', (_event, messageId: unknown): Promise<MessageActionOutcome> => {
+    userActivation.requireActivated()
+    return messageActions.markRead(getProfileScopeUserId(), messageId)
+  })
+
+  ipcHandle('messages:archive', (_event, input?: { messageId?: unknown; archived?: unknown }): Promise<MessageActionOutcome> => {
+    userActivation.requireActivated()
+    return messageActions.archive(getProfileScopeUserId(), input?.messageId, input?.archived)
+  })
+
+  ipcHandle('messages:mute', (_event, input?: { userId?: unknown; muted?: unknown }): Promise<MessageActionOutcome> => {
+    userActivation.requireActivated()
+    return messageActions.mute(getProfileScopeUserId(), input?.userId, input?.muted !== false)
+  })
+
+  ipcHandle('messages:history', (): Promise<UserMessagesHistory> => {
+    userActivation.requireActivated()
+    return messageActions.history(getProfileScopeUserId())
+  })
+
+  ipcHandle('messages:thread', (_event, threadId: unknown): Promise<MessageActionOutcome<{ messages: UserMessageFull[] }>> => {
+    userActivation.requireActivated()
+    return messageActions.thread(getProfileScopeUserId(), threadId)
+  })
+
+  /** The message and its files as attachments of a chat with the agent; nothing is sent. */
+  ipcHandle('messages:open-with-agent', (_event, input: unknown): Promise<MessageActionOutcome<OpenWithAgentResult>> => {
+    userActivation.requireActivated()
+    return messageActions.openWithAgent(getProfileScopeUserId(), input)
+  })
+
+  /** A Backlog task for the agent; it waits on the outside-content approval before it runs. */
+  ipcHandle('messages:make-task', (_event, input: unknown): Promise<MessageActionOutcome<{ taskId: string }>> => {
+    userActivation.requireActivated()
+    return messageActions.makeTask(getProfileScopeUserId(), input)
+  })
+
+  ipcHandle('messages:reply', (_event, input: unknown): Promise<MessageActionOutcome> => {
+    userActivation.requireActivated()
+    return messageActions.reply(getProfileScopeUserId(), input)
+  })
+
+  ipcHandle('messages:save-file', (_event, input: unknown): Promise<MessageActionOutcome<{ saved: boolean }>> => {
+    userActivation.requireActivated()
+    return messageActions.saveFile(getProfileScopeUserId(), input)
   })
 }
 

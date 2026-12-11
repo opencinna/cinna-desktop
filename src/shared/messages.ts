@@ -5,6 +5,8 @@
  * imports from main.
  */
 
+import type { MessageAttachment } from './attachments'
+
 /** The `cinna` tool an agent sends a message with (`messages.schema.json`). */
 export const MESSAGES_SEND_TOOL = 'messages_send'
 
@@ -147,4 +149,125 @@ export function parseMessageSendResult(content: unknown): MessageSendToolResult 
   return (result.status === 'sent' || result.status === 'declined' || result.status === 'failed') && typeof result.message === 'string'
     ? { status: result.status, message: result.message }
     : null
+}
+
+// ---- Part B: the receiving side --------------------------------------------
+
+/**
+ * Main's copy of the profile's messages changed (a sync, an event, an action
+ * here): the Inbox and the history read again.
+ */
+export const MESSAGES_CHANGED_CHANNEL = 'messages:changed'
+
+export interface MessagesChangedPayload {
+  profileId: string
+}
+
+/** One side of a message, as core names it (`name` is the full name, or the email when there is none). */
+export interface UserMessagePerson {
+  id: string
+  name: string
+  email: string
+}
+
+export interface UserMessageFileInfo {
+  id: string
+  name: string
+  size: number
+  mimeType: string
+}
+
+/** A message as main holds it: core's list item (no body), plus what this computer knows about it. */
+export interface UserMessage {
+  id: string
+  threadId: string
+  replyTo: string | null
+  /** Null once that account was deleted. */
+  sender: UserMessagePerson | null
+  recipient: UserMessagePerson | null
+  title: string
+  summary: string
+  files: UserMessageFileInfo[]
+  /** ISO timestamps, as core sent them. */
+  createdAt: string
+  updatedAt: string
+  /** Always null on a sent message: there are no read receipts. */
+  readAt: string | null
+  handledAt: string | null
+  archived: boolean
+  direction: 'received' | 'sent'
+  /**
+   * The chat on this computer it (a sent message) or what it answers (a
+   * received reply) was sent from (`user_message_origins`), so a reply links
+   * back to it; null when nothing of it was sent from here.
+   */
+  originChatId: string | null
+}
+
+/** A message with its body (`GET /messages/{id}`, a thread). */
+export interface UserMessageFull extends UserMessage {
+  body: string
+}
+
+/** Someone this user muted (D8). */
+export interface UserMessageMute {
+  user: UserMessagePerson
+  createdAt: string
+}
+
+/** Every answer of a message action: done, or a sentence for the card. */
+export type MessageActionOutcome<T extends object = object> = ({ ok: true } & T) | { ok: false; message: string }
+
+/** The history view: received handled or archived, and sent; newest first. */
+export interface UserMessagesHistory {
+  messages: UserMessage[]
+  mutes: UserMessageMute[]
+  /** Why `box=sent` or the mutes could not be read; what was read is still shown. */
+  error: string | null
+}
+
+/** A folder agent on this computer a message can be opened with or made a task for. */
+export interface MessageAgentChoice {
+  id: string
+  name: string
+  /** Its most recent chats, newest first. */
+  chats: Array<{ id: string; title: string; updatedAt: string }>
+}
+
+export interface OpenWithAgentInput {
+  messageId: string
+  agentId: string
+  /** One of that agent's chats; absent for a new chat. */
+  chatId?: string
+}
+
+/** What the renderer puts in the chat's composer. Nothing is sent (V5). */
+export interface OpenWithAgentResult {
+  chatId: string
+  attachments: MessageAttachment[]
+  prefill: string
+}
+
+export interface MessageReplyInput {
+  messageId: string
+  text: string
+  /** One per opened reply form, reused on every retry of it. */
+  clientRef: string
+}
+
+/** The longest reply text (characters) that goes as the summary alone; longer text becomes the body. */
+export const REPLY_SUMMARY_LIMIT = 500
+/** How much of a longer reply is kept as its summary, before the ellipsis. */
+export const REPLY_SUMMARY_CUT = 480
+/** The longest reply a person may write here (core's body limit is in bytes; this is well inside it). */
+export const REPLY_TEXT_MAX = 20_000
+
+/** "Deleted user" for an account that is gone. */
+export function personName(person: UserMessagePerson | null): string {
+  return person ? person.name || person.email : 'Deleted user'
+}
+
+/** Waiting in the Inbox: received, not handled, not archived. */
+export function isWaitingMessage(message: Pick<UserMessage, 'direction' | 'handledAt' | 'archived'>): boolean {
+  return message.direction === 'received' && !message.handledAt && !message.archived
 }

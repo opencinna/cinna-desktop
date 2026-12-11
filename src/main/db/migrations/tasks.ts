@@ -135,6 +135,9 @@ export function migrateTasks(sqlite: Database.Database): void {
   }
   if (!hasColumn(sqlite, 'tasks', 'trusted_digest')) sqlite.exec('ALTER TABLE tasks ADD COLUMN trusted_digest TEXT')
   if (!hasColumn(sqlite, 'tasks', 'local_file')) sqlite.exec('ALTER TABLE tasks ADD COLUMN local_file TEXT')
+  // Content from outside Cinna with no file (a task made from a received user
+  // message): its digest, untrusted until approved. Null for every other task.
+  if (!hasColumn(sqlite, 'tasks', 'outside_digest')) sqlite.exec('ALTER TABLE tasks ADD COLUMN outside_digest TEXT')
   // Agent task tools (`tasks_create`): which agent created the task, from which
   // chat, and how deep in a chain of tool-created work it sits. All three are
   // device-local provenance — an agent id and a chat id mean nothing on another

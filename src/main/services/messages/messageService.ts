@@ -12,6 +12,14 @@ import { createMessageApprovals, messageApprovalInboxHook } from './messageAppro
 import { USER_SEARCH_PATH, peopleOf } from './messageSend'
 import { installMessagesPromptGate } from './messagesPromptGate'
 
+const supportListeners = new Set<(profileId: string) => void>()
+
+/** Main's support answer for a profile changed (part B's sync follows it). Returns the unsubscribe. */
+export function onMessagesSupportChanged(listener: (profileId: string) => void): () => void {
+  supportListeners.add(listener)
+  return () => supportListeners.delete(listener)
+}
+
 /**
  * The production wiring of user messages, part A: the support answer for the
  * active profile's Cinna account, the pending approvals of `messages_send`,
@@ -27,7 +35,18 @@ export const messagesSupport = createMessagesSupport({
     return { serverUrl: user.cinnaServerUrl.replace(/\/$/, ''), signedIn: Boolean(tokens?.accessTokenEnc || tokens?.refreshTokenEnc) }
   },
   discover: (serverUrl) => discoverCinnaEndpoints(serverUrl),
-  publishEvent: (channel, payload) => publishEvent(channel, payload, 'all'),
+  publishEvent: (channel, payload) => {
+    publishEvent(channel, payload, 'all')
+    const profileId = (payload as { profileId?: unknown } | null)?.profileId
+    if (typeof profileId !== 'string') return
+    for (const listener of supportListeners) {
+      try {
+        listener(profileId)
+      } catch {
+        // A listener's failure is its own; the answer was published.
+      }
+    }
+  },
   memory: messageSupportRepo
 })
 

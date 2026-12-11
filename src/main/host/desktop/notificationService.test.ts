@@ -17,7 +17,8 @@ const h = vi.hoisted(() => ({
   window: null as unknown,
   /** Chats the active profile can see, with whether each is in the trash. */
   visible: new Map<string, boolean>(),
-  closing: [] as (() => void)[]
+  closing: [] as (() => void)[],
+  waiting: [] as ((profileId: string, messages: unknown[]) => void)[]
 }))
 
 class FakeNotification {
@@ -78,6 +79,13 @@ vi.mock('../../services/turnNotices', () => ({
       h.read.push(listener)
       return () => { h.read.splice(h.read.indexOf(listener), 1) }
     }
+  }
+}))
+
+vi.mock('../../services/messages/messageInbox', () => ({
+  onUserMessagesWaiting: (listener: (profileId: string, messages: unknown[]) => void) => {
+    h.waiting.push(listener)
+    return () => { h.waiting.splice(h.waiting.indexOf(listener), 1) }
   }
 }))
 
@@ -239,5 +247,47 @@ describe('desktop notifications', () => {
     expect(h.shown).toEqual([])
     expect(h.logged).toContainEqual(['desktop notification suppressed under the test harness',
       expect.objectContaining({ chatId: 'chat-1', runId: 'run-1', title: 'Plan the launch', body: 'Researcher · Finished' })])
+  })
+  describe('a message someone sent', () => {
+    const message = (id: string, over: Record<string, unknown> = {}) => ({
+      id, threadId: `t-${id}`, replyTo: null, sender: { id: 'ann', name: 'Ann Lee', email: 'ann@x.com' }, recipient: null,
+      title: 'Deployment handover', summary: 'Secret summary', files: [], createdAt: '', updatedAt: '', readAt: null, handledAt: null,
+      archived: false, direction: 'received', originChatId: null, ...over
+    })
+    const arrive = (profileId: string, ...messages: unknown[]) => { for (const listener of [...h.waiting]) listener(profileId, messages) }
+
+    it('shows the sender and the title only, once, and a click opens the Inbox', async () => {
+      arrive('profile-1', message('m1'))
+      arrive('profile-1', message('m1'))
+      expect(h.shown.map((n) => n.options)).toEqual([{ title: 'Ann Lee', body: 'Deployment handover' }])
+      h.shown[0].click()
+      await vi.waitFor(() => expect(h.sent).toEqual([[NOTIFICATION_OPEN_CHAT_CHANNEL, { view: 'inbox' }]]))
+      expect(notificationService.takePendingOpenChat()).toEqual({ view: 'inbox' })
+    })
+
+    it('names a deleted sender as such', () => {
+      arrive('profile-1', message('m2', { sender: null }))
+      expect(h.shown[0].options.title).toBe('Deleted user')
+    })
+
+    it('goes through the same gate: setting, open profile, no focused window, the harness logs instead', () => {
+      h.enabled = false
+      arrive('profile-1', message('a'))
+      h.enabled = true
+      h.activated = false
+      arrive('profile-1', message('b'))
+      h.activated = true
+      h.focused = mainWindow
+      arrive('profile-1', message('c'))
+      h.focused = null
+      arrive('another-profile', message('d'))
+      expect(h.shown).toEqual([])
+      h.background = true
+      arrive('profile-1', message('e'))
+      expect(h.shown).toEqual([])
+      expect(h.logged).toContainEqual(['desktop notification suppressed under the test harness',
+        expect.objectContaining({ messageId: 'e', title: 'Ann Lee', body: 'Deployment handover' })])
+      expect(JSON.stringify(h.logged)).not.toContain('Secret summary')
+    })
   })
 })

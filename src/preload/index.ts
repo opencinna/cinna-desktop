@@ -340,7 +340,16 @@ import {
 } from '../shared/artifacts'
 import {
   MESSAGES_APPROVALS_CHANNEL,
+  MESSAGES_CHANGED_CHANNEL,
   MESSAGES_SUPPORT_CHANGED_CHANNEL,
+  type MessageActionOutcome,
+  type MessageAgentChoice,
+  type MessageReplyInput,
+  type MessagesChangedPayload,
+  type OpenWithAgentInput,
+  type OpenWithAgentResult,
+  type UserMessageFull,
+  type UserMessagesHistory,
   type MessageApprovalAnswer,
   type MessageApprovalAnswerInput,
   type MessageApprovalSummary,
@@ -3020,6 +3029,28 @@ const api = {
       const listener = (_event: IpcRendererEvent, payload: MessagesSupportChangedPayload): void => handler(payload)
       ipcRenderer.on(MESSAGES_SUPPORT_CHANGED_CHANNEL, listener)
       return () => ipcRenderer.off(MESSAGES_SUPPORT_CHANGED_CHANNEL, listener)
+    },
+
+    // Part B: received messages (waiting ones come with `inbox.list`).
+    /** A window took focus: main reads what changed. */
+    refresh: (): Promise<void> => ipcRenderer.invoke('messages:refresh'),
+    /** The folder agents on this computer a message can go to, with their recent chats. */
+    agents: (): Promise<MessageAgentChoice[]> => ipcRenderer.invoke('messages:agents'),
+    markRead: (messageId: string): Promise<MessageActionOutcome> => ipcRenderer.invoke('messages:mark-read', messageId),
+    archive: (messageId: string, archived: boolean): Promise<MessageActionOutcome> => ipcRenderer.invoke('messages:archive', { messageId, archived }),
+    mute: (userId: string, muted: boolean): Promise<MessageActionOutcome> => ipcRenderer.invoke('messages:mute', { userId, muted }),
+    history: (): Promise<UserMessagesHistory> => ipcRenderer.invoke('messages:history'),
+    thread: (threadId: string): Promise<MessageActionOutcome<{ messages: UserMessageFull[] }>> => ipcRenderer.invoke('messages:thread', threadId),
+    /** The message and its files attached to a chat with the agent; the renderer prefills the composer. Never sends. */
+    openWithAgent: (input: OpenWithAgentInput): Promise<MessageActionOutcome<OpenWithAgentResult>> => ipcRenderer.invoke('messages:open-with-agent', input),
+    makeTask: (input: { messageId: string; agentId: string }): Promise<MessageActionOutcome<{ taskId: string }>> => ipcRenderer.invoke('messages:make-task', input),
+    reply: (input: MessageReplyInput): Promise<MessageActionOutcome> => ipcRenderer.invoke('messages:reply', input),
+    saveFile: (input: { messageId: string; fileId: string; name: string }): Promise<MessageActionOutcome<{ saved: boolean }>> => ipcRenderer.invoke('messages:save-file', input),
+    /** Main's copy of the profile's messages changed. */
+    onChanged: (handler: (payload: MessagesChangedPayload) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: MessagesChangedPayload): void => handler(payload)
+      ipcRenderer.on(MESSAGES_CHANGED_CHANNEL, listener)
+      return () => ipcRenderer.off(MESSAGES_CHANGED_CHANNEL, listener)
     }
   },
 

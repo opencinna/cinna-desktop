@@ -230,4 +230,46 @@ describe('coreEvents', () => {
     fire(CONNECT_REFUSED_RETRY_MS)
     expect(sockets[0].connects).toBe(0)
   })
+  it('routes user_message_received and user_message_updated by message id, before the block id guard', () => {
+    const { events, sockets } = setup()
+    const tileUpdated = vi.fn()
+    const userMessageReceived = vi.fn()
+    const userMessageUpdated = vi.fn()
+    events.setHandlers({ tileUpdated, tileHighlight: vi.fn(), userMessageReceived, userMessageUpdated })
+    events.want('p1', true, 'messages')
+    sockets[0].emit('event', { type: 'user_message_received', meta: { message_id: 'm1' } })
+    sockets[0].emit('event', { type: 'user_message_updated', meta: { message_id: 'm2' } })
+    sockets[0].emit('event', { type: 'user_message_updated', meta: {} })
+    expect(userMessageReceived.mock.calls).toEqual([['p1', 'm1']])
+    expect(userMessageUpdated.mock.calls).toEqual([['p1', 'm2'], ['p1', null]])
+    expect(tileUpdated).not.toHaveBeenCalled()
+  })
+
+  it('keeps the connection while any reason wants it: dashboards letting go never closes the messages want', () => {
+    const { events, sockets, fire } = setup()
+    events.want('p1', true, 'messages')
+    events.want('p1', true) // a dashboard with cloud tiles opens
+    expect(sockets).toHaveLength(1)
+    events.want('p1', false) // and closes
+    fire(CLOSE_DEBOUNCE_MS)
+    expect(sockets[0].disconnected).toBe(0)
+    // A reason that never wanted it changes nothing.
+    events.want('p1', false)
+    fire(CLOSE_DEBOUNCE_MS)
+    expect(sockets[0].disconnected).toBe(0)
+    events.want('p1', false, 'messages')
+    fire(CLOSE_DEBOUNCE_MS)
+    expect(sockets[0].disconnected).toBe(1)
+  })
+
+  it('reopens a session-changed connection for every reason the old one held', () => {
+    const { events, sockets, fire, bump } = setup()
+    events.want('p1', true, 'messages')
+    bump()
+    events.want('p1', true)
+    expect(sockets).toHaveLength(2)
+    events.want('p1', false)
+    fire(CLOSE_DEBOUNCE_MS)
+    expect(sockets[1].disconnected).toBe(0)
+  })
 })

@@ -7,6 +7,8 @@
  */
 export const NOTIFICATION_OPEN_CHAT_CHANNEL = 'notification:open-chat'
 
-export interface NotificationOpenChat {
-  chatId: string
-}
+/**
+ * What a click opens: the chat whose turn stopped, or the Inbox, for a
+ * message someone sent (user messages, part B).
+ */
+export type NotificationOpenChat = { chatId: string; view?: undefined } | { view: 'inbox'; chatId?: undefined }

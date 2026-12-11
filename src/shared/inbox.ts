@@ -14,6 +14,7 @@ import type { PermissionReply } from './localAgentRequests'
 import type { InputRequest, InputResumeMode } from './runEvents'
 import type { TaskDispatchMode, TaskDispatchPauseReason } from './taskDispatch'
 import type { GithubNeedDto } from './github'
+import type { UserMessage } from './messages'
 
 /**
  * Where an entry came from.
@@ -146,6 +147,13 @@ export interface InboxSnapshot {
    * `dispatch`.
    */
   credentialsLocked?: CredentialsLockedInboxItem[]
+  /**
+   * Messages people sent this profile that wait on it: received, not handled,
+   * not archived (user messages, part B). Held in main's memory while the
+   * profile's core carries messages; empty otherwise. Optional for the same
+   * reason as `dispatch`.
+   */
+  userMessages?: UserMessage[]
 }
 
 /** Why a locked agent's read was answered `locked` (423). */

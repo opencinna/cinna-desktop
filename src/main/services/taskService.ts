@@ -103,10 +103,33 @@ function thisDeviceId(userId: string): string | null {
   return syncRepo.getState(userId)?.deviceId ?? null
 }
 
-/** A folder task's file differs from what Cinna last wrote or the user approved. */
+/**
+ * The digest of the task's content that came from outside Cinna and must be
+ * trusted before it runs: a folder task's file as last read, else the content
+ * of a task made from a received user message (`outsideDigest`). Null for a
+ * task with neither. Trusted once `trustedDigest` equals it.
+ */
+export function outsideContentDigest(row: Pick<TaskRow, 'localFile' | 'outsideDigest'>): string | null {
+  return row.localFile?.digest ?? row.outsideDigest ?? null
+}
+
+/** Whether the task's outside content is not trusted (yet, or any more). */
+export function hasUntrustedContent(row: Pick<TaskRow, 'localFile' | 'outsideDigest' | 'trustedDigest'>): boolean {
+  const digest = outsideContentDigest(row)
+  return digest !== null && digest !== row.trustedDigest
+}
+
+/** The refusal of a run of untrusted content, in the words of where it came from. */
+export function outsideContentRefusal(task: { file: unknown }): string {
+  return task.file
+    ? 'This task’s file changed outside Cinna. Approve it in the Inbox to run it.'
+    : 'This task came from a message. Approve it in the Inbox to run it.'
+}
+
+/** A folder task's file (or a message task's content) differs from what Cinna last wrote or the user approved. */
 function requireTrustedContent(task: TaskRow): void {
-  if (task.localFile && task.localFile.digest !== task.trustedDigest) {
-    throw new TaskError('outside_content', 'This task’s file changed outside Cinna. Approve it in the Inbox to run it.')
+  if (hasUntrustedContent(task)) {
+    throw new TaskError('outside_content', outsideContentRefusal({ file: task.localFile }))
   }
 }
 
@@ -390,7 +413,7 @@ export function toTaskDto(
     file: row.localFile
       ? { path: row.localFile.path, readOnlyFields: [...row.localFile.readOnlyFields], blockedBy: [...row.localFile.blockedBy] }
       : null,
-    fromOutside: !!row.localFile && row.localFile.digest !== row.trustedDigest,
+    fromOutside: hasUntrustedContent(row),
     blockedBy: taskBlockers(row),
     dispatchNote: row.dispatchNote ?? null,
     jobId: row.jobId,

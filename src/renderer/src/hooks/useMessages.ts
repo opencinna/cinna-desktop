@@ -2,7 +2,8 @@ import { useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { create } from 'zustand'
 import { useAuthStore } from '../stores/auth.store'
-import type { MessageApprovalSummary, MessagesSupport } from '../../../shared/messages'
+import { INBOX_QUERY_KEY } from './useInbox'
+import type { MessageAgentChoice, MessageApprovalSummary, MessagesSupport, UserMessageFull, UserMessagesHistory } from '../../../shared/messages'
 
 /** Every user-messages query; a `messages:approvals-changed` event reads the approvals again. */
 export const MESSAGES_KEY = ['messages'] as const
@@ -81,6 +82,8 @@ export function useMessageEvents(): void {
       window.api.messages.onApprovalsChanged(() => {
         void queryClient.invalidateQueries({ queryKey: [...MESSAGES_KEY, 'approvals'] })
         void queryClient.invalidateQueries({ queryKey: [...MESSAGES_KEY, 'approval'] })
+        // A send settled closes its `msg_` ask in main: the badge and the list read it now, not at the next poll.
+        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
       }),
     [queryClient]
   )
@@ -108,4 +111,64 @@ export function useMessageApproval(requestId: string | null): { approval: Messag
     enabled: requestId !== null && profileId !== null
   })
   return { approval: data ?? null, loading: requestId !== null && isPending }
+}
+
+// ---- Part B: received messages --------------------------------------------
+
+/**
+ * Main's copy of the profile's messages changed: the Inbox (its cards and
+ * badge) and the history read again. On window focus main reads what changed,
+ * only while the profile's core carries messages. Mounted once.
+ */
+export function useUserMessageEvents(): void {
+  const queryClient = useQueryClient()
+  const { supported } = useMessagesSupport()
+  useEffect(
+    () =>
+      window.api.messages.onChanged(() => {
+        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
+        void queryClient.invalidateQueries({ queryKey: [...MESSAGES_KEY, 'history'] })
+      }),
+    [queryClient]
+  )
+  useEffect(() => {
+    if (!supported) return
+    const refresh = (): void => {
+      void window.api.messages.refresh().catch(() => {})
+    }
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [supported])
+}
+
+/** The folder agents a message can be opened with or made a task for. Read when a picker opens. */
+export function useMessageAgents(enabled: boolean): { agents: MessageAgentChoice[]; loading: boolean } {
+  const profileId = useAuthStore((s) => s.currentUser?.id ?? null)
+  const { data, isPending } = useQuery({
+    queryKey: [...MESSAGES_KEY, 'agents', profileId],
+    queryFn: () => window.api.messages.agents(),
+    enabled: enabled && profileId !== null,
+    staleTime: 0
+  })
+  return { agents: data ?? [], loading: enabled && isPending }
+}
+
+/** The history (received handled or archived, sent, mutes); `box=sent` is read when it opens. */
+export function useMessageHistory(enabled: boolean) {
+  const profileId = useAuthStore((s) => s.currentUser?.id ?? null)
+  return useQuery<UserMessagesHistory>({
+    queryKey: [...MESSAGES_KEY, 'history', profileId],
+    queryFn: () => window.api.messages.history(),
+    enabled: enabled && profileId !== null
+  })
+}
+
+/** A thread, oldest first, read when a history row expands. */
+export function useMessageThread(threadId: string | null) {
+  const profileId = useAuthStore((s) => s.currentUser?.id ?? null)
+  return useQuery<{ ok: true; messages: UserMessageFull[] } | { ok: false; message: string }>({
+    queryKey: [...MESSAGES_KEY, 'thread', profileId, threadId],
+    queryFn: () => window.api.messages.thread(threadId as string),
+    enabled: threadId !== null && profileId !== null
+  })
 }

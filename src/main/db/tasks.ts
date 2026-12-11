@@ -69,6 +69,8 @@ export interface TaskCreateInput {
   deviceLocal?: boolean
   trustedDigest?: string | null
   localFile?: TaskLocalFile | null
+  /** Content from outside Cinna with no file: untrusted until approved. Set at creation only. */
+  outsideDigest?: string | null
   /** Tool-created provenance (`tasks_create`). Device-local, never synced. */
   createdByAgentId?: string | null
   createdByChatId?: string | null
@@ -484,6 +486,7 @@ const rawTaskRepo = {
       deviceLocal: input.deviceLocal ?? false,
       trustedDigest: input.trustedDigest ?? null,
       localFile: input.localFile ?? null,
+      outsideDigest: input.outsideDigest ?? null,
       createdByAgentId: input.createdByAgentId ?? null,
       createdByChatId: input.createdByChatId ?? null,
       chainDepth: input.chainDepth ?? 0,

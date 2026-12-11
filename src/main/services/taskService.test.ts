@@ -909,6 +909,19 @@ describe('start', () => {
     })
   })
 
+  it('refuses to start a task made from a received message until its content is trusted', () => {
+    // Mutation: compute fromOutside from `localFile` alone → a message's task runs unapproved (V6).
+    const task = makeTask({ outsideDigest: 'm-digest', deviceLocal: true })
+    expect(taskService.getById(USER, task.id).fromOutside).toBe(true)
+    let code: string | undefined
+    let message: string | undefined
+    try { taskService.start(USER, task.id) } catch (err) { code = (err as TaskError).code; message = (err as TaskError).message }
+    expect(code).toBe('outside_content')
+    expect(message).toContain('came from a message')
+    taskRepo.setTrustedDigest(USER, task.id, 'm-digest')
+    expect(taskService.start(USER, task.id).status).toBe('in_progress')
+  })
+
   it('refuses to start an archived task', () => {
     const task = makeTask()
     taskService.setStatus(USER, task.id, 'archived')

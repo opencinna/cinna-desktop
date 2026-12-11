@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Inbox as InboxIcon, Loader2 } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useAgents } from '../../hooks/useAgents'
-import { describeUnreadable, inboxWaitingCount, useAnswerAsk, useInboxList, useInboxReadCount } from '../../hooks/useInbox'
+import { describeUnreadable, INBOX_QUERY_KEY, inboxWaitingCount, useAnswerAsk, useInboxList, useInboxReadCount } from '../../hooks/useInbox'
 import { useRelativeNow } from '../../hooks/useRelativeNow'
 import { useUIStore } from '../../stores/ui.store'
 import { useOpenTask } from '../../hooks/useTasks'
@@ -19,6 +20,10 @@ import { ASK_NO_LONGER_WAITING, disconnectedKey } from '../../../../shared/inbox
 import { describeQuestionAnswers } from '../../../../shared/localAgentRequests'
 import { MESSAGE_APPROVAL_PREFIX } from '../../../../shared/messages'
 import { MessageApprovalForRequest } from '../messages/MessageApprovalCard'
+import { InboxUserMessageCard } from './InboxUserMessageCard'
+import { InboxMessagesHistory } from './InboxMessagesHistory'
+import { useMessagesSupport } from '../../hooks/useMessages'
+import type { UserMessage } from '../../../../shared/messages'
 import type {
   CredentialsLockedInboxItem,
   GithubNeedInboxItem,
@@ -38,12 +43,13 @@ import type {
  * kinds share the order and the retention.
  */
 type InboxRowItem =
-  | { key: string; at: Date; ask: InboxEntry; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch: TaskDispatchInboxItem; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update: UpdateAvailableInboxItem; disconnected?: undefined; github?: undefined; locked?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected: SkillDisconnectedInboxItem; github?: undefined; locked?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github: GithubNeedInboxItem; locked?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked: CredentialsLockedInboxItem }
+  | { key: string; at: Date; ask: InboxEntry; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined; message?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch: TaskDispatchInboxItem; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined; message?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update: UpdateAvailableInboxItem; disconnected?: undefined; github?: undefined; locked?: undefined; message?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected: SkillDisconnectedInboxItem; github?: undefined; locked?: undefined; message?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github: GithubNeedInboxItem; locked?: undefined; message?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked: CredentialsLockedInboxItem; message?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined; message: UserMessage }
 
 function dispatchKey(item: TaskDispatchInboxItem): string {
   return item.kind === 'dispatch_gate' ? `gate:${item.gateId}` : `paused:${item.agentId}:${item.pausedAt.getTime()}`
@@ -55,7 +61,8 @@ function rowsOf(
   updates: readonly UpdateAvailableInboxItem[] = [],
   disconnected: readonly SkillDisconnectedInboxItem[] = [],
   github: readonly GithubNeedInboxItem[] = [],
-  locked: readonly CredentialsLockedInboxItem[] = []
+  locked: readonly CredentialsLockedInboxItem[] = [],
+  messages: readonly UserMessage[] = []
 ): InboxRowItem[] {
   return [
     ...entries.map((ask): InboxRowItem => ({ key: ask.requestId, at: ask.createdAt, ask })),
@@ -81,7 +88,9 @@ function rowsOf(
     // One card per need, as main dedupes them: one for the sign-in, one per owner for an install.
     ...github.map((item): InboxRowItem => ({ key: `github:${item.need.key}`, at: new Date(0), github: item })),
     // One card per failed run main recorded (the newest per agent and schedule).
-    ...locked.map((item): InboxRowItem => ({ key: `credentials-locked:${item.id}`, at: new Date(item.at), locked: item }))
+    ...locked.map((item): InboxRowItem => ({ key: `credentials-locked:${item.id}`, at: new Date(item.at), locked: item })),
+    // One card per message someone sent that waits (received, not handled, not archived).
+    ...messages.map((item): InboxRowItem => ({ key: `message:${item.id}`, at: new Date(item.createdAt), message: item }))
   ]
 }
 
@@ -161,6 +170,10 @@ export function InboxView(): React.JSX.Element {
   const { data: agents, isPending: agentsPending } = useAgents()
   const now = useRelativeNow()
   const [retained, setRetained] = useState<InboxRowItem[]>([])
+  /** The Messages history instead of the list; offered only while the profile's core carries messages. */
+  const messagesSupported = useMessagesSupport().supported
+  const [historyOn, setHistoryOn] = useState(false)
+  const showHistory = historyOn && messagesSupported
   /**
    * The render order, by request id, in the order each row was first seen.
    *
@@ -174,7 +187,7 @@ export function InboxView(): React.JSX.Element {
   const entries = useMemo(() => {
     const byId = new Map<string, InboxRowItem>()
     for (const row of retained) byId.set(row.key, row)
-    for (const row of rowsOf(data?.entries ?? [], data?.dispatch ?? [], data?.updates ?? [], data?.disconnected ?? [], data?.github ?? [], data?.credentialsLocked ?? [])) {
+    for (const row of rowsOf(data?.entries ?? [], data?.dispatch ?? [], data?.updates ?? [], data?.disconnected ?? [], data?.github ?? [], data?.credentialsLocked ?? [], data?.userMessages ?? [])) {
       byId.set(row.key, row)
     }
     const known = new Set(order.current)
@@ -242,9 +255,31 @@ export function InboxView(): React.JSX.Element {
           {isSuccess && waiting > 0 && (
             <span className="text-[11px] text-[var(--color-text-muted)]">{waiting} waiting</span>
           )}
+          {/*
+            At the far end of the title's line, where appearing (only while the
+            core carries messages) moves nothing; no taller than the title.
+          */}
+          {messagesSupported && (
+            <button
+              type="button"
+              data-testid="inbox-messages-toggle"
+              aria-pressed={showHistory}
+              title={showHistory ? 'Back to what is waiting' : 'Messages handled, archived and sent'}
+              onClick={() => setHistoryOn(!historyOn)}
+              className={`ml-auto rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                showHistory
+                  ? 'bg-[var(--color-bg-hover)] text-[var(--color-text)]'
+                  : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)]'
+              }`}
+            >
+              Messages
+            </button>
+          )}
         </header>
 
-        {isLoading && !data ? (
+        {showHistory ? (
+          <InboxMessagesHistory now={now} />
+        ) : isLoading && !data ? (
           <div className="flex items-center justify-center py-12 text-xs text-[var(--color-text-muted)]">
             <Loader2 size={14} className="animate-spin mr-2" />
             Loading…
@@ -302,6 +337,8 @@ export function InboxView(): React.JSX.Element {
                 <GithubNeedCard key={row.key} item={row.github} onActed={() => retain(row)} />
               ) : row.locked ? (
                 <CredentialsLockedCard key={row.key} item={row.locked} onActed={() => retain(row)} />
+              ) : row.message ? (
+                <InboxUserMessageCard key={row.key} message={row.message} now={now} onActed={() => retain(row)} />
               ) : row.dispatch.kind === 'dispatch_gate' ? (
                 <DispatchGateCard
                   key={row.key}
@@ -378,6 +415,7 @@ function InboxRow({
   onActed: (entry: InboxEntry) => void
 }): React.JSX.Element {
   const answer = useAnswerAsk()
+  const queryClient = useQueryClient()
   const openTask = useOpenTask()
   const card = useRef<HTMLElement>(null)
   /**
@@ -522,6 +560,13 @@ function InboxRow({
       <AskBody
         entry={entry}
         settledAs={settledAs}
+        onMessageAnswered={(sentence) => {
+          // Answered on the card itself (not through `inbox:answer`): kept, with what it settled as.
+          onActed(entry)
+          setSettledAs(sentence)
+          // Main closed the ask: the badge reads it now rather than at the next poll.
+          void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
+        }}
         queuedAnswer={entry.queuedAnswer ??
           (queuedHere && reads <= queuedHere.reads ? queuedHere.text : null)}
         onDeliver={deliver}
@@ -547,9 +592,12 @@ function AskBody({
   entry,
   settledAs,
   queuedAnswer,
-  onDeliver
+  onDeliver,
+  onMessageAnswered
 }: {
   entry: InboxEntry
+  /** A `msg_` card was sent, cancelled or failed for good from the Inbox: its sentence. */
+  onMessageAnswered?: (sentence: string) => void
   /** The answer waiting for the task's queue to send it, or null. */
   queuedAnswer: string | null
   /**
@@ -596,6 +644,7 @@ function AskBody({
       <MessageApprovalForRequest
         requestId={entry.requestId}
         fallback={<AskUserQuestionBlock questions={request.questions} interactive={false} chatId={entry.chatId} />}
+        onAnswered={onMessageAnswered}
       />
     )
   }

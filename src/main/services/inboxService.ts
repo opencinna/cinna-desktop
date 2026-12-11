@@ -40,6 +40,7 @@ import type {
   UpdateAvailableInboxItem
 } from '../../shared/inbox'
 import type { LocalAgentDto } from '../../shared/localAgents'
+import type { UserMessage } from '../../shared/messages'
 import { inboxDismissalRepo } from '../db/inboxDismissals'
 import type { TaskInputRequestStatus } from '../../shared/tasks'
 import { isVaultAgent } from '../vault/isVaultAgent'
@@ -353,6 +354,21 @@ async function githubNeedItems(userId: string): Promise<GithubNeedInboxItem[]> {
     }))
   } catch (err) {
     logger.warn('GitHub notices could not be read', { error: err instanceof Error ? err.message : String(err) })
+    return []
+  }
+}
+
+/**
+ * Messages waiting on this profile, from main's in-memory copy (empty unless
+ * its core carries messages). Imported lazily like the skill cards; a failure
+ * is an empty list.
+ */
+async function waitingUserMessages(userId: string): Promise<UserMessage[]> {
+  try {
+    const { messageSync } = await import('./messages/messageInbox')
+    return messageSync.waiting(userId)
+  } catch (err) {
+    logger.warn('waiting messages could not be read', { error: err instanceof Error ? err.message : String(err) })
     return []
   }
 }
@@ -715,6 +731,7 @@ export const inboxService = {
     const skillUpdatesPending = skillUpdateItems(kitAgentsPending)
     const disconnectedPending = skillDisconnectedItems(userId, kitAgentsPending, desktopUpdatesPending)
     const githubPending = githubNeedItems(userId)
+    const messagesPending = waitingUserMessages(userId)
     const remote = await pending
     const dispatch = await dispatchPending
     const updates = [...((await desktopUpdatesPending) ?? []), ...cloudUpdateItems(), ...(await skillUpdatesPending)]
@@ -725,7 +742,8 @@ export const inboxService = {
       updates,
       disconnected: await disconnectedPending,
       github: await githubPending,
-      credentialsLocked: scheduledLockMisses.list(userId)
+      credentialsLocked: scheduledLockMisses.list(userId),
+      userMessages: await messagesPending
     }
   },
 

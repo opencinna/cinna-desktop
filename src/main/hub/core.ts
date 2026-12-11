@@ -41,7 +41,8 @@ import { aiSourceDetectionService } from '../services/localAgents/aiSourceDetect
 import { watcherService } from '../services/localAgents/watcherService'
 import { conductorBridge } from '../services/conductorBridge'
 import { artifactService } from '../services/artifacts/artifactService'
-import { messagesSupport } from '../services/messages/messageService'
+import { messagesSupport, onMessagesSupportChanged } from '../services/messages/messageService'
+import { followActiveProfileMessages, messageSync } from '../services/messages/messageInbox'
 import { dashboardRefreshService } from '../services/dashboards/dashboardRefreshService'
 import { coreEvents } from '../services/dashboards/remote/coreEvents'
 import { cloudFrames } from '../services/dashboards/remote/cloudFrames'
@@ -188,8 +189,13 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
   // Whether this profile's instance keeps artifacts, read now rather than when
   // a window first asks: an agent's session offers `artifacts_publish` from it.
   userActivation.onProfileReady(() => { void artifactService.support() })
-  // The same for user messages: an agent's session offers `messages_send` from it.
-  userActivation.onProfileReady(() => { void messagesSupport.support() })
+  // The same for user messages: an agent's session offers `messages_send` from it, and
+  // the Inbox follows the profile's messages while its core carries them (part B).
+  userActivation.onProfileReady(() => { void messagesSupport.support().then(() => followActiveProfileMessages(), () => {}) })
+  onMessagesSupportChanged((profileId) => {
+    if (userActivation.isActivated() && getProfileScopeUserId() === profileId) messageSync.follow(profileId)
+  })
+  userActivation.onProfileClosing(() => messageSync.stop())
   // Leaving a profile stops its dashboards' runs and forgets which tiles were on screen.
   userActivation.onProfileClosing(() => { void dashboardRefreshService.cancelAll() })
   // Core's events for cloud tiles (D6.7): matched to the active profile's tiles by block id; the socket closes with the profile.
@@ -201,7 +207,18 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
       if (userActivation.isActivated() && getProfileScopeUserId() === userId) dashboardRefreshService.cloudTileHighlight(userId, blockId, ids)
     },
     connected: (userId) => {
-      if (userActivation.isActivated() && getProfileScopeUserId() === userId) dashboardRefreshService.cloudConnected(userId)
+      if (userActivation.isActivated() && getProfileScopeUserId() === userId) {
+        dashboardRefreshService.cloudConnected(userId)
+        // Events sent while the socket was down are lost: one delta.
+        void messageSync.refresh(userId)
+      }
+    },
+    userMessageReceived: (userId) => {
+      if (userActivation.isActivated() && getProfileScopeUserId() === userId) void messageSync.received(userId)
+    },
+    // Deletions are not in deltas: the full list.
+    userMessageUpdated: (userId) => {
+      if (userActivation.isActivated() && getProfileScopeUserId() === userId) void messageSync.updated(userId)
     }
   })
   userActivation.onProfileClosing(() => {

@@ -8,15 +8,17 @@ import { resolveBaseUrl } from '../../cinna-http'
 const logger = createLogger('dashboards')
 
 /**
- * Core's events for cloud tiles over socket.io (D6.7).
+ * Core's events over socket.io: cloud tiles (D6.7) and user messages.
  *
  * - One connection to `<server>` with `path: '/ws'` and `auth: {token}` (the
- *   profile's Cinna access token), open while `want(userId, true)` holds, i.e.
- *   while a dashboard with cloud tiles is on screen (the refresh service says
- *   so from its leases). socket.io asks for `auth` again on every reconnect,
+ *   profile's Cinna access token), open while any reason wants it:
+ *   `want(userId, true, reason)` per reason — `dashboards` while a dashboard
+ *   with cloud tiles is on screen (the refresh service says so from its
+ *   leases), `messages` while the active profile's core carries user
+ *   messages. One reason letting go never closes another's connection. socket.io asks for `auth` again on every reconnect,
  *   so each one gets a fresh token (`getCinnaAccessToken` refreshes it near
  *   expiry), as core's web client does.
- * - Closed {@link CLOSE_DEBOUNCE_MS} after `want(…, false)` (a dashboard
+ * - Closed {@link CLOSE_DEBOUNCE_MS} after the last reason's `want(…, false)` (a dashboard
  *   switch does not drop and reopen it), on `closeAll`, when another profile
  *   wants one, and when the profile's Cinna session changed
  *   (`cinnaSessionGeneration`): the next reconnect then opens a new one. A
@@ -24,7 +26,8 @@ const logger = createLogger('dashboards')
  * - Core emits every event as `event` with `{type, model_id, meta, …}`;
  *   handled: `dashboard_tile_updated` (`meta.block_id`) and
  *   `dashboard_tile_highlight` (`meta.block_id`, `meta.ids`), handed to the
- *   handlers below by block id. Matching a block to a tile is the handler's job.
+ *   handlers below by block id (matching a block to a tile is the handler's
+ *   job); `user_message_received` and `user_message_updated` (`meta.message_id`).
  * - `isLive(userId)`: connected now. Without it, the refresh service re-reads
  *   on-screen cloud tiles every `CLOUD_TILE_POLL_MS`.
  *
@@ -38,11 +41,22 @@ export interface CoreEventHandlers {
    * events sent while it was down are lost, so on-screen tiles re-read.
    */
   connected?: (userId: string) => void
+  /** A message arrived for this user (`meta.message_id`). */
+  userMessageReceived?: (userId: string, messageId: string | null) => void
+  /** One of this user's messages changed or was deleted. */
+  userMessageUpdated?: (userId: string, messageId: string | null) => void
 }
 
+/** Why a connection is wanted; each holds it independently of the others. */
+export type CoreEventsReason = 'dashboards' | 'messages'
+
 export interface CoreEvents {
-  /** Whether a dashboard with cloud tiles is on screen for this profile. */
-  want: (userId: string, on: boolean) => void
+  /**
+   * Whether this profile wants core's events for `reason` (default
+   * `dashboards`: a dashboard with cloud tiles is on screen). The connection
+   * stays while any reason wants it.
+   */
+  want: (userId: string, on: boolean, reason?: CoreEventsReason) => void
   isLive: (userId: string) => boolean
   /** Set once at startup (hub/core.ts). */
   setHandlers: (handlers: CoreEventHandlers) => void
@@ -97,7 +111,8 @@ interface Connection {
   userId: string
   generation: number
   socket: CoreSocket
-  wanted: boolean
+  /** The reasons that want it now; empty once the last let go. */
+  wanted: Set<CoreEventsReason>
   closeTimer: unknown
   retryTimer: unknown
   /** Refused connects in a row, for the backoff; reset on connect. */
@@ -139,6 +154,16 @@ export function createCoreEvents(deps: CoreEventsDeps): CoreEvents & { coreEvent
   function route(userId: string, data: unknown): void {
     if (!isRecord(data) || !handlers) return
     const meta = isRecord(data.meta) ? data.meta : {}
+    if (data.type === 'user_message_received' || data.type === 'user_message_updated') {
+      const messageId = typeof meta.message_id === 'string' && meta.message_id ? meta.message_id : null
+      try {
+        if (data.type === 'user_message_received') handlers.userMessageReceived?.(userId, messageId)
+        else handlers.userMessageUpdated?.(userId, messageId)
+      } catch (err) {
+        logger.warn('a core event handler failed', { type: String(data.type), error: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
     const blockId = typeof meta.block_id === 'string' && meta.block_id ? meta.block_id : null
     if (!blockId) return
     try {
@@ -152,7 +177,7 @@ export function createCoreEvents(deps: CoreEventsDeps): CoreEvents & { coreEvent
     }
   }
 
-  function open(userId: string): void {
+  function open(userId: string, reasons: Set<CoreEventsReason>): void {
     let url: string
     try {
       url = deps.baseUrl(userId)
@@ -172,9 +197,9 @@ export function createCoreEvents(deps: CoreEventsDeps): CoreEvents & { coreEvent
         if (!self || self.closed) return
         if (deps.generation(userId) !== self.generation) {
           // The profile signed in again (or out): this connection's session is over.
-          const reopen = self.wanted
+          const reopen = new Set(self.wanted)
           close(self)
-          if (reopen && !conn) open(userId)
+          if (reopen.size > 0 && !conn) open(userId, reopen)
           return
         }
         deps.token(userId).then(
@@ -195,7 +220,7 @@ export function createCoreEvents(deps: CoreEventsDeps): CoreEvents & { coreEvent
         )
       }
     })
-    current = { userId, generation, socket, wanted: true, closeTimer: null, retryTimer: null, refusals: 0, closed: false }
+    current = { userId, generation, socket, wanted: new Set(reasons), closeTimer: null, retryTimer: null, refusals: 0, closed: false }
     conn = current
     const self = current
     socket.on('event', (data: unknown) => {
@@ -241,7 +266,7 @@ export function createCoreEvents(deps: CoreEventsDeps): CoreEvents & { coreEvent
   }
 
   return {
-    want(userId, on) {
+    want(userId, on, reason = 'dashboards') {
       if (on) {
         if (conn && conn.userId !== userId) close(conn) // another profile is active now
         const stuck = blocked.get(userId)
@@ -249,22 +274,31 @@ export function createCoreEvents(deps: CoreEventsDeps): CoreEvents & { coreEvent
           if (stuck === deps.generation(userId)) return
           blocked.delete(userId)
         }
-        if (conn && conn.generation !== deps.generation(userId)) close(conn)
+        if (conn && conn.generation !== deps.generation(userId)) {
+          // The session changed: a new connection, still wanted for every reason the old one was.
+          const reasons = new Set(conn.wanted)
+          close(conn)
+          reasons.add(reason)
+          open(userId, reasons)
+          return
+        }
         if (conn) {
-          conn.wanted = true
+          conn.wanted.add(reason)
           if (conn.closeTimer !== null) cancel(conn.closeTimer)
           conn.closeTimer = null
           return
         }
-        open(userId)
+        open(userId, new Set([reason]))
         return
       }
       const target = conn
-      if (!target || target.userId !== userId || !target.wanted) return
-      target.wanted = false
+      if (!target || target.userId !== userId || !target.wanted.has(reason)) return
+      target.wanted.delete(reason)
+      if (target.wanted.size > 0) return
+      if (target.closeTimer !== null) cancel(target.closeTimer)
       target.closeTimer = later(() => {
         target.closeTimer = null
-        if (!target.wanted) close(target)
+        if (target.wanted.size === 0) close(target)
       }, CLOSE_DEBOUNCE_MS)
     },
 

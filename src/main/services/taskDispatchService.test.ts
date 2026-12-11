@@ -954,6 +954,31 @@ describe('the outside-content gate', () => {
     expect(await taskDispatchInboxItems(USER)).toHaveLength(0)
   })
 
+  it('gates a task made from a received message (no file) until approved, then runs it', async () => {
+    // Mutation: read only `localFile.digest` in gateFor/answerGate → no card opens, or Approve answers "changed".
+    const fromMessage = taskRepo.create(USER, {
+      title: 'Take over the deployment', goal: 'Take over the deployment', status: 'open',
+      assigneeAgentId: 'agent-a', assigneeName: 'agent-a', assigneeKind: 'agent', deviceLocal: true, outsideDigest: 'msg-digest'
+    })
+    expect(taskService.getById(USER, fromMessage.id).fromOutside).toBe(true)
+    const card = await service.runNext(SCOPE, 'agent-a', fromMessage.id)
+    expect(card).toMatchObject({ ok: true, gate: expect.any(String) })
+    expect(world.starts).toHaveLength(0)
+    const answer = await service.answerGate(SCOPE, (card as { gate: string }).gate, 'approve')
+    expect(answer).toMatchObject({ ok: true, started: { taskId: fromMessage.id } })
+    expect(taskRepo.getById(USER, fromMessage.id)?.trustedDigest).toBe('msg-digest')
+    expect(taskService.getById(USER, fromMessage.id).fromOutside).toBe(false)
+  })
+
+  it('takes a page start of a task made from a message as its approval', async () => {
+    const fromMessage = taskRepo.create(USER, {
+      title: 'Review the brief', goal: 'Review the brief', status: 'new',
+      assigneeAgentId: 'agent-a', assigneeName: 'agent-a', assigneeKind: 'agent', deviceLocal: true, outsideDigest: 'msg-2'
+    })
+    expect(await service.approveForUserStart(SCOPE, fromMessage.id)).toBe(true)
+    expect(taskRepo.getById(USER, fromMessage.id)?.trustedDigest).toBe('msg-2')
+  })
+
   it('takes a start from the task’s own page as the approval: trusted, its card settled, and run at once', async () => {
     // Mutation: ignore `approveContent` in runNext → the task page's send opens a card instead of starting.
     const outside = ready('agent-a', { file: { key: 't-out', trusted: false, digest: 'd1' } })

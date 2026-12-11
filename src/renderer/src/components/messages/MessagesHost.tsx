@@ -1,4 +1,4 @@
-import { useMessageEvents, useMessagesSupportLoader } from '../../hooks/useMessages'
+import { useMessageEvents, useMessagesSupportLoader, useUserMessageEvents } from '../../hooks/useMessages'
 
 /**
  * User messages, app-wide: the profile's support answer and re-reading the
@@ -8,5 +8,6 @@ import { useMessageEvents, useMessagesSupportLoader } from '../../hooks/useMessa
 export function MessagesHost(): null {
   useMessagesSupportLoader()
   useMessageEvents()
+  useUserMessageEvents()
   return null
 }
