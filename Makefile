@@ -10,7 +10,7 @@ PW := npx playwright test -c e2e/playwright.config.ts
 # (CINNA_E2E_LIVE_ENGINE, e2e/fixtures/liveEngine.ts); claude/codex/antigravity use your own login.
 LIVE_ENV = $(if $(LIVE_ENGINE),CINNA_E2E_LIVE_ENGINE=$(LIVE_ENGINE) )
 
-.PHONY: help test test-hub typecheck build speech-helper vault-image vault-helper vault-release vault-clean vault-helper-smoke vault-upgrade-smoke vault-dev vault-dev-restart vault-move-smoke vault-live vault-switch-live vault-send-now-live vault-provider-error-smoke kit-sync contract contract-next contract-snapshot antigravity-models pin-assets demo-localdev demo-clean dashboard-gallery e2e e2e-only e2e-one e2e-notes-matrix e2e-live e2e-integration e2e-integration-notes e2e-integration-oauth2-app e2e-integration-plugin-credentials e2e-integration-plugin-credentials-live e2e-integration-capabilities e2e-capability-discovery-live e2e-offline e2e-engine e2e-ui e2e-trace e2e-clean e2e-clean-engine bare-mac-image bare-mac bare-mac-clean live-ctl live-help live-flow live-login-verify
+.PHONY: help test test-hub typecheck build speech-helper vault-image vault-helper vault-release vault-clean vault-helper-smoke vault-upgrade-smoke vault-dev vault-dev-restart vault-move-smoke vault-live vault-switch-live vault-send-now-live vault-provider-error-smoke kit-sync contract contract-next contract-snapshot antigravity-models pin-assets demo-localdev demo-clean dashboard-gallery e2e e2e-only e2e-one e2e-notes-matrix e2e-live e2e-integration e2e-integration-notes e2e-integration-oauth2-app e2e-integration-plugin-credentials e2e-integration-plugin-credentials-live e2e-plugin-requirements-live e2e-integration-capabilities e2e-capability-discovery-live e2e-offline e2e-engine e2e-ui e2e-trace e2e-clean e2e-clean-engine bare-mac-image bare-mac bare-mac-clean live-ctl live-help live-flow live-login-verify
 
 help: ## List targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -185,6 +185,15 @@ e2e-integration-plugin-credentials: ## Cross-repo: the `odoo` marketplace plugin
 e2e-integration-plugin-credentials-live: ## BILLED: the odoo plugin Authorized through local Odoo, then three Claude turns (haiku, API Token mode on ANTHROPIC_API_KEY, never your Claude login; needs CINNA_E2E_* superuser)
 	npx electron-vite build
 	CINNA_E2E_INTEGRATION=1 CINNA_E2E_LIVE=1 CINNA_E2E_LIVE_ENGINE=claude $(PW) e2e/specs/live-plugin-credentials-odoo.spec.ts
+
+e2e-plugin-requirements-live: ## BILLED: product-feature-management plugin on a Claude haiku agent: set up in the composer (Jira record, GitHub device code by a human, product repo), then one turn files a Jira ticket in IHC and opens the spec PR in evgeny-l/opencinna-probe-repo (<= 6 turns, 0.025 USD cap; needs CONFIRM=1, or PREFLIGHT=1 for the setup alone, no turn; env: CINNA_E2E_* superuser on a LOCAL core, JIRA_SITE/JIRA_EMAIL/JIRA_API_TOKEN, a Claude setup-token, real gh; FRESH=1 forgets the kept GitHub sign-in; result JSON path is printed)
+	@test "$(CONFIRM)" = "1" -o "$(PREFLIGHT)" = "1" || (echo "BILLED: run with CONFIRM=1 (or PREFLIGHT=1 for the setup only, no turn)"; exit 2)
+	npx electron-vite build
+	CINNA_E2E_INTEGRATION=1 CINNA_E2E_LIVE=1 $(PW) --workers=1 --retries=0 e2e/specs/live-plugin-requirements.spec.ts
+# CONFIRM, PREFLIGHT and FRESH reach the spec through make's exported command-line variables
+# (or the shell's environment); the spec checks CONFIRM itself too. Header of the spec: gates, proof that
+# PREFLIGHT sends no turn, the kept sandbox, the cost semantics. The lane never deletes Jira tickets,
+# pull requests or branches: its result file lists them for the orchestrator.
 
 e2e-integration-capabilities: ## Cross-repo: capabilities_search against a local cinna-core's /api/v1/capabilities routes (not the directory fallback), its marketplace source id kept (CINNA_E2E_* superuser from env or .env)
 	npx electron-vite build
