@@ -44,11 +44,17 @@ function stampedFile(agentDir: string): string | null {
   return reposHelperOutdated(agentDir) ? join(agentDir, REPOS_HELPER_PATH) : null
 }
 
+/** A kit agent's folder, or null (not a kit agent). */
+function kitFolder(id: string): string | null {
+  const a = localAgentService.get('__default__', id)
+  return a.kind === 'kit' ? a.path : null
+}
+
 /** A kit agent's helper on disk, or null (not a kit agent, or no helper). */
 function kitHelperPath(id: string): string | null {
-  const a = localAgentService.get('__default__', id)
-  if (a.kind !== 'kit') return null
-  const path = join(a.path, HELPER_PATH)
+  const dir = kitFolder(id)
+  if (dir === null) return null
+  const path = join(dir, HELPER_PATH)
   return existsSync(path) ? path : null
 }
 
@@ -67,13 +73,13 @@ export const credentialHelper = {
     return () => { updatedListeners.delete(listener) }
   },
   status(id: string) {
-    const a = localAgentService.get('__default__', id)
-    if (a.kind !== 'kit') return null
-    const path = stampedFile(a.path)
+    const dir = kitFolder(id)
+    if (dir === null) return null
+    const path = stampedFile(dir)
     if (!path) return null
     // Older than the bundled reader, or too old to carry a version at all; or the repositories helper is
     // (the only one there is when the folder has no reader).
-    return { needsUpdate: path === join(a.path, HELPER_PATH) ? readerOutdated(path) || reposHelperOutdated(a.path) : true, stamp: readStamp(path) }
+    return { needsUpdate: path === join(dir, HELPER_PATH) ? readerOutdated(path) || reposHelperOutdated(dir) : true, stamp: readStamp(path) }
   },
   /**
    * The `HELPER_VERSION` of a kit agent's helper on disk: undefined when the agent is
