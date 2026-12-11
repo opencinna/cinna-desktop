@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `c592be7f41fc2a13`.
+Your current kit is version `1af4cf86dcb54903`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,18 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.41.0 — GitHub access for cloud agents
+
+Additive. Every 1.x folder stays valid, and nothing in it changes: guide 15 only.
+
+In the cloud, Cinna now signs `gh` and `git` in to the repositories an agent's
+plugins need, as Cinna Desktop does, and writes `CINNA_REPOS_FILE`.
+
+### Changed
+
+- **Guide 15**, "In the cloud": the same commands work, while the agent's owner is
+  running it.
 
 ## 1.40.0 — repositories and MCP servers a plugin needs
 
