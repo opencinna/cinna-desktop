@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { decideKind, exclusionFor, inspectArtifactPath } from './inspect'
+import { decideKind, exclusionFor, foldName, inspectArtifactPath } from './inspect'
 import { FALLBACK_ARTIFACT_LIMITS, artifactKindLine, type ArtifactLimits } from '../../../shared/artifacts'
 
 let dir: string
@@ -161,6 +161,11 @@ describe('kind and entry', () => {
     expect(exclusionFor('credentials', false)).toBeNull()
     expect(exclusionFor('credentials', true)).toBe('credentials')
     expect(exclusionFor('.git', false)).toBe('git data')
+    expect(exclusionFor('Credentials', true)).toBe('credentials')
+    expect(exclusionFor('App-Data', true)).toBe('app data')
+    expect(exclusionFor('app-data', true)).toBe('app data')
+    expect(exclusionFor('Node_Modules', true)).toBe('dependencies')
+    expect(exclusionFor('.GIT', true)).toBe('git data')
     expect(exclusionFor('.env.example', false)).toBe('secret file')
     expect(exclusionFor('KEY.PEM', false)).toBe('secret file')
   })
@@ -179,5 +184,14 @@ describe('kind and entry', () => {
       { path: '.hidden.json', reason: 'hidden file' },
       { path: '.vscode/', reason: 'hidden file' }
     ]))
+  })
+})
+
+describe('foldName', () => {
+  it('folds as Python casefold does for the names core compares', () => {
+    expect(foldName('credentialſ')).toBe('credentials')
+    expect(foldName('straße.txt')).toBe(foldName('STRASSE.txt'))
+    expect(foldName('é')).toBe(foldName('é'))
+    expect(exclusionFor('credentialſ', true)).toBe('credentials')
   })
 })

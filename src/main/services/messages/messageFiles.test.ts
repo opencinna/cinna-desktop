@@ -108,4 +108,48 @@ describe('the files of messages_send (V10, client side)', () => {
     const outside = lstatSync(join(root, 'elsewhere', 'q3', 'summary.md'))
     expect(readCheckedFile({ abs: summary.abs, dev: outside.dev, ino: outside.ino }, rootReal, 1000)).toBeNull()
   })
+
+  describe('case-insensitive exclusion and app-data/storage', () => {
+    const put = (rel: string): void => {
+      mkdirSync(join(agentDir, ...rel.split('/').slice(0, -1)), { recursive: true })
+      writeFileSync(join(agentDir, ...rel.split('/')), 'x')
+    }
+
+    it('refuses excluded folders and files whatever their letter case', () => {
+      for (const rel of ['Credentials/x.txt', 'App-Data/x.txt', 'Node_Modules/x.js', '.GIT/config', '.ENV', 'Key.PEM', '.DS_STORE']) {
+        put(rel)
+        expect(refusal([rel]), rel).toMatch(/never sent/)
+      }
+    })
+
+    it('judges what follows app-data/storage/ by the normal rules and keeps the rest of app-data refused', () => {
+      put('app-data/storage/r.csv')
+      put('App-Data/Storage/sub/r2.csv')
+      put('app-data/desktop.json')
+      put('app-data/storage/credentials/t.txt')
+      put('app-data/storage/.env')
+      put('app-data/storage/.hidden')
+      put('app-data/storage/node_modules/m.js')
+      expect(checkMessageFiles(agentDir, ['app-data/storage/r.csv', 'App-Data/Storage/sub/r2.csv']).ok).toBe(true)
+      expect(refusal(['app-data/desktop.json'])).toMatch(/app data/)
+      expect(refusal(['app-data/storage/credentials/t.txt'])).toMatch(/credentials/)
+      expect(refusal(['app-data/storage/.env'])).toMatch(/secret file/)
+      expect(refusal(['app-data/storage/.hidden'])).toMatch(/hidden file/)
+      expect(refusal(['app-data/storage/node_modules/m.js'])).toMatch(/dependencies/)
+    })
+
+    it('refuses a file named storage directly under app-data', () => {
+      put('app-data/storage')
+      expect(refusal(['app-data/storage'])).toMatch(/app data/)
+    })
+
+    it('refuses two paths that differ only in letter case, and keeps an exact duplicate once', () => {
+      writeFileSync(join(agentDir, 'a.txt'), 'a')
+      writeFileSync(join(agentDir, 'A.txt'), 'a')
+      const message = refusal(['a.txt', 'A.txt'])
+      expect(message).toMatch(/`a\.txt` and `A\.txt`/)
+      expect(message).toMatch(/Nothing was sent; attach one of them\.$/)
+      expect(checkMessageFiles(agentDir, ['a.txt', 'a.txt']).ok).toBe(true)
+    })
+  })
 })

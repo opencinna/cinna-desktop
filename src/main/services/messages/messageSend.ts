@@ -142,7 +142,11 @@ export function messageSendError(answer: SendAnswer, recipientName?: string): { 
   // Never the body of a 422: it may echo the message itself.
   if (status === 422) return { sentence: 'Cinna refused the message’s text or form; edit it and send again.', terminal: false }
   // Core's file refusals are sentences ("These files cannot be uploaded: .env").
-  if ((status === 400 || status === 413) && detail) return { sentence: `${detail.replace(/\.?$/, '.')} Remove those files and send again.`, terminal: false }
+  if ((status === 400 || status === 413) && detail) {
+    const sentence = detail.replace(/\.?$/, '.')
+    const aboutFiles = status === 413 || /^(These files cannot be uploaded|Duplicate path|Invalid path|File |Too many files|Upload is larger|Empty file name|Nothing to publish)/.test(detail) || /\bpath\b/i.test(detail)
+    return { sentence: aboutFiles ? `${sentence} Remove those files and send again.` : sentence, terminal: false }
+  }
   if (status === 413) return { sentence: 'The message is too large for Cinna; remove files and send again.', terminal: false }
   if (status === 401 || status === 403) return { sentence: 'Sign in to Cinna again, then send.', terminal: false }
   if (status >= 500) return { sentence: `Cinna had a problem (HTTP ${status}); send again in a moment.`, terminal: false }

@@ -29,6 +29,14 @@ describe('messageSendError: core’s answers as sentences', () => {
     expect(at(413).sentence).toMatch(/too large/)
   })
 
+  it('adds the remove-files advice only to file and path refusals', () => {
+    expect(at(400, 'Duplicate path (case-insensitive): a.txt').sentence).toBe('Duplicate path (case-insensitive): a.txt. Remove those files and send again.')
+    expect(at(400, 'Invalid path: ../x').sentence).toMatch(/Remove those files and send again\.$/)
+    expect(at(413, 'Upload is larger than 52428800 bytes').sentence).toBe('Upload is larger than 52428800 bytes. Remove those files and send again.')
+    expect(at(400, 'Too many files: 21 (limit 20)').sentence).toMatch(/Remove those files and send again\.$/)
+    expect(at(400, 'Something else went wrong.').sentence).toBe('Something else went wrong.')
+  })
+
   it('never repeats a 422’s body, which may echo the message', () => {
     const answer = at(422, [{ loc: ['body'], msg: 'secret text of the brief', input: 'secret text of the brief' }])
     expect(answer.sentence).not.toContain('secret')

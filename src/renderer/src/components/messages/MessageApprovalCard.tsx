@@ -253,7 +253,8 @@ export function MessageApprovalCard({ summary, onAnswered }: {
         </div>
       )}
 
-      <div className="mt-2.5 flex justify-end gap-1.5">
+      <p data-testid="message-storage-note" className={`mt-2 text-[10px] ${MUTED}`}>Messages are stored on your Cinna server and readable by it.</p>
+      <div className="mt-1.5 flex justify-end gap-1.5">
         <NoticeButton data-testid="message-cancel" aria-disabled={busy || undefined} onClick={() => void answer('cancel')}>
           <StableLabel label="Don't send" pending={pending === 'cancel'} pendingLabel="Declining…" />
         </NoticeButton>

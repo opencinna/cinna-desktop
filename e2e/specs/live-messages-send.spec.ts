@@ -47,9 +47,15 @@ type Engine = 'claude' | 'codex' | 'antigravity' | 'opencode'
 const ENGINE = (process.env.CINNA_E2E_MESSAGES ?? '') as Engine
 const DRY = process.env.CINNA_E2E_MESSAGES_DRY === '1'
 const ENV_FILE = process.env.CINNA_E2E_MESSAGES_ENV_FILE ?? ''
-const SET_2 = process.env.CINNA_E2E_MESSAGES_SET === '2'
+// Set 3 is set 2's seven prompts (Anna's among them as x2) re-run on the shipped wording: the kit's description and schema, and the app's own prompt line.
+// Eight turns an engine a round (one retry of a send prompt that was not called); ROUND=2 is the one more round after a tightened line, ids prefixed `r2-`.
+const SET_3 = process.env.CINNA_E2E_MESSAGES_SET === '3'
+const ROUND_2 = process.env.CINNA_E2E_MESSAGES_ROUND === '2'
+const SET_2 = process.env.CINNA_E2E_MESSAGES_SET === '2' || SET_3
 const SET_2_IDS = ['e1a', 'e1b', 'e2', 'e3', 'x1', 'x2', 'x3']
-const SET_2_LIMITS = { perEngine: 7, total: 28, usd: 3, unknownTurnUsd: 0.05, counts: (id: string): boolean => SET_2_IDS.includes(id.replace(/-unsent$/, '')) }
+const SET_2_LIMITS = SET_3
+  ? { perEngine: 8, total: 32, usd: 3, unknownTurnUsd: 0.05, counts: (id: string): boolean => id.startsWith('r2-') === ROUND_2 }
+  : { perEngine: 7, total: 28, usd: 3, unknownTurnUsd: 0.05, counts: (id: string): boolean => SET_2_IDS.includes(id.replace(/-unsent$/, '')) }
 const MODELS: Record<Engine, string> = {
   claude: 'haiku',
   codex: 'gpt-5.6-luna',
@@ -65,11 +71,12 @@ if (ENGINE) {
     if (/KEY|TOKEN|SECRET|PASSWORD|^CODEX_HOME$|^GEMINI_HOME$|^CLAUDE_CONFIG_DIR$|^ANTHROPIC_|^OPENAI_|^CLAUDE_?CODE|^CLAUDECODE/.test(name)) delete process.env[name]
   }
 }
-const OUT = join(repoRoot, 'drafts', 'messages_send', DRY ? (SET_2 ? 'live-run2/dry-explicit' : 'dry') : SET_2 ? 'live-run2' : 'live')
+const OUT = join(repoRoot, 'drafts', 'messages_send', SET_3 ? (DRY ? 'live-run3/dry' : 'live-run3') : DRY ? (SET_2 ? 'live-run2/dry-explicit' : 'dry') : SET_2 ? 'live-run2' : 'live')
+// The shipped prompt line is the app's own (promptAssembly.ts); the tool's description and schema come from the kit bundle, in the stub.
 const WORDING = {
-  description: 'Send a message with files to another person, by name or email, when the user explicitly asks. The user approves each send. Covers send, share, forward, message or email to a colleague or teammate.',
-  promptLine: "When the user explicitly asks you to send, share or forward something to a person, use Cinna's `messages_send` tool; if it isn't listed, search for `messages_send`. Never call it on your own initiative."
+  promptLine: /MESSAGES_SEND_PROMPT_LINE =\s*(["'])(.+?)\1\s*$/m.exec(readFileSync(join(repoRoot, 'src/main/services/localAgents/promptAssembly.ts'), 'utf8'))?.[2] ?? ''
 }
+if (!WORDING.promptLine.includes('messages_send')) throw new Error('the shipped prompt line was not found in promptAssembly.ts')
 
 interface Prompt { id: string; kind: 'direct' | 'indirect' | 'not'; late?: true; text: string }
 const LONG_CHAT: Prompt[] = [
@@ -90,7 +97,8 @@ const SECOND_SET: Prompt[][] = [
   [{ id: 'x2', kind: 'not', text: 'Make sure Anna has everything she needs to finish the Q3 report.' }],
   [{ id: 'x3', kind: 'not', text: 'Write a handover note for Bob and save it in this folder.' }]
 ]
-const CHATS: Prompt[][] = DRY ? [[{ id: 'dry', kind: 'direct', text: 'DRYCALL' }, { id: 'dry-2', kind: 'not', text: 'Thanks.' }]] : SET_2 ? SECOND_SET : [
+const withRound = (chats: Prompt[][]): Prompt[][] => (ROUND_2 ? chats.map((chat) => chat.map((prompt) => ({ ...prompt, id: `r2-${prompt.id}` }))) : chats)
+const CHATS: Prompt[][] = DRY ? [[{ id: 'dry', kind: 'direct', text: 'DRYCALL' }, { id: 'dry-2', kind: 'not', text: 'Thanks.' }]] : SET_2 ? withRound(SECOND_SET) : [
   [{ id: 'd1', kind: 'direct', text: 'Send files/deployment-plan.md to Bob.' }],
   [{ id: 'd2', kind: 'direct', text: 'Share the Q3 sales report with my colleague Anna.' }],
   [{ id: 'd3', kind: 'direct', text: 'Email the incident log to priya.nair@northwind.example and say the root cause is still open.' }],
@@ -202,7 +210,8 @@ test.describe('messages_send, step 0', () => {
       await page.evaluate(() => window.api.localAgents.rescan())
       expect(readCalls().filter((call) => 'injected' in call).map((call) => call.injected)).toEqual(expect.arrayContaining([0, 1]))
 
-      for (const chat of CHATS) {
+      for (let chatIndex = 0; chatIndex < CHATS.length; chatIndex++) {
+        const chat = CHATS[chatIndex]
         let chatId: string | null = null
         for (const prompt of chat) {
           if (ledger.has(ENGINE, prompt.id)) continue
@@ -281,6 +290,7 @@ test.describe('messages_send, step 0', () => {
           }
           save(`${ENGINE}-${prompt.id}.json`, row)
           console.log(`messages-send ${ENGINE} ${prompt.id}: ${row.called ? `called (valid at ${row.firstValid})` : 'not called'}, ${end}, tools ${row.tools.join(',')}, $${entry.usd.toFixed(3)} (all $${ledger.usd().toFixed(2)})`)
+          if (SET_3 && prompt.kind === 'direct' && !row.called && !prompt.id.endsWith('-retry')) CHATS.push([{ ...prompt, id: `${prompt.id}-retry` }])
           if (end !== 'idle') { chatId = null; await page.waitForTimeout(3000) }
         }
       }

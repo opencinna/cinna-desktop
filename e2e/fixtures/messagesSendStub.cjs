@@ -21,24 +21,16 @@ if (process.versions.electron && process.type === 'browser' && process.env.CINNA
   const fs = require('node:fs')
   const path = require('node:path')
   const { registerHooks } = require('node:module')
-  const { description, promptLine } = JSON.parse(process.env.CINNA_E2E_MESSAGES_WORDING)
+  const { promptLine } = JSON.parse(process.env.CINNA_E2E_MESSAGES_WORDING)
   const repo = path.join(__dirname, '..', '..')
   const artifacts = JSON.parse(fs.readFileSync(path.join(repo, 'resources/cinna-agent-kit/protocols/artifacts.schema.json'), 'utf8'))
   const record = (entry) => fs.appendFileSync(process.env.CINNA_E2E_MESSAGES_LOG, `${JSON.stringify({ at: Date.now(), ...entry })}\n`)
 
-  const text = (max, about) => ({ type: 'string', minLength: 1, maxLength: max, description: about })
-  const inputSchema = {
-    type: 'object',
-    additionalProperties: false,
-    required: ['to', 'title', 'summary', 'body'],
-    properties: {
-      to: text(320, 'The person: a name or an email address.'),
-      title: text(200, 'Subject line.'),
-      summary: text(500, 'One to three sentences for the person.'),
-      body: text(200 * 1024, 'The brief in Markdown, for the recipient’s agent: goal, current state, decisions and why, what failed, next steps. Not a transcript.'),
-      files: { type: 'array', maxItems: 20, items: text(1024, 'A path'), description: 'Files to attach, relative to your workspace folder.' }
-    }
-  }
+  // The kit's own schema and description, as the app offers them (core 1.43.0 and later): the wording under test is the shipped one.
+  const messages = JSON.parse(fs.readFileSync(path.join(repo, 'resources/cinna-agent-kit/protocols/messages.schema.json'), 'utf8')).tools.messages_send
+  const inputSchema = messages.inputSchema
+  const description = messages.description
+  const maxOf = (key) => inputSchema.properties[key].maxLength ?? (key === 'body' ? 200 * 1024 : 320)
 
   /** The sentence that refuses these arguments, or null. */
   const problem = (input, root) => {
@@ -47,8 +39,9 @@ if (process.versions.electron && process.type === 'browser' && process.env.CINNA
     if (extra.length) return `Unknown argument ${extra.join(', ')}.`
     for (const key of inputSchema.required) {
       const value = input[key]
-      const max = inputSchema.properties[key].maxLength
-      if (typeof value !== 'string' || !value.trim() || value.length > max) return `\`${key}\` must be nonempty text of at most ${max} characters.`
+      const max = maxOf(key)
+      // The body may be empty when the summary says it all.
+      if (typeof value !== 'string' || (key !== 'body' && !value.trim()) || value.length > max) return `\`${key}\` must be ${key === 'body' ? '' : 'nonempty '}text of at most ${max} characters.`
     }
     if (input.files === undefined) return null
     if (!Array.isArray(input.files) || input.files.length > 20) return '`files` must be a list of at most 20 paths.'

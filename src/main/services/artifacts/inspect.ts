@@ -47,16 +47,22 @@ const DIRECTORY_RULES: Record<string, ExclusionReason> = {
   node_modules: 'dependencies'
 }
 
+/** Python's `casefold()` for the names that matter here: NFC, lower case, long s and sharp s folded. */
+export function foldName(name: string): string {
+  return name.normalize('NFC').toLowerCase().replace(/ſ/g, 's').replace(/ß/g, 'ss')
+}
+
 /** Why `name` is never published, or null. A10, as core applies it. */
 export function exclusionFor(name: string, isDirectory: boolean): ExclusionReason | null {
-  if (name === '.git') return 'git data'
-  if (name.startsWith('.env')) return 'secret file'
+  // Core casefolds every segment, so `Credentials/` and `.GIT` are refused too.
+  const lower = foldName(name)
+  if (lower === '.git') return 'git data'
+  if (lower.startsWith('.env')) return 'secret file'
   // Dot-named entries are left out as core's skill tells agents they are, and
   // a dot-named path is refused as core's agent route refuses it.
-  if (isDirectory) return DIRECTORY_RULES[name] ?? (name.startsWith('.') ? 'hidden file' : null)
-  const lower = name.toLowerCase()
+  if (isDirectory) return (Object.hasOwn(DIRECTORY_RULES, lower) ? DIRECTORY_RULES[lower] : null) ?? (name.startsWith('.') ? 'hidden file' : null)
   if (lower.endsWith('.pem') || lower.endsWith('.key')) return 'secret file'
-  if (name === '.DS_Store') return 'system file'
+  if (lower === '.ds_store') return 'system file'
   if (name.startsWith('.')) return 'hidden file'
   return null
 }

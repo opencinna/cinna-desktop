@@ -251,7 +251,7 @@ test('V10 the client refuses .env, a path outside the folder, a symlink and an o
   const fake = await scriptAcpEngine()
   const core = await fakeUserMessagesCore({ messages: true })
   try {
-    await arrange(cinna, fake, core, { 'files/plan.md': PLAN_TEXT, '.env': 'SECRET=1\n' }, {
+    await arrange(cinna, fake, core, { 'files/plan.md': PLAN_TEXT, '.env': 'SECRET=1\n', 'Credentials/key.txt': 'k\n', 'App-Data/x.txt': 'x\n', 'app-data/desktop.json': '{}\n', 'Node_Modules/x.js': 'x\n' }, {
       before: (dir) => {
         writeFileSync(join(dirname(dir), 'outside.txt'), 'not yours\n')
         symlinkSync(join(dir, 'files/plan.md'), join(dir, 'files/link.md'))
@@ -265,7 +265,12 @@ test('V10 the client refuses .env, a path outside the folder, a symlink and an o
       ['.env', '`.env` is a secret file, which is never sent. Nothing was sent; leave it out.'],
       ['../outside.txt', '`../outside.txt` is outside your workspace folder. Only files inside it can be sent. Nothing was sent.'],
       ['files/link.md', '`files/link.md` goes through a symlink (`files/link.md`); symlinks are never sent. Nothing was sent; attach the real file.'],
-      ['files/big.bin', '`files/big.bin` is larger than 25 MiB, the most one file may be. Nothing was sent; attach a smaller file.']
+      ['files/big.bin', '`files/big.bin` is larger than 25 MiB, the most one file may be. Nothing was sent; attach a smaller file.'],
+      // Core casefolds every segment, so a differently cased folder is refused here too, and only app-data/storage/ is open.
+      ['Credentials/key.txt', '`Credentials/key.txt` is under `Credentials/` (credentials), which is never sent. Nothing was sent; leave it out.'],
+      ['App-Data/x.txt', '`App-Data/x.txt` is under `App-Data/` (app data), which is never sent. Nothing was sent; leave it out.'],
+      ['app-data/desktop.json', '`app-data/desktop.json` is under `app-data/` (app data), which is never sent. Nothing was sent; leave it out.'],
+      ['Node_Modules/x.js', '`Node_Modules/x.js` is under `Node_Modules/` (dependencies), which is never sent. Nothing was sent; leave it out.']
     ]
     let held: ScriptAcpHeld | null = null
     for (const [index, [file, sentence]] of refused.entries()) {
@@ -282,9 +287,29 @@ test('V10 the client refuses .env, a path outside the folder, a symlink and an o
       expect(core.posts).toEqual([])
       expect(core.requests.filter((request) => request.startsWith('POST'))).toEqual([])
     }
-    held!.release({ text: 'All four refused.' })
-    await expect(page.getByText('All four refused.', { exact: true })).toBeVisible({ timeout: 30_000 })
+    held!.release({ text: 'All eight refused.' })
+    await expect(page.getByText('All eight refused.', { exact: true })).toBeVisible({ timeout: 30_000 })
     expect(fake.unexpected).toEqual([])
+  } finally {
+    await fake.close()
+    await core.close()
+  }
+})
+
+test('V10 a file under app-data/storage/ is accepted, in any letter case, and the card says where messages are kept', async ({ cinna }) => {
+  test.setTimeout(180_000)
+  const fake = await scriptAcpEngine()
+  const core = await fakeUserMessagesCore({ messages: true })
+  try {
+    await arrange(cinna, fake, core, { 'App-Data/Storage/r.csv': 'a,b\n1,2\n', 'app-data/storage/q.csv': 'a,b\n3,4\n' })
+    const page = cinna.page
+    fake.calls[0].release({ tools: [{ name: 'messages_send', args: { ...SEND_CALL, files: ['app-data/storage/q.csv', 'App-Data/Storage/r.csv'] } }] })
+    const card = approvalCard(page, SEND_CALL.title)
+    await expect(card).toBeVisible({ timeout: 30_000 })
+    await expect(card.getByTestId('message-file')).toHaveCount(2)
+    await expect(card.getByTestId('message-storage-note')).toHaveText('Messages are stored on your Cinna server and readable by it.')
+    expect(core.posts).toEqual([])
+    await card.getByRole('button', { name: "Don't send" }).click()
   } finally {
     await fake.close()
     await core.close()

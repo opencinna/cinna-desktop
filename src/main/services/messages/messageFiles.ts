@@ -12,7 +12,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { MESSAGE_LIMITS } from '../../../shared/messages'
-import { exclusionFor } from '../artifacts/inspect'
+import { exclusionFor, foldName } from '../artifacts/inspect'
 import { isSecretFile } from '../../kit/validator'
 import { isWithin } from '../localAgents/pathRules'
 
@@ -50,11 +50,18 @@ export function checkMessageFiles(agentDir: string, paths: unknown): MessageFile
   }
   const files: CheckedMessageFile[] = []
   const seen = new Set<string>()
+  const seenLower = new Map<string, string>()
   let total = 0
   for (const raw of paths) {
     const checked = checkOne(root, raw)
     if (!checked.ok) return checked
     if (seen.has(checked.file.path)) continue
+    const folded = foldName(checked.file.path)
+    const other = seenLower.get(folded)
+    if (other !== undefined) {
+      return { ok: false, message: `\`${other}\` and \`${checked.file.path}\` are the same path apart from letter case, which Cinna refuses as a duplicate. Nothing was sent; attach one of them.` }
+    }
+    seenLower.set(folded, checked.file.path)
     seen.add(checked.file.path)
     total += checked.file.size
     if (total > MESSAGE_LIMITS.totalBytes) {
@@ -106,7 +113,9 @@ function checkOne(root: string, raw: unknown): { ok: true; file: CheckedMessageF
       if (!info.isFile()) return { ok: false, message: `${name} is not a regular file. Nothing was sent.` }
     }
   }
-  for (let index = 0; index < segments.length; index += 1) {
+  // `app-data/storage/` is the one part of app-data a message may carry (core's allowed prefix); what follows is judged as usual.
+  const inStorage = segments.length > 2 && foldName(segments[0]) === 'app-data' && foldName(segments[1]) === 'storage'
+  for (let index = inStorage ? 2 : 0; index < segments.length; index += 1) {
     const folder = index < segments.length - 1
     const reason = exclusionFor(segments[index], folder)
     if (reason) {
