@@ -9,6 +9,7 @@ Implementation reference for [Agent Addons](addons.md).
 - `src/main/db/schema.ts`: `agentMcpProviders`
 - `src/main/db/agentMcp.ts`: `agentMcpRepo`
 - `src/main/db/agents.ts`: `agentRepo.rekeyFolderRow` repoints `agent_mcp_providers.agent_id` with the other FK children
+- `requires.repositories` / `requires.mcp` pass through `addonDirectory/cinnaCore.ts` and `shared/addons/directory.ts` (`DirectoryMcpNeed`, `PluginRepositoryNeed`), parsed defensively, missing as `[]`. Renderer: `AddonPickerDetail.tsx` (`SetupNeeds`, `SETUP_NEED_TEXT`, states from `plugin-needs:preview` before Add and `plugin-needs:list` after), `PluginRow.tsx` with `PluginRepositories.tsx`; see [Marketplace Plugins, Technical Details](plugins_tech.md)
 - `src/main/services/agentMcpService.ts`: `agentMcpService` (`detach` is async: it detaches first, then drops the manifest requirement), plus the exported constants `ADDON_CONNECT_WAIT_MS` (5 000), `ADDON_RETRY_BASE_MS` (60 000) and `ADDON_RETRY_MAX_MS` (15 min)
 - `src/main/services/conductorBridge.ts`: `addonIds`, `connectedMcp`, `providers()`, `prepare()`, `refreshAgent()`, the `nestedDigests` / `nestedSessions` maps, and the `onMcpToolsChanged` fan-out
 - `src/main/agents/drivers/acp/acpDriver.ts`: `TurnContext.sessionSlot`. It is taken from `ConductorLease.session`, and both `remembered` and `rememberSession` use it in place of the runtime's slot
