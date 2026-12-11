@@ -433,24 +433,22 @@ function QueuedBubbleRow({
     >
       <div className={leaving ? 'min-h-0 overflow-hidden' : 'min-h-0'}>
         <div className="pt-3">
-          {/* Above the badge in paint order, so the badge's top edge tucks under it. */}
-          <div className="relative z-10">
-            <MessageBubble role="user" content={bubble.content} attachments={bubble.attachments ?? null} animate={bubble.animateIn} />
-          </div>
+          <MessageBubble role="user" content={bubble.content} attachments={bubble.attachments ?? null} animate={bubble.animateIn} />
           {/* The badge's row closes as it slides up under the bubble. */}
           <div
-            className="grid justify-items-end transition-[grid-template-rows,margin-top] duration-200 ease-out motion-reduce:transition-none"
-            style={{ gridTemplateRows: queued ? '1fr' : '0fr', marginTop: queued ? -8 : 0 }}
+            className="grid justify-items-end transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none"
+            style={{ gridTemplateRows: queued ? '1fr' : '0fr' }}
           >
             <div className="min-h-0 overflow-hidden">
+              {/* No plate behind it: a short bubble is narrower than the badge, and a tab would stick out past it. */}
               <div
-                className={`mr-3 flex items-center gap-0.5 rounded-b-lg bg-[var(--color-bg-tertiary)] pt-2 pb-0.5 pl-2 pr-0.5
+                className={`flex items-center gap-0.5 pt-1 pb-0.5 pr-0.5
                   text-[10px] font-medium transition-transform duration-200 ease-out motion-reduce:transition-none
                   ${queued ? '' : '-translate-y-full'}
                   ${label === 'Cancel?' ? 'text-[var(--color-danger)]' : label === 'Stop & send?' ? 'text-[var(--color-accent)]' : 'text-[var(--color-text-secondary)]'}`}
               >
                 {/* Every label in one cell, sized by the longest: the swap never resizes the badge. */}
-                <span className="grid">
+                <span className="mr-1 grid">
                   {BADGE_LABELS.map((text) => (
                     <span
                       key={text}
@@ -474,7 +472,7 @@ function QueuedBubbleRow({
                   onBlur={() => setArmed(null)}
                   aria-label={SEND_NOW_NAME}
                   className={`inline-flex h-5 w-5 items-center justify-center rounded transition-colors
-                    ${label === 'Stop & send?' ? 'bg-[var(--color-bg-hover)] text-[var(--color-accent)]' : 'bg-[var(--color-bg-secondary)] text-[var(--color-text-secondary)]'}
+                    ${label === 'Stop & send?' ? 'bg-[var(--color-bg-hover)] text-[var(--color-accent)]' : 'bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)]'}
                     ${sendBlocked ? 'opacity-40' : ''}`}
                 >
                   <SendHorizontal size={10} />
@@ -489,7 +487,7 @@ function QueuedBubbleRow({
                   onBlur={() => setArmed(null)}
                   aria-label="Cancel queued message"
                   className={`inline-flex h-5 w-5 items-center justify-center rounded transition-colors
-                    ${label === 'Cancel?' ? 'bg-[var(--color-bg-hover)] text-[var(--color-danger)]' : 'bg-[var(--color-bg-secondary)] text-[var(--color-text-secondary)]'}`}
+                    ${label === 'Cancel?' ? 'bg-[var(--color-bg-hover)] text-[var(--color-danger)]' : 'bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)]'}`}
                 >
                   <X size={10} />
                 </button>

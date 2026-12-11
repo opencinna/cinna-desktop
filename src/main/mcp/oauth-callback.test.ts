@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import http from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { startOAuthCallback } from './oauth-callback'
@@ -40,6 +41,16 @@ describe('bound OAuth callback', () => {
     expect(response.body).not.toContain('<script>')
     expect(response.body).not.toContain('access_denied')
     expect((await listener.promise).params.error).toBe('access_denied')
+  })
+
+  it('styles the page under a CSP that allows exactly that style', async () => {
+    const listener = await startOAuthCallback('expected')
+    const response = await fetch(`${listener.redirectUrl}?state=expected&code=code`)
+    const style = /<style>([\s\S]*)<\/style>/.exec(await response.text())![1]
+    const csp = response.headers.get('content-security-policy')!
+    expect(csp).toContain(`style-src 'sha256-${createHash('sha256').update(style).digest('base64')}'`)
+    expect(csp).toContain("default-src 'none'")
+    await listener.promise
   })
 
   it('ignores unrelated paths without consuming the pending flow', async () => {

@@ -1,7 +1,5 @@
 import http from 'node:http'
-
-const CALLBACK_HTML = `<!DOCTYPE html><html><head><title>Return to Cinna</title></head>
-<body><h1>Return to Cinna</h1><p>Continue in the app to check the authorization result. You can close this tab.</p></body></html>`
+import { OAUTH_CALLBACK_CSP, OAUTH_CALLBACK_HTML } from './oauthCallbackPage'
 
 export interface OAuthCallbackResult {
   code: string
@@ -48,9 +46,9 @@ export async function startOAuthCallback(expectedState: string, timeoutMs = 600_
     const valid = params.getAll('state').length === 1 && params.get('state') === expectedState &&
       params.getAll('code').length <= 1 && params.getAll('iss').length <= 1
     res.writeHead(valid ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
-      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" })
+      'Content-Security-Policy': OAUTH_CALLBACK_CSP })
     // No callback-controlled HTML and no success claim before token exchange.
-    res.end(CALLBACK_HTML, () => {
+    res.end(OAUTH_CALLBACK_HTML, () => {
       if (!valid) return // Ignore unsolicited callbacks; keep the real flow pending.
       finish(undefined, { code: params.get('code') ?? '', state: expectedState,
         params: Object.fromEntries(params), searchParams: new URLSearchParams(params) })

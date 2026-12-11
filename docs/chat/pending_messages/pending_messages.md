@@ -8,7 +8,7 @@ A message typed while an agent or model is still answering is neither refused no
 
 - **Pending message** — any message sent into a chat whose turn is still running. Main decides what becomes of it; the renderer only learns which outcome it was.
 - **Steered message** — a pending message the running engine took into its turn, over the ACP steering extension, either sent straight in or handed in from the queue. It appears in the live output where it landed and is saved there: the turn's assistant output is split into the part before it and the part after.
-- **Queued message** — a pending message held in main until the running turn can take it, or until the turn ends. Shown as a user bubble below the live turn with a small badge tab under its lower edge.
+- **Queued message** — a pending message held in main until the running turn can take it, or until the turn ends. Shown as a user bubble below the live turn with a small badge under its lower right edge.
 - **Tool call in flight** — from the engine's first report of a tool call until it reports the call completed or failed. While one is in flight, an ACP turn takes no messages.
 - **Hand-off** — main giving queued messages to the running turn when it offers to take messages again, as one message. Until the turn answers, those messages still count as queued for anything sent after them.
 - **Drain** — sending what is queued once the chat is idle: the leading run of consecutive messages for the same agent, joined with blank lines into one new turn. A message starting with `/` ends the run and is sent alone.
@@ -27,15 +27,15 @@ A message typed while an agent or model is still answering is neither refused no
 ### Sending while the agent runs a command
 
 1. The same agent is running a `Bash` command. The user sends "check the staging logs too".
-2. The message is queued: a user bubble below the live turn with a **Queued** tab. Until it goes in, it can be cancelled or edited like any queued message.
+2. The message is queued: a user bubble below the live turn with a **Queued** badge. Until it goes in, it can be cancelled or edited like any queued message.
 3. The command finishes. The tab slides away and main hands the message to the turn. The bubble gives way to the same message in the live output, in the same render and without popping in a second time, and the agent's next words start below it. The command ran to completion.
 4. Messages sent during the command go in together, as one message. If the turn ends while a command is still running, they drain as the next turn, as any queued message does.
 
 ### Lining up the next instruction
 
 1. The running turn cannot take messages — a remote A2A agent, a model chat, a Managed agent, an agent whose engine does not advertise steering, or a message addressed to a different agent than the one answering.
-2. Sending shows the message as a user bubble below the live turn with a **Queued** tab. More messages can be queued; each gets its own bubble.
-3. The turn completes, or ends waiting for the user's input. The tab slides up under its bubble, the bubble and the ended turn's output stay where they are, and the queued messages start as one new turn. The saved rows replace them in the same render, with no second entry animation. The sidebar shows the chat running from the moment that turn starts.
+2. Sending shows the message as a user bubble below the live turn with a **Queued** badge. More messages can be queued; each gets its own bubble.
+3. The turn completes, or ends waiting for the user's input. The badge slides up under its bubble, the bubble and the ended turn's output stay where they are, and the queued messages start as one new turn. The saved rows replace them in the same render, with no second entry animation. The sidebar shows the chat running from the moment that turn starts.
 
 ### Cancelling or editing a queued message
 
@@ -121,11 +121,12 @@ A message typed while an agent or model is still answering is neither refused no
 
 ### The queued bubble
 
-- **The tab never resizes.** Queued, Cancel?, Stop & send? and Editing share one cell sized by the longest label, so the [x] does not slide out from under the pointer as its label changes.
+- **The badge has no background of its own**, only its two chips do: a short bubble is narrower than the badge, and a filled tab stuck out past it.
+- **The badge never resizes.** Queued, Cancel?, Stop & send? and Editing share one cell sized by the longest label, so the [x] does not slide out from under the pointer as its label changes.
 - **Send now stops the turn, always.** It never steers: whenever the turn can take a message, the queue has already been handed in, so what is still queued cannot be steered. A `canceled` ending the click asked for drains; `failed` and `budget` endings still hold. The request is consumed by the next ending or the drain, so it never reaches a later turn: a plain Stop after it holds again.
 - **It drains from the head, in order.** Messages ahead of the clicked one go first or with it; when the head is for another agent, the clicked message goes in a later turn. Cancelling the clicked message afterwards does not undo the stop, and the rest still drains.
 - **Disabled on every bubble while a queued message in the chat is being edited.** The drain would send the text from before the edit, and the composer would then call the edit too late: Save or Esc first.
-- **The chip sits before the [x]**, and on hover or focus the tab reads **Stop & send?** in the accent colour and the send chip lights up, while the [x] stays grey (and the other way round for **Cancel?**); a Send now disabled by an edit is dimmed; its accessible name is "Stop and send now". The label cell is sized by the longest label, so the badge is slightly wider at rest. A refused call shows in the composer's send error; a message that had already left needs no notice.
+- **The chip sits before the [x]**, and on hover or focus the badge reads **Stop & send?** in the accent colour and the send chip lights up, while the [x] stays grey (and the other way round for **Cancel?**); a Send now disabled by an edit is dimmed; its accessible name is "Stop and send now". The label cell is sized by the longest label, so the badge is slightly wider at rest. A refused call shows in the composer's send error; a message that had already left needs no notice.
 - **The [x] is a chip at rest.** It has a background of its own before any hover, so it reads as a control beside the label rather than as part of its text ([UX rule 11](../../development/ui_guidelines/ux_rules.md#11-a-control-must-look-like-a-control-not-like-the-text-beside-it)).
 - **A cancel closes the gap above the bubble along with the bubble.** The transcript's spacing above the row collapses with it. Collapsing the bubble alone left that 12 px gap behind to snap shut when the row unmounted ([UX rule 1](../../development/ui_guidelines/ux_rules.md#1-nothing-jumps-while-the-user-is-acting)).
 - **On a drain the tab goes and the bubble stays** until the saved row renders, and the swap is a single render. A frame with neither read as the message vanishing. When a drained start is refused, main puts the messages back as a held queue with the same IDs; a sent bubble whose message is back in a held queue is dropped at once, so it does not stand in for a message that is now in the composer. Any other bubble whose row never appears stops standing in after 15 s.

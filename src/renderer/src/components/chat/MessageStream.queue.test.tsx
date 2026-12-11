@@ -87,9 +87,9 @@ describe('a queued message in the transcript', () => {
     await screen.findByText('Queued one')
     const cancel = screen.getByRole('button', { name: 'Cancel queued message' })
     const classes = cancel.className.split(/\s+/)
-    expect(classes).toContain('bg-[var(--color-bg-secondary)]')
-    // The badge it sits in has another surface, so the chip shows against it.
-    expect(cancel.parentElement!.className.split(/\s+/)).toContain('bg-[var(--color-bg-tertiary)]')
+    expect(classes).toContain('bg-[var(--color-bg-tertiary)]')
+    // The badge has no surface of its own: one wider than a short bubble would stick out past it.
+    expect(cancel.parentElement!.className).not.toMatch(/(^|\s)bg-/)
   })
 
   it('collapses the gap above it along with itself when cancelled, so nothing snaps at unmount', async () => {
@@ -562,7 +562,7 @@ describe('sending a queued message now', () => {
 
     const send = screen.getByRole('button', { name: 'Stop and send now' })
     expect(follows(send, screen.getByRole('button', { name: 'Cancel queued message' }))).toBe(true)
-    expect(send.className.split(/\s+/)).toContain('bg-[var(--color-bg-secondary)]')
+    expect(send.className.split(/\s+/)).toContain('bg-[var(--color-bg-tertiary)]')
     expect(screen.getByText('Stop & send?').parentElement).toBe(screen.getByText('Queued').parentElement)
     expect(shown('Stop & send?')).toBe(false)
 
