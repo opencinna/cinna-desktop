@@ -197,7 +197,7 @@ export function InboxMessagesHistory({ now }: { now: Date }): React.JSX.Element 
           <span>{error}</span>
         </div>
       )}
-      <MutedPeople mutes={mutes} />
+      {mutes.length > 0 && <MutedPeople mutes={mutes} />}
     </div>
   )
 }

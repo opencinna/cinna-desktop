@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Inbox as InboxIcon, Loader2 } from 'lucide-react'
+import { AlertTriangle, Inbox as InboxIcon, Loader2, MessageSquare } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAgents } from '../../hooks/useAgents'
 import { describeUnreadable, INBOX_QUERY_KEY, inboxWaitingCount, useAnswerAsk, useInboxList, useInboxReadCount } from '../../hooks/useInbox'
@@ -266,12 +266,13 @@ export function InboxView(): React.JSX.Element {
               aria-pressed={showHistory}
               title={showHistory ? 'Back to what is waiting' : 'Messages handled, archived and sent'}
               onClick={() => setHistoryOn(!historyOn)}
-              className={`ml-auto rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+              className={`ml-auto flex items-center gap-1 rounded-md border border-[var(--color-border)] px-2 py-1 text-[11px] font-medium transition-colors ${
                 showHistory
                   ? 'bg-[var(--color-bg-hover)] text-[var(--color-text)]'
                   : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)]'
               }`}
             >
+              <MessageSquare size={12} aria-hidden="true" />
               Messages
             </button>
           )}

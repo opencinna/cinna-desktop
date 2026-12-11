@@ -11,7 +11,7 @@ The feature exists only while the signed-in server advertises `messages: 1` in i
 ## Core Concepts
 
 - **User Message** — a title, a summary for the person (up to 500 characters), a body for the agent (up to 200 KB, may be empty) and up to 20 files, from one Cinna account to another. Replies share a thread. There are no read receipts: a sender never learns whether a message was read.
-- **Message Approval** — the Send / Edit / Cancel card an agent's `messages_send` call waits on. See [Sending](#sending-an-agent-asks-the-person-answers).
+- **Message Approval** — the Send / Edit / Don't send card an agent's `messages_send` call waits on. See [Sending](#sending-an-agent-asks-the-person-answers).
 - **Waiting message** — received, not handled, not archived. It is a card in the Inbox and counts in the badge.
 - **Handled** — the person opened it with an agent, made a task from it, or replied. Handling moves it out of the list into the **Messages** history.
 - **Mute** — silences one sender (see the rule below).
@@ -23,8 +23,8 @@ The feature exists only while the signed-in server advertises `messages: 1` in i
 
 1. In a folder agent's chat the user asks to send, share or forward something to a person.
 2. The agent calls `messages_send` with `to` (a name or an email), a title, a summary, a body and optionally files from its own folder.
-3. A card appears in the transcript and, at the same time, in the Inbox: the recipient, the text, the files, and **Cancel**, **Edit** and **Send**. The recipient is found by searching Cinna's users; an ambiguous or unknown name is settled on the card by picking a person.
-4. **Edit** changes the recipient, title, summary and body, and can remove files (never add one). **Send** uploads exactly what the card shows. **Cancel** sends nothing.
+3. A card appears in the transcript and, at the same time, in the Inbox: the recipient, the text, the files, and **Don't send**, **Edit** and **Send**. The recipient is found by searching Cinna's users; an ambiguous or unknown name is settled on the card by picking a person.
+4. **Edit** changes the recipient, title, summary and body, and can remove files (never add one); a resolved recipient is changed with **Change** beside *To*, and **Revert** puts the agent's version back. **Send** uploads exactly what the card shows. **Don't send** sends nothing and tells the agent it was declined.
 5. The agent is told the outcome in a sentence it can act on: sent, declined, or failed with the reason.
 
 ### Receiving
@@ -53,7 +53,7 @@ The feature exists only while the signed-in server advertises `messages: 1` in i
 - **Muting is silent (D8).** A muted sender's messages are stored archived: no card, no badge, no notification. The sender is not told and sees a normal send.
 - **Notifications carry the sender and the title only**, never the summary, body or files, because notifications reach lock screens. They follow the [desktop notifications](../../ui/desktop_notifications/desktop_notifications.md) switch and the same "no Cinna window is focused" rule. A message already waiting when Cinna starts, an archived one and a muted one never notify.
 - **Refused before any card, so nothing is uploaded.** A file path that is absolute or outside the agent's folder, a symlink anywhere on its way, a folder, a missing file, a secret (`.env*`, keys, `credentials/`, `.git`) or one over the limits; text over its limits; more than 20 files; more than 50 MiB. Each refusal is one sentence naming the file and the rule, so the agent can correct itself. The card's Send checks the files again, because they may have changed while the card waited.
-- **A failed send keeps the card open** with a sentence: core's refusals the person can act on (no such recipient, sending to oneself, a rate limit) leave Send, Edit and Cancel in place. A retry reuses the send's one `client_ref`, so an upload the server already took is answered with the first message and never duplicated. Only a refusal a retry cannot fix settles it as failed.
+- **A failed send keeps the card open** with a sentence: core's refusals the person can act on (no such recipient, sending to oneself, a rate limit) leave Send, Edit and Don't send in place. A retry reuses the send's one `client_ref`, so an upload the server already took is answered with the first message and never duplicated. Only a refusal a retry cannot fix settles it as failed.
 - **A stop during an upload never claims it did not happen.** If the turn stops or the wait times out while the upload is in flight, the call waits for it; if that takes too long the agent is told it may have reached the person and to check **Messages** before sending again.
 - **A reply is text.** Up to 500 characters go as the summary alone; longer text becomes the body with its start as the summary. A reply that is a retry reuses its `client_ref`. Sending a reply marks the original handled.
 - **Replies link back.** A message sent from a chat remembers that chat on this computer only, so a reply, found by message or thread, can offer **Open the chat it was sent from**.

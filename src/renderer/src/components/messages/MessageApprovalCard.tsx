@@ -114,7 +114,7 @@ function RecipientPicker({ requestId, candidates, selected, onPick }: {
 /**
  * An agent asks to send a message (user messages D2): who it goes to, the
  * title and summary, the brief for their agent in full, the files — and
- * Cancel / Edit / Send. The call waits on this card, in the transcript and in
+ * Don't send / Edit / Send. The call waits on this card, in the transcript and in
  * the Inbox alike. Edit turns the text editable and lets files be removed,
  * never added. A refused send says why under the buttons and the card stays.
  */
@@ -129,6 +129,7 @@ export function MessageApprovalCard({ summary, onAnswered }: {
   const [text, setText] = useState(summary.summary)
   const [body, setBody] = useState(summary.body)
   const [removed, setRemoved] = useState<Set<string>>(new Set())
+  const [changing, setChanging] = useState(false)
   const [pending, setPending] = useState<'send' | 'cancel' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -151,6 +152,17 @@ export function MessageApprovalCard({ summary, onAnswered }: {
       if (removed.size > 0) next.files = files.map((file) => file.path)
     }
     return Object.keys(next).length ? next : undefined
+  }
+
+  const revert = (): void => {
+    if (busy) return
+    setTitle(summary.title)
+    setText(summary.summary)
+    setBody(summary.body)
+    setRemoved(new Set())
+    setPicked(null)
+    setChanging(false)
+    setEditing(false)
   }
 
   const answer = async (action: 'send' | 'cancel'): Promise<void> => {
@@ -182,10 +194,17 @@ export function MessageApprovalCard({ summary, onAnswered }: {
         <span data-testid="message-recipient" className={`min-w-0 truncate ${recipient ? 'font-medium text-[var(--color-text)]' : MUTED}`}>
           {recipient ? recipientLabel(recipient) : summary.to}
         </span>
+        {editing && summary.recipient && !summary.replyTo && !changing && (
+          <button type="button" data-testid="message-recipient-change" onClick={() => setChanging(true)}
+            className="shrink-0 text-[11px] font-medium text-[var(--color-accent)] transition-colors hover:text-[var(--color-accent-hover)]">
+            Change
+          </button>
+        )}
       </div>
-      {!recipient && summary.recipientNote && <div data-testid="message-recipient-note" className={`mt-0.5 ${LINE}`}>{summary.recipientNote}</div>}
-      {/* A reply goes to the sender of the opened message: no picker there. */}
-      {(!summary.recipient || (editing && !summary.replyTo)) && (
+      {/* Kept after a pick, unchanged, so nothing below it moves. */}
+      {!summary.recipient && summary.recipientNote && <div data-testid="message-recipient-note" className={`mt-0.5 ${LINE}`}>{summary.recipientNote}</div>}
+      {/* A reply goes to the sender of the opened message: no picker there. A resolved recipient shows it only on Change. */}
+      {(!summary.recipient || (editing && !summary.replyTo && changing)) && (
         <RecipientPicker requestId={id} candidates={summary.candidates} selected={picked} onPick={setPicked} />
       )}
 
@@ -236,8 +255,13 @@ export function MessageApprovalCard({ summary, onAnswered }: {
 
       <div className="mt-2.5 flex justify-end gap-1.5">
         <NoticeButton data-testid="message-cancel" aria-disabled={busy || undefined} onClick={() => void answer('cancel')}>
-          <StableLabel label="Cancel" pending={pending === 'cancel'} pendingLabel="Cancelling…" />
+          <StableLabel label="Don't send" pending={pending === 'cancel'} pendingLabel="Declining…" />
         </NoticeButton>
+        {editing && (
+          <NoticeButton data-testid="message-revert" aria-disabled={busy || undefined} onClick={revert}>
+            Revert
+          </NoticeButton>
+        )}
         <NoticeButton data-testid="message-edit" aria-pressed={editing} aria-disabled={busy || editing || undefined} onClick={() => { if (!busy) setEditing(true) }}>
           Edit
         </NoticeButton>

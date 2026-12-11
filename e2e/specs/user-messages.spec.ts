@@ -487,7 +487,7 @@ test('V7 a reply to a message an agent sent from a chat links back to that chat,
       await openInbox(page)
       const card = inboxCard(page, 'Bob Baker', `Re: ${SEND_CALL.title}`)
       await expect(card).toBeVisible({ timeout: 30_000 })
-      await expect(card).toContainText(`Reply to your message ${SEND_CALL.title}`)
+      await expect(card.getByTestId("message-origin-chat")).toBeVisible()
       await expect(card).toContainText('Looks good, ship it.')
       await shot(page, '6-inbox-reply-card.png')
       await card.getByTestId('message-origin-chat').click()

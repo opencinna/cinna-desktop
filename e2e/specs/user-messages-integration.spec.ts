@@ -280,7 +280,7 @@ test.describe('user messages, two users on a real local core', () => {
         await openInbox(cinna.page)
         const card = inboxCard(cinna.page, b.name, `Re: ${tag} from the agent`)
         await expect(card).toBeVisible({ timeout: 30_000 })
-        await expect(card).toContainText(`Reply to your message ${tag} from the agent`)
+        await expect(card.getByTestId("message-origin-chat")).toBeVisible()
         await shot(cinna.page, '9-integration-reply-linked.png')
         await card.getByTestId('message-origin-chat').click()
         await expect(cinna.page.getByRole('paragraph').filter({ hasText: CHAT })).toBeVisible({ timeout: 30_000 })

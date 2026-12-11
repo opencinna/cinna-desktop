@@ -98,7 +98,7 @@ export function MessageFileChips({ messageId, files }: { messageId: string; file
   )
 }
 
-/** "Reply to your message <title>", and the way back to the chat it was sent from, where known. */
+/** The way back to the chat it was sent from, where known. */
 export function ReplyOrigin({ message }: { message: Pick<UserMessage, 'replyTo' | 'title' | 'originChatId'> }): React.JSX.Element | null {
   const setActiveChatId = useChatStore((s) => s.setActiveChatId)
   const setActiveView = useUIStore((s) => s.setActiveView)
@@ -106,9 +106,6 @@ export function ReplyOrigin({ message }: { message: Pick<UserMessage, 'replyTo' 
   const chatId = message.originChatId
   return (
     <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-[11px] text-[var(--color-text-secondary)]">
-      <span className="min-w-0 truncate">
-        Reply to your message <em>{repliedTitle(message.title)}</em>
-      </span>
       {chatId && (
         <button
           type="button"
@@ -160,7 +157,7 @@ function AgentPicker({ kind, busy, onGo, onCancel }: {
     return (
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className={LINE}>None of your agents on this computer can take a message.</span>
-        <button type="button" className={TEXT_ACTION} onClick={onCancel}>Close</button>
+        <NoticeButton onClick={onCancel}>Close</NoticeButton>
       </div>
     )
   }
@@ -192,21 +189,21 @@ function AgentPicker({ kind, busy, onGo, onCancel }: {
         </label>
       )}
       <div className="flex items-center gap-1.5 pb-0.5">
-        <NoticeButton data-testid={`message-${kind}-go`} aria-disabled={busy} onClick={() => {
+        <NoticeButton data-testid={`message-${kind}-cancel`} aria-disabled={busy || undefined} onClick={() => { if (!busy) onCancel() }}>Cancel</NoticeButton>
+        <NoticeButton data-testid={`message-${kind}-go`} className="composer-notice-button-primary" aria-disabled={busy} onClick={() => {
           if (busy) return
           lastAgentId = chosen.id
           onGo(chosen, kind === 'open' && chatId ? chatId : null)
         }}>
-          <StableLabel label={kind === 'open' ? 'Open' : 'Create task'} pending={busy} pendingLabel={kind === 'open' ? 'Opening…' : 'Creating…'} />
+          <StableLabel label={kind === 'open' ? 'Open' : 'Make task'} pending={busy} pendingLabel={kind === 'open' ? 'Opening…' : 'Making…'} />
         </NoticeButton>
-        <button type="button" className={TEXT_ACTION} onClick={onCancel} disabled={busy}>Cancel</button>
       </div>
     </div>
   )
 }
 
 /** One textarea, its counter in a fixed slot, Send / Cancel. One `client_ref` per opened form. */
-function ReplyForm({ messageId, to, onSent, onCancel }: { messageId: string; to: string; onSent: () => void; onCancel: () => void }): React.JSX.Element {
+function ReplyForm({ messageId, to, onSent, onCancel, onText }: { messageId: string; to: string; onSent: () => void; onCancel: () => void; onText: (hasText: boolean) => void }): React.JSX.Element {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -243,12 +240,15 @@ function ReplyForm({ messageId, to, onSent, onCancel }: { messageId: string; to:
         autoFocus
         value={text}
         disabled={busy}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          setText(event.target.value)
+          onText(event.target.value.length > 0)
+        }}
         className={`${FIELD} resize-y`}
       />
       <div className="mt-1.5 flex items-center justify-end gap-1.5">
-        <button type="button" className={TEXT_ACTION} onClick={onCancel} disabled={busy}>Cancel</button>
-        <NoticeButton data-testid="message-reply-send" aria-disabled={busy || !text.trim() || over} onClick={() => void send()}>
+        <NoticeButton data-testid="message-reply-cancel" aria-disabled={busy || undefined} onClick={() => { if (!busy) onCancel() }}>Cancel</NoticeButton>
+        <NoticeButton data-testid="message-reply-send" className="composer-notice-button-primary" aria-disabled={busy || !text.trim() || over} onClick={() => void send()}>
           <StableLabel label="Send" pending={busy} pendingLabel="Sending…" />
         </NoticeButton>
       </div>
@@ -269,6 +269,8 @@ export function InboxUserMessageCard({ message, now, onActed }: {
   const [panel, setPanel] = useState<Panel>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** The reply form holds text: nothing else on the card may close it (only its Cancel or a sent reply). */
+  const [replyDraft, setReplyDraft] = useState(false)
   /** What a step that leaves the message waiting did (Mute). */
   const [note, setNote] = useState<string | null>(null)
   const [settled, setSettled] = useState<{ text: string; taskId?: string; archived?: boolean } | null>(null)
@@ -304,6 +306,7 @@ export function InboxUserMessageCard({ message, now, onActed }: {
   }
 
   const choose = (next: Panel): void => {
+    if (replyDraft) return
     setError(null)
     setNote(null)
     setPanel((current) => (current === next ? null : next))
@@ -331,7 +334,8 @@ export function InboxUserMessageCard({ message, now, onActed }: {
               aria-expanded={menu.open}
               aria-label="More actions"
               title="More actions"
-              onClick={() => menu.setOpen(!menu.open)}
+              aria-disabled={replyDraft || undefined}
+              onClick={() => { if (!replyDraft) menu.setOpen(!menu.open) }}
               className="shrink-0 rounded-md p-1 text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)]"
             >
               <MoreHorizontal size={14} />
@@ -358,7 +362,7 @@ export function InboxUserMessageCard({ message, now, onActed }: {
       <MessageFileChips messageId={message.id} files={message.files} />
 
       {settled ? (
-        <div data-testid="message-settled" className="mt-2 flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--color-text-secondary)]">
+        <div data-testid="message-settled" className="mt-2 flex min-h-[26px] flex-wrap items-center gap-x-2 text-[11px] text-[var(--color-text-secondary)]">
           <span>{settled.text}</span>
           {settled.taskId && (
             <button type="button" className={TEXT_ACTION} onClick={() => openTask(settled.taskId!)}>Open the task</button>
@@ -373,28 +377,28 @@ export function InboxUserMessageCard({ message, now, onActed }: {
       ) : (
         <>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <NoticeButton data-testid="message-open-with-agent" aria-expanded={panel === 'open'} onClick={() => choose('open')}>
+            <NoticeButton data-testid="message-open-with-agent" className="composer-notice-button-primary" aria-disabled={replyDraft || undefined} aria-expanded={panel === 'open'} onClick={() => choose('open')}>
               <Bot size={12} />
               Open with agent…
             </NoticeButton>
-            <NoticeButton data-testid="message-make-task" aria-expanded={panel === 'task'} onClick={() => choose('task')}>
+            <NoticeButton data-testid="message-make-task" aria-disabled={replyDraft || undefined} aria-expanded={panel === 'task'} onClick={() => choose('task')}>
               <ListTodo size={12} />
               Make a task…
             </NoticeButton>
             <NoticeButton
               data-testid="message-reply"
               aria-expanded={panel === 'reply'}
-              aria-disabled={senderGone}
+              aria-disabled={senderGone || replyDraft || undefined}
               title={senderGone ? 'The person who sent this no longer has an account' : undefined}
               onClick={() => { if (!senderGone) choose('reply') }}
             >
               <Reply size={12} />
               Reply
             </NoticeButton>
-            <NoticeButton data-testid="message-archive" aria-disabled={busy !== null} onClick={() => void run('archive',
-              () => window.api.messages.archive(message.id, true), () => setSettled({ text: 'Archived.', archived: true }))}>
-              <Archive size={12} />
-              <StableLabel label="Archive" pending={busy === 'archive'} pendingLabel="Archiving…" />
+            <NoticeButton data-testid="message-archive" title="Archive" aria-label="Archive" aria-busy={busy === 'archive' || undefined} aria-disabled={busy !== null || replyDraft || undefined}
+              onClick={() => { if (!replyDraft) void run('archive',
+                () => window.api.messages.archive(message.id, true), () => setSettled({ text: 'Archived.', archived: true })) }}>
+              {busy === 'archive' ? <Loader2 size={12} className="animate-spin" /> : <Archive size={12} />}
             </NoticeButton>
           </div>
 
@@ -418,8 +422,13 @@ export function InboxUserMessageCard({ message, now, onActed }: {
             <ReplyForm
               messageId={message.id}
               to={sender}
-              onCancel={() => setPanel(null)}
+              onText={setReplyDraft}
+              onCancel={() => {
+                setReplyDraft(false)
+                setPanel(null)
+              }}
               onSent={() => {
+                setReplyDraft(false)
                 onActed(message)
                 setSettled({ text: `Reply sent to ${sender}.` })
                 void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
@@ -432,8 +441,8 @@ export function InboxUserMessageCard({ message, now, onActed }: {
                 Mute {sender}? Their messages will arrive archived, without a notification. They aren’t told.
               </span>
               <div className="flex items-center gap-1.5">
-                <button type="button" className={TEXT_ACTION} onClick={() => setPanel(null)} disabled={busy !== null}>Cancel</button>
-                <NoticeButton data-testid="message-mute-go" aria-disabled={busy !== null} onClick={() => void run('mute',
+                <NoticeButton data-testid="message-mute-cancel" aria-disabled={busy !== null} onClick={() => { if (busy === null) setPanel(null) }}>Cancel</NoticeButton>
+                <NoticeButton data-testid="message-mute-go" className="composer-notice-button-primary" aria-disabled={busy !== null} onClick={() => void run('mute',
                   () => window.api.messages.mute(message.sender!.id, true),
                   () => {
                     setPanel(null)

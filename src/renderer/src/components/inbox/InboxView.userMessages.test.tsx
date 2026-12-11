@@ -169,6 +169,24 @@ describe('a waiting message in the Inbox', () => {
     expect((await within(el).findByTestId('message-settled')).textContent).toContain('Reply sent to Ann Lee.')
   })
 
+  it('while the reply holds text the other triggers are disabled and only its Cancel closes it', async () => {
+    listMock.mockResolvedValue(snapshot([message('m1')]))
+    render(createElement(InboxView), { wrapper })
+    const el = await card()
+    fireEvent.click(within(el).getByTestId('message-reply'))
+    fireEvent.change(within(el).getByTestId('message-reply-text'), { target: { value: 'draft' } })
+    for (const id of ['message-open-with-agent', 'message-make-task', 'message-more', 'message-reply', 'message-archive']) {
+      expect(within(el).getByTestId(id).getAttribute('aria-disabled')).toBe('true')
+    }
+    fireEvent.click(within(el).getByTestId('message-reply'))
+    fireEvent.click(within(el).getByTestId('message-make-task'))
+    expect(within(el).getByTestId('message-reply-form')).toBeTruthy()
+    expect(api.archive).not.toHaveBeenCalled()
+    fireEvent.click(within(el).getByTestId('message-reply-cancel'))
+    expect(within(el).queryByTestId('message-reply-form')).toBeNull()
+    expect(within(el).getByTestId('message-make-task').getAttribute('aria-disabled')).toBeNull()
+  })
+
   it('Archive archives it and offers Undo in place', async () => {
     listMock.mockResolvedValue(snapshot([message('m1')]))
     render(createElement(InboxView), { wrapper })
@@ -202,7 +220,7 @@ describe('a waiting message in the Inbox', () => {
     expect(within(gone).getByText(/^Deleted user · /)).toBeTruthy()
     expect(within(gone).getByTestId('message-reply').getAttribute('aria-disabled')).toBe('true')
     expect(within(gone).queryByTestId('message-more')).toBeNull()
-    expect(within(re).getByText('Q3 report').tagName).toBe('EM')
+    expect(within(re).queryByText(/Reply to your message/)).toBeNull()
     fireEvent.click(within(re).getByTestId('message-origin-chat'))
     await waitFor(() => expect(useChatStore.getState().activeChatId).toBe('chat-origin'))
   })

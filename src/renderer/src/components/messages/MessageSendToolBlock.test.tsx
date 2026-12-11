@@ -62,6 +62,23 @@ describe('an agent’s messages_send in the transcript', () => {
     expect(answerApproval).toHaveBeenCalledWith({ requestId: 'msg_tc1', action: 'send', edits: { title: 'Q3, edited', files: ['notes.txt'] } })
   })
 
+  it('Edit names the decline Don’t send, adds Revert, and hides the picker behind Change for a resolved recipient', async () => {
+    mount()
+    await screen.findByTestId('message-approval-card')
+    expect(screen.getByTestId('message-cancel').textContent).toMatch(/^Don't send/)
+    expect(screen.queryByTestId('message-revert')).toBeNull()
+    fireEvent.click(screen.getByTestId('message-edit'))
+    expect(screen.getByTestId('message-cancel').textContent).toMatch(/^Don't send/)
+    expect(screen.queryByTestId('message-recipient-search')).toBeNull()
+    fireEvent.change(screen.getByTestId('message-edit-title'), { target: { value: 'Changed' } })
+    fireEvent.click(screen.getByTestId('message-recipient-change'))
+    expect(screen.getByTestId('message-recipient-search')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('message-revert'))
+    expect(screen.queryByTestId('message-edit-title')).toBeNull()
+    expect(screen.queryByTestId('message-recipient-search')).toBeNull()
+    expect(screen.getByTestId('message-title').textContent).toBe('Q3 handover')
+  })
+
   it('holds Send until someone is picked, and sends to the one picked', async () => {
     approvals.mockResolvedValue([{ ...summary, recipient: null, candidates: [ann, anna], recipientNote: 'More than one person matches “Ann”; pick one.' }])
     mount()
