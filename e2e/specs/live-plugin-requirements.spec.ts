@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test, expect } from '../fixtures/app'
@@ -11,10 +12,9 @@ import { PersonApp, openAgent, syncCredentials, type SharingPerson, type TeamFix
 import { claimKeptRoot, filesHolding, keptRoot, prepareKeptSandbox, removeTree, staleAgentFolders } from '../fixtures/keptSandbox'
 import { TurnBudget, TurnBudgetError, costCapFromEnv, COST_CAP_ENV, COST_CAP_USD, MAX_TURNS } from '../fixtures/turnBudget'
 import {
-  extractFacts, inRepo, isFinalRefusal, isLocalServer, leakPlaces, newRunRecord, normalizeSite, redactAll, secretForms, withTimeout,
-  type RunRecord, type TranscriptTool
+  extractFacts, inRepo, isAtlassianAuthorizeUrl, isFinalRefusal, isLocalServer, leakPlaces, newRunRecord, normalizeSite, redactAll, redactOAuth,
+  secretForms, withTimeout, type RunRecord, type RunVariant, type TranscriptTool
 } from '../fixtures/liveSpecFacts'
-import type { TurnTool } from '../fixtures/odooTurnChecks'
 import { repoRoot } from '../playwright.config'
 
 /**
@@ -33,7 +33,8 @@ import { repoRoot } from '../playwright.config'
  * ```
  * make e2e-plugin-requirements-live PREFLIGHT=1                 # all the setup, no turn, no Claude token (free)
  * make e2e-plugin-requirements-live CONFIRM=1                   # the billed run
- * make e2e-plugin-requirements-live CONFIRM=1 FRESH=1           # also forget the kept GitHub sign-in
+ * make e2e-plugin-requirements-live CONFIRM=1 FRESH=1           # also forget the kept sign-ins
+ * make e2e-plugin-requirements-live CONFIRM=1 VARIANT=mcp       # the plugin that reaches Jira through Atlassian's MCP server
  * ```
  * Env (names only): `CINNA_E2E_SERVER_URL` / `_EMAIL` / `_PASSWORD` (superuser on a LOCAL core: other hosts are
  * refused), `JIRA_SITE`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, and for a billed run a `claude setup-token` token in
@@ -82,6 +83,25 @@ import { repoRoot } from '../playwright.config'
  * recorded in `cleanup`, never masking the first failure or skipping the steps after it. The result is flushed first
  * thing in `finally` and last. After the run the Claude token file is deleted before anything else needs the app.
  *
+ * ## VARIANT=mcp: Jira through Atlassian's MCP server
+ * Same gates, budget, prompt and checks with the plugin `product-feature-management-mcp` (skill `feature-spec-mcp`),
+ * which declares the MCP server `atlassian` and no credential. What differs:
+ * - **Sign-in.** The checklist's real Sign in button; the URL the app would open is recorded and printed whole on one
+ *   line as `ATLASSIAN SIGN-IN: <url>` (stdout only: the `.log` file gets a line without it). A human has ten minutes to
+ *   finish it in a normal browser **on this computer**: the callback lands on a loopback port of the app. A failed one
+ *   fails the run with the app's own message, the code, state and tokens removed.
+ * - **Kept.** The plugins' shared connector goes with the last agent that uses it, so after the sign-in the lane adds
+ *   the person's own connector for the same URL; the app folds the shared one and its sign-in into it, and it stays in
+ *   the sandbox. The sign-in there is readable by anyone who can read the folder (mock keychain).
+ * - **Tools.** The app never asks about a connector's tools, "Ask every time" included (`acpDriver.ts`: Cinna's own MCP
+ *   server's tools are allowed unasked). `atlassianMcpGuard.cjs`, loaded into main, therefore refuses every Atlassian
+ *   call outside the skill's three tools and reads before it leaves this computer, and the run then fails; an ask for
+ *   such a tool is denied too.
+ * - **JIRA_*** stay required: the site's host in the prompt, and the cross-check, which here asks for any reporter's
+ *   tickets, since the MCP account need not be the token's. `jiraKeysCreated` is what `createJiraIssue` answered.
+ * - **Secret scan.** The connector's tokens are read from the app's database (decrypted in main) after the sign-in and at
+ *   the end, and searched for like the Jira token. A token rotated and replaced in between is not known.
+ *
  * ## The GitHub sign-in has no no-browser route
  * `githubAuthService.repoStates` gives `specs` (access: write) `ready` only for a profile whose OpenCinna user token
  * exists and whose installation covers the repository (`needs_sign_in` / `needs_reconnect` / `needs_access`
@@ -109,7 +129,18 @@ import { repoRoot } from '../playwright.config'
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
 
 const LANE = 'plugin-requirements'
-const PLUGIN = 'product-feature-management'
+/** `VARIANT=mcp`: Jira through Atlassian's MCP server. Unset (or `api-token`): through the plugin's own script and an API token. */
+const VARIANT_ENV = (process.env.VARIANT ?? '').trim()
+const MCP = VARIANT_ENV === 'mcp'
+const VARIANT: RunVariant = MCP ? 'mcp' : 'api-token'
+const PLUGIN = MCP ? 'product-feature-management-mcp' : 'product-feature-management'
+const SKILL = MCP ? 'feature-spec-mcp' : 'feature-spec'
+const MCP_SERVER = 'atlassian'
+const MCP_URL = 'https://mcp.atlassian.com/v1/mcp'
+const MCP_TOOLS = ['getAccessibleAtlassianResources', 'createJiraIssue', 'addCommentToJiraIssue']
+const KEPT_CONNECTOR = 'Atlassian (kept by the E2E lane)'
+const GUARD = join(repoRoot, 'e2e', 'fixtures', 'atlassianMcpGuard.cjs')
+const { refusedAsk } = createRequire(join(repoRoot, 'package.json'))(GUARD) as { refusedAsk(text: string, connectorTools: readonly string[]): string | null }
 const MARKETPLACE = 'cinna-test'
 const PROJECT = 'IHC'
 const TITLE = 'Cool new feature'
@@ -119,12 +150,13 @@ const SPECS_URL = `https://github.com/${SPECS_REPO}`
 const MODEL = 'claude-haiku-5-5'
 const TURN_TIMEOUT_MS = 6 * 60_000
 const HUMAN_GITHUB_MS = 10 * 60_000
+const HUMAN_ATLASSIAN_MS = 10 * 60_000
 const PREFLIGHT = process.env.PREFLIGHT === '1'
 const FRESH = process.env.FRESH === '1'
 const STRICT = PREFLIGHT || process.env.CONFIRM === '1'
 const STEP_MS = 60_000
-const PROMPT =
-  `Use the feature-spec skill. Jira project key: ${PROJECT}. Feature: ${TITLE} (use exactly this as the title). ` +
+const promptFor = (site: string): string =>
+  `Use the ${SKILL} skill. ${MCP ? `Jira site: ${new URL(site).host}. ` : ''}Jira project key: ${PROJECT}. Feature: ${TITLE} (use exactly this as the title). ` +
   'A quick-reorder shortcut: a returning customer repeats their last order from the home screen in one tap, because ' +
   'retyping the same items every week is slow. Create the ticket, write the spec and open the spec pull request.'
 const NO_TOKENS_IN_APP = {
@@ -174,6 +206,7 @@ interface DirectoryRow {
   requires?: {
     credentials?: Array<{ slot: string; type: string }>
     repositories?: Array<{ role: string; url: string | null; access: string }>
+    mcp?: Array<{ server: string; url?: string | null }>
   }
 }
 
@@ -185,7 +218,7 @@ const rowMarketplace = (row: DirectoryRow): string | null =>
 const RUN_ID = `${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
 const AGENT = `Plugin requirements ${RUN_ID.slice(-6)}`
 
-test.describe('a Claude agent runs the product-feature-management plugin: Jira ticket, spec, pull request (BILLED)', () => {
+test.describe(`a Claude agent runs the ${PLUGIN} plugin: Jira ticket, spec, pull request (BILLED)`, () => {
   test.describe.configure({ retries: 0 })
   test.skip(!LIVE_REQUESTED, 'live specs run only through make e2e-one SPEC=<live spec> or make e2e-live; this one through make e2e-plugin-requirements-live')
   // Without CONFIRM=1 / PREFLIGHT=1 nobody asked for the run: every missing prerequisite is a skip. With either, the test fails on it.
@@ -197,7 +230,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
   test.skip(!STRICT, 'BILLED: run it with CONFIRM=1 (or PREFLIGHT=1 for the setup only), through make e2e-plugin-requirements-live')
 
   test('@live Add the plugin, set it up in the composer, then one Claude turn makes the ticket, the spec and the pull request', async () => {
-    test.setTimeout(HUMAN_GITHUB_MS + (MAX_TURNS + 1) * TURN_TIMEOUT_MS + 20 * 60_000)
+    test.setTimeout(HUMAN_GITHUB_MS + (MCP ? HUMAN_ATLASSIAN_MS : 0) + (MAX_TURNS + 1) * TURN_TIMEOUT_MS + 20 * 60_000)
     const jiraToken = (process.env.JIRA_API_TOKEN ?? '').trim()
     const jiraEmail = (process.env.JIRA_EMAIL ?? '').trim()
     const jiraSite = normalizeSite(process.env.JIRA_SITE ?? '')
@@ -224,7 +257,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
     }
     const resultFile = (process.env.CINNA_E2E_RESULT_FILE ?? '').trim() !== '' ? resolve(process.env.CINNA_E2E_RESULT_FILE as string) : join(resultRoot, `${RUN_ID}.json`)
     const logFile = resultFile.replace(/\.json$/, '') + '.log'
-    const record: RunRecord = newRunRecord(RUN_ID, PREFLIGHT ? 'PREFLIGHT' : 'BILLED', MODEL)
+    const record: RunRecord = newRunRecord(RUN_ID, PREFLIGHT ? 'PREFLIGHT' : 'BILLED', MODEL, VARIANT)
     const startedMs = Date.now()
     const flush = (): void => {
       try {
@@ -247,11 +280,16 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
     let app: PersonApp | null = null
     let sandboxRoot = ''
     let sandboxHome = ''
+    let sandboxUserData = ''
+    /** The Atlassian connector's tokens, as far as they were read, and whether the last read worked. */
+    const atlassianTokens = new Set<string>()
+    let atlassianTokensRead = false
+    let connectorTools: string[] = []
     let agent = { id: '', path: '' }
     let credentialId = ''
     let chatId = ''
     let claudeDir = ''
-    let transcript = { tools: [] as TurnTool[], replies: [] as string[], errors: [] as string[] }
+    let transcript = { tools: [] as TranscriptTool[], replies: [] as string[], errors: [] as string[] }
     let authorized = false
     let pageText = ''
     /** Everything the transcript shows so far goes into the record, so a crash keeps what was created. */
@@ -264,7 +302,45 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
       return facts
     }
 
-    say(`\n>>> ${PREFLIGHT ? 'PREFLIGHT (no turn, no Claude token)' : 'BILLED run'} ${RUN_ID} on ${MODEL}; result file: ${resultFile}\n`)
+    /** Reads the Atlassian connectors' tokens in main (the app's own mock-keychain decryption) into the secrets the run looks for. */
+    const readAtlassianTokens = async (from: PersonApp): Promise<void> => {
+      atlassianTokensRead = false
+      const read = await from.electronApp.evaluate(async ({ app: electron, safeStorage }, userData) => {
+        if (electron.getPath('userData') !== userData) throw new Error('not the kept sandbox')
+        const requireFromApp = process.getBuiltinModule('node:module').createRequire(`${electron.getAppPath()}/package.json`)
+        const Database = requireFromApp('better-sqlite3') as typeof import('better-sqlite3')
+        const db = new Database(`${userData}/cinna.db`, { fileMustExist: true, readonly: true })
+        let rows: Array<{ enc: Buffer | null }>
+        try {
+          rows = db.prepare("SELECT auth_tokens_enc AS enc FROM mcp_providers WHERE url LIKE 'https://mcp.atlassian.com/%'").all() as Array<{ enc: Buffer | null }>
+        } finally {
+          db.close()
+        }
+        const found: string[] = []
+        for (const row of rows) {
+          if (!row.enc) continue
+          const tokens = JSON.parse((await safeStorage.decryptStringAsync(Buffer.from(row.enc))).result) as Record<string, unknown>
+          for (const key of ['access_token', 'refresh_token', 'id_token']) if (typeof tokens[key] === 'string') found.push(tokens[key] as string)
+        }
+        return found
+      }, sandboxUserData)
+      for (const token of read) {
+        if (token.length < 6 || atlassianTokens.has(token)) continue
+        atlassianTokens.add(token)
+        forms.push(...new Set([token, encodeURIComponent(token)]))
+      }
+      atlassianTokensRead = read.length > 0
+    }
+    /** Throws when a call to Atlassian was refused by the guard, or when the guard is not in main. */
+    const checkAtlassianGuard = async (from: PersonApp): Promise<{ requests: number }> => {
+      const log = await from.electronApp.evaluate(() => (globalThis as unknown as { __cinnaAtlassianMcp?: { requests: number; calls: Array<{ tool: string; verdict: string }> } }).__cinnaAtlassianMcp ?? null)
+      if (log === null) throw new Error('atlassianMcpGuard.cjs is not loaded in main: nothing would hold the agent to the allowed Atlassian tools')
+      const refused = [...new Set(log.calls.filter((c) => c.verdict === 'refuse').map((c) => c.tool))]
+      if (refused.length > 0) throw new Error(`the agent called Atlassian tools this run does not allow: ${refused.join(', ')} (refused before they reached Atlassian)`)
+      return { requests: log.requests }
+    }
+
+    say(`\n>>> ${PREFLIGHT ? 'PREFLIGHT (no turn, no Claude token)' : 'BILLED run'} ${RUN_ID} (${PLUGIN}) on ${MODEL}; result file: ${resultFile}\n`)
     flush()
 
     /* ------------------------------------------------ prerequisites: asked for, so missing ones fail */
@@ -275,6 +351,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
       !PREFLIGHT ? claudeTokenProblem() ?? '' : '',
       GH === null ? 'no real `gh` on PATH' : '',
       costCapProblem,
+      !['', 'mcp', 'api-token'].includes(VARIANT_ENV) ? 'VARIANT must be mcp or unset' : '',
       config !== null && !isLocalServer(config.serverUrl) ? 'CINNA_E2E_SERVER_URL must be localhost or 127.0.0.1 (this lane creates credentials and a Jira ticket)' : ''
     ].filter((m) => m !== '')
     if (missing.length > 0) {
@@ -304,17 +381,22 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
       if (rowMarketplace(named[0]) === null) say('    note: the directory row names no marketplace, so cinna-test could not be confirmed')
       const requires = named[0].requires
       const slotNeed = requires?.credentials?.find((c) => c.type === 'api_token')
-      if (!slotNeed) throw new Error(`the ${PLUGIN} row has no api_token credential slot in requires.credentials`)
+      if (MCP) {
+        if ((requires?.credentials ?? []).length > 0) throw new Error(`the ${PLUGIN} row asks for a credential, which VARIANT=mcp has none of`)
+        const need = requires?.mcp?.find((m) => m.server === MCP_SERVER)
+        if (!need) throw new Error(`the ${PLUGIN} row declares no "${MCP_SERVER}" server in requires.mcp`)
+        if (need.url && need.url.replace(/\/+$/, '') !== MCP_URL) throw new Error(`the "${MCP_SERVER}" server of ${PLUGIN} is ${need.url}, not ${MCP_URL}`)
+      } else if (!slotNeed) throw new Error(`the ${PLUGIN} row has no api_token credential slot in requires.credentials`)
       const roles = (requires?.repositories ?? []).map((r) => r.role)
       for (const role of ['specs', 'product']) if (!roles.includes(role)) throw new Error(`the ${PLUGIN} row has no "${role}" repository role (has: ${roles.join(', ') || 'none'})`)
       const specsNeed = requires!.repositories!.find((r) => r.role === 'specs')!
       if ((specsNeed.url ?? '').replace(/\/+$/, '').replace(/\.git$/, '').toLowerCase() !== SPECS_URL.toLowerCase() || specsNeed.access !== 'write') {
         throw new Error(`the "specs" role is ${specsNeed.url ?? 'unchosen'} with ${specsNeed.access} access, not ${SPECS_REPO} with write access`)
       }
-      say(`    directory: ${PLUGIN} (${rowMarketplace(named[0]) ?? 'marketplace unknown'}), Jira slot ${slotNeed.slot}, specs ${SPECS_REPO} write`)
+      say(`    directory: ${PLUGIN} (${rowMarketplace(named[0]) ?? 'marketplace unknown'}), ${slotNeed ? `Jira slot ${slotNeed.slot}` : `MCP server ${MCP_SERVER}`}, specs ${SPECS_REPO} write`)
       const me = await api(admin, live, '/users/me')
       if (me.status !== 200) throw new Error(`GET /users/me: HTTP ${me.status}`)
-      return { slot: slotNeed.slot, person: { id: me.body.id, email: live.email, name: me.body.full_name || live.email, token: admin } }
+      return { slot: slotNeed?.slot ?? '', person: { id: me.body.id, email: live.email, name: me.body.full_name || live.email, token: admin } }
     }
     const arranged = await arrange().catch((error: unknown) => {
       record.status = 'failed'
@@ -346,10 +428,11 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
       if (sandbox.home === homedir() || sandbox.userData.startsWith(join(homedir(), 'Library'))) throw new Error('the sandbox is the real profile')
       sandboxRoot = sandbox.root
       sandboxHome = sandbox.home
+      sandboxUserData = sandbox.userData
       say(`    sandbox: ${sandbox.root} (${FRESH ? 'FRESH' : 'kept'})`)
 
       const fixture: TeamFixtureBase = { server: live.serverUrl, tag: RUN_ID, admin: { id: '', token: '' }, people: { a: person, b: person, c: person } }
-      app = new PersonApp('a', person, sandbox, fixture, NO_TOKENS_IN_APP, [join(repoRoot, 'e2e', 'fixtures', 'openExternalRecorder.cjs')])
+      app = new PersonApp('a', person, sandbox, fixture, NO_TOKENS_IN_APP, [join(repoRoot, 'e2e', 'fixtures', 'openExternalRecorder.cjs'), ...(MCP ? [GUARD] : [])])
       const A = app
       const page = (): PersonApp['page'] => A.page
 
@@ -504,59 +587,133 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
       say(`    added: ${PLUGIN} is pinned on ${AGENT}`)
 
       /* ------------------------------------------------ the Jira credential, made and attached by the app */
-      const setup = await page().evaluate(async (id) => {
-        const r = await window.api.serviceCredentials.setupState(id)
-        return r.ok ? { skillSlots: r.value.skillSlots.map((s) => ({ slot: s.slot, type: s.type, plugins: s.plugins, state: s.state, apiToken: s.apiToken ?? null })) } : r.message
-      }, agent.id)
-      if (typeof setup === 'string') throw new Error(`setupState: ${setup}`)
-      const skillSlot = setup.skillSlots.find((s) => s.slot === SLOT)
-      if (!skillSlot) throw new Error(`the agent has no ${SLOT} slot after Add (slots: ${setup.skillSlots.map((s) => s.slot).join(', ')})`)
-      const declaration = skillSlot.apiToken
-      if (!declaration?.auth || declaration.declaredFields.length === 0) throw new Error(`the ${SLOT} slot declares no auth or fields`)
-      const fieldValue = (key: string): string => {
-        if (key === 'site') return jiraSite
-        if (key === 'email') return jiraEmail
-        throw new Error(`the ${SLOT} slot declares a field "${key}" this lane has no value for`)
-      }
-      const params = declaration.declaredFields.map((f) => ({ key: f.key, value: fieldValue(f.key), secret: f.secret }))
-      const auth = declaration.auth
-      const input = {
-        name: `E2E plugin-requirements ${RUN_ID}`,
-        type: 'api_token' as const,
-        serviceUri: SLOT,
-        notes: 'made by the live plugin-requirements lane; removed at its end',
-        values: {
-          api_token: jiraToken,
-          api_token_type: auth.scheme,
-          ...(auth.scheme === 'basic' ? { basic_username: auth.username ?? '' } : {}),
-          ...(auth.scheme === 'custom' ? { api_token_template: auth.template ?? '' } : {}),
-          ...(auth.scheme === 'query' ? { query_param_name: auth.query_param ?? '' } : {}),
-          params,
-          declared_fields: declaration.declaredFields
+      if (!MCP) {
+        const setup = await page().evaluate(async (id) => {
+          const r = await window.api.serviceCredentials.setupState(id)
+          return r.ok ? { skillSlots: r.value.skillSlots.map((s) => ({ slot: s.slot, type: s.type, plugins: s.plugins, state: s.state, apiToken: s.apiToken ?? null })) } : r.message
+        }, agent.id)
+        if (typeof setup === 'string') throw new Error(`setupState: ${setup}`)
+        const skillSlot = setup.skillSlots.find((s) => s.slot === SLOT)
+        if (!skillSlot) throw new Error(`the agent has no ${SLOT} slot after Add (slots: ${setup.skillSlots.map((s) => s.slot).join(', ')})`)
+        const declaration = skillSlot.apiToken
+        if (!declaration?.auth || declaration.declaredFields.length === 0) throw new Error(`the ${SLOT} slot declares no auth or fields`)
+        const fieldValue = (key: string): string => {
+          if (key === 'site') return jiraSite
+          if (key === 'email') return jiraEmail
+          throw new Error(`the ${SLOT} slot declares a field "${key}" this lane has no value for`)
         }
-      }
-      const savedRecord = await page().evaluate((i) => window.api.serviceCredentials.save(i), input)
-      if (!savedRecord.ok) throw new Error(`the app refused the Jira record: ${savedRecord.message}`)
-      credentialId = savedRecord.value.id
-      record.notes.push(`a local Jira credential record was made by this run (removed at the end)`)
-      const attachNow = async (): Promise<Array<{ ref: string; group: string; state: string }>> => page().evaluate(async ({ id, ours }) => {
-        // Only this agent's attachments change; a pre-existing record is never edited or deleted.
-        const listed = await window.api.serviceCredentials.attachments(id)
-        if (!listed.ok) throw new Error(listed.message)
-        for (const group of new Set(listed.value.filter((a) => a.ref !== ours).map((a) => a.group))) {
-          await window.api.serviceCredentials.setAttachments(id, group, listed.value.filter((a) => a.group === group && a.ref === ours).map((a) => a.ref))
+        const params = declaration.declaredFields.map((f) => ({ key: f.key, value: fieldValue(f.key), secret: f.secret }))
+        const auth = declaration.auth
+        const input = {
+          name: `E2E plugin-requirements ${RUN_ID}`,
+          type: 'api_token' as const,
+          serviceUri: SLOT,
+          notes: 'made by the live plugin-requirements lane; removed at its end',
+          values: {
+            api_token: jiraToken,
+            api_token_type: auth.scheme,
+            ...(auth.scheme === 'basic' ? { basic_username: auth.username ?? '' } : {}),
+            ...(auth.scheme === 'custom' ? { api_token_template: auth.template ?? '' } : {}),
+            ...(auth.scheme === 'query' ? { query_param_name: auth.query_param ?? '' } : {}),
+            params,
+            declared_fields: declaration.declaredFields
+          }
         }
-        if (!listed.value.some((a) => a.ref === ours)) await window.api.serviceCredentials.attach(id, 'local', ours)
-        const final = await window.api.serviceCredentials.attachments(id)
-        return final.ok ? final.value.map((a) => ({ ref: a.ref, group: a.group, state: a.state })) : []
-      }, { id: agent.id, ours: credentialId })
-      await expect.poll(async () => (await attachNow()).map((a) => `${a.ref === credentialId ? 'ours' : 'stranger'}:${a.state}`), { message: 'only the record this run made is attached, and it is ready', timeout: 60_000, intervals: [2000] }).toEqual(['ours:ready'])
-      const after = await page().evaluate(async (id) => {
-        const r = await window.api.serviceCredentials.setupState(id)
-        return r.ok ? r.value.skillSlots.map((s) => `${s.slot}:${s.state}`) : r.message
-      }, agent.id)
-      expect(after, 'the Jira slot is connected').toContain(`${SLOT}:connected`)
-      say(`    Jira slot ${SLOT}: connected (a record made by this run, attached explicitly)`)
+        const savedRecord = await page().evaluate((i) => window.api.serviceCredentials.save(i), input)
+        if (!savedRecord.ok) throw new Error(`the app refused the Jira record: ${savedRecord.message}`)
+        credentialId = savedRecord.value.id
+        record.notes.push(`a local Jira credential record was made by this run (removed at the end)`)
+        const attachNow = async (): Promise<Array<{ ref: string; group: string; state: string }>> => page().evaluate(async ({ id, ours }) => {
+          // Only this agent's attachments change; a pre-existing record is never edited or deleted.
+          const listed = await window.api.serviceCredentials.attachments(id)
+          if (!listed.ok) throw new Error(listed.message)
+          for (const group of new Set(listed.value.filter((a) => a.ref !== ours).map((a) => a.group))) {
+            await window.api.serviceCredentials.setAttachments(id, group, listed.value.filter((a) => a.group === group && a.ref === ours).map((a) => a.ref))
+          }
+          if (!listed.value.some((a) => a.ref === ours)) await window.api.serviceCredentials.attach(id, 'local', ours)
+          const final = await window.api.serviceCredentials.attachments(id)
+          return final.ok ? final.value.map((a) => ({ ref: a.ref, group: a.group, state: a.state })) : []
+        }, { id: agent.id, ours: credentialId })
+        await expect.poll(async () => (await attachNow()).map((a) => `${a.ref === credentialId ? 'ours' : 'stranger'}:${a.state}`), { message: 'only the record this run made is attached, and it is ready', timeout: 60_000, intervals: [2000] }).toEqual(['ours:ready'])
+        const after = await page().evaluate(async (id) => {
+          const r = await window.api.serviceCredentials.setupState(id)
+          return r.ok ? r.value.skillSlots.map((s) => `${s.slot}:${s.state}`) : r.message
+        }, agent.id)
+        expect(after, 'the Jira slot is connected').toContain(`${SLOT}:connected`)
+        say(`    Jira slot ${SLOT}: connected (a record made by this run, attached explicitly)`)
+      }
+
+      /* ------------------------------------------------ the Atlassian sign-in, from the composer's checklist */
+      if (MCP) {
+        await openAgent(A, AGENT)
+        const now = () => page().evaluate(async ({ id, plugin, server }) => {
+          const r = await window.api.pluginNeeds.list(id)
+          if (!r.ok) throw new Error(r.error)
+          const need = r.value.find((p) => p.plugin === plugin)?.mcp.find((m) => m.server === server)
+          if (!need) return null
+          const row = need.mcpProviderId ? (await window.api.mcp.list()).find((p) => p.id === need.mcpProviderId) : undefined
+          return {
+            state: need.state, step: need.step ?? null, message: need.message ?? null, providerId: need.mcpProviderId ?? null,
+            status: row?.status ?? 'absent', connecting: row?.connecting === true, error: row?.error ?? null, managed: row?.managedBy !== undefined,
+            url: row?.url ?? '', tools: (row?.tools ?? []).map((t) => t.name)
+          }
+        }, { id: agent.id, plugin: PLUGIN, server: MCP_SERVER })
+        type Standing = NonNullable<Awaited<ReturnType<typeof now>>>
+        const failed = (why: string): Error => new Error(redactOAuth(`Atlassian sign-in: ${why}`))
+        const connected = async (): Promise<Standing> => {
+          const shown = new Set<string>()
+          const started = Date.now()
+          let deadline = started + 90_000
+          let clickedAt = 0
+          for (;;) {
+            const at = await now()
+            if (at === null) throw failed(`the agent's plugin needs list has no "${MCP_SERVER}" server of ${PLUGIN}`)
+            if (at.state === 'ready' && at.status === 'connected') return at
+            if (at.state === 'blocked') throw failed(at.message ?? 'the app does not allow the connector')
+            if (at.step !== null && at.step !== 'oauth') throw failed(`the app asks for "${at.step}" instead of a sign-in`)
+            const url = (await recorded()).filter(isAtlassianAuthorizeUrl).at(-1)
+            if (url !== undefined && !shown.has(url)) {
+              shown.add(url)
+              // Whole on stdout, where a human reads it; the log file and the redactor would only break it.
+              console.log(`\nATLASSIAN SIGN-IN: ${url}`)
+              say('>>> finish the Atlassian sign-in within 10 minutes in a browser on this computer; the app opens none (its address is printed on stdout)\n')
+              // The app's own callback gives up first, so its message is the one reported.
+              deadline = Date.now() + HUMAN_ATLASSIAN_MS + 15_000
+            }
+            const busy = at.connecting || at.status === 'awaiting-auth'
+            if (!busy && clickedAt > 0 && Date.now() - clickedAt > 5_000 && at.status === 'error') throw failed(at.error ?? at.message ?? 'the connector failed')
+            if (!busy && clickedAt === 0) {
+              const button = page().locator(`[data-plugin-step="mcp:${MCP_SERVER}"]`).getByRole('button', { name: /^(Sign in|Try again)$/ })
+              if ((await button.count()) > 0) {
+                await button.first().click()
+                clickedAt = Date.now()
+              } else if (Date.now() - started > 20_000 && at.providerId !== null) {
+                // Signed in, yet nothing started it: no step to click.
+                await page().evaluate((id) => { void window.api.mcp.connect(id).catch(() => undefined) }, at.providerId)
+                clickedAt = Date.now()
+              }
+            }
+            if (Date.now() > deadline) throw failed(`not finished in time (the connector is ${at.status}${at.error ? `: ${at.error}` : ''})`)
+            await page().waitForTimeout(2000)
+          }
+        }
+        let standing = await connected()
+        // The shared connector would go with this run's agent: the person's own one for the same URL takes it and its sign-in over.
+        if (standing.managed) {
+          const kept = await page().evaluate((input) => window.api.mcp.upsert(input).then((r) => r.ok === false ? r.message ?? 'refused' : null, (e) => String(e)), {
+            name: KEPT_CONNECTOR, transportType: 'streamable-http', url: standing.url, authType: 'oauth' as const, enabled: true
+          })
+          if (kept !== null) record.notes.push(`the Atlassian sign-in is not kept for the next run: ${redactOAuth(kept)}`)
+          standing = await connected()
+        }
+        if (standing.url.replace(/\/+$/, '') !== MCP_URL) throw new Error(`the "${MCP_SERVER}" connector is at ${standing.url}, not ${MCP_URL}`)
+        connectorTools = standing.tools
+        const absent = MCP_TOOLS.filter((tool) => !connectorTools.includes(tool))
+        if (absent.length > 0) throw new Error(`Atlassian's MCP server does not offer ${absent.join(', ')} (it offers: ${connectorTools.join(', ') || 'nothing'})`)
+        if ((await checkAtlassianGuard(A)).requests === 0) throw new Error('the connector is connected, yet no request passed atlassianMcpGuard.cjs: it would not hold')
+        await readAtlassianTokens(A)
+        say(`    Atlassian: signed in, ${connectorTools.length} tools`)
+      }
 
       /* ------------------------------------------------ GitHub, specs, product */
       const needsOf = async (): Promise<{ specs: string; product: string; productUrl: string | null; steps: number } | string> => {
@@ -650,21 +807,26 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
         say('\n>>> PREFLIGHT done: all setup passed, no turn was sent, no Claude token was read.\n')
       } else {
         /* ---------------------------------------------- turns */
-        const chatTools = (): Promise<{ users: number; running: boolean; replySinceUser: string; chatId: string; tools: TurnTool[]; replies: string[]; errors: string[] }> => page().evaluate(async (agentId) => {
+        const chatTools = (): Promise<{ users: number; running: boolean; replySinceUser: string; chatId: string; tools: TranscriptTool[]; replies: string[]; errors: string[] }> => page().evaluate(async ({ agentId, connector }) => {
           const list = (await window.api.chat.list()).filter((c) => c.agentId === agentId)
           const chat = list.length === 1 ? await window.api.chat.get(list[0].id) : null
-          const empty = { users: 0, running: false, replySinceUser: '', chatId: list[0]?.id ?? '', tools: [] as TurnTool[], replies: [] as string[], errors: [] as string[] }
+          const empty = { users: 0, running: false, replySinceUser: '', chatId: list[0]?.id ?? '', tools: [] as TranscriptTool[], replies: [] as string[], errors: [] as string[] }
           if (!chat) return empty
           let users = 0
           let replySinceUser = ''
-          const tools: TurnTool[] = []
+          const tools: TranscriptTool[] = []
           const replies: string[] = []
           const errors: string[] = []
-          const byId = new Map<string, TurnTool>()
+          const byId = new Map<string, TranscriptTool>()
           for (const m of chat.messages) {
             if (m.role === 'user') {
               // A `/run:` command card is a user message that runs no model: not a turn.
               if (!m.command) { users += 1; replySinceUser = '' }
+              continue
+            }
+            // A connector's tool is a message of its own, with its input and its result.
+            if (m.role === 'tool_call' && m.toolName && connector.includes(m.toolName)) {
+              tools.push({ name: m.toolName, command: JSON.stringify(m.toolInput ?? {}), result: m.content.slice(0, 20_000), stream: m.toolError ? 'stderr' : 'stdout', mcp: true })
               continue
             }
             if (m.role === 'assistant') {
@@ -673,7 +835,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
               for (const p of m.parts ?? []) {
                 if (p.kind === 'tool' && p.toolName !== 'cinna_permission_request') {
                   const command = p.toolInput?.command
-                  const tool: TurnTool = { name: p.toolName ?? '?', command: typeof command === 'string' ? command : '', result: null, stream: null }
+                  const tool: TranscriptTool = { name: p.toolName ?? '?', command: typeof command === 'string' ? command : '', result: null, stream: null }
                   tools.push(tool)
                   if (p.toolId) byId.set(p.toolId, tool)
                 }
@@ -687,7 +849,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
             if (m.role === 'error') errors.push(m.content.slice(0, 400))
           }
           return { users, running: !!chat.activeRunId, replySinceUser, chatId: chat.id, tools, replies, errors }
-        }, agent.id)
+        }, { agentId: agent.id, connector: connectorTools })
 
         const telemetry = (id: string) => page().evaluate(async (chat) => {
           const r = await window.api.sessionTelemetry.get(chat)
@@ -711,7 +873,19 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
           const started = Date.now()
           let outcome = 'running'
           while (Date.now() - started < TURN_TIMEOUT_MS) {
+            if (MCP) await checkAtlassianGuard(A)
             if ((await ask.count()) > 0) {
+              if (MCP) {
+                const block = ask.first().locator('xpath=ancestor::*[@data-tone="permission"][1]')
+                const text = await block.innerText({ timeout: 5_000 }).catch(() => null)
+                // Gone, or not read: never allowed unread.
+                if (text === null) { await page().waitForTimeout(500); continue }
+                const tool = refusedAsk(text, connectorTools)
+                if (tool !== null) {
+                  await block.getByRole('button', { name: 'Deny', exact: true }).click({ timeout: 10_000 }).catch(() => undefined)
+                  throw new Error(`the agent asked for the Atlassian tool ${tool}, which this run does not allow (denied)`)
+                }
+              }
               if (asks >= 80) throw new Error('too many permission asks')
               await ask.first().click({ timeout: 10_000 }).then(() => { asks++ }, () => undefined)
               await page().waitForTimeout(500)
@@ -728,6 +902,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
           }
           const state = await chatTools()
           transcript = { tools: state.tools, replies: state.replies, errors: state.errors }
+          if (MCP) await checkAtlassianGuard(A)
           if (outcome === 'running') {
             if (chatId !== '') await page().evaluate((id) => window.api.run.cancelChat(id), chatId).catch(() => undefined)
             say(`    turn timed out after ${TURN_TIMEOUT_MS / 60_000} minutes; the run is cancelled and ends here`)
@@ -769,7 +944,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
           await composer.fill(text)
           await composer.press('Enter')
         }
-        let reply = await sendTurn('prompt', () => type(PROMPT))
+        let reply = await sendTurn('prompt', () => type(promptFor(jiraSite)))
         let nudges = 0
         for (;;) {
           const facts = extractFacts(PROJECT, transcript.tools, transcript.replies)
@@ -869,7 +1044,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
       if (!PREFLIGHT && budget.snapshot().turns > 0) {
         try {
           const minutes = Math.ceil((Date.now() - startedMs) / 60_000) + 2
-          const jql = `project = ${PROJECT} AND created >= -${minutes}m AND reporter = currentUser() ORDER BY created ASC`
+          const jql = `project = ${PROJECT} AND created >= -${minutes}m ${MCP ? '' : 'AND reporter = currentUser() '}ORDER BY created ASC`
           const response = await fetch(`${jiraSite}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=summary,created&maxResults=50`, {
             headers: { Authorization: `Basic ${Buffer.from(`${jiraEmail}:${jiraToken}`).toString('base64')}`, Accept: 'application/json' },
             signal: AbortSignal.timeout(20_000)
@@ -884,7 +1059,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
             record.jiraKeysCreatedSinceStart = keys
             record.jiraCrossCheck = 'ok'
             if (keys.join(',') !== record.jiraKeysCreated.join(',')) {
-              say(`    !!! Jira lists [${keys.join(', ')}] created by this run's account since it started, the transcript [${record.jiraKeysCreated.join(', ')}]. Only the transcript's go into jiraKeysCreated; check the other.`)
+              say(`    !!! Jira lists [${keys.join(', ')}] created ${MCP ? '' : "by this run's account "}since it started, the transcript [${record.jiraKeysCreated.join(', ')}]. Only the transcript's go into jiraKeysCreated; check the other.`)
             }
           }
         } catch (error) {
@@ -931,6 +1106,11 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
           if (!removed.ok || !gone) throw new Error('the Jira credential record this run made could not be removed')
         }
       }, { fatal: true })
+      if (MCP) {
+        if (connectorTools.length > 0) await guarded('the agent called no Atlassian tool outside the list', async () => { if (app) await checkAtlassianGuard(app) }, { fatal: true })
+        await guarded('read the Atlassian tokens for the secret scan', async () => { if (app) await readAtlassianTokens(app) })
+        if (!atlassianTokensRead) record.notes.push('no Atlassian token could be read at the end: the secret scan covers only those read before, if any')
+      }
       const mainLog = app ? app.mainLog() : ''
       await guarded('close the app', async () => {
         try {
@@ -962,7 +1142,7 @@ test.describe('a Claude agent runs the product-feature-management plugin: Jira t
           'page text': pageText
         }
         let leaks = leakPlaces(places, forms)
-        const raw = [jiraToken, claudeToken].filter((x) => x !== '')
+        const raw = [jiraToken, claudeToken, ...atlassianTokens].filter((x) => x !== '')
         if (sandboxRoot !== '') leaks = [...leaks, ...filesHolding(sandboxRoot, raw).map((f) => `kept sandbox file ${f}`)]
         // Playwright's output of this test (error-context.md, aria snapshots), as far as it exists now.
         const outputs = test.info().outputDir

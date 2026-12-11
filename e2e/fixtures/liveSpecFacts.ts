@@ -2,14 +2,16 @@ import { redact } from './odooTurnChecks'
 
 /**
  * What `live-plugin-requirements.spec.ts` reads out of a billed run, as pure functions: which Jira keys the agent's own
- * `jira.py create` printed, which pull requests and branches `publish_spec.py` named, whether a reply is a final refusal,
+ * `jira.py create` printed or `createJiraIssue` answered, which pull requests and branches `publish_spec.py` named, whether a reply is a final refusal,
  * and the redaction and leak check that keep a token out of every log. No Playwright, no Electron.
  */
 
 export interface TranscriptTool {
   name: string
-  /** The shell command, or ''. */
+  /** The shell command, or ''; a connector's tool: its input as JSON. */
   command: string
+  /** A tool of an MCP connector, not a shell command. */
+  mcp?: true
   /** The paired tool result, or null. */
   result: string | null
   /** `stderr` marks a failed call. */
@@ -24,7 +26,7 @@ export interface PullRequestFact {
 }
 
 export interface RunFacts {
-  /** Keys printed by this run's own `jira.py create`: the only ones an orchestrator may delete. */
+  /** Keys printed by this run's own `jira.py create`, or answered by its `createJiraIssue`: the only ones an orchestrator may delete. */
   jiraKeysCreated: string[]
   /** Every other key of the project seen anywhere. */
   jiraKeysMentioned: string[]
@@ -42,12 +44,39 @@ function flagValue(command: string, flag: string): string | null {
   return match ? (match[1] ?? match[2] ?? match[3] ?? null) : null
 }
 
-const isCreate = (tool: TranscriptTool): boolean => /jira\.py["']?\s+create\b/.test(tool.command) && !READ_ONLY.test(tool.command)
-const isPublish = (tool: TranscriptTool): boolean => /publish_spec\.py["']?(?:\s|$)/.test(tool.command) && !READ_ONLY.test(tool.command)
+const isCreate = (tool: TranscriptTool): boolean => !tool.mcp && /jira\.py["']?\s+create\b/.test(tool.command) && !READ_ONLY.test(tool.command)
+const isPublish = (tool: TranscriptTool): boolean => !tool.mcp && /publish_spec\.py["']?(?:\s|$)/.test(tool.command) && !READ_ONLY.test(tool.command)
+
+const isMcpCreate = (tool: TranscriptTool): boolean => tool.mcp === true && /(?:^|__)createJiraIssue$/.test(tool.name)
+
+/**
+ * The key `createJiraIssue` answered: the `key` of the issue in its result, which is stored as MCP content blocks whose
+ * text is the issue's JSON. Otherwise the one key of the project the result names that the call itself did not; null
+ * when that is none or several.
+ */
+function createdByMcp(project: string, tool: TranscriptTool): string | null {
+  const whole = new RegExp(`^${project}-\\d+$`)
+  const parse = (text: string): unknown => { try { return JSON.parse(text) } catch { return null } }
+  const keyOf = (value: unknown): string | null => {
+    const issue = value as { key?: unknown; issue?: { key?: unknown } } | null
+    const key = issue?.key ?? issue?.issue?.key
+    return typeof key === 'string' && whole.test(key) ? key : null
+  }
+  const result = tool.result ?? ''
+  const outer = parse(result)
+  const texts = Array.isArray(outer) ? outer.map((block: { text?: unknown } | null) => block?.text).filter((t): t is string => typeof t === 'string') : [result]
+  for (const text of texts) {
+    const key = keyOf(parse(text))
+    if (key !== null) return key
+  }
+  const asked: string[] = tool.command.match(new RegExp(`\\b${project}-\\d+\\b`, 'g')) ?? []
+  const named = [...new Set(result.match(new RegExp(`\\b${project}-\\d+\\b`, 'g')) ?? [])].filter((key) => !asked.includes(key))
+  return named.length === 1 ? named[0] : null
+}
 
 /**
  * The facts of a run. A key is "created" only when it is a whole line of the tool output of a `jira.py create` call
- * that did not fail; every other `<project>-<n>` found in commands, outputs or replies is only mentioned.
+ * that did not fail, or the issue a `createJiraIssue` call that did not fail answered; every other `<project>-<n>` found in commands, outputs or replies is only mentioned.
  */
 export function extractFacts(project: string, tools: readonly TranscriptTool[], replies: readonly string[]): RunFacts {
   const keyPattern = new RegExp(`\\b${project}-\\d+\\b`, 'g')
@@ -68,6 +97,10 @@ export function extractFacts(project: string, tools: readonly TranscriptTool[], 
         const found = wholeLine.exec(line)
         if (found && !created.includes(found[1])) created.push(found[1])
       }
+    }
+    if (isMcpCreate(tool) && tool.stream !== 'stderr') {
+      const key = createdByMcp(project, tool)
+      if (key !== null && !created.includes(key)) created.push(key)
     }
     if (isPublish(tool)) {
       const key = flagValue(tool.command, '--key')
@@ -140,6 +173,24 @@ export function redactAll(text: string, forms: readonly string[]): string {
     .replace(/\bBasic\s+[A-Za-z0-9+/=]{8,}/g, 'Basic [redacted]')
 }
 
+/** An OAuth failure's message without anything of the sign-in: code, state, verifier, tokens, as URL parameters or JSON. */
+export function redactOAuth(text: string): string {
+  return text
+    .replace(/\b(code|state|code_challenge|code_verifier|access_token|refresh_token|id_token|client_secret)=[^&\s"']+/gi, '$1=[redacted]')
+    .replace(/(["'])(code|state|code_challenge|code_verifier|access_token|refresh_token|id_token|client_secret)\1\s*:\s*(["'])[^"']*\3/gi, '"$2":"[redacted]"')
+}
+
+/** Whether `value` is the authorize URL of a sign-in on Atlassian that comes back to this computer. */
+export function isAtlassianAuthorizeUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && /(?:^|\.)atlassian\.com$/.test(url.hostname) &&
+      url.searchParams.get('response_type') === 'code' && /^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/.test(url.searchParams.get('redirect_uri') ?? '')
+  } catch {
+    return false
+  }
+}
+
 /** The names of the places (never the values) in which any secret form occurs. */
 export function leakPlaces(places: Readonly<Record<string, string>>, forms: readonly string[]): string[] {
   const needles = forms.filter((form) => form.length >= 6)
@@ -151,8 +202,12 @@ export function leakPlaces(places: Readonly<Record<string, string>>, forms: read
 
 /* ------------------------------------------------------------ run record */
 
+export type RunVariant = 'api-token' | 'mcp'
+
 export interface RunRecord {
   runId: string
+  /** How the plugin reaches Jira: its own script with an API token, or Atlassian's MCP server. */
+  variant: RunVariant
   startedAt: string
   mode: 'PREFLIGHT' | 'BILLED'
   status: 'running' | 'passed' | 'failed' | 'stopped'
@@ -173,9 +228,10 @@ export interface RunRecord {
   notes: string[]
 }
 
-export function newRunRecord(runId: string, mode: RunRecord['mode'], model: string): RunRecord {
+export function newRunRecord(runId: string, mode: RunRecord['mode'], model: string, variant: RunVariant = 'api-token'): RunRecord {
   return {
     runId,
+    variant,
     startedAt: new Date().toISOString(),
     mode,
     status: 'running',

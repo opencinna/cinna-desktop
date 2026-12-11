@@ -186,11 +186,11 @@ e2e-integration-plugin-credentials-live: ## BILLED: the odoo plugin Authorized t
 	npx electron-vite build
 	CINNA_E2E_INTEGRATION=1 CINNA_E2E_LIVE=1 CINNA_E2E_LIVE_ENGINE=claude $(PW) e2e/specs/live-plugin-credentials-odoo.spec.ts
 
-e2e-plugin-requirements-live: ## BILLED: product-feature-management plugin on a Claude haiku agent: set up in the composer (Jira record, GitHub device code by a human, product repo), then one turn files a Jira ticket in IHC and opens the spec PR in evgeny-l/opencinna-probe-repo (<= 6 turns, 0.025 USD cap, CINNA_E2E_COST_CAP_USD changes it up to 0.5; needs CONFIRM=1, or PREFLIGHT=1 for the setup alone, no turn; env: CINNA_E2E_* superuser on a LOCAL core, JIRA_SITE/JIRA_EMAIL/JIRA_API_TOKEN, a Claude setup-token, real gh; FRESH=1 forgets the kept GitHub sign-in; result JSON path is printed)
+e2e-plugin-requirements-live: ## BILLED: product-feature-management plugin on a Claude haiku agent: set up in the composer (Jira record, GitHub device code by a human, product repo), then one turn files a Jira ticket in IHC and opens the spec PR in evgeny-l/opencinna-probe-repo (<= 6 turns, 0.025 USD cap, CINNA_E2E_COST_CAP_USD changes it up to 0.5; needs CONFIRM=1, or PREFLIGHT=1 for the setup alone, no turn; env: CINNA_E2E_* superuser on a LOCAL core, JIRA_SITE/JIRA_EMAIL/JIRA_API_TOKEN, a Claude setup-token, real gh; VARIANT=mcp runs product-feature-management-mcp instead, Jira through Atlassian's MCP server, whose sign-in a human finishes at the printed URL; FRESH=1 forgets the kept sign-ins; result JSON path is printed)
 	@test "$(CONFIRM)" = "1" -o "$(PREFLIGHT)" = "1" || (echo "BILLED: run with CONFIRM=1 (or PREFLIGHT=1 for the setup only, no turn)"; exit 2)
 	npx electron-vite build
 	CINNA_E2E_INTEGRATION=1 CINNA_E2E_LIVE=1 $(PW) --workers=1 --retries=0 e2e/specs/live-plugin-requirements.spec.ts
-# CONFIRM, PREFLIGHT and FRESH reach the spec through make's exported command-line variables
+# CONFIRM, PREFLIGHT, FRESH and VARIANT reach the spec through make's exported command-line variables
 # (or the shell's environment); the spec checks CONFIRM itself too. Header of the spec: gates, proof that
 # PREFLIGHT sends no turn, the kept sandbox, the cost semantics. The lane never deletes Jira tickets,
 # pull requests or branches: its result file lists them for the orchestrator.

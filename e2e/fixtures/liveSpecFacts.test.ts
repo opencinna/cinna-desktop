@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { extractFacts, inRepo, isFinalRefusal, isLocalServer, leakPlaces, normalizeSite, redactAll, secretForms, withTimeout, type TranscriptTool } from './liveSpecFacts'
+import { createRequire } from 'node:module'
+import { extractFacts, inRepo, isAtlassianAuthorizeUrl, isFinalRefusal, isLocalServer, leakPlaces, normalizeSite, redactAll, redactOAuth, secretForms, withTimeout, type TranscriptTool } from './liveSpecFacts'
 
 const tool = (command: string, result: string | null, stream: string | null = 'stdout'): TranscriptTool => ({ name: 'Bash', command, result, stream })
 const SKILL = '/x/skills/feature-spec/scripts'
@@ -89,5 +90,71 @@ describe('withTimeout', () => {
     await expect(withTimeout(Promise.resolve(3), 1000, 'quick')).resolves.toBe(3)
     await expect(withTimeout(new Promise<number>(() => undefined), 20, 'stuck step')).rejects.toThrow(/stuck step timed out/)
     await expect(withTimeout(Promise.reject(new Error('boom')), 1000, 'x')).rejects.toThrow('boom')
+  })
+})
+
+describe('the MCP variant', () => {
+  const create = (result: string, stream: string | null = 'stdout', input: unknown = { projectKey: 'IHC', summary: 'Cool new feature' }): TranscriptTool =>
+    ({ name: 'createJiraIssue', command: JSON.stringify(input), result, stream, mcp: true })
+  const block = (value: unknown): string => JSON.stringify([{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }])
+  const created = (...tools: TranscriptTool[]): string[] => extractFacts('IHC', tools, []).jiraKeysCreated
+
+  it('takes the created key from what createJiraIssue answered', () => {
+    expect(created(create(block({ id: '1', key: 'IHC-42', fields: { parent: { key: 'IHC-1' } } })))).toEqual(['IHC-42'])
+    expect(created(create(block('Created https://x.atlassian.net/browse/IHC-43'), 'stdout', { description: 'like IHC-7' }))).toEqual(['IHC-43'])
+    expect(created(create(block('IHC-1 and IHC-2')))).toEqual([])
+    expect(created(create(block({ key: 'OTHER-1' })))).toEqual([])
+    expect(created(create(block({ key: 'IHC-44' }), 'stderr'))).toEqual([])
+    expect(created({ ...create(block({ key: 'IHC-45' })), name: 'getJiraIssue' })).toEqual([])
+  })
+
+  it('does not read a connector’s input as a shell command', () => {
+    const facts = extractFacts('IHC', [{ name: 'addCommentToJiraIssue', command: JSON.stringify({ body: 'publish_spec.py --key IHC-9' }), result: 'ok', stream: 'stdout', mcp: true }], [])
+    expect(facts.branches).toEqual([])
+  })
+
+  it('tells the sign-in address from any other, and redacts a failed sign-in', () => {
+    const back = encodeURIComponent('http://127.0.0.1:51234/oauth/callback')
+    expect(isAtlassianAuthorizeUrl(`https://mcp.atlassian.com/v1/authorize?response_type=code&redirect_uri=${back}`)).toBe(true)
+    expect(isAtlassianAuthorizeUrl(`https://atlassian.com.evil.example/authorize?response_type=code&redirect_uri=${back}`)).toBe(false)
+    expect(isAtlassianAuthorizeUrl('https://mcp.atlassian.com/v1/authorize?response_type=code&redirect_uri=https://elsewhere.example')).toBe(false)
+    expect(redactOAuth('x?code=abc&state=def {"access_token":"tok"}')).toBe('x?code=[redacted]&state=[redacted] {"access_token":"[redacted]"}')
+  })
+
+  interface Log { requests: number; calls: Array<{ tool: string; verdict: string }> }
+  const guard = createRequire(import.meta.url)('./atlassianMcpGuard.cjs') as {
+    atlassianToolVerdict(tool: string): string
+    refusedAsk(text: string, connectorTools?: readonly string[]): string | null
+    guardedFetch(real: typeof fetch, log: Log): typeof fetch
+  }
+
+  it('allows the three tools and reads, and refuses every other tool', () => {
+    for (const tool of ['getAccessibleAtlassianResources', 'createJiraIssue', 'addCommentToJiraIssue', 'getTransitionsForJiraIssue', 'searchJiraIssuesUsingJql', 'lookupJiraAccountId', 'atlassianUserInfo', 'search', 'fetch']) expect(guard.atlassianToolVerdict(tool), tool).toBe('allow')
+    for (const tool of ['editJiraIssue', 'transitionJiraIssue', 'deleteJiraIssue', 'createConfluencePage', 'updateConfluencePage', 'addWorklogToJiraIssue', 'getOrCreateThing', 'somethingNew', 'getaway']) expect(guard.atlassianToolVerdict(tool), tool).toBe('refuse')
+  })
+
+  it('denies an ask only for an Atlassian tool that is not allowed', () => {
+    const ask = (action: string): string => `The agent is asking to ${action}\nAllow once\nDeny`
+    expect(guard.refusedAsk(ask('run a command'))).toBeNull()
+    expect(guard.refusedAsk(ask('mcp__cinna__tasks_create'), ['editJiraIssue'])).toBeNull()
+    expect(guard.refusedAsk(ask('mcp__cinna__editJiraIssue'), ['editJiraIssue'])).toBe('editJiraIssue')
+    expect(guard.refusedAsk(ask('mcp__atlassian__createJiraIssue'))).toBeNull()
+    expect(guard.refusedAsk(ask('mcp__claude_ai_Atlassian__createConfluencePage'))).toBe('createConfluencePage')
+  })
+
+  it('answers a refused tool call itself and passes everything else on', async () => {
+    const log: Log = { requests: 0, calls: [] }
+    const sent: string[] = []
+    const guarded = guard.guardedFetch((async (input: unknown, init?: RequestInit) => { sent.push(`${String(input)} ${String(init?.body ?? '')}`); return new Response('ok') }) as typeof fetch, log)
+    const url = 'https://mcp.atlassian.com/v1/mcp'
+    const call = (name: string): RequestInit => ({ method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name } }) })
+    expect(await (await guarded(url, call('editJiraIssue'))).json()).toMatchObject({ id: 3, error: { code: -32000 } })
+    expect(sent).toEqual([])
+    await guarded(url, call('createJiraIssue'))
+    await guarded('https://example.com/mcp', call('editJiraIssue'))
+    await guarded(url, { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token' }) })
+    await expect(guarded(url, { method: 'POST', body: new Blob(['x']) })).rejects.toThrow('refused')
+    expect(sent).toHaveLength(3)
+    expect(log).toEqual({ requests: 4, calls: [{ tool: 'editJiraIssue', verdict: 'refuse' }, { tool: 'createJiraIssue', verdict: 'allow' }, { tool: '(unreadable request)', verdict: 'refuse' }] })
   })
 })
