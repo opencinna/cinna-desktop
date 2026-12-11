@@ -199,7 +199,7 @@ export function createMessageSync(deps: MessageSyncDeps) {
   }
 
   /** What changed in one box since its cursor, ascending; the cursor follows. */
-  async function deltaBox(target: ProfileState, box: MessageBox): Promise<UserMessage[]> {
+  async function deltaBox(target: ProfileState, box: MessageBox): Promise<{ messages: UserMessage[]; cursor: Cursor | null }> {
     const out: UserMessage[] = []
     let cursor = target.cursors[box]
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -215,8 +215,7 @@ export function createMessageSync(deps: MessageSyncDeps) {
       }
       if (answer.data.length < MESSAGE_PAGE_LIMIT) break
     }
-    if (live(target)) target.cursors[box] = cursor
-    return out
+    return { messages: out, cursor }
   }
 
   function waitingIds(target: ProfileState): Set<string> {
@@ -263,9 +262,13 @@ export function createMessageSync(deps: MessageSyncDeps) {
 
   async function runDelta(target: ProfileState): Promise<void> {
     if (!target.loaded) return runFull(target)
-    const inbox = await deltaBox(target, 'inbox')
-    const archived = await deltaBox(target, 'archived')
+    const inboxRead = await deltaBox(target, 'inbox')
+    const archivedRead = await deltaBox(target, 'archived')
     if (!live(target)) return
+    // Cursors move only once both boxes are read, so a failed read loses nothing.
+    target.cursors = { inbox: inboxRead.cursor, archived: archivedRead.cursor }
+    const inbox = inboxRead.messages
+    const archived = archivedRead.messages
     if (inbox.length === 0 && archived.length === 0) return
     const before = waitingIds(target)
     const known = new Set(target.messages.keys())

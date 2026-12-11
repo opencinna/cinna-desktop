@@ -569,7 +569,11 @@ export const delegationService = {
       // another person. The chain's root chat decides, and this session's own chat when it has no chain.
       const openedMessage = [session.chatId, root?.originChatId]
         .some((chatId) => !!chatId && !!visibleChat(profileUserId, chatId)?.openedMessageId)
-      const outside = openedMessage || [parent, root].some((link) => link && isOutsideOrigin(link.originKind))
+      // So does the task this session runs when it came from a message (approval to run it is not approval
+      // to send its content to the cloud), or was made in a chat that had one opened.
+      const messageTask = !!task && (!!task.outsideDigest ||
+        (!!task.createdByChatId && !!visibleChat(profileUserId, task.createdByChatId)?.openedMessageId))
+      const outside = openedMessage || messageTask || [parent, root].some((link) => link && isOutsideOrigin(link.originKind))
       const allowed = target.kind === 'cloud'
         ? !outside && fresh.source.desktop.cloudDelegations === 'auto'
         : localAgentService.get(settingsUserId, target.agentId).desktop.delegations === 'auto'

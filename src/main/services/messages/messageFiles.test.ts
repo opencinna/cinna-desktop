@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkMessageFiles, readMessageFiles } from './messageFiles'
+import { checkMessageFiles, readCheckedFile, readMessageFiles } from './messageFiles'
 import { MESSAGE_LIMITS } from '../../../shared/messages'
 
 let root: string
@@ -88,5 +88,24 @@ describe('the files of messages_send (V10, client side)', () => {
     symlinkSync(join(root, 'outside.txt'), join(agentDir, 'notes.txt'))
     const again = readMessageFiles(agentDir, ['notes.txt'])
     expect(again.ok).toBe(false)
+  })
+
+  it('opens only the file the check saw: a swapped file or a folder turned symlink is refused', () => {
+    const checked = checkMessageFiles(agentDir, ['notes.txt', 'reports/q3/summary.md'])
+    if (!checked.ok) throw new Error(checked.message)
+    const [notes, summary] = checked.files
+    const rootReal = realpathSync(agentDir)
+    expect(readCheckedFile(notes, rootReal, 1000)?.toString()).toBe('notes')
+    // Another file at the same path (a different inode).
+    renameSync(join(agentDir, 'notes.txt'), join(root, 'moved.txt'))
+    writeFileSync(join(agentDir, 'notes.txt'), 'other')
+    expect(readCheckedFile(notes, rootReal, 1000)).toBeNull()
+    // The parent folder swapped for a symlink to a folder outside, holding a file of the same name.
+    mkdirSync(join(root, 'elsewhere'))
+    renameSync(join(agentDir, 'reports'), join(root, 'reports-away'))
+    renameSync(join(root, 'reports-away', 'q3'), join(root, 'elsewhere', 'q3'))
+    symlinkSync(join(root, 'elsewhere'), join(agentDir, 'reports'))
+    const outside = lstatSync(join(root, 'elsewhere', 'q3', 'summary.md'))
+    expect(readCheckedFile({ abs: summary.abs, dev: outside.dev, ino: outside.ino }, rootReal, 1000)).toBeNull()
   })
 })

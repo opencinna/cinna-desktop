@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { RunEvent } from '../../../shared/runEvents'
 import type { MessageRecipient } from '../../../shared/messages'
 import { CinnaApiError } from '../../errors'
-import { createMessageApprovals, messageApprovalInboxHook } from './messageApprovals'
+import { createMessageApprovals, messageApprovalInboxHook, SEND_STILL_IN_PROGRESS } from './messageApprovals'
 import { MessageToolProvider, MESSAGE_SENTENCES } from './messageToolProvider'
 import type { SendAnswer } from './messageSend'
 
@@ -41,13 +41,13 @@ function parse(body: { data: Buffer; contentType: string }): Posted {
   return posted
 }
 
-function setup(opts: { supported?: boolean; opened?: string | null; people?: MessageRecipient[]; answers?: Array<SendAnswer | Error>; timeoutMs?: number } = {}) {
+function setup(opts: { supported?: boolean; opened?: string | null; people?: MessageRecipient[]; answers?: Array<SendAnswer | Error>; timeoutMs?: number; uploadGraceMs?: number; hold?: Promise<unknown> } = {}) {
   const posts: Posted[] = []
   const searches: string[] = []
   const origins: unknown[] = []
   const events: unknown[] = []
   const answers = [...(opts.answers ?? [])]
-  const approvals = createMessageApprovals({ publishEvent: (channel, payload) => events.push({ channel, payload }), timeoutMs: opts.timeoutMs })
+  const approvals = createMessageApprovals({ publishEvent: (channel, payload) => events.push({ channel, payload }), timeoutMs: opts.timeoutMs, uploadGraceMs: opts.uploadGraceMs })
   let refs = 0
   const provider = new MessageToolProvider(session, {
     validate: () => ({ agentName: 'Analyst', agentDir }),
@@ -60,6 +60,7 @@ function setup(opts: { supported?: boolean; opened?: string | null; people?: Mes
     messageSender: async () => ({ ok: true, sender: { id: ann.id, name: 'Ann Lee', email: ann.email } }),
     post: async (_profile, body) => {
       posts.push(parse(body))
+      if (opts.hold) await opts.hold
       const next = answers.shift() ?? { status: 201, body: { id: 'm-new', thread_id: 't-1', recipient: { name: 'Ann Lee', email: 'ann@x.com' } } }
       if (next instanceof Error) throw next
       return next
@@ -210,6 +211,17 @@ describe('messages_send: the approval (D2)', () => {
     expect(await result).toEqual({ isError: false, content: { status: 'failed', message: MESSAGE_SENTENCES.cancelled } })
     expect(runEvents.at(-1)).toEqual({ type: 'input_resolved', requestId: 'msg_tc1', resolution: { kind: 'rejected' } })
     expect(stopped.posts).toEqual([])
+  })
+
+  it('never says nothing was sent when the grace runs out with an upload still in flight', async () => {
+    const ctx = setup({ hold: new Promise(() => {}), uploadGraceMs: 20 })
+    const controller = new AbortController()
+    const { result } = call(ctx.provider, message, { signal: controller.signal })
+    await opened(ctx)
+    void ctx.approvals.answer('p1', 'msg_tc1', 'send')
+    await vi.waitFor(() => expect(ctx.posts).toHaveLength(1))
+    controller.abort()
+    expect(await result).toEqual({ isError: false, content: { status: 'failed', message: SEND_STILL_IN_PROGRESS } })
   })
 
   it('waits for someone to be picked when `to` is ambiguous', async () => {

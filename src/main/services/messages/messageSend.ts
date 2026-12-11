@@ -150,5 +150,8 @@ export function messageSendError(answer: SendAnswer, recipientName?: string): { 
 }
 
 /** The network or session failure of a send, as a sentence. */
+/** A message upload that has not answered in this long is abandoned; the card stays open and a retry reuses its client_ref. */
+export const MESSAGE_POST_TIMEOUT_MS = 100_000
+
 export const SEND_UNREACHABLE = 'Couldn’t reach Cinna; check the connection and send again.'
 export const SEND_REAUTH = 'Sign in to Cinna again, then send.'

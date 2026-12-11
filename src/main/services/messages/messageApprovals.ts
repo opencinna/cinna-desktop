@@ -77,6 +77,9 @@ export interface MessageApprovalsDeps {
 
 const UPLOAD_GRACE_MS = 2 * 60_000
 
+/** What the agent is told when the grace ran out with an upload still in flight: it may have gone. */
+export const SEND_STILL_IN_PROGRESS = 'The send was still in progress when the turn stopped, so it may have reached them; check Messages in the Inbox before sending again.'
+
 const BUSY = 'This message is already being sent.'
 
 const fail = (code: MessageFailureCode, message: string): MessageApprovalAnswer => ({ ok: false, code, message })
@@ -150,7 +153,8 @@ export function createMessageApprovals(deps: MessageApprovalsDeps) {
           if (entry?.summary.busy) {
             if (!entry.deferred) {
               entry.deferred = outcome
-              const grace = setTimeout(() => finish(outcome), deps.uploadGraceMs ?? UPLOAD_GRACE_MS)
+              // Still uploading when the grace ends: the message may have gone, so never say it did not.
+              const grace = setTimeout(() => finish({ kind: 'failed', sentence: SEND_STILL_IN_PROGRESS }), deps.uploadGraceMs ?? UPLOAD_GRACE_MS)
               grace.unref?.()
             }
             return

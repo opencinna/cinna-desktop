@@ -775,6 +775,18 @@ describe('a conversation taking a task on itself (session-owned)', () => {
     expect(taskRepo.getById(USER, assigned.id)).toMatchObject({ chatId: kit.chatId, sessionOwned: true, status: 'blocked', handoffNote: 'Need input\n\nQuestion: Which branch?' })
   })
 
+  it('refuses to bind a task made from a message until the person approved it, and keeps listing it', async () => {
+    const fromMessage = taskRepo.create(USER, { title: 'From a message', goal: 'x', assigneeAgentId: 'kit-1', outsideDigest: 'digest-1' })
+    const kit = session('kit-1')
+    await expect(taskToolService.tasksReport(kit, { ref: fromMessage.id, status: 'in_progress', summary: 'On it' }))
+      .rejects.toThrow('This task came from a message. Approve it in the Inbox to run it.')
+    expect(taskRepo.getById(USER, fromMessage.id)).toMatchObject({ chatId: null, sessionOwned: false, status: 'new' })
+    expect(JSON.stringify(await taskToolService.tasksGet(kit, { ref: fromMessage.id }))).toContain('From a message')
+    taskRepo.setTrustedDigest(USER, fromMessage.id, 'digest-1')
+    await taskToolService.tasksReport(kit, { ref: fromMessage.id, status: 'in_progress', summary: 'On it' })
+    expect(taskRepo.getById(USER, fromMessage.id)).toMatchObject({ chatId: kit.chatId, status: 'in_progress' })
+  })
+
   it('assigns an unassigned task it created to the caller on bind', async () => {
     const mine = taskService.create(USER, { title: 'Unassigned', goal: 'x', createdByAgentId: 'kit-1' })
     const kit = session('kit-1')

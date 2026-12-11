@@ -426,7 +426,7 @@ async function bindToChat(session: DelegationSession, taskId: string, attach: bo
   // The one await, before every check: from here to the write nothing yields,
   // so a dispatcher flight, a delegation, a runtime or an ask that arrived
   // while the call waited is seen.
-  const { taskService } = await import('./taskService')
+  const { taskService, hasUntrustedContent, outsideContentRefusal } = await import('./taskService')
   const { profileUserId, settingsUserId } = session.scope
   // A settled task the chat had (a lazy one an ask made, one it reported done)
   // is history: the new one becomes the chat's (`getByChatId` prefers it). A
@@ -439,6 +439,9 @@ async function bindToChat(session: DelegationSession, taskId: string, attach: bo
   if (sessionOwned(row) || (row.chatId && row.chatId !== session.chatId)) fail(boundElsewhere(row.id))
   if (row.status !== 'new' && row.status !== 'open') fail(noLongerWaiting(row.id))
   if (attach && !attachable(session, row)) fail(noLongerWaiting(row.id))
+  // Only a folder task's file is exempt from the approval (its file is the user's own).
+  // A task made from a received message runs only once the person approved it in the Inbox.
+  if (!row.localFile && hasUntrustedContent(row)) fail(outsideContentRefusal({ file: null }))
   const assignee = { kind: parseTaskAssigneeKind(row.assigneeKind), agentId: row.assigneeAgentId, name: row.assigneeName }
   const assigns = !row.assigneeAgentId
   if (assigns) {
@@ -447,7 +450,7 @@ async function bindToChat(session: DelegationSession, taskId: string, attach: bo
   // Before the start, so the start's write (the one sync pushes) carries it.
   taskRepo.setSessionOwned(profileUserId, row.id, true)
   try {
-    plain(() => taskService.start(profileUserId, row.id, { chatId: session.chatId, allowOutsideContent: true }))
+    plain(() => taskService.start(profileUserId, row.id, { chatId: session.chatId, allowOutsideContent: !!row.localFile }))
   } catch (error) {
     taskRepo.setSessionOwned(profileUserId, row.id, false)
     if (assigns) {

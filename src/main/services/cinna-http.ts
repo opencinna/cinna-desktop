@@ -304,6 +304,8 @@ export async function cinnaSend(
   opts.signal?.throwIfAborted()
   if (cinnaSessionGeneration(userId) !== generation || resolveBaseUrl(userId) !== baseUrl) throw new CinnaSessionChanged()
   const url = `${baseUrl}${path}`
+  // Logged without its query string: a search term is the person's, not a log line's.
+  const logUrl = `${baseUrl}${path.split('?')[0]}`
   const headers: Record<string, string> = { ...(opts.headers ?? {}), Authorization: authHeader, Accept: 'application/json' }
   let body: BodyInit | undefined
   if (opts.bytes) {
@@ -319,12 +321,12 @@ export async function cinnaSend(
     response = await runtimeHost.http.fetch(url, { method: opts.method, headers, body, cache: 'no-store', ...(opts.signal ? { signal: opts.signal } : {}) })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    logger.error('network error', { userId, url, method: opts.method, error: msg, durationMs: Date.now() - started })
+    logger.error('network error', { userId, url: logUrl, method: opts.method, error: msg, durationMs: Date.now() - started })
     throw new CinnaApiError('request_failed', msg)
   }
   const text = await response.text().catch(() => '')
   if (!response.ok && response.status !== 304) {
-    logger.warn('request refused', { userId, url, method: opts.method, status: response.status, durationMs: Date.now() - started })
+    logger.warn('request refused', { userId, url: logUrl, method: opts.method, status: response.status, durationMs: Date.now() - started })
   }
   if (response.status === 401) {
     throw new CinnaApiError('reauth_required', `Cinna ${response.status}`, String(response.status), response.status)

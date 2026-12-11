@@ -4,7 +4,7 @@ import { encodeTaskTarget, type TaskTargetRef } from '../../shared/taskTargets'
 
 const world = vi.hoisted(() => ({
   rows: new Map<string, DelegationRow>(), tasks: new Map<string, any>(), requests: new Map<string, any>(), parent: null as DelegationRow | null,
-  task: null as { id: string } | null, active: 'profile', ownCreated: 0, handover: undefined as { id: string; taskId: string } | undefined, sourceAuto: false, targetAuto: false,
+  task: null as { id: string; outsideDigest?: string | null; trustedDigest?: string | null; createdByChatId?: string | null } | null, active: 'profile', ownCreated: 0, handover: undefined as { id: string; taskId: string } | undefined, sourceAuto: false, targetAuto: false,
   briefs: new Set<string>(), chatCreate: vi.fn((..._args: unknown[]) => ({ id: 'gate-chat' })), start: vi.fn(), cloud: vi.fn(), result: vi.fn(), scan: vi.fn(), file: vi.fn(), permission: vi.fn(), refusal: null as string | null,
   opened: new Map<string, string>()
 }))
@@ -186,6 +186,22 @@ describe('delegation bus session authority and gates', () => {
     expect(deeper.state).toBe('gated')
     // Without the opened message the grant applies.
     world.opened.clear()
+    await delegationService.create(session, { ...input, ...cloud, id: 'plain', execution: 'auto' })
+    expect(world.cloud).toHaveBeenCalledTimes(1)
+  })
+  it('asks before a cloud request from work made from a message, approved or not, or made in a chat that had one opened', async () => {
+    world.sourceAuto = true
+    const cloud = { target: { kind: 'cloud', agentId: 'cloud-agent', adapter: 'remote' } }
+    world.task = { id: 'msg-task', outsideDigest: 'digest-1', trustedDigest: 'digest-1', createdByChatId: null }
+    const fromMessage = await delegationService.create(session, { ...input, ...cloud, execution: 'auto' }) as { state: string }
+    expect(fromMessage.state).toBe('gated')
+    world.opened.set('maker-chat', 'message-1')
+    world.task = { id: 'made-task', outsideDigest: null, createdByChatId: 'maker-chat' }
+    const madeFrom = await delegationService.create(session, { ...input, ...cloud, id: 'made', execution: 'auto' }) as { state: string }
+    expect(madeFrom.state).toBe('gated')
+    expect(world.cloud).not.toHaveBeenCalled()
+    world.opened.clear()
+    world.task = { id: 'plain-task', outsideDigest: null, createdByChatId: 'maker-chat' }
     await delegationService.create(session, { ...input, ...cloud, id: 'plain', execution: 'auto' })
     expect(world.cloud).toHaveBeenCalledTimes(1)
   })

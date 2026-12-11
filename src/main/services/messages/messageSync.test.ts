@@ -118,6 +118,29 @@ describe('messageSync', () => {
     expect(t.queries.splice(0)[0]).toMatchObject({ box: 'inbox', updatedSince: '2026-12-11T13:00:00Z', updatedSinceId: 'n1' })
   })
 
+  it('keeps both cursors and the messages when the archived read of a delta fails', async () => {
+    const t = setup({ warn: () => {} })
+    t.sync.follow('p1')
+    await flush()
+    t.deltas.inbox = [raw('n1', { updated_at: '2026-12-11T13:00:00Z' })]
+    const list = t.deps.list as ReturnType<typeof vi.fn>
+    const real = list.getMockImplementation()! as (profile: string, query: MessageListQuery) => Promise<unknown>
+    let failArchived = true
+    list.mockImplementation(async (profile: string, query: MessageListQuery) => {
+      if (failArchived && query.box === 'archived' && query.updatedSince) throw new Error('boom')
+      return real(profile, query)
+    })
+    await t.sync.refresh('p1')
+    expect(t.sync.waiting('p1')).toEqual([])
+    // The inbox delta is gone from the fake after one read; the retry must not need it from the cursor.
+    t.deltas.inbox = [raw('n1', { updated_at: '2026-12-11T13:00:00Z' })]
+    failArchived = false
+    t.queries.splice(0)
+    await t.sync.refresh('p1')
+    expect(t.queries[0]).toMatchObject({ box: 'inbox', updatedSince: EPOCH_CURSOR })
+    expect(t.sync.waiting('p1').map((m) => m.id)).toEqual(['n1'])
+  })
+
   it('merges a message that moved to the archived box, and reads the full list again on user_message_updated (deletions)', async () => {
     const t = setup()
     t.boxes.inbox = [raw('m1'), raw('m2')]

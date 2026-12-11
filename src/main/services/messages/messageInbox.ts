@@ -115,7 +115,7 @@ export const messageActions = createMessageActions({
   },
   setOpenedMessageId: (profileId, chatId, messageId) => {
     const chat = visibleChat(profileId, chatId)
-    if (chat) chatRepo.setOpenedMessageId(chat.userId, chatId, messageId)
+    if (!chat || !chatRepo.setOpenedMessageId(chat.userId, chatId, messageId)) throw new Error('The chat was not found.')
   },
   createTask: async (profileId, input) => {
     const { taskAuthoringService } = await import('../taskAuthoringService')

@@ -22,6 +22,9 @@ export interface CheckedMessageFile {
   path: string
   abs: string
   size: number
+  /** The device and inode the check saw; the read must open the same file. */
+  dev: number
+  ino: number
 }
 
 export type MessageFilesCheck = { ok: true; files: CheckedMessageFile[] } | { ok: false; message: string }
@@ -114,11 +117,12 @@ function checkOne(root: string, raw: unknown): { ok: true; file: CheckedMessageF
   if (isSecretFile(rel)) {
     return { ok: false, message: `${name} is a secret file, which is never sent. Nothing was sent; leave it out.` }
   }
-  const size = lstatSync(abs).size
+  const final = lstatSync(abs)
+  const size = final.size
   if (size > MESSAGE_LIMITS.fileBytes) {
     return { ok: false, message: `${name} is larger than ${formatMiB(MESSAGE_LIMITS.fileBytes)}, the most one file may be. Nothing was sent; attach a smaller file.` }
   }
-  return { ok: true, file: { path: rel, abs, size } }
+  return { ok: true, file: { path: rel, abs, size, dev: final.dev, ino: final.ino } }
 }
 
 /**
@@ -130,24 +134,36 @@ export function readMessageFiles(agentDir: string, paths: string[]): { ok: true;
   const checked = checkMessageFiles(agentDir, paths)
   if (!checked.ok) return checked
   const out: Array<{ path: string; data: Buffer }> = []
+  let root: string
+  try {
+    root = realpathSync(agentDir)
+  } catch {
+    return { ok: false, message: 'Your workspace folder could not be read. Nothing was sent.' }
+  }
   for (const file of checked.files) {
-    const data = readNoFollow(file.abs, MESSAGE_LIMITS.fileBytes)
+    const data = readCheckedFile(file, root, MESSAGE_LIMITS.fileBytes)
     if (!data) return { ok: false, message: `\`${file.path}\` changed or could not be read; nothing was sent.` }
     out.push({ path: file.path, data })
   }
   return { ok: true, files: out }
 }
 
-function readNoFollow(abs: string, maxBytes: number): Buffer | null {
+/**
+ * Open the file the check saw: never through a symlink, without blocking on a
+ * pipe swapped in, the same device and inode, and still inside the folder once
+ * its parents are resolved (a folder swapped for a symlink since the check).
+ */
+export function readCheckedFile(file: Pick<CheckedMessageFile, 'abs' | 'dev' | 'ino'>, root: string, maxBytes: number): Buffer | null {
   let fd: number
   try {
-    fd = openSync(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    fd = openSync(file.abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
   } catch {
     return null
   }
   try {
     const info = fstatSync(fd)
-    if (!info.isFile() || info.size > maxBytes) return null
+    if (!info.isFile() || info.size > maxBytes || info.dev !== file.dev || info.ino !== file.ino) return null
+    if (!isWithin(root, realpathSync(file.abs))) return null
     const buffer = Buffer.alloc(info.size)
     let offset = 0
     while (offset < buffer.length) {

@@ -113,6 +113,12 @@ describe('Open with agent', () => {
     expect(t.deps.sync.apply).toHaveBeenCalled()
   })
 
+  it('fails the whole action, with nothing attached, when the chat cannot be marked as opened from the message', async () => {
+    const t = setup({ setOpenedMessageId: () => { throw new Error('The chat was not found.') } })
+    expect(await t.actions.openWithAgent('p1', { messageId: 'm1', agentId: 'agent-a' })).toEqual({ ok: false, message: 'The chat couldn’t be prepared for this message.' })
+    expect(t.ingested).toEqual([])
+  })
+
   it('uses one of the agent’s chats, and refuses a chat or agent that is not one of these', async () => {
     const t = setup()
     expect(await t.actions.openWithAgent('p1', { messageId: 'm1', agentId: 'agent-a', chatId: 'chat-old' })).toMatchObject({ ok: true, chatId: 'chat-old' })

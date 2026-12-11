@@ -4,7 +4,12 @@ import { cinnaSend } from '../cinna-http'
 import { validateSession } from '../delegationService'
 import { messageApprovals, messagesSupport, searchMessageRecipients } from './messageService'
 import { MessageToolProvider, type MessageToolSession } from './messageToolProvider'
-import { MESSAGES_PATH } from './messageSend'
+import { MESSAGES_PATH, MESSAGE_POST_TIMEOUT_MS } from './messageSend'
+
+/** The multipart POST, abandoned after {@link MESSAGE_POST_TIMEOUT_MS} (a retry reuses its client_ref, which core treats as idempotent). */
+export function postMessage(profile: string, body: { data: Buffer; contentType: string }) {
+  return cinnaSend(profile, MESSAGES_PATH, { method: 'POST', bytes: body, signal: AbortSignal.timeout(MESSAGE_POST_TIMEOUT_MS) })
+}
 
 /**
  * The agent's `messages_send` for a folder agent's own session, or null while
@@ -29,7 +34,7 @@ export function messageToolProviderFor(session: MessageToolSession): MessageTool
       if (typeof sender.id !== 'string' || typeof sender.email !== 'string') return { ok: false, message: 'Cinna answered with something that is not a message.' }
       return { ok: true, sender: { id: sender.id, email: sender.email, name: typeof sender.name === 'string' ? sender.name : sender.email } }
     },
-    post: (profile, body) => cinnaSend(profile, MESSAGES_PATH, { method: 'POST', bytes: body }),
+    post: postMessage,
     recordOrigin: (profile, input) => userMessageOriginRepo.record(profile, input),
     approvals: messageApprovals
   })

@@ -343,16 +343,20 @@ export function createMessageActions(deps: MessageActionsDeps) {
         warn('a chat for a message could not be created', { error: error instanceof Error ? error.message : String(error) })
         return { ok: false, message: 'The chat couldn’t be started.' }
       }
+      // Marked before anything is attached, and fail-closed: a chat not marked would keep the standing
+      // cloud grant for work that came from another person. An earlier opened_message_id of an existing
+      // chat is overwritten on purpose: the latest message opened in it is the one that counts.
+      try {
+        deps.setOpenedMessageId(profile, chatId, message.id)
+      } catch (error) {
+        warn('a chat could not be marked as opened from a message', { error: error instanceof Error ? error.message : String(error) })
+        return { ok: false, message: 'The chat couldn’t be prepared for this message.' }
+      }
       let attachments: MessageAttachment[]
       try {
         attachments = await deps.ingest(profile, chatId, items)
       } catch (error) {
         return { ok: false, message: error instanceof Error && error.message ? error.message : 'The message couldn’t be attached.' }
-      }
-      try {
-        deps.setOpenedMessageId(profile, chatId, message.id)
-      } catch (error) {
-        warn('a chat could not be marked as opened from a message', { error: error instanceof Error ? error.message : String(error) })
       }
       // Handled on core; a failure here leaves it waiting, which the person can still settle.
       const handled = await patch(profile, message.id, { handled: true })
