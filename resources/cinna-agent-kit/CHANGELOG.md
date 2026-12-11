@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `1af4cf86dcb54903`.
+Your current kit is version `bb94377d18c29b82`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,26 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.42.0 — messages to another person
+
+Additive, Cinna Desktop only. Every 1.x folder stays valid, and nothing in it
+changes.
+
+### Added
+
+- **`protocols/messages.schema.json`** (`kit.json` → `protocols.messages`): one
+  tool, `messages_send {to, title, summary, body, files?}`, on the `cinna`
+  server. It sends a message with files to another person on the same Cinna, and
+  only when the user explicitly asks. Every call waits for the user's approval,
+  and there is no tool to list or read messages. Cloud agents don't have it.
+
+### Hosts
+
+- Cinna Desktop registers `messages_send` where the signed-in Cinna advertises
+  `messages: 1` in `/.well-known/cinna-desktop`.
+- `reply_to` is not in the tool's `inputSchema`. Add it from
+  `x-conditional-properties` only in a chat where a message was opened.
 
 ## 1.41.0 — GitHub access for cloud agents
 
