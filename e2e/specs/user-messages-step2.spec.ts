@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Locator, Page } from '@playwright/test'
 import { test, expect, type CinnaApp } from '../fixtures/app'
 import { openCinnaNotice } from '../fixtures/cinnaNotice'
@@ -25,6 +26,12 @@ import { BOB, DANA_LEE, DANA_LOPEZ, fakeUserMessagesCore, type FakeUserMessagesC
  * - W4 Open with agent and Make a task for a cloud agent;
  * - W5 a reply to a message sent from a cloud session links to the chat bound
  *   to that session;
+ * - a Send that finds the draft expired: the settled line with core's reason,
+ *   the `[Cinna]` expired row once, and no agent turn;
+ * - Open with agent refused with `outside_content_unapproved`: a sentence, no
+ *   chat, the message stays waiting;
+ * - a draft's files open (are saved) from the chat card and the To approve row
+ *   before any answer, byte for byte, and a failed download closes nothing;
  * - W8 a core that advertises `messages: 1`: no card, no draft request, the
  *   step-1 Inbox as before.
  *
@@ -43,13 +50,16 @@ import { BOB, DANA_LEE, DANA_LOPEZ, fakeUserMessagesCore, type FakeUserMessagesC
  *
  * That core really mints these shapes (the integration spec reads a real
  * draft from the CLI route: `user-messages-integration.spec.ts`), W3/W6/W7/W9
- * (core, CLI and mobile), expiry, a restart in the middle of the follow-up,
- * the OS notification.
+ * (core, CLI and mobile), core's own expiry sweeper, a restart in the middle
+ * of the follow-up, the OS notification, the native save dialog (answered by
+ * the test) and the Finder reveal (recorded, not performed).
  */
 
 const AGENT = 'Cloud Courier'
 const PROMPT = 'Send Bob the plan.'
 const SHOTS = '/tmp/cinna-live/shots/user-messages'
+/** Gitignored, and unlike `test-results/` not wiped by the next run. */
+const KEPT_SHOTS = fileURLToPath(new URL('../../drafts/user_messages/', import.meta.url))
 
 async function shot(page: Page, file: string): Promise<void> {
   mkdirSync(SHOTS, { recursive: true })
@@ -95,6 +105,36 @@ function inboxCard(page: Page, sender: string, title: string): Locator {
 async function openInbox(page: Page): Promise<void> {
   await page.getByRole('button', { name: /^Inbox/ }).click()
   await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible()
+}
+
+/**
+ * The native save dialog answers `<sandbox home>/Downloads/<its default name>`
+ * and the Finder reveal is only recorded. Answers that folder and what was asked.
+ */
+async function stubSaveDialog(cinna: CinnaApp): Promise<{ folder: string; calls: () => Promise<{ asked: string[]; revealed: string[] }> }> {
+  const folder = join(cinna.sandbox.home, 'Downloads')
+  mkdirSync(folder, { recursive: true })
+  await cinna.electronApp.evaluate(({ dialog, shell }, target) => {
+    const seen = { asked: [] as string[], revealed: [] as string[] }
+    ;(globalThis as { __saves?: typeof seen }).__saves = seen
+    dialog.showSaveDialog = (async (...args: unknown[]) => {
+      const options = args.at(-1) as { defaultPath?: string }
+      const name = (options.defaultPath ?? 'file').split('/').pop()!
+      seen.asked.push(name)
+      return { canceled: false, filePath: `${target}/${name}` }
+    }) as typeof dialog.showSaveDialog
+    shell.showItemInFolder = (path: string) => { seen.revealed.push(path) }
+  }, folder)
+  return { folder, calls: () => cinna.electronApp.evaluate(() => (globalThis as unknown as { __saves: { asked: string[]; revealed: string[] } }).__saves) }
+}
+
+const bytesAt = (path: string): Buffer | null => (existsSync(path) ? readFileSync(path) : null)
+
+async function keep(page: Page, target: Locator, file: string): Promise<void> {
+  mkdirSync(KEPT_SHOTS, { recursive: true })
+  await target.scrollIntoViewIfNeeded()
+  await page.mouse.move(0, 0)
+  await target.screenshot({ path: join(KEPT_SHOTS, file), animations: 'disabled' })
 }
 
 const PLAN_DRAFT = { title: 'The Q3 plan', to: 'Bob', summary: 'Please review the Q3 plan before Friday.', body: 'Goal: review. Next: Bob reviews.', files: [{ name: 'plan.md', text: '# Plan\n' }, { name: 'notes.txt', text: 'Rollback.\n' }] }
@@ -273,6 +313,171 @@ test('W1 a 409 draft_changed keeps the card with core’s version and a sentence
     expect(core.draftSends.map((send) => send.status)).toEqual([409, 201])
     expect(core.draftSends[1].payload.client_ref).toBe(core.draftSends[0].payload.client_ref)
     expect([...core.messages.values()]).toHaveLength(1)
+  } finally {
+    await core.close()
+  }
+})
+
+test('W1 a Send that finds the draft expired settles the card with the reason; core’s [Cinna] expired row lands once and no agent turn follows', async ({ cinna }) => {
+  test.setTimeout(180_000)
+  const core = await fakeUserMessagesCore({ messages: true, level: 2, cloudAgents: [AGENT] })
+  try {
+    await arrange(cinna, core)
+    const page = cinna.page
+    const { sessionId } = await chatWithAgent(cinna, core, { text: 'I prepared the plan for Bob.', drafts: [PLAN_DRAFT] })
+    const draft = [...core.drafts.values()][0]
+    const draftCard = card(page, PLAN_DRAFT.title)
+    await expect(draftCard).toBeVisible({ timeout: 30_000 })
+    await expect.poll(() => core.sockets.length, { timeout: 30_000 }).toBeGreaterThan(0)
+    const collectedBefore = core.cloud.calls.filter((call) => call.method === 'tasks/get').length
+
+    core.flags.expireOnSend.add(draft.id)
+    await draftCard.getByTestId('message-send').click()
+    await expect(page.getByTestId('message-draft-status')).toHaveText(`Expired unsent: ${PLAN_DRAFT.title}`)
+    await expect(page.getByTestId('message-draft-note')).toHaveText('This message expired after 7 days; nothing was sent.')
+    await expect(page.getByTestId('message-draft-card')).toHaveCount(0)
+    expect(core.draftSends.map((send) => send.status)).toEqual([409])
+    expect([...core.messages.values()]).toEqual([])
+    await expect(page.getByRole('button', { name: 'Inbox', exact: true })).toBeVisible()
+
+    const line = await openCinnaNotice(page, 'message_draft:expired')
+    await expect(line).toContainText('Told the agent: it expired unsent.')
+    expect(core.cloud.calls.filter((call) => call.method === 'tasks/get' && call.sessionId === sessionId).length).toBeGreaterThan(collectedBefore)
+
+    // Core announces it once more (and the action here already did): still one notice, and the agent is asked nothing.
+    core.emit('user_message_draft_updated', { draft_id: draft.id, session_id: sessionId, status: 'expired' })
+    await page.evaluate(() => window.api.messages.refresh())
+    const chatId = (await page.evaluate(() => window.api.chat.list()))[0].id
+    const roles = (): Promise<string[]> => page.evaluate(async (id) => (await window.api.chat.get(id))!.messages.map((message) => message.role), chatId)
+    await expect.poll(roles).toEqual(['user', 'assistant', 'system'])
+    await expect(page.locator('[data-cinna-notice="message_draft:expired"]')).toHaveCount(1)
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+    expect(core.cloud.calls.filter((call) => call.method === 'message/stream')).toHaveLength(1)
+    await expect(page.getByTestId('message-draft-status')).toHaveText(`Expired unsent: ${PLAN_DRAFT.title}`)
+    await shot(page, 'step2-9-draft-expired.png')
+  } finally {
+    await core.close()
+  }
+})
+
+test('W1 a draft’s files open from the chat card before any answer: the save dialog, the bytes on disk; a failed download closes nothing', async ({ cinna }) => {
+  test.setTimeout(180_000)
+  const core = await fakeUserMessagesCore({ messages: true, level: 2, cloudAgents: [AGENT] })
+  try {
+    await arrange(cinna, core)
+    const page = cinna.page
+    const binary = Buffer.from([0x89, 0x50, 0x00, 0xff, 0xfe, 0x0d, 0x0a, 0x00])
+    const files = [{ name: 'plan.md', text: '# Plan — é\n' }, { name: 'figures.bin', data: binary }]
+    await chatWithAgent(cinna, core, { text: 'I prepared the plan for Bob.', drafts: [{ ...PLAN_DRAFT, files }] })
+    const draft = [...core.drafts.values()][0]
+    const draftCard = card(page, PLAN_DRAFT.title)
+    await expect(draftCard).toBeVisible({ timeout: 30_000 })
+    const open = draftCard.getByTestId('message-draft-file-open')
+    await expect(open).toHaveText([/^plan\.md/, /^figures\.bin/])
+    await expect(open.first()).toHaveAccessibleName('Save plan.md')
+    const saves = await stubSaveDialog(cinna)
+    await keep(page, draftCard, 'draft-card-files.png')
+
+    for (const [index, file] of draft.files.entries()) {
+      await open.nth(index).click()
+      await expect.poll(() => bytesAt(join(saves.folder, file.name))?.equals(file.data) ?? null).toBe(true)
+      expect(core.requests).toContain(`GET /api/v1/messages/drafts/${draft.id}/files/${file.id}`)
+    }
+    expect((await saves.calls()).asked).toEqual(['plan.md', 'figures.bin'])
+    expect((await saves.calls()).revealed.map((path) => basename(path))).toEqual(['plan.md', 'figures.bin'])
+    await expect(draftCard.getByTestId('message-file-busy')).toHaveCount(0)
+    await expect(draftCard.getByTestId('message-file-error')).toHaveCount(0)
+
+    await test.step('a failed download is a sentence by the files; the card and its buttons stay', async () => {
+      const sendOffset = async (): Promise<number> => (await draftCard.getByTestId('message-send').boundingBox())!.y - (await draftCard.boundingBox())!.y
+      const before = await sendOffset()
+      core.flags.draftFileFailure = 500
+      await open.first().click()
+      await expect(draftCard.getByTestId('message-file-error')).toHaveText('plan.md: Couldn’t reach Cinna; check the connection and try again.')
+      // Under the buttons: they stay where they were.
+      expect(await sendOffset()).toBeCloseTo(before, 0)
+      await expect(draftCard).toBeVisible()
+      await expect(open).toHaveCount(2)
+      await expect(draftCard.getByTestId('message-send')).toBeEnabled()
+      await expect(draftCard.getByTestId('message-error')).toHaveCount(0)
+      expect((await saves.calls()).asked).toHaveLength(2)
+      await shot(page, 'step2-10-draft-file-error.png')
+    })
+
+    // Looking at files sent nothing and answered nothing; the card still sends.
+    expect(core.draftSends).toEqual([])
+    expect(core.draftDeclines).toEqual([])
+    expect(core.draftPatches).toEqual([])
+    await open.first().click()
+    await expect(draftCard.getByTestId('message-file-error')).toHaveCount(0)
+    await draftCard.getByTestId('message-send').click()
+    await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to Bob Baker: ${PLAN_DRAFT.title}`)
+  } finally {
+    await core.close()
+  }
+})
+
+test('W2 a To approve row’s files open from the Inbox, and a failed download leaves the row waiting', async ({ cinna }) => {
+  test.setTimeout(180_000)
+  const core = await fakeUserMessagesCore({ messages: true, level: 2, cloudAgents: [AGENT] })
+  try {
+    const draft = core.addDraft({ title: 'Weekly numbers', agent: core.cloud.agents[0], sessionId: randomUUID(), sourceLabel: 'Weekly numbers schedule', files: [{ name: 'numbers.csv', text: 'week,revenue\n49,120\n' }] })
+    await arrange(cinna, core)
+    const page = cinna.page
+    await expect(page.getByRole('button', { name: 'Inbox — 1 waiting', exact: true })).toBeVisible({ timeout: 30_000 })
+    await openInbox(page)
+    const row = page.getByTestId('inbox-draft-row')
+    const open = row.getByTestId('message-draft-file-open')
+    await expect(open).toHaveText([/^numbers\.csv/])
+    await expect(open).toHaveAccessibleName('Save numbers.csv')
+    const saves = await stubSaveDialog(cinna)
+
+    await open.click()
+    await expect.poll(() => bytesAt(join(saves.folder, 'numbers.csv'))?.toString('utf8') ?? null).toBe('week,revenue\n49,120\n')
+    expect(core.requests).toContain(`GET /api/v1/messages/drafts/${draft.id}/files/${draft.files[0].id}`)
+    await keep(page, row, 'inbox-row-files.png')
+
+    core.flags.draftFileFailure = 500
+    await open.click()
+    await expect(row.getByTestId('message-file-error')).toHaveText('numbers.csv: Couldn’t reach Cinna; check the connection and try again.')
+    await expect(row.getByTestId('message-draft-card')).toBeVisible()
+    await expect(row.getByTestId('message-send')).toBeEnabled()
+    await expect(page.getByRole('button', { name: 'Inbox — 1 waiting', exact: true })).toBeVisible()
+    expect((await saves.calls()).asked).toEqual(['numbers.csv'])
+    expect(core.draftSends).toEqual([])
+    expect(core.draftDeclines).toEqual([])
+  } finally {
+    await core.close()
+  }
+})
+
+test('W4 an Open with agent refused as outside_content_unapproved says so, closes nothing and gives no chat the files', async ({ cinna }) => {
+  test.setTimeout(180_000)
+  const core = await fakeUserMessagesCore({ messages: true, level: 2, cloudAgents: [AGENT] })
+  try {
+    const message = core.add({ from: BOB, title: 'Q3 review notes', summary: 'Please look at the attached numbers.', files: [{ name: 'report.txt', text: 'Q3 revenue: 120\n' }] })
+    await arrange(cinna, core)
+    const page = cinna.page
+    await expect(page.getByRole('button', { name: 'Inbox — 1 waiting', exact: true })).toBeVisible({ timeout: 30_000 })
+    await openInbox(page)
+    const received = inboxCard(page, 'Bob Baker', 'Q3 review notes')
+    core.flags.openRefusal = 'outside_content_unapproved'
+    await received.getByTestId('message-open-with-agent').click()
+    await received.getByTestId('message-open-go').click()
+    await expect(received.getByTestId('message-action-error')).toHaveText('This message is from another person; confirm it on Cinna before an agent opens it.')
+
+    expect(core.opens).toHaveLength(1)
+    await expect(received).toBeVisible()
+    await expect(received.getByTestId('message-open-picker')).toBeVisible()
+    await expect(received.getByTestId('message-open-go')).toBeEnabled()
+    await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Preview / })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Inbox — 1 waiting', exact: true })).toBeVisible()
+    expect(await page.evaluate(() => window.api.chat.list())).toEqual([])
+    expect(core.cloud.sessions.size).toBe(0)
+    expect(core.cloud.calls.filter((call) => call.method === 'message/stream')).toEqual([])
+    expect(message.handledAt).toBeNull()
+    await shot(page, 'step2-11-open-refused-outside-content.png')
   } finally {
     await core.close()
   }

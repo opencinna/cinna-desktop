@@ -45,6 +45,15 @@ import { scriptAcpEngine, SCRIPT_MODEL } from '../fixtures/scriptAcpEngine'
  * a running environment exists (core only copies the files and creates a
  * session; no turn runs, nothing is billed). The token is revoked at the end.
  *
+ * ## Make a task, mute, replay
+ *
+ * Make a task from a card on one of A's own cloud agents: core's Backlog task
+ * with `outside_origin`, never executed, deleted by its id. Mute (V8) runs with
+ * the app signed in as **B**, the recipient: B mutes A from a card, A sends
+ * over REST, core files B's copy as archived and the app neither counts nor
+ * announces it; B's mute of A is removed again, and the test skips rather than
+ * touch a mute that was already there. Replay (V2) is REST only.
+ *
  * ## Cleanup
  *
  * Every title carries a per-run tag. At the end (and whatever the outcome)
@@ -54,8 +63,10 @@ import { scriptAcpEngine, SCRIPT_MODEL } from '../fixtures/scriptAcpEngine'
  *
  * ## What it does not prove
  *
- * The email core sends (no mail server here), a third user's 404, mutes
- * (V8), idempotent retry (V2): core's own tests. The OS notification itself.
+ * The email core sends (no mail server here), a third user's 404: core's own
+ * tests. The OS notification itself. That core refuses to execute the task
+ * without `approve_outside_content` (trying would start a billed run if it
+ * did not).
  */
 
 const config = liveCinnaConfig()
@@ -135,6 +146,19 @@ async function shot(page: Page, file: string): Promise<void> {
 
 function inboxCard(page: Page, sender: string, title: string): Locator {
   return page.getByRole('article', { name: `Message from ${sender}: ${title}`, exact: true })
+}
+
+/**
+ * An account with Cloud Sync data this new device cannot read is offered a
+ * restore dialog shortly after sign-in, over everything. Wait for it and say
+ * Not now; an account without one gets no dialog and no wait.
+ */
+async function dismissSyncPrompt(page: Page): Promise<void> {
+  const state = await page.evaluate(() => window.api.sync.getState())
+  if (state.disconnected || !state.initialized || !state.locked || state.status === 'offline') return
+  const notNow = page.getByRole('button', { name: 'Not now', exact: true })
+  await notNow.click()
+  await expect(notNow).toHaveCount(0)
 }
 
 async function openInbox(page: Page): Promise<void> {
@@ -459,6 +483,202 @@ test.describe('user messages, two users on a real local core', () => {
       for (const id of draftIds) await rest(base, tokenA, 'POST', `/messages/drafts/${id}/decline`).catch(() => undefined)
       for (const id of sessionIds) await rest(base, tokenA, 'DELETE', `/sessions/${id}`).catch(() => undefined)
       if (cliTokenId) await rest(base, tokenA, 'DELETE', `/cli/account/tokens/${cliTokenId}`).catch(() => undefined)
+      await sweep(base, tokenA, tag)
+      await sweep(base, tokenB, tag)
+    }
+  })
+
+  test('Make a task for a cloud agent: core has a Backlog task with outside_origin, not run', async ({ cinna }) => {
+    test.setTimeout(240_000)
+    const live = config as LiveCinnaConfig
+    const base = live.serverUrl
+    const checked = await preflight(live)
+    test.skip(!checked.ok, checked.ok ? '' : checked.reason)
+    test.skip(((checked as { discovery: { messages?: number } }).discovery.messages ?? 0) < 2, 'this core does not advertise messages: 2')
+
+    const tokenA = await signIn(live)
+    const tokenB = await signIn({ ...live, email: USER_EMAIL, password: USER_PASSWORD })
+    const [a, b] = [await whoAmI(base, tokenA), await whoAmI(base, tokenB)]
+    const tag = `E2E-${randomBytes(4).toString('hex')}`
+    const title = `${tag} to task`
+    const tasksNamed = async (): Promise<Json[]> => {
+      const answer = await rest(base, tokenA, 'GET', '/tasks/?limit=100')
+      expect(answer.status).toBe(200)
+      return (answer.body.data as Json[]).filter((task) => task.title === title)
+    }
+    const taskIds = new Set<string>()
+    try {
+      await cinna.skipOnboarding()
+      await linkLiveCinnaProfile(cinna, live, tokenA)
+      await cinna.relaunch()
+      await cinna.skipOnboarding()
+      await expect.poll(() => cinna.page.evaluate(() => window.api.messages.support()), { timeout: 30_000 }).toMatchObject({ supported: true, level: 2 })
+      expect(await cinna.page.evaluate(() => window.api.agents.syncRemote())).toMatchObject({ success: true })
+      const cloud = (await cinna.page.evaluate(() => window.api.messages.agents())).filter((agent) => agent.kind === 'cloud')
+      test.skip(cloud.length === 0, 'A owns no cloud agent the app offers for Make a task')
+      const agent = cloud[0]
+      const coreAgentId = (await cinna.page.evaluate(() => window.api.agents.list())).find((row) => row.id === agent.id)?.remoteTargetId
+      expect(coreAgentId, 'the cloud agent names its core agent').toBeTruthy()
+
+      const original = await restSend(base, tokenB, { recipient: a, title, summary: `Do this ${tag}.`, body: `Steps ${tag}.`, files: [{ name: 'brief.txt', text: `Brief ${tag}\n` }] })
+      await expect.poll(async () => {
+        await cinna.page.evaluate(() => window.api.messages.refresh())
+        return (await cinna.page.evaluate(() => window.api.inbox.list())).userMessages?.some((message) => message.id === original.id)
+      }, { timeout: 60_000 }).toBe(true)
+      expect(await tasksNamed()).toEqual([])
+
+      await openInbox(cinna.page)
+      const card = inboxCard(cinna.page, b.name, title)
+      await expect(card).toBeVisible({ timeout: 30_000 })
+      await card.getByTestId('message-make-task').click()
+      await card.getByTestId('message-agent-select').selectOption(agent.id)
+      await card.getByTestId('message-task-go').click()
+      await expect(card.getByTestId('message-settled')).toContainText(`A Backlog task for ${agent.name} on Cinna; it runs once you confirm it there.`, { timeout: 60_000 })
+      await shot(cinna.page, 'step2-13-integration-make-task.png')
+
+      const tasks = await tasksNamed()
+      for (const task of tasks) taskIds.add(String(task.id))
+      expect(tasks).toHaveLength(1)
+      const task = (await rest(base, tokenA, 'GET', `/tasks/${tasks[0].id}`)).body
+      expect(task).toMatchObject({ title, status: 'new', outside_origin: true, selected_agent_id: coreAgentId })
+      expect(task.session_id ?? null, 'no session: nothing ran').toBeNull()
+      const mine = (await listBox(base, tokenA, 'inbox')).data.find((message) => message.id === original.id)
+      expect(mine?.handled_at, 'the original is handled for A').toBeTruthy()
+    } finally {
+      // Only tasks carrying this run's exact title.
+      for (const task of await tasksNamed().catch(() => [] as Json[])) taskIds.add(String(task.id))
+      for (const id of taskIds) {
+        const removed = await rest(base, tokenA, 'DELETE', `/tasks/${id}`)
+        expect.soft(removed.status, 'the task made by this test is deleted').toBe(200)
+      }
+      await sweep(base, tokenA, tag)
+      await sweep(base, tokenB, tag)
+    }
+  })
+
+  test('V8 B mutes A: A’s send looks normal, B’s copy is archived and the app neither counts nor announces it', async ({ cinna }) => {
+    test.setTimeout(300_000)
+    const live = config as LiveCinnaConfig
+    const base = live.serverUrl
+    const checked = await preflight(live)
+    test.skip(!checked.ok, checked.ok ? '' : checked.reason)
+
+    const tokenA = await signIn(live)
+    const asB = { ...live, email: USER_EMAIL, password: USER_PASSWORD }
+    const tokenB = await signIn(asB)
+    const [a, b] = [await whoAmI(base, tokenA), await whoAmI(base, tokenB)]
+    const tag = `E2E-${randomBytes(4).toString('hex')}`
+    const mutedByB = async (): Promise<boolean> => {
+      const answer = await rest(base, tokenB, 'GET', '/messages/mutes')
+      expect(answer.status).toBe(200)
+      return (answer.body.data as Json[]).some((row) => row.user?.id === a.id)
+    }
+    test.skip(await mutedByB(), 'B already mutes A on this core; the test will not change that')
+    let mutedHere = false
+    try {
+      // The app is B's: the recipient is who has a badge and a notification.
+      await cinna.skipOnboarding()
+      await linkLiveCinnaProfile(cinna, asB, tokenB)
+      await cinna.relaunch()
+      await cinna.skipOnboarding()
+      await dismissSyncPrompt(cinna.page)
+      await expect.poll(() => cinna.page.evaluate(() => window.api.messages.support()), { timeout: 30_000 }).toMatchObject({ supported: true })
+      const announced = async (): Promise<string[]> =>
+        (await cinna.page.evaluate(() => window.api.logger.getAll()))
+          .filter((entry) => entry.scope === 'notifications' && entry.message === NOTICE)
+          .map((entry) => String((entry.data as Record<string, string>).messageId))
+      const arrives = async (id: string): Promise<void> => {
+        await expect.poll(async () => {
+          await cinna.page.evaluate(() => window.api.messages.refresh())
+          return (await cinna.page.evaluate(() => window.api.inbox.list())).userMessages?.some((message) => message.id === id)
+        }, { timeout: 60_000 }).toBe(true)
+      }
+      const waitingOnCore = async (): Promise<number> => (await listBox(base, tokenB, 'inbox')).waiting_count
+      const badge = (count: number): Locator => cinna.page.getByRole('button', { name: `Inbox — ${count} waiting`, exact: true })
+
+      const primer = await restSend(base, tokenA, { recipient: b, title: `${tag} primer`, summary: 'First.' })
+      await arrives(primer.id)
+      const control = await restSend(base, tokenA, { recipient: b, title: `${tag} before mute`, summary: 'Announced.' })
+      await arrives(control.id)
+      await expect.poll(async () => (await announced()).filter((id) => id === control.id).length, { timeout: 30_000 }).toBe(1)
+
+      await openInbox(cinna.page)
+      const card = inboxCard(cinna.page, a.name, `${tag} before mute`)
+      await card.getByTestId('message-more').click()
+      await cinna.page.getByRole('menuitem', { name: `Mute ${a.name}`, exact: true }).click()
+      await expect(card.getByTestId('message-mute-confirm')).toContainText('Their messages will arrive archived, without a notification. They aren’t told.')
+      mutedHere = true
+      await card.getByTestId('message-mute-go').click()
+      await expect(card.getByTestId('message-note')).toHaveText(`Muted ${a.name}. Their next messages arrive archived.`, { timeout: 30_000 })
+      expect(await mutedByB()).toBe(true)
+      const before = await waitingOnCore()
+      await expect(badge(before)).toBeVisible({ timeout: 30_000 })
+
+      const muted = await restSend(base, tokenA, { recipient: b, title: `${tag} while muted`, summary: 'Silent.' })
+      await test.step('A sees a normal send', async () => {
+        expect(muted).toMatchObject({ title: `${tag} while muted`, archived: false })
+        expect((await listBox(base, tokenA, 'sent')).data.map((message) => message.id)).toContain(muted.id)
+        expect((await listBox(base, tokenA, 'archived')).data.map((message) => message.id)).not.toContain(muted.id)
+      })
+      await test.step('B’s copy is archived and does not count', async () => {
+        expect((await listBox(base, tokenB, 'archived')).data.map((message) => message.id)).toContain(muted.id)
+        expect((await listBox(base, tokenB, 'inbox')).data.map((message) => message.id)).not.toContain(muted.id)
+        expect(await waitingOnCore()).toBe(before)
+        await cinna.page.evaluate(() => window.api.messages.refresh())
+        await expect(badge(before)).toBeVisible()
+      })
+
+      // Unmuted again, a later message is announced: by then the app has read past the muted one.
+      expect((await rest(base, tokenB, 'DELETE', `/messages/mutes/${a.id}`)).status).toBe(200)
+      mutedHere = false
+      const after = await restSend(base, tokenA, { recipient: b, title: `${tag} after unmute`, summary: 'Heard again.' })
+      await arrives(after.id)
+      await expect.poll(async () => (await announced()).filter((id) => id === after.id).length, { timeout: 30_000 }).toBe(1)
+      expect(await announced()).not.toContain(muted.id)
+      await expect(badge(before + 1)).toBeVisible({ timeout: 30_000 })
+      await expect(inboxCard(cinna.page, a.name, `${tag} after unmute`)).toBeVisible()
+      await expect(inboxCard(cinna.page, a.name, `${tag} while muted`)).toHaveCount(0)
+      await shot(cinna.page, 'step2-14-integration-muted.png')
+    } finally {
+      if (mutedHere) await rest(base, tokenB, 'DELETE', `/messages/mutes/${a.id}`)
+      await sweep(base, tokenA, tag)
+      await sweep(base, tokenB, tag)
+    }
+  })
+
+  test('V2 the same client_ref posted twice answers with the first message; only one exists', async () => {
+    const live = config as LiveCinnaConfig
+    const base = live.serverUrl
+    const checked = await preflight(live)
+    test.skip(!checked.ok, checked.ok ? '' : checked.reason)
+
+    const tokenA = await signIn(live)
+    const tokenB = await signIn({ ...live, email: USER_EMAIL, password: USER_PASSWORD })
+    const b = await whoAmI(base, tokenB)
+    const tag = `E2E-${randomBytes(4).toString('hex')}`
+    const title = `${tag} replay`
+    const clientRef = randomUUID()
+    const post = (summary: string): ReturnType<typeof rest> => {
+      const form = new FormData()
+      form.set('payload', JSON.stringify({ client_ref: clientRef, recipient_id: b.id, title, summary, body: '' }))
+      form.append('files', new Blob([`Replay ${tag}\n`]), 'note.txt')
+      return rest(base, tokenA, 'POST', '/messages/', { form })
+    }
+    const titled = async (token: string, box: 'inbox' | 'sent'): Promise<string[]> =>
+      (await listBox(base, token, box)).data.filter((message) => message.title === title).map((message) => String(message.id))
+    try {
+      const first = await post('Once.')
+      expect(first.status, JSON.stringify(first.body)).toBe(201)
+      const second = await post('Once.')
+      expect(second.status, JSON.stringify(second.body)).toBe(200)
+      expect(second.body.id).toBe(first.body.id)
+      // Different content under the same ref is refused, not sent.
+      const changed = await post('Twice.')
+      expect(changed.status).toBe(409)
+      expect(changed.body.detail).toBe('client_ref_conflict')
+      expect(await titled(tokenB, 'inbox')).toEqual([first.body.id])
+      expect(await titled(tokenA, 'sent')).toEqual([first.body.id])
+    } finally {
       await sweep(base, tokenA, tag)
       await sweep(base, tokenB, tag)
     }

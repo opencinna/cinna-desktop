@@ -22,7 +22,8 @@ import { Server as IoServer, type Socket } from 'socket.io'
  * Adds what step 2 of the contract note (`contract.step2.md`) names:
  * - drafts: `GET /messages/drafts` (`status=pending|all`), `GET|PATCH /{id}`,
  *   `POST /{id}/send` (`client_ref` replay 200, `draft_changed`,
- *   `draft_not_pending`, `recipient_required`), `POST /{id}/decline`;
+ *   `draft_not_pending`, `draft_expired`, `recipient_required`),
+ *   `POST /{id}/decline`, `GET /{id}/files/{file_id}` (a draft's file bytes);
  * - cloud agents in `GET /external/agents` and, per agent, an A2A card,
  *   `message/stream`, `tasks/get` (history with `cinna.*` metadata) and
  *   `tasks/cancel`. A turn's reply is scripted with `cloud.next(...)`, and may
@@ -88,7 +89,8 @@ export interface DraftInput {
   candidates?: FakePerson[]
   summary?: string
   body?: string
-  files?: Array<{ name: string; text: string }>
+  /** `data` for bytes that are not text. */
+  files?: Array<{ name: string; text?: string; data?: Buffer }>
   sourceLabel?: string
   source?: 'agent' | 'cli'
   replyTo?: string | null
@@ -185,6 +187,10 @@ export async function fakeUserMessagesCore(options: FakeCoreOptions) {
     rateLimit: 0,
     /** Draft ids whose next Send answers 409 `draft_changed` after the draft was changed "elsewhere" (the title below). */
     changedElsewhere: new Map<string, string>(),
+    /** Draft ids whose next Send finds them expired: 409 `draft_expired`, core's `[Cinna]` row (no turn) and its event. */
+    expireOnSend: new Set<string>(),
+    /** The HTTP status the next draft file download is answered with, instead of the bytes. */
+    draftFileFailure: null as number | null,
     /** An `/open` or `/task` refusal (a bare code in `detail`, 409) for the next call. */
     openRefusal: null as string | null
   }
@@ -316,7 +322,7 @@ export async function fakeUserMessagesCore(options: FakeCoreOptions) {
       callTitle: input.title,
       summary: input.summary ?? `Please look at ${input.title}.`,
       body: input.body ?? '',
-      files: (input.files ?? []).map((file) => ({ id: randomUUID(), name: file.name, mimeType: 'text/plain', data: Buffer.from(file.text) })),
+      files: (input.files ?? []).map((file) => ({ id: randomUUID(), name: file.name, mimeType: 'text/plain', data: file.data ?? Buffer.from(file.text ?? '') })),
       edited: false,
       messageId: null,
       agentMessageId: input.agentMessageId ?? null,
@@ -418,6 +424,20 @@ export async function fakeUserMessagesCore(options: FakeCoreOptions) {
     }
 
     // ---- step 2: drafts -------------------------------------------------------------------------
+    const draftFile = /^\/api\/v1\/messages\/drafts\/([0-9a-f-]{36})\/files\/([0-9a-f-]{36})$/.exec(path)
+    if (draftFile && req.method === 'GET') {
+      const found = drafts.get(draftFile[1])?.files.find((candidate) => candidate.id === draftFile[2])
+      if (flags.draftFileFailure !== null) {
+        const status = flags.draftFileFailure
+        flags.draftFileFailure = null
+        return send({ detail: 'download_failed' }, status)
+      }
+      if (!found) return send({ detail: 'File not found' }, 404)
+      res.statusCode = 200
+      res.setHeader('content-type', found.mimeType)
+      res.end(found.data)
+      return
+    }
     if (path === '/api/v1/messages/drafts' && req.method === 'GET') {
       const status = url.searchParams.get('status') ?? 'pending'
       const list = [...drafts.values()].filter((d) => status === 'all' || d.status === 'pending').sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
@@ -457,6 +477,11 @@ export async function fakeUserMessagesCore(options: FakeCoreOptions) {
         const reply = (status: number, value: unknown): void => { record.status = status; send(value, status) }
         if (draft.status === 'sent' && draft.clientRef === payload.client_ref) {
           return reply(200, { draft: draftFull(draft), message: full(messages.get(draft.messageId!)!) })
+        }
+        if (draft.status === 'pending' && flags.expireOnSend.delete(draft.id)) {
+          draft.status = 'expired'
+          continuation(draft, 'expired')
+          changed()
         }
         if (draft.status === 'expired') return reply(409, { detail: 'draft_expired' })
         if (draft.status !== 'pending') return reply(409, { detail: 'draft_not_pending' })
