@@ -3,6 +3,7 @@ import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LiveSession, LiveSessionsSnapshot } from '../../../shared/liveSessions'
+import { buildLiveView } from './liveEyes'
 import { CLOCK_MS, LiveSessionsFeed, PLAN_AFTER_TURN_MS, PLAN_REFRESH_MS, useLiveFeedStore, useLiveSessions, usePlanRefresh } from './liveFeed'
 
 const snapshot = (...ids: string[]): LiveSessionsSnapshot => ({
@@ -176,6 +177,19 @@ describe('LiveSessionsFeed: the agent statuses', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a muted agent’s error reaches eye 1 like any other, open or not', async () => {
+    const items = [{ agentId: 'a', name: 'A', severity: 'error' }]
+    list.mockResolvedValue({ success: true, items, mutedAgentIds: ['a'] })
+    const { unmount } = run()
+    await waitFor(() => expect(feed().statuses).toEqual(items))
+    const chats = [{ id: 'c', title: 'C', agentId: 'a', updatedAt: new Date(0) }]
+    for (const openChatId of [null, 'c']) {
+      const { gauge } = buildLiveView({ ...feed(), chats, openChatId, shownChatId: openChatId })
+      expect(gauge).toMatchObject({ act: 'status', sev: 'error', title: 'A' })
+    }
+    unmount()
   })
 
   it('a partial failure is said, with the rows it has', async () => {

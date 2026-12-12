@@ -40,7 +40,7 @@ export interface LiveAgent {
   remoteTargetId?: string | null
 }
 
-/** The fields of an (unmuted) agent status this reads. */
+/** The fields of an agent status this reads. */
 export interface LiveAgentStatus {
   agentId: string
   name: string

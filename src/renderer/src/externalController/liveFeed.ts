@@ -113,8 +113,9 @@ export function LiveSessionsFeed(): null {
   const live = useLiveSessions()
   usePlanRefresh(live)
   const { data: agents } = useAgents()
-  const { active, hasData, error } = useAgentStatus()
-  const statuses = hasData ? active : undefined
+  // `data`, not `active`: a mute hides status reports in the UI, not from the controller.
+  const { data, hasData, error } = useAgentStatus()
+  const statuses = hasData ? data : undefined
   const statusesPartial = hasData && error !== null
   const [tick, setTick] = useState(0)
   useEffect(() => {
