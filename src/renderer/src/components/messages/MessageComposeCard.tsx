@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { FileText, Search, Send, X } from 'lucide-react'
+import { Download, FileText, Loader2, Search, Send, X } from 'lucide-react'
 import { NoticeButton, StableLabel } from '../chat/ComposerNoticePanel'
 import { ambientMeshStyle } from '../ui/ambientMesh'
 import { unwrapIpcError } from '../../utils/ipcError'
@@ -154,12 +154,14 @@ export interface MessageComposeEdits {
  * removed, never added. The holder answers (`onAnswer`); a refusal is said
  * under the buttons and the card stays (UX rule 6).
  */
-export function MessageComposeCard({ view, onAnswer, onPickRecipient, compact, fill, rootProps }: {
+export function MessageComposeCard({ view, onAnswer, onPickRecipient, onOpenFile, compact, fill, rootProps }: {
   view: MessageComposeView
   /** Send (with the edits) or Don't send. Resolves to the sentence to show under the buttons, or null. Never rejects on purpose. */
   onAnswer: (action: 'send' | 'cancel', edits: MessageComposeEdits | undefined) => Promise<string | null>
   /** Someone was picked while the recipient was unsettled (not a Change in Edit). */
   onPickRecipient?: (person: MessageRecipient) => void
+  /** A file's row opens it (saves a copy to look at). Resolves to why it couldn't, or null. Absent: rows are plain text. */
+  onOpenFile?: (key: string) => Promise<string | null>
   /** Leaves out the brief until Edit (a list row). */
   compact?: boolean
   /** The card fills its container instead of stopping at a reading width (inside a row that sets the width). */
@@ -181,6 +183,9 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, compact, f
   const [changing, setChanging] = useState(false)
   const [pending, setPending] = useState<'send' | 'cancel' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** The file being opened, and why the last one couldn't be; neither touches the card's own answer. */
+  const [opening, setOpening] = useState<string | null>(null)
+  const [fileError, setFileError] = useState<string | null>(null)
 
   const recipient = picked ?? view.recipient
   const busy = pending !== null || view.busy || view.holding === true
@@ -210,6 +215,7 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, compact, f
     setText(null)
     setBody(null)
     setRemoved(new Set())
+    setFileError(null)
     setPicked(null)
     setChanging(false)
     setEditing(false)
@@ -224,12 +230,29 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, compact, f
     if (busy || (action === 'send' && !canSend)) return
     setPending(action)
     setError(null)
+    setFileError(null)
     try {
       setError(await onAnswer(action, action === 'send' ? edits() : undefined))
     } catch (err) {
       setError(unwrapIpcError(err, 'Could not answer the request.'))
     } finally {
       setPending(null)
+    }
+  }
+
+  // One at a time: a click while any file is on its way is ignored.
+  const openFile = async (file: MessageComposeFile): Promise<void> => {
+    if (!onOpenFile || opening !== null) return
+    setOpening(file.key)
+    setFileError(null)
+    const failed = (why: string): void => setFileError(`${file.label}: ${why}`)
+    try {
+      const why = await onOpenFile(file.key)
+      if (why) failed(why)
+    } catch (err) {
+      failed(unwrapIpcError(err, 'The file couldn’t be saved.'))
+    } finally {
+      setOpening(null)
     }
   }
 
@@ -293,11 +316,29 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, compact, f
           {files.map((file) => (
             <div key={file.key} role="listitem" data-testid="message-file" className="flex items-center gap-2 px-2 py-px text-[11px]">
               <FileText size={11} aria-hidden="true" className={`shrink-0 ${MUTED}`} />
-              <span className="min-w-0 flex-1 truncate font-mono text-[var(--color-text)]">{file.label}</span>
-              <span className={`shrink-0 text-[10px] ${MUTED}`}>{formatBytes(file.size)}</span>
+              {onOpenFile ? (
+                <button type="button" aria-label={`Save ${file.label}`} title={`Save ${file.label}`} data-testid="message-draft-file-open" aria-busy={opening === file.key || undefined}
+                  onClick={() => void openFile(file)}
+                  className="group flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-accent)]">
+                  <span className="min-w-0 flex-1 truncate font-mono text-[var(--color-text)] group-hover:underline">{file.label}</span>
+                  <span className={`shrink-0 text-[10px] ${MUTED}`}>{formatBytes(file.size)}</span>
+                  {/* One slot for both, so the row doesn't shift while the file is on its way. */}
+                  {opening === file.key
+                    ? <Loader2 size={11} aria-hidden="true" data-testid="message-file-busy" className={`shrink-0 animate-spin ${MUTED}`} />
+                    : <Download size={11} aria-hidden="true" data-testid="message-file-download" className={`shrink-0 ${MUTED} group-hover:text-[var(--color-text)]`} />}
+                </button>
+              ) : (
+                <>
+                  <span className="min-w-0 flex-1 truncate font-mono text-[var(--color-text)]">{file.label}</span>
+                  <span className={`shrink-0 text-[10px] ${MUTED}`}>{formatBytes(file.size)}</span>
+                </>
+              )}
               {editing && (
                 <button type="button" aria-label={`Remove ${file.label}`} title={`Remove ${file.label}`} data-testid="message-file-remove"
-                  onClick={() => setRemoved(new Set([...removed, file.key]))}
+                  onClick={() => {
+                    setRemoved(new Set([...removed, file.key]))
+                    setFileError(null)
+                  }}
                   className={`shrink-0 rounded p-0.5 ${MUTED} hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]`}>
                   <X size={11} aria-hidden="true" />
                 </button>
@@ -327,6 +368,8 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, compact, f
         </NoticeButton>
       </div>
       {shownError && <p role="alert" data-testid="message-error" className="mt-1.5 text-[11px] text-[var(--color-danger)]">{shownError}</p>}
+      {/* Last in the card: a failed download never pushes the buttons down. */}
+      {fileError && <p role="alert" data-testid="message-file-error" className="mt-1.5 break-words text-[11px] text-[var(--color-danger)]">{fileError}</p>}
     </div>
   )
 }

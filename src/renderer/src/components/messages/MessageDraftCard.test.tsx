@@ -30,6 +30,7 @@ const sendDraft = vi.fn()
 const declineDraft = vi.fn()
 const pickDraftRecipient = vi.fn()
 const searchUsers = vi.fn()
+const saveDraftFile = vi.fn()
 
 function mount(props: Partial<React.ComponentProps<typeof MessageDraftCard>> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -51,7 +52,8 @@ beforeEach(() => {
   declineDraft.mockReset().mockResolvedValue({ ok: true, draft: { ...base, status: 'declined' } })
   pickDraftRecipient.mockReset()
   searchUsers.mockReset().mockResolvedValue({ ok: true, people: [anna] })
-  window.api = { messages: { draft, sendDraft, declineDraft, pickDraftRecipient, searchUsers } } as never
+  saveDraftFile.mockReset().mockResolvedValue({ ok: true, saved: true })
+  window.api = { messages: { draft, sendDraft, declineDraft, pickDraftRecipient, searchUsers, saveDraftFile } } as never
   useAuthStore.setState({ currentUser: { id: 'alice' } as never })
   level(2)
 })
@@ -73,6 +75,52 @@ describe('a draft on core waiting for its owner', () => {
     expect(onActed).toHaveBeenCalledTimes(1)
     expect((await screen.findByTestId('message-draft-status')).textContent).toBe('Sent to Ann Lee: Weekly numbers')
     expect(screen.queryByTestId('message-draft-card')).toBeNull()
+  })
+
+  it('saves a file from its row, one at a time, while the card stays answerable; a failure names the file under the buttons', async () => {
+    let finish: (value: unknown) => void = () => {}
+    saveDraftFile.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    mount({ compact: true })
+    await screen.findByTestId('message-draft-card')
+    const [open, other] = screen.getAllByTestId('message-draft-file-open')
+    expect(open.getAttribute('title')).toBe('Save report.csv')
+    expect(open.getAttribute('aria-label')).toBe('Save report.csv')
+    expect(screen.getAllByTestId('message-file-download')).toHaveLength(2)
+    fireEvent.click(open)
+    fireEvent.click(other)
+    fireEvent.click(open)
+    expect(saveDraftFile).toHaveBeenCalledTimes(1)
+    expect(open.contains(screen.getByTestId('message-file-busy'))).toBe(true)
+    expect(screen.getAllByTestId('message-file-download')).toHaveLength(1)
+    expect(saveDraftFile).toHaveBeenCalledWith({ draftId: 'd1', fileId: 'f1', name: 'report.csv' })
+    expect(screen.getByTestId('message-file-busy')).toBeTruthy()
+    for (const id of ['message-send', 'message-cancel', 'message-edit']) expect(screen.getByTestId(id).getAttribute('aria-disabled')).toBeNull()
+    await act(async () => finish({ ok: false, message: 'That file is larger than Cinna allows.' }))
+    expect(screen.queryByTestId('message-file-busy')).toBeNull()
+    const failed = screen.getByTestId('message-file-error')
+    expect(failed.textContent).toBe('report.csv: That file is larger than Cinna allows.')
+    expect(screen.getByTestId('message-send').compareDocumentPosition(failed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByTestId('message-error')).toBeNull()
+    expect(screen.getByTestId('message-draft-card')).toBeTruthy()
+  })
+
+  it.each([
+    ['Send', ['message-send']],
+    ['Don’t send', ['message-cancel']],
+    ['Revert', ['message-edit', 'message-revert']],
+    ['removing a file', ['message-edit', 'message-file-remove']]
+  ])('drops the file’s error on %s', async (_name, clicks) => {
+    saveDraftFile.mockResolvedValue({ ok: false, message: 'No.' })
+    // A refused answer keeps the card on screen, so the error would still be there to see.
+    sendDraft.mockResolvedValue({ ok: false, code: 'unreachable', message: 'Not now.' })
+    declineDraft.mockResolvedValue({ ok: false, code: 'unreachable', message: 'Not now.' })
+    mount()
+    await screen.findByTestId('message-draft-card')
+    await act(async () => fireEvent.click(screen.getAllByTestId('message-draft-file-open')[0]))
+    expect(screen.getByTestId('message-file-error')).toBeTruthy()
+    for (const id of clicks) await act(async () => fireEvent.click(screen.getAllByTestId(id)[0]))
+    expect(screen.getByTestId('message-draft-card')).toBeTruthy()
+    expect(screen.queryByTestId('message-file-error')).toBeNull()
   })
 
   it('sends Edit’s changes with the files removed by id', async () => {

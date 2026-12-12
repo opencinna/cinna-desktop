@@ -156,6 +156,12 @@ export function MessageDraftCard({ draftId, compact, fallback, onActed, heading,
       .finally(() => setPicking((n) => n - 1))
   }
 
+  const onOpenFile = async (key: string): Promise<string | null> => {
+    const name = draft.files.find((file) => file.id === key)?.name ?? 'file'
+    const result = await window.api.messages.saveDraftFile({ draftId, fileId: key, name })
+    return result.ok ? null : result.message
+  }
+
   const recipientNote = draft.recipientState === 'ambiguous'
     ? `More than one person matches “${draft.to}”; pick one.`
     : draft.recipientState === 'unknown'
@@ -186,6 +192,7 @@ export function MessageDraftCard({ draftId, compact, fallback, onActed, heading,
       }}
       onAnswer={onAnswer}
       onPickRecipient={onPickRecipient}
+      onOpenFile={onOpenFile}
       rootProps={{ 'data-testid': 'message-draft-card', 'data-message-draft': draftId }}
     />
   )

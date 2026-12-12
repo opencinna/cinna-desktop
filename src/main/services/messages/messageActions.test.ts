@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../logger/logger', () => ({ createLogger: () => ({ debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }) }))
 
+const { CinnaApiError } = await import('../../errors')
 const { createMessageActions, messageHeader, replyParts, replyTitle, attachmentNames, MESSAGE_MD } = await import('./messageActions')
 type Deps = import('./messageActions').MessageActionsDeps
 
@@ -320,7 +321,8 @@ describe('cloud agents (step 2)', () => {
     [404, 'agent_not_found', 'Cloud Desk is no longer one of your agents on Cinna.'],
     [409, 'session_not_usable', 'That chat can’t take it; pick a new chat.'],
     [409, 'agent_not_ready', 'Cloud Desk isn’t ready on Cinna yet; try again once its environment is running.'],
-    [404, 'Message not found', 'This message is no longer on Cinna.']
+    [404, 'Message not found', 'This message is no longer on Cinna.'],
+    [409, 'outside_content_unapproved', 'This message is from another person; confirm it on Cinna before an agent opens it.']
   ])('answers core’s %i %s as a sentence, with no chat made', async (status, detail, sentence) => {
     const t = cloud(true, {}, () => ({ status, ok: false, body: { detail } }))
     expect(await t.actions.openWithAgent('p1', { messageId: 'm1', agentId: 'row-c' })).toEqual({ ok: false, message: sentence })
@@ -356,5 +358,32 @@ describe('cloud agents (step 2)', () => {
     expect(Object.fromEntries(origins)).toEqual({ s1: 'chat-drafted', s2: 'chat-local', s3: null })
     const level1 = cloud(false, { getJson, sessionChat: () => 'chat-drafted', originChatFor: (_p, id) => (id === 's2' || id === 's1' ? 'chat-local' : null) })
     expect(Object.fromEntries((await level1.actions.history('p1')).messages.map((m) => [m.id, m.originChatId]))).toEqual({ s1: 'chat-local', s2: 'chat-local', s3: null })
+  })
+})
+
+describe('a draft’s file (step 2)', () => {
+  const input = { draftId: 'd1', fileId: 'f1', name: '../report.csv' }
+
+  it('downloads it from the draft, capped, and saves it where the person chooses', async () => {
+    const saveAs = vi.fn(async () => '/tmp/report.csv')
+    const t = setup({ stepTwo: () => true, saveAs })
+    expect(await t.actions.saveDraftFile('p1', input)).toEqual({ ok: true, saved: true })
+    expect(t.deps.bytes).toHaveBeenCalledWith('p1', '/api/v1/messages/drafts/d1/files/f1', expect.any(Number))
+    expect(saveAs).toHaveBeenCalledWith(attachmentNames(['../report.csv'])[0], Buffer.from('plan1'))
+  })
+
+  it('says the file is gone, not the message, on a 404', async () => {
+    const t = setup({ stepTwo: () => true, saveAs: vi.fn(async () => null), bytes: vi.fn(async () => { throw new CinnaApiError('request_failed', 'Not found', undefined, 404) }) })
+    expect(await t.actions.saveDraftFile('p1', input)).toEqual({ ok: false, message: 'That file is no longer on Cinna.' })
+  })
+
+  it('asks nothing of a step-1 core or for an id that isn’t one', async () => {
+    const saveAs = vi.fn(async () => null)
+    const old = setup({ stepTwo: () => false, saveAs })
+    expect((await old.actions.saveDraftFile('p1', input)).ok).toBe(false)
+    const t = setup({ stepTwo: () => true, saveAs })
+    for (const bad of [{ ...input, draftId: '../x' }, { ...input, fileId: 'a/b' }, null]) expect((await t.actions.saveDraftFile('p1', bad)).ok).toBe(false)
+    expect(old.deps.bytes).not.toHaveBeenCalled()
+    expect(t.deps.bytes).not.toHaveBeenCalled()
   })
 })

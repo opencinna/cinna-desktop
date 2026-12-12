@@ -139,6 +139,12 @@ export function registerMessageHandlers(): void {
     return messageDrafts.send(getProfileScopeUserId(), input?.draftId, input?.edits)
   })
 
+  /** A draft's file, saved where the owner chooses, to be looked at before Send. */
+  ipcHandle('messages:save-draft-file', (_event, input: unknown): Promise<MessageActionOutcome<{ saved: boolean }>> => {
+    userActivation.requireActivated()
+    return messageActions.saveDraftFile(getProfileScopeUserId(), input)
+  })
+
   /** Don't send: nothing leaves. */
   ipcHandle('messages:draft-decline', (_event, draftId: unknown): Promise<MessageDraftOutcome> => {
     userActivation.requireActivated()

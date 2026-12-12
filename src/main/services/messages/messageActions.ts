@@ -33,6 +33,7 @@ import {
   type UserMessagesHistory
 } from '../../../shared/messages'
 import { MESSAGES_PATH, messageMultipart, messageSendError, SEND_REAUTH, SEND_UNREACHABLE, type MessagePayload } from './messageSend'
+import { DRAFT_ID, draftPath } from './messageDrafts'
 import { originSessionOf, userMessageOf, type MessageSync } from './messageSync'
 
 /** The attachment Open with agent writes the message itself into. */
@@ -41,6 +42,7 @@ export const MESSAGE_MD = 'message.md'
 const UNREACHABLE = 'Couldn’t reach Cinna; check the connection and try again.'
 const REAUTH = 'Sign in to Cinna again, then try again.'
 const GONE = 'This message is no longer on Cinna.'
+const FILE_GONE = 'That file is no longer on Cinna.'
 const UNSUPPORTED = 'Messages aren’t available on this Cinna.'
 
 export interface MessageActionsDeps {
@@ -97,6 +99,7 @@ export const CLOUD_TASK_PULL_WAIT_MS = 5_000
 
 export const SESSION_NOT_USABLE = 'That chat can’t take it; pick a new chat.'
 export const OUTSIDE_CONTENT_UNAPPROVED = 'This task came from another person’s message; confirm it on Cinna before it runs.'
+export const OUTSIDE_CONTENT_UNOPENED = 'This message is from another person; confirm it on Cinna before an agent opens it.'
 
 /** Core's bare-code refusal (`{detail: "<code>"}`), or null. */
 function detailOf(answer: CinnaSendResult): string | null {
@@ -104,14 +107,14 @@ function detailOf(answer: CinnaSendResult): string | null {
   return typeof detail === 'string' ? detail : null
 }
 
-/** A refused open or task (step 2) in a sentence; `what` is the act ("opened with an agent", "become a task"). */
-function cloudRefusal(answer: CinnaSendResult, agentName: string, what: string): string {
+/** A refused open or task (step 2) in a sentence; `what` is the act ("opened with an agent", "become a task"), `outside` the act's `outside_content_unapproved`. */
+function cloudRefusal(answer: CinnaSendResult, agentName: string, what: string, outside: string): string {
   const code = detailOf(answer)
   if (code === 'recipient_only') return `Only a message you received can ${what}.`
   if (code === 'agent_not_found') return `${agentName} is no longer one of your agents on Cinna.`
   if (code === 'session_not_usable') return SESSION_NOT_USABLE
   if (code === 'agent_not_ready') return `${agentName} isn’t ready on Cinna yet; try again once its environment is running.`
-  if (code === 'outside_content_unapproved') return OUTSIDE_CONTENT_UNAPPROVED
+  if (code === 'outside_content_unapproved') return outside
   return refused(answer)
 }
 
@@ -284,6 +287,24 @@ export function createMessageActions(deps: MessageActionsDeps) {
     return { ok: true, id: messageId }
   }
 
+  /** One file of a message or draft: downloaded (capped) and saved where the person chooses. */
+  async function downloadAndSave(profile: string, path: string, name: unknown, gone = GONE): Promise<MessageActionOutcome<{ saved: boolean }>> {
+    if (!deps.saveAs) return { ok: false, message: 'Files can’t be saved here.' }
+    let got: CinnaBytesResult
+    try {
+      got = await deps.bytes(profile, path, MESSAGE_LIMITS.fileBytes)
+    } catch (error) {
+      return { ok: false, message: error instanceof CinnaApiError && error.status === 404 ? gone : failure(error) }
+    }
+    if (!got.ok) return { ok: false, message: 'That file is larger than Cinna allows.' }
+    try {
+      const saved = await deps.saveAs(attachmentNames([typeof name === 'string' && name ? name : 'file'])[0], got.bytes)
+      return { ok: true, saved: saved !== null }
+    } catch (error) {
+      return { ok: false, message: error instanceof Error && error.message ? `The file couldn’t be saved: ${error.message}` : 'The file couldn’t be saved.' }
+    }
+  }
+
   /**
    * Open with a cloud agent (step 2): core prepares the chat — its own session,
    * or the one the chosen local chat continues — with `message.md` and fresh
@@ -316,7 +337,7 @@ export function createMessageActions(deps: MessageActionsDeps) {
     } catch (error) {
       return { ok: false, message: failure(error) }
     }
-    if (!answer.ok) return { ok: false, message: cloudRefusal(answer, agent.name, 'be opened with an agent') }
+    if (!answer.ok) return { ok: false, message: cloudRefusal(answer, agent.name, 'be opened with an agent', OUTSIDE_CONTENT_UNOPENED) }
     const body = answer.body && typeof answer.body === 'object' ? (answer.body as Record<string, unknown>) : {}
     const coreSession = typeof body.session_id === 'string' && body.session_id ? body.session_id : null
     if (!coreSession) return { ok: false, message: 'Cinna didn’t say which chat it prepared.' }
@@ -364,7 +385,7 @@ export function createMessageActions(deps: MessageActionsDeps) {
     } catch (error) {
       return { ok: false, message: failure(error) }
     }
-    if (!answer.ok) return { ok: false, message: cloudRefusal(answer, agent.name, 'become a task') }
+    if (!answer.ok) return { ok: false, message: cloudRefusal(answer, agent.name, 'become a task', OUTSIDE_CONTENT_UNAPPROVED) }
     const coreTaskId = answer.body && typeof answer.body === 'object' && typeof (answer.body as { id?: unknown }).id === 'string' ? (answer.body as { id: string }).id : null
     void deps.sync.refresh(profile).catch(() => {})
     let taskId: string | null = null
@@ -654,22 +675,18 @@ export function createMessageActions(deps: MessageActionsDeps) {
       const checked = received(profile, value.messageId)
       if (!checked.ok) return checked
       const fileId = typeof value.fileId === 'string' && value.fileId.length <= 100 ? value.fileId : ''
-      const name = typeof value.name === 'string' && value.name ? value.name : 'file'
-      if (!fileId) return { ok: false, message: 'That file is no longer on Cinna.' }
-      if (!deps.saveAs) return { ok: false, message: 'Files can’t be saved here.' }
-      let got: CinnaBytesResult
-      try {
-        got = await deps.bytes(profile, `${messagePath(checked.id)}/files/${encodeURIComponent(fileId)}`, MESSAGE_LIMITS.fileBytes)
-      } catch (error) {
-        return { ok: false, message: failure(error) }
-      }
-      if (!got.ok) return { ok: false, message: 'That file is larger than Cinna allows.' }
-      try {
-        const path = await deps.saveAs(attachmentNames([name])[0], got.bytes)
-        return { ok: true, saved: path !== null }
-      } catch (error) {
-        return { ok: false, message: error instanceof Error && error.message ? `The file couldn’t be saved: ${error.message}` : 'The file couldn’t be saved.' }
-      }
+      if (!fileId) return { ok: false, message: FILE_GONE }
+      return downloadAndSave(profile, `${messagePath(checked.id)}/files/${encodeURIComponent(fileId)}`, value.name)
+    },
+
+    /** A file of a draft still on core, so its owner can open it before Send (`messages >= 2`). */
+    async saveDraftFile(profile: string, input: unknown): Promise<MessageActionOutcome<{ saved: boolean }>> {
+      const value = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+      if (!stepTwo(profile)) return { ok: false, message: UNSUPPORTED }
+      const { draftId, fileId } = value
+      if (typeof draftId !== 'string' || !DRAFT_ID.test(draftId)) return { ok: false, message: GONE }
+      if (typeof fileId !== 'string' || !DRAFT_ID.test(fileId)) return { ok: false, message: FILE_GONE }
+      return downloadAndSave(profile, `${draftPath(draftId)}/files/${encodeURIComponent(fileId)}`, value.name, FILE_GONE)
     },
 
     /** A fresh `client_ref` (tests and callers without their own). */

@@ -3050,6 +3050,8 @@ const api = {
     makeTask: (input: { messageId: string; agentId: string }): Promise<MessageActionOutcome<{ taskId: string | null }>> => ipcRenderer.invoke('messages:make-task', input),
     reply: (input: MessageReplyInput): Promise<MessageActionOutcome> => ipcRenderer.invoke('messages:reply', input),
     saveFile: (input: { messageId: string; fileId: string; name: string }): Promise<MessageActionOutcome<{ saved: boolean }>> => ipcRenderer.invoke('messages:save-file', input),
+    /** A file of a draft still on core (`messages >= 2`). */
+    saveDraftFile: (input: { draftId: string; fileId: string; name: string }): Promise<MessageActionOutcome<{ saved: boolean }>> => ipcRenderer.invoke('messages:save-draft-file', input),
     /** Main's copy of the profile's messages changed. */
     onChanged: (handler: (payload: MessagesChangedPayload) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, payload: MessagesChangedPayload): void => handler(payload)

@@ -149,9 +149,10 @@ export interface MessageDraftsDeps {
   warn?(message: string, data?: Record<string, unknown>): void
 }
 
-const draftPath = (id: string): string => `${MESSAGE_DRAFTS_PATH}/${encodeURIComponent(id)}`
+export const draftPath = (id: string): string => `${MESSAGE_DRAFTS_PATH}/${encodeURIComponent(id)}`
 
-const DRAFT_ID = /^[A-Za-z0-9-]{1,100}$/
+/** Core's ids of drafts, people and files, as this app will put them in a path. */
+export const DRAFT_ID = /^[A-Za-z0-9-]{1,100}$/
 
 function thrown(error: unknown): { code: 'reauth' | 'unreachable'; message: string } {
   if (error instanceof CinnaApiError && (error.code === 'reauth_required' || error.code === 'not_cinna_user' || error.code === 'missing_server_url')) return { code: 'reauth', message: REAUTH }
