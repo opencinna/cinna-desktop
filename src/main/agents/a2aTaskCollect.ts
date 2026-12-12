@@ -27,6 +27,13 @@
  * collector keeps asking for up to `dropsForMs` from that failure, and the
  * first answer that arrives is the one the Cinna-keys check reads.
  *
+ * **Another user message.** By default "ours" is the user message whose
+ * `cinna.client_message_id` is the `messageId` we sent. A caller collecting a
+ * turn it did not send — the agent's answer to a `[Cinna]` row core posted
+ * after a message draft was decided — names its user message with a
+ * predicate (`matchUserMessage`) instead, and gets that row back as
+ * `userMessage`. Everything else is the same.
+ *
  * Kept independent of `runAgentTurn`: relaunch recovery reuses it.
  */
 import { A2aHttpError } from './a2a-client'
@@ -59,11 +66,37 @@ export interface TaskGetter {
   getTask(params: { id: string; historyLength?: number }): Promise<unknown>
 }
 
-export interface CollectTaskInput {
+/** A user message of the history, as a {@link UserMessageMatch} sees it. */
+export interface HistoryUserMessage {
+  messageId: string
+  parts: PartLike[]
+  metadata?: Record<string, unknown> | null
+}
+
+/** Whether a user message of the history is the one whose turn is collected. */
+export type UserMessageMatch = (message: HistoryUserMessage) => boolean
+
+/** The user message a {@link UserMessageMatch} found: its text parts joined, and its metadata. */
+export interface MatchedUserMessage {
+  messageId: string
+  text: string
+  metadata: Record<string, unknown>
+}
+
+/**
+ * Which user message starts the turn: the `messageId` our send carried (the
+ * server echoes it on our user message), or, for a turn this app did not
+ * send, a predicate (see "Another user message" in the module note).
+ */
+export type CollectTaskTarget =
+  | { clientMessageId: string; matchUserMessage?: undefined }
+  | { matchUserMessage: UserMessageMatch; clientMessageId?: undefined }
+
+export type CollectTaskInput = CollectTaskOptions & CollectTaskTarget
+
+export interface CollectTaskOptions {
   client: TaskGetter
   taskId: string
-  /** The `messageId` our send carried; the server echoes it on our user message. */
-  clientMessageId: string
   /** Stops polling. The collector then rejects with `signal.reason`. */
   signal: AbortSignal
   /** Called with each non-final state seen, before the wait that follows it. */
@@ -151,6 +184,8 @@ export type CollectedTask =
       lastAgentMessage?: MessageLike
       /** That message's `cinna.message_state` (`complete`, `aborted`, `canceled`, …), when it has one. */
       lastAgentState?: string
+      /** The user message found, only for a `matchUserMessage` collection. */
+      userMessage?: MatchedUserMessage
     }
 
 interface HistoryMessage extends MessageLike {
@@ -231,22 +266,50 @@ const failedOf = (read: TaskRead): CollectFailure | undefined => ('failed' in re
 
 type Supported = Extract<CollectedTask, { supported: true }>
 
+/** The predicate a collection finds its user message by. */
+function matcherOf(target: CollectTaskTarget): UserMessageMatch {
+  if (target.matchUserMessage) return target.matchUserMessage
+  const clientMessageId = target.clientMessageId
+  return (message) => message.metadata?.[CINNA_CLIENT_MESSAGE_ID_KEY] === clientMessageId
+}
+
+/** The last user message of `history` that `match` accepts, and its index; -1 when none. */
+function lastUserMessage(history: HistoryMessage[], match: UserMessageMatch): number {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const message = history[i]
+    if (message.role !== 'user') continue
+    if (match({ messageId: message.messageId, parts: Array.isArray(message.parts) ? message.parts : [], metadata: message.metadata ?? null })) return i
+  }
+  return -1
+}
+
+function matchedOf(message: HistoryMessage): MatchedUserMessage {
+  const parts: PartLike[] = Array.isArray(message.parts) ? message.parts : []
+  const text = parts.map((part) => (part.kind === 'text' && typeof part.text === 'string' ? part.text : '')).join('')
+  return { messageId: message.messageId, text, metadata: { ...(message.metadata ?? {}) } }
+}
+
+/**
+ * The last user message `match` accepts in one `tasks/get` answer, or null
+ * (also for a failed read). For a caller that needs the row and not a turn.
+ */
+export function findUserMessage(read: TaskRead, match: UserMessageMatch): MatchedUserMessage | null {
+  if ('failed' in read) return null
+  const history = read.history ?? []
+  const at = lastUserMessage(history, match)
+  return at < 0 ? null : matchedOf(history[at])
+}
+
 /**
  * Our turn as `task` has it, and whether it is over (see the module note).
  * Only the messages after ours and before the next user message are read.
+ * `withMatched` returns the user message found (a predicate collection).
  */
-function readTurn(task: TaskShape, taskState: string, clientMessageId: string): { turn: Supported; over: boolean } {
+function readTurn(task: TaskShape, taskState: string, match: UserMessageMatch, withMatched = false): { turn: Supported; over: boolean } {
   const history = task.history ?? []
   const historyFull = history.length >= COLLECT_HISTORY_LENGTH
   const running = RUNNING_STATES.has(taskState)
-  let ours = -1
-  for (let i = history.length - 1; i >= 0; i--) {
-    const message = history[i]
-    if (message.role === 'user' && message.metadata?.[CINNA_CLIENT_MESSAGE_ID_KEY] === clientMessageId) {
-      ours = i
-      break
-    }
-  }
+  const ours = lastUserMessage(history, match)
   if (ours < 0) {
     return { turn: { supported: true, state: taskState, found: false, hasReply: false, historyFull, parts: [], notices: [], text: '' }, over: !running }
   }
@@ -292,7 +355,8 @@ function readTurn(task: TaskShape, taskState: string, clientMessageId: string): 
       text: accumulator.answerText(),
       ...(answeredWithNext ? { answeredWithNext: true as const } : {}),
       ...(lastAgentMessage ? { lastAgentMessage } : {}),
-      ...(lastAgentState ? { lastAgentState } : {})
+      ...(lastAgentState ? { lastAgentState } : {}),
+      ...(withMatched ? { userMessage: matchedOf(history[ours]) } : {})
     },
     over
   }
@@ -393,10 +457,12 @@ export async function collectTask(input: CollectTaskInput): Promise<CollectedTas
 
   let task = first as TaskShape
   let droppingSince: number | null = null
+  const match = matcherOf(input)
+  const withMatched = !!input.matchUserMessage
   for (;;) {
     const state = task.status?.state
     if (!state) return { supported: false, reason: 'unsupported' }
-    const { turn, over } = readTurn(task, state, input.clientMessageId)
+    const { turn, over } = readTurn(task, state, match, withMatched)
     if (over) return turn
 
     input.onPoll?.(state)

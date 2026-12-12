@@ -27,7 +27,8 @@ const logger = createLogger('dashboards')
  *   handled: `dashboard_tile_updated` (`meta.block_id`) and
  *   `dashboard_tile_highlight` (`meta.block_id`, `meta.ids`), handed to the
  *   handlers below by block id (matching a block to a tile is the handler's
- *   job); `user_message_received` and `user_message_updated` (`meta.message_id`).
+ *   job); `user_message_received` and `user_message_updated` (`meta.message_id`);
+ *   `user_message_draft_created|updated` (`meta.draft_id`, `session_id`, `status`).
  * - `isLive(userId)`: connected now. Without it, the refresh service re-reads
  *   on-screen cloud tiles every `CLOUD_TILE_POLL_MS`.
  *
@@ -45,6 +46,11 @@ export interface CoreEventHandlers {
   userMessageReceived?: (userId: string, messageId: string | null) => void
   /** One of this user's messages changed or was deleted. */
   userMessageUpdated?: (userId: string, messageId: string | null) => void
+  /**
+   * A message draft (step 2) was created or changed (`user_message_draft_created|updated`,
+   * meta `{draft_id, session_id, status}`); the status is core's word, unchecked.
+   */
+  userMessageDraftChanged?: (userId: string, meta: { draftId: string; sessionId: string | null; status: string | null }) => void
 }
 
 /** Why a connection is wanted; each holds it independently of the others. */
@@ -159,6 +165,20 @@ export function createCoreEvents(deps: CoreEventsDeps): CoreEvents & { coreEvent
       try {
         if (data.type === 'user_message_received') handlers.userMessageReceived?.(userId, messageId)
         else handlers.userMessageUpdated?.(userId, messageId)
+      } catch (err) {
+        logger.warn('a core event handler failed', { type: String(data.type), error: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
+    if (data.type === 'user_message_draft_created' || data.type === 'user_message_draft_updated') {
+      const draftId = typeof meta.draft_id === 'string' && meta.draft_id ? meta.draft_id : null
+      if (!draftId) return
+      try {
+        handlers.userMessageDraftChanged?.(userId, {
+          draftId,
+          sessionId: typeof meta.session_id === 'string' && meta.session_id ? meta.session_id : null,
+          status: typeof meta.status === 'string' && meta.status ? meta.status : null
+        })
       } catch (err) {
         logger.warn('a core event handler failed', { type: String(data.type), error: err instanceof Error ? err.message : String(err) })
       }

@@ -463,6 +463,26 @@ describe('cinnaTaskAdapter — handing work over', () => {
     expect((thrown as RemoteTaskError).code).toBe('rejected')
   })
 
+  it('names a task from someone’s message that core will not run unapproved, and sends the approval only when told to', async () => {
+    const { server, adapter } = world()
+    const outside = server.seed({ outside_origin: true })
+    const binding = { adapter: 'cinna', id: outside.id, key: outside.short_code, url: null, state: null } as never
+    let thrown: unknown
+    try {
+      await adapter.execute(USER, binding)
+    } catch (err) {
+      thrown = err
+    }
+    expect(thrown).toBeInstanceOf(RemoteTaskError)
+    expect((thrown as RemoteTaskError).code).toBe('rejected')
+    expect((thrown as RemoteTaskError).message).toBe('This task came from someone’s message; approve it before it runs.')
+    expect(server.calls().find((c) => c.path.endsWith('/execute'))?.body).toEqual({ mode: 'conversation' })
+
+    await adapter.execute(USER, binding, { approvedOutsideContent: true })
+    const posts = server.calls().filter((c) => c.path.endsWith('/execute'))
+    expect(posts[1].body).toEqual({ mode: 'conversation', approve_outside_content: true })
+  })
+
   it('posts the handoff note as the comment type cinna’s own agents read', async () => {
     const { server, adapter, binding } = await bound()
     await adapter.putHandoffNote(USER, binding, 'Half done; the ledger is open.')

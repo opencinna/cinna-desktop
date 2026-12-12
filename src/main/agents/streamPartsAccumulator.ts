@@ -26,6 +26,12 @@ import { redactCredentialValues, redactCredentialText } from '../security/servic
  *   carry no text — the file metadata lives on `cinna.file_*` — and are
  *   appended as `file` parts (deduped by `file_id`), rendered inline as a
  *   downloadable badge. They contribute nothing to `answerText()`.
+ * - `message_draft` parts are a message the agent prepared for the owner to
+ *   approve (`metadata['cinna.message_draft'] = {draft_id, status, to, title}`).
+ *   Each is its own part (never merged), appended once per `draft_id` — history
+ *   replay re-sends it, live it arrives once at the end of the turn — and
+ *   contributes nothing to `answerText()`. A later copy of a draft already
+ *   held updates its status in place, with no delta.
  * - `cinna.command_invocation` (any kind): verbatim slash invocation, e.g.
  *   "/files" or "/run:rotate_status". Always set on `command_result` parts;
  *   set on `tool` / `tool_result` parts only when the pair was synthesized to
@@ -74,6 +80,7 @@ import { redactCredentialValues, redactCredentialText } from '../security/servic
 import type {
   ContentKind,
   MessagePart,
+  MessagePartDraft,
   MessagePartFile,
   ToolStream
 } from '../../shared/messageParts'
@@ -99,6 +106,8 @@ export const FILE_ID_METADATA_KEY = 'cinna.file_id'
 export const FILE_NAME_METADATA_KEY = 'cinna.file_name'
 export const FILE_MIME_METADATA_KEY = 'cinna.file_mime'
 export const FILE_SIZE_METADATA_KEY = 'cinna.file_size'
+/** A `message_draft` part's draft (`{draft_id, status, to, title}`; see backend a2a_event_mapper.py). */
+export const MESSAGE_DRAFT_METADATA_KEY = 'cinna.message_draft'
 
 const VALID_KINDS: readonly ContentKind[] = [
   'text',
@@ -107,7 +116,8 @@ const VALID_KINDS: readonly ContentKind[] = [
   'tool_result',
   'notice',
   'command_result',
-  'file'
+  'file',
+  'message_draft'
 ] as const
 const VALID_STREAMS: readonly ToolStream[] = ['stdout', 'stderr'] as const
 
@@ -212,6 +222,20 @@ export function partFileOf(part: PartLike): MessagePartFile | undefined {
     'application/octet-stream'
   const size = typeof sizeMeta === 'number' && sizeMeta >= 0 ? sizeMeta : 0
   return { fileId: rawId, filename, mimeType, size }
+}
+
+/**
+ * The draft a `message_draft` part names, or `undefined` (the part is then
+ * dropped) without a `draft_id`. `to` and `title` default to empty, `status`
+ * to `pending`.
+ */
+export function partDraftOf(part: PartLike): MessagePartDraft | undefined {
+  const raw = part.metadata?.[MESSAGE_DRAFT_METADATA_KEY]
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const draft = raw as Record<string, unknown>
+  if (typeof draft.draft_id !== 'string' || !draft.draft_id) return undefined
+  const str = (value: unknown, fallback: string): string => (typeof value === 'string' ? value : fallback)
+  return { draftId: draft.draft_id, status: str(draft.status, 'pending') || 'pending', to: str(draft.to, ''), title: str(draft.title, '') }
 }
 
 /**
@@ -325,6 +349,11 @@ export class StreamPartsAccumulator {
       }
       this.seenPartText.set(key, text)
       const kind = partKindOf(part)
+      // A draft is one part per draft id, whatever message repeats it.
+      if (kind === 'message_draft') {
+        this.ingestDraftPart(part, text, port)
+        return
+      }
       if (replay && this.replayMatch(part, kind, matched)) return
 
       // Notice parts are agent-side system messages (startup pings, env
@@ -472,6 +501,24 @@ export class StreamPartsAccumulator {
     this.parts.push({ kind: 'file', text: '', file })
     port.postMessage({ type: 'delta', kind: 'file', text: '', file })
     this.opts.onFile?.({ status: 'attached', fileId: file.fileId, filename: file.filename })
+  }
+
+  /**
+   * Append a `message_draft` part and post it as one whole delta, once per
+   * draft id; a repeat only refreshes the held part's status (no delta: the
+   * card reads the draft's current state itself). Never merged, never part
+   * of `answerText`.
+   */
+  private ingestDraftPart(part: PartLike, text: string, port: DeltaPort): void {
+    const draft = partDraftOf(part)
+    if (!draft) return
+    const held = this.parts.find((p) => p.kind === 'message_draft' && p.draft?.draftId === draft.draftId)
+    if (held) {
+      if (held.draft) held.draft.status = draft.status
+      return
+    }
+    this.parts.push({ kind: 'message_draft', text, draft })
+    port.postMessage({ type: 'delta', kind: 'message_draft', text, draft: { ...draft }, newPart: true })
   }
 
   /**

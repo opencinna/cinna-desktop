@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type {
   ContentKind,
   MessagePart,
+  MessagePartDraft,
   MessagePartFile,
   NoticeTone,
   ToolStream
@@ -104,11 +105,12 @@ function appendAgentDeltaPart(
     toolStream?: ToolStream
     commandInvocation?: string
     file?: MessagePartFile
+    draft?: MessagePartDraft
     parentToolId?: string
     newPart?: boolean
   }
 ): MessagePart[] {
-  const { kind, text, toolName, toolInput, toolId, toolStream, commandInvocation, file, parentToolId, newPart } = delta
+  const { kind, text, toolName, toolInput, toolId, toolStream, commandInvocation, file, draft, parentToolId, newPart } = delta
   const out = parts.slice()
   // Lanes as on the top-level path: a delegated agent's own subagent keeps its
   // parts apart, and `newPart` is main's word that this fragment starts one.
@@ -133,6 +135,7 @@ function appendAgentDeltaPart(
     if (toolStream) next.toolStream = toolStream
     if (commandInvocation) next.commandInvocation = commandInvocation
     if (file) next.file = file
+    if (draft) next.draft = draft
     if (parentToolId) next.parentToolId = parentToolId
     out.push(next)
   }
@@ -154,6 +157,8 @@ interface TextBlock {
   commandInvocation?: string
   /** Set only when `kind === 'file'` — agent-attached file (A2A FilePart). */
   file?: MessagePartFile
+  /** Set only when `kind === 'message_draft'` — the draft the agent prepared. */
+  draft?: MessagePartDraft
   /** A subagent's block: the Agent call it runs under — see MessagePart. */
   parentToolId?: string
   /** A notice block's tone, set only for `'warning'` — see MessagePart. */
@@ -263,7 +268,8 @@ interface ChatStore {
     file?: MessagePartFile,
     parentToolId?: string,
     newPart?: boolean,
-    tone?: NoticeTone
+    tone?: NoticeTone,
+    draft?: MessagePartDraft
   ) => void
   addToolCall: (tc: {
     id: string
@@ -397,7 +403,8 @@ export const useChatStore = create<ChatStore>((set) => ({
     file,
     parentToolId,
     newPart,
-    tone
+    tone,
+    draft
   ) =>
     set((state) => {
       const blocks = [...state.streamingBlocks]
@@ -433,6 +440,7 @@ export const useChatStore = create<ChatStore>((set) => ({
         if (toolStream) next.toolStream = toolStream
         if (commandInvocation) next.commandInvocation = commandInvocation
         if (file) next.file = file
+        if (draft) next.draft = draft
         if (parentToolId) next.parentToolId = parentToolId
         if (kind === 'notice' && tone === 'warning') next.tone = tone
         blocks.push(next)
@@ -477,6 +485,7 @@ export const useChatStore = create<ChatStore>((set) => ({
                   toolStream: event.toolStream,
                   commandInvocation: event.commandInvocation,
                   file: event.file,
+                  draft: event.draft,
                   parentToolId: event.parentToolId,
                   newPart: event.newPart
                 })

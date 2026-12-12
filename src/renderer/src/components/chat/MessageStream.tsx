@@ -54,6 +54,7 @@ import { BuildBriefCard } from './BuildBriefCard'
 import { BUILD_BRIEF_PROVIDER_NAME, BUILD_BRIEF_TOOL } from '../../../../shared/buildBrief'
 import { CapabilityCard, CapabilitySearchRefusedRow, CapabilityToolErrorRow, parseCapabilitySearchRefusal } from './CapabilityCard'
 import { CinnaNoticeLine, CinnaNoticePreview, cinnaNoticeFailed, cinnaNoticeId } from './CinnaNoticeLine'
+import { MessageDraftPart } from './MessageDraftPart'
 import { CapabilityProposalsContext, CapabilityProposalsSource, type CapabilityProposalsValue } from '../../hooks/useCapabilityProposals'
 import {
   CAPABILITIES_PROPOSE_TOOL,
@@ -1416,6 +1417,9 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
                   if (p.kind === 'file' && p.file) {
                     return <AgentAttachment key={k} file={p.file} align="left" />
                   }
+                  if (p.kind === 'message_draft') {
+                    return <MessageDraftPart key={k} part={p} />
+                  }
                   return (
                     <FileRefContext.Provider key={k} value={fileRefScopeFor(sourceAgentId ?? rootAgentId)}>
                       <MessageIdContext.Provider value={msg.id}>
@@ -1552,6 +1556,10 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
                   />
                 )
               })
+            } else if (p.kind === 'message_draft') {
+              // A message the agent prepared for approval: its card (or, on a
+              // core without drafts, the part's line). Plain slot, not folded.
+              renderNodes.push({ slot: 'plain', key: k, node: <MessageDraftPart part={p} /> })
             } else if (p.kind === 'file' && p.file) {
               // Agent-attached file — downloadable badge inline at the
               // position the agent declared it. Plain slot, left-aligned
@@ -1976,6 +1984,16 @@ export function MessageStream({ chatId, bottomPadding, pillBottom, searchable = 
                       isStreaming={live}
                     />
                   )
+                })
+                return
+              }
+              if (block.kind === 'message_draft') {
+                // A draft arrives once, at the end of the turn: its card live,
+                // replaced by the saved part's identical card after `done`.
+                renderNodes.push({
+                  slot: 'plain',
+                  key: `stream-draft-${i}`,
+                  node: <MessageDraftPart part={{ text: block.content, draft: block.draft }} />
                 })
                 return
               }

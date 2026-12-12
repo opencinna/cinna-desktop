@@ -14,7 +14,7 @@ import type { PermissionReply } from './localAgentRequests'
 import type { InputRequest, InputResumeMode } from './runEvents'
 import type { TaskDispatchMode, TaskDispatchPauseReason } from './taskDispatch'
 import type { GithubNeedDto } from './github'
-import type { UserMessage } from './messages'
+import type { MessageDraft, UserMessage } from './messages'
 
 /**
  * Where an entry came from.
@@ -154,6 +154,13 @@ export interface InboxSnapshot {
    * reason as `dispatch`.
    */
   userMessages?: UserMessage[]
+  /**
+   * Drafts a cloud agent or the CLI prepared on core that wait on the owner's
+   * Send or Don't send (user messages, step 2). Only while the profile's core
+   * says `messages >= 2`; empty otherwise. Optional for the same reason as
+   * `dispatch`.
+   */
+  drafts?: MessageDraft[]
 }
 
 /** Why a locked agent's read was answered `locked` (423). */

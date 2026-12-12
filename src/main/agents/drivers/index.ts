@@ -86,6 +86,7 @@ import { publishEvent } from '../../host/events'
 import type { AcpLauncherId, AgentDriverId } from '../../../shared/agentDrivers'
 import { createA2aDriver } from './a2aDriver'
 import { createA2aTurnRecoverer } from './a2aTurnRecoverer'
+import { createA2aSessionReader } from './a2aSessionReader'
 import { createAcpDriver, respondToAcpAsk, type AcpFolderView, type AcpPromptTurn } from './acp/acpDriver'
 import { acpProcessPool } from './acp/acpPool'
 import { sessionActivityHub } from '../../services/sessionActivityHub'
@@ -1656,6 +1657,13 @@ liveSessionsService.installPlanPuller((accepts) => acpDriver.planUsage(accepts))
 
 /** Relaunch recovery of `a2a` turns, with the driver's own credential resolution. */
 export const a2aTurnRecoverer = createA2aTurnRecoverer({
+  resolveEndpoint: resolveEndpointIfNeeded,
+  resolveAccessToken,
+  isReauthRequired: (err) => err instanceof CinnaReauthRequired
+})
+
+/** A chat's core task read outside a send (a message draft's follow-up turn), with the same credential resolution. */
+export const a2aSessionReader = createA2aSessionReader({
   resolveEndpoint: resolveEndpointIfNeeded,
   resolveAccessToken,
   isReauthRequired: (err) => err instanceof CinnaReauthRequired

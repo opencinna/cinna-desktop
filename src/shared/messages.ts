@@ -28,7 +28,18 @@ export const MESSAGES_SUPPORT_CHANGED_CHANNEL = 'messages:support-changed'
 /** Whether the active profile can send messages: a signed-in Cinna account whose core advertises `messages >= 1`. */
 export interface MessagesSupport {
   supported: boolean
+  /**
+   * Core's `messages` level from discovery (1: step 1; 2: drafts from cloud
+   * agents and the CLI). 1 when the answer is only remembered from the last
+   * launch; absent when not supported (read as 0).
+   */
+  level?: number
   instanceName?: string
+}
+
+/** Message drafts (step 2) are offered: core advertises `messages >= 2`. Everything about drafts is gated on this. */
+export function draftsSupported(support: Pick<MessagesSupport, 'supported' | 'level'> | null | undefined): boolean {
+  return !!support && support.supported && (support.level ?? 0) >= 2
 }
 
 export interface MessagesSupportChangedPayload {
@@ -226,10 +237,16 @@ export interface UserMessagesHistory {
   error: string | null
 }
 
-/** A folder agent on this computer a message can be opened with or made a task for. */
+/**
+ * An agent a message can be opened with or made a task for: a folder agent on
+ * this computer, or (step 2, `kind: 'cloud'`) one of the profile's own cloud
+ * agents, whose chats are those bound to one of its core sessions.
+ */
 export interface MessageAgentChoice {
   id: string
   name: string
+  /** Absent: a folder agent on this computer. */
+  kind?: 'cloud'
   /** Its most recent chats, newest first. */
   chats: Array<{ id: string; title: string; updatedAt: string }>
 }
@@ -270,4 +287,106 @@ export function personName(person: UserMessagePerson | null): string {
 /** Waiting in the Inbox: received, not handled, not archived. */
 export function isWaitingMessage(message: Pick<UserMessage, 'direction' | 'handledAt' | 'archived'>): boolean {
   return message.direction === 'received' && !message.handledAt && !message.archived
+}
+
+// ---- Step 2: drafts from cloud agents and the CLI ---------------------------
+
+/**
+ * A draft changed on core (`user_message_draft_created|updated`) or through
+ * an action here: chat cards read it again, and main's follow-up collector
+ * reacts to a final status. Pushed to every window and to in-process
+ * listeners (`onPublishedEvent`).
+ */
+export const MESSAGES_DRAFT_CHANGED_CHANNEL = 'messages:draft-changed'
+
+export type MessageDraftStatus = 'pending' | 'sent' | 'declined' | 'expired'
+
+export interface MessageDraftChangedPayload {
+  profileId: string
+  draftId: string
+  /** Core's session (chat) that drafted it; null for the CLI or once the chat is gone. */
+  sessionId: string | null
+  /** Null when core's event named a status this app does not know. */
+  status: MessageDraftStatus | null
+}
+
+/** Who the agent's `to` resolved to on core: one person, several (`candidates`), or nobody. */
+export type MessageDraftRecipientState = 'resolved' | 'ambiguous' | 'unknown'
+
+/** A message an agent or the CLI prepared on core, waiting for its owner (`GET /messages/drafts` item). */
+export interface MessageDraft {
+  id: string
+  status: MessageDraftStatus
+  source: 'agent' | 'cli'
+  /** Null for an account CLI draft or a deleted agent. */
+  agent: { id: string; name: string } | null
+  sessionId: string | null
+  /** The local chat bound to `sessionId`, set by main when the Inbox reads drafts; null or absent when there is none. */
+  chatId?: string | null
+  /** The agent's name at draft time, or "Cinna CLI". */
+  sourceLabel: string
+  /** The agent's `to`, verbatim. */
+  to: string
+  recipient: MessageRecipient | null
+  recipientState: MessageDraftRecipientState
+  replyTo: string | null
+  title: string
+  /** The title as the agent gave it; never changes when the owner edits `title`. */
+  callTitle: string
+  summary: string
+  files: UserMessageFileInfo[]
+  edited: boolean
+  /** The message it became, once sent. */
+  messageId: string | null
+  agentMessageId: string | null
+  createdAt: string
+  updatedAt: string
+  expiresAt: string
+}
+
+/** One draft with its body and, while pending, the people matching `to` (`GET /messages/drafts/{id}`). */
+export interface MessageDraftDetail extends MessageDraft {
+  body: string
+  candidates: MessageRecipient[]
+}
+
+/** What Send carries besides the draft as core holds it. */
+export interface MessageDraftSendEdits {
+  recipientId?: string
+  title?: string
+  summary?: string
+  body?: string
+  removeFileIds?: string[]
+}
+
+export type MessageDraftFailureCode =
+  | 'draft_expired'
+  | 'draft_not_pending'
+  | 'draft_changed'
+  | 'recipient_required'
+  /** A step-1 send refusal that a retry or an edit may get past. */
+  | 'send_failed'
+  /** `client_ref_conflict` / `client_ref_used`: sending again cannot help. */
+  | 'send_final'
+  | 'not_found'
+  | 'unreachable'
+  | 'reauth'
+  | 'unsupported'
+  | 'invalid_input'
+
+/**
+ * Every answer of a draft action, refusals included, as data. A refusal
+ * carries the draft as core holds it now when it was read again
+ * (`draft_changed`, `draft_not_pending`, `draft_expired`).
+ */
+export type MessageDraftOutcome =
+  | { ok: true; draft: MessageDraftDetail }
+  | { ok: false; code: MessageDraftFailureCode; message: string; draft?: MessageDraftDetail }
+
+/** "Sent to Ann Lee: <title>" and its siblings: a settled draft in one line; null while pending. */
+export function draftStatusLine(draft: Pick<MessageDraft, 'status' | 'recipient' | 'title'>): string | null {
+  if (draft.status === 'sent') return `Sent to ${draft.recipient ? draft.recipient.fullName || draft.recipient.email : 'someone'}: ${draft.title}`
+  if (draft.status === 'declined') return `Not sent: ${draft.title}`
+  if (draft.status === 'expired') return `Expired unsent: ${draft.title}`
+  return null
 }

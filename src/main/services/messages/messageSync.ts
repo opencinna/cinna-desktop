@@ -16,11 +16,16 @@
  *   every (re)connect and on window focus as well.
  * - Every change is published (`messages:changed`); a message newly waiting
  *   after the first read is handed to `onNewWaiting` (the OS notification).
+ * - **Drafts** (step 2, only while core says `messages >= 2`): the pending
+ *   list (`GET /messages/drafts?status=pending&limit=100`) is read again on
+ *   every full and delta run, and on `user_message_draft_created|updated`
+ *   (`draftChanged`), which also pushes `messages:draft-changed`.
  *
  * Core service: no Electron. Core's answers are read as untrusted shapes.
  */
 
-import { isWaitingMessage, type UserMessage, type UserMessagePerson, type UserMessageFileInfo } from '../../../shared/messages'
+import { isWaitingMessage, type MessageDraft, type MessageDraftChangedPayload, type UserMessage, type UserMessagePerson, type UserMessageFileInfo } from '../../../shared/messages'
+import { draftStatusOf, messageDraftsOf } from './messageDrafts'
 
 export type MessageBox = 'inbox' | 'archived'
 
@@ -53,12 +58,25 @@ export interface MessageSyncDeps {
   }
   /** The chat on this computer a thread or message was sent from. */
   originChatFor(profileId: string, threadOrMessageId: string): string | null
+  /** Step 2: the local chat bound to this core session (its A2A task id); null below level 2 or when none is. */
+  sessionChatFor?(profileId: string, coreSessionId: string): string | null
   publish(profileId: string): void
   /** Messages that started waiting since the last read (never on the first). */
   onNewWaiting?(profileId: string, messages: UserMessage[]): void
   setInterval?: (fn: () => void, ms: number) => unknown
   clearInterval?: (handle: unknown) => void
   warn?: (message: string, data?: Record<string, unknown>) => void
+  /**
+   * Step 2: the profile's core carries drafts (`messages >= 2`). Without it
+   * (or without {@link listDrafts}) no draft is read and none is held.
+   */
+  draftsSupported?(profileId: string): boolean
+  /** `GET /api/v1/messages/drafts?status=pending&limit=100` as JSON; throws on any failure. */
+  listDrafts?(profileId: string): Promise<unknown>
+  /** `GET /api/v1/messages/drafts/{id}` as JSON; throws on any failure. Reads what became of a draft that left the pending list unseen. */
+  readDraft?(profileId: string, draftId: string): Promise<unknown>
+  /** Push `messages:draft-changed` (windows and in-process listeners). */
+  publishDraftChanged?(payload: MessageDraftChangedPayload): void
 }
 
 interface Cursor {
@@ -78,6 +96,11 @@ interface ProfileState {
   /** What to read once the running read ends: a full list wins over a delta. */
   queued: 'full' | 'delta' | null
   stopped: boolean
+  /** Step 2: the pending drafts, newest first; null until read (or while drafts are not offered). */
+  drafts: MessageDraft[] | null
+  /** Draft reads may overlap (an event beside a delta): only the latest started one is kept. */
+  draftsReadSeq: number
+  draftsAppliedSeq: number
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -101,8 +124,28 @@ function fileOf(value: unknown): UserMessageFileInfo | null {
   }
 }
 
-/** Core's message (list item or full) as main keeps it; null for a shape it cannot use. `me` decides the direction. */
-export function userMessageOf(value: unknown, me: string | null, originChatFor?: (id: string) => string | null): UserMessage | null {
+/**
+ * Step 2: the caller's own core session behind a message — the chat that
+ * drafted a sent message (`origin_session_id`, sender only), or the chat that
+ * drafted what a received reply answers (`reply_to_origin_session_id`). Never
+ * read for a received message that is not a reply: that is someone else's chat.
+ */
+export function originSessionOf(value: unknown, direction: UserMessage['direction']): string | null {
+  if (!isRecord(value)) return null
+  if (direction === 'sent') return str(value.origin_session_id)
+  return str(value.reply_to) ? str(value.reply_to_origin_session_id) : null
+}
+
+/**
+ * Core's message (list item or full) as main keeps it; null for a shape it cannot use. `me` decides the direction.
+ * `sessionChat` (step 2 only) is the local chat bound to a core session; it wins over the local `user_message_origins` answer.
+ */
+export function userMessageOf(
+  value: unknown,
+  me: string | null,
+  originChatFor?: (id: string) => string | null,
+  sessionChat?: (coreSessionId: string) => string | null
+): UserMessage | null {
   if (!isRecord(value)) return null
   const id = str(value.id)
   const threadId = str(value.thread_id)
@@ -114,7 +157,15 @@ export function userMessageOf(value: unknown, me: string | null, originChatFor?:
   const direction: UserMessage['direction'] = me !== null && sender?.id === me ? 'sent' : 'received'
   const replyTo = str(value.reply_to)
   let originChatId: string | null = null
-  if (originChatFor) {
+  const session = sessionChat ? originSessionOf(value, direction) : null
+  if (session && sessionChat) {
+    try {
+      originChatId = sessionChat(session)
+    } catch {
+      originChatId = null
+    }
+  }
+  if (originChatId === null && originChatFor) {
     try {
       // A sent message: the chat it went from. A received one: the chat of what it answers, or of its thread.
       originChatId = direction === 'sent' ? originChatFor(id) : (replyTo ? originChatFor(replyTo) : null) ?? originChatFor(threadId)
@@ -169,6 +220,14 @@ function newer(incoming: UserMessage, held: UserMessage | undefined): boolean {
 
 const byNewest = (a: UserMessage, b: UserMessage): number => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id)
 
+const byNewestDraft = (a: MessageDraft, b: MessageDraft): number => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id)
+
+/** Same drafts, same order, same last change: nothing to publish. */
+function sameDrafts(held: MessageDraft[] | null, next: MessageDraft[]): boolean {
+  if (!held || held.length !== next.length) return false
+  return held.every((draft, i) => draft.id === next[i].id && draft.updatedAt === next[i].updatedAt && draft.status === next[i].status)
+}
+
 export function createMessageSync(deps: MessageSyncDeps) {
   const every = deps.setInterval ?? ((fn: () => void, ms: number) => {
     const handle = setInterval(fn, ms)
@@ -178,6 +237,9 @@ export function createMessageSync(deps: MessageSyncDeps) {
   const stopEvery = deps.clearInterval ?? ((handle: unknown) => clearInterval(handle as ReturnType<typeof setInterval>))
   const warn = deps.warn ?? (() => {})
   let state: ProfileState | null = null
+  /** Step 2's origin: the local chat bound to a message's core session (absent: step 1's answer only). */
+  const sessionChatOf = (profileId: string): ((coreSessionId: string) => string | null) | undefined =>
+    deps.sessionChatFor ? (coreSessionId) => deps.sessionChatFor!(profileId, coreSessionId) : undefined
 
   function live(target: ProfileState): boolean {
     return state === target && !target.stopped
@@ -189,7 +251,7 @@ export function createMessageSync(deps: MessageSyncDeps) {
     for (let page = 0; page < MAX_PAGES; page++) {
       const answer = pageOf(await deps.list(target.profileId, { box, skip: page * MESSAGE_PAGE_LIMIT, limit: MESSAGE_PAGE_LIMIT }))
       for (const raw of answer.data) {
-        const message = userMessageOf(raw, target.me, (id) => deps.originChatFor(target.profileId, id))
+        const message = userMessageOf(raw, target.me, (id) => deps.originChatFor(target.profileId, id), sessionChatOf(target.profileId))
         if (message) out.push(message)
       }
       const seen = (page + 1) * MESSAGE_PAGE_LIMIT
@@ -208,7 +270,7 @@ export function createMessageSync(deps: MessageSyncDeps) {
         : { box, updatedSince: EPOCH_CURSOR, limit: MESSAGE_PAGE_LIMIT }
       const answer = pageOf(await deps.list(target.profileId, query))
       for (const raw of answer.data) {
-        const message = userMessageOf(raw, target.me, (id) => deps.originChatFor(target.profileId, id))
+        const message = userMessageOf(raw, target.me, (id) => deps.originChatFor(target.profileId, id), sessionChatOf(target.profileId))
         if (!message) continue
         out.push(message)
         cursor = later(cursor, cursorOf(message))
@@ -234,6 +296,62 @@ export function createMessageSync(deps: MessageSyncDeps) {
     }
   }
 
+  function draftsOn(profileId: string): boolean {
+    if (!deps.listDrafts || !deps.draftsSupported) return false
+    try {
+      return deps.draftsSupported(profileId)
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Step 2: read the pending drafts again when the profile's core carries
+   * them. Whether what is held changed; a failed read keeps what was held
+   * (and is only logged), and a core that stopped offering drafts drops them.
+   */
+  async function readDrafts(target: ProfileState): Promise<boolean> {
+    if (!draftsOn(target.profileId)) {
+      const had = target.drafts !== null && target.drafts.length > 0
+      target.drafts = null
+      return had
+    }
+    const seq = ++target.draftsReadSeq
+    let next: MessageDraft[]
+    try {
+      next = messageDraftsOf(await deps.listDrafts!(target.profileId))
+        .filter((draft) => draft.status === 'pending')
+        .sort(byNewestDraft)
+    } catch (err) {
+      warn('message drafts could not be read from Cinna', { error: err instanceof Error ? err.message : String(err) })
+      return false
+    }
+    if (!live(target) || seq < target.draftsAppliedSeq) return false
+    target.draftsAppliedSeq = seq
+    const changed = !sameDrafts(target.drafts, next)
+    const held = target.drafts
+    target.drafts = next
+    // A draft decided while no event reached us (socket down): its follow-up is still due.
+    if (held && held.length > 0) await announceVanished(target, held, next)
+    return changed
+  }
+
+  /** Held pending drafts missing from `next`: read each one's own status and push the final ones. A failed read is not a vanish. */
+  async function announceVanished(target: ProfileState, held: MessageDraft[], next: MessageDraft[]): Promise<void> {
+    if (!deps.readDraft || !deps.publishDraftChanged) return
+    const still = new Set(next.map((draft) => draft.id))
+    for (const draft of held) {
+      if (still.has(draft.id) || !draft.sessionId) continue
+      try {
+        const status = draftStatusOf(((await deps.readDraft(target.profileId, draft.id)) as { status?: unknown } | null)?.status)
+        if (!status || status === 'pending' || !live(target)) continue
+        deps.publishDraftChanged({ profileId: target.profileId, draftId: draft.id, sessionId: draft.sessionId, status })
+      } catch (err) {
+        warn('a vanished draft could not be read from Cinna', { error: err instanceof Error ? err.message : String(err) })
+      }
+    }
+  }
+
   async function runFull(target: ProfileState): Promise<void> {
     if (target.me === null) target.me = await deps.me(target.profileId)
     const inbox = await fullBox(target, 'inbox')
@@ -253,6 +371,8 @@ export function createMessageSync(deps: MessageSyncDeps) {
       archived: archived.map(cursorOf).reduce(later, null)
     }
     target.loaded = true
+    await readDrafts(target)
+    if (!live(target)) return
     if (firstRead) {
       deps.publish(target.profileId)
       return
@@ -269,7 +389,12 @@ export function createMessageSync(deps: MessageSyncDeps) {
     target.cursors = { inbox: inboxRead.cursor, archived: archivedRead.cursor }
     const inbox = inboxRead.messages
     const archived = archivedRead.messages
-    if (inbox.length === 0 && archived.length === 0) return
+    const draftsChanged = await readDrafts(target)
+    if (!live(target)) return
+    if (inbox.length === 0 && archived.length === 0) {
+      if (draftsChanged) deps.publish(target.profileId)
+      return
+    }
     const before = waitingIds(target)
     const known = new Set(target.messages.keys())
     for (const message of [...inbox, ...archived]) {
@@ -332,7 +457,10 @@ export function createMessageSync(deps: MessageSyncDeps) {
       poll: null,
       running: null,
       queued: null,
-      stopped: false
+      stopped: false,
+      drafts: null,
+      draftsReadSeq: 0,
+      draftsAppliedSeq: 0
     }
     state = target
     deps.events.want(profileId, true, 'messages')
@@ -349,8 +477,17 @@ export function createMessageSync(deps: MessageSyncDeps) {
   return {
     /** Start or stop for `profileId` by whether its core carries messages now. */
     follow(profileId: string): void {
-      if (deps.supported(profileId)) start(profileId)
-      else if (state?.profileId === profileId) stop()
+      if (deps.supported(profileId)) {
+        const held = state && !state.stopped && state.profileId === profileId ? state : null
+        start(profileId)
+        // Step 2: core's level changed under a followed profile (a launch reads the remembered
+        // answer as level 1 first): read the drafts now, or drop them, rather than at the next delta.
+        if (held && draftsOn(profileId) && held.drafts === null) void request('delta', profileId)
+        else if (held && !draftsOn(profileId) && held.drafts !== null) {
+          held.drafts = null
+          deps.publish(profileId)
+        }
+      } else if (state?.profileId === profileId) stop()
     },
 
     /** The profile is closing: forget everything and let the socket go. */
@@ -367,7 +504,7 @@ export function createMessageSync(deps: MessageSyncDeps) {
     apply(profileId: string, raw: unknown): UserMessage | null {
       const target = held(profileId)
       if (!target) return null
-      const message = userMessageOf(raw, target.me, (id) => deps.originChatFor(profileId, id))
+      const message = userMessageOf(raw, target.me, (id) => deps.originChatFor(profileId, id), sessionChatOf(profileId))
       if (!message) return null
       if (newer(message, target.messages.get(message.id))) target.messages.set(message.id, message)
       deps.publish(profileId)
@@ -388,6 +525,41 @@ export function createMessageSync(deps: MessageSyncDeps) {
 
     get(profileId: string, messageId: string): UserMessage | null {
       return held(profileId)?.messages.get(messageId) ?? null
+    },
+
+    /**
+     * Step 2: core says a draft was created or changed (socket event), or an
+     * action here changed one: the pending list again, `messages:changed`,
+     * and `messages:draft-changed` for the chat's card and the follow-up
+     * collector. Nothing for a profile not followed or a core without drafts.
+     */
+    async draftChanged(profileId: string, meta: { draftId: string; sessionId?: string | null; status?: unknown }): Promise<void> {
+      const target = state && !state.stopped && state.profileId === profileId ? state : null
+      if (!target || !draftsOn(profileId)) return
+      await readDrafts(target)
+      if (!live(target)) return
+      deps.publish(profileId)
+      try {
+        deps.publishDraftChanged?.({ profileId, draftId: meta.draftId, sessionId: meta.sessionId ?? null, status: draftStatusOf(meta.status) })
+      } catch (err) {
+        warn('a draft-changed push failed', { error: err instanceof Error ? err.message : String(err) })
+      }
+    },
+
+    /** Step 2: the pending list again and `messages:changed` (after an action here). */
+    async refreshDrafts(profileId: string): Promise<void> {
+      const target = state && !state.stopped && state.profileId === profileId ? state : null
+      if (!target || !draftsOn(profileId)) return
+      await readDrafts(target)
+      if (live(target)) deps.publish(profileId)
+    },
+
+    /** Step 2: the pending drafts, newest first. Empty while not read, not this profile's, or not offered by its core. */
+    drafts(profileId: string): MessageDraft[] {
+      const target = state && !state.stopped && state.profileId === profileId ? state : null
+      if (!target || !target.drafts || !draftsOn(profileId)) return []
+      // The local chat bound to the draft's core session, when there is one (the Inbox's "Open the chat").
+      return target.drafts.map((draft) => ({ ...draft, chatId: draft.sessionId && deps.sessionChatFor ? deps.sessionChatFor(profileId, draft.sessionId) : null }))
     },
 
     /** This account's id on core, once the first read asked. */

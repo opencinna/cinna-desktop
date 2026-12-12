@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { create } from 'zustand'
 import { useAuthStore } from '../stores/auth.store'
 import { INBOX_QUERY_KEY } from './useInbox'
-import type { MessageAgentChoice, MessageApprovalSummary, MessagesSupport, UserMessageFull, UserMessagesHistory } from '../../../shared/messages'
+import type { MessageAgentChoice, MessageApprovalSummary, MessageDraftOutcome, MessagesSupport, UserMessageFull, UserMessagesHistory } from '../../../shared/messages'
 
 /** Every user-messages query; a `messages:approvals-changed` event reads the approvals again. */
 export const MESSAGES_KEY = ['messages'] as const
@@ -128,6 +128,17 @@ export function useUserMessageEvents(): void {
       window.api.messages.onChanged(() => {
         void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
         void queryClient.invalidateQueries({ queryKey: [...MESSAGES_KEY, 'history'] })
+        // Step 2: a draft card reads its draft again (the pending list moved with it).
+        void queryClient.invalidateQueries({ queryKey: [...MESSAGES_KEY, 'draft'] })
+      }),
+    [queryClient]
+  )
+  // Step 2: one draft changed (core's event or an action in any window): its cards and the Inbox.
+  useEffect(
+    () =>
+      window.api.messages.onDraftChanged?.((payload) => {
+        void queryClient.invalidateQueries({ queryKey: messageDraftKey(payload.draftId) })
+        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
       }),
     [queryClient]
   )
@@ -170,5 +181,23 @@ export function useMessageThread(threadId: string | null) {
     queryKey: [...MESSAGES_KEY, 'thread', profileId, threadId],
     queryFn: () => window.api.messages.thread(threadId as string),
     enabled: threadId !== null && profileId !== null
+  })
+}
+
+// ---- Step 2: drafts on core ---------------------------------------------------
+
+/** One draft's query key (design: `['messages','draft',id]`). */
+export const messageDraftKey = (draftId: string): readonly unknown[] => [...MESSAGES_KEY, 'draft', draftId]
+
+/**
+ * One draft as core holds it now (`messages:draft`): its body and, while
+ * pending, the people matching `to`. Read only while `enabled` (the profile's
+ * core says `messages >= 2`); every answer, refusals included, is data.
+ */
+export function useMessageDraft(draftId: string, enabled: boolean) {
+  return useQuery<MessageDraftOutcome>({
+    queryKey: messageDraftKey(draftId),
+    queryFn: () => window.api.messages.draft(draftId),
+    enabled
   })
 }

@@ -341,8 +341,12 @@ import {
 import {
   MESSAGES_APPROVALS_CHANNEL,
   MESSAGES_CHANGED_CHANNEL,
+  MESSAGES_DRAFT_CHANGED_CHANNEL,
   MESSAGES_SUPPORT_CHANGED_CHANNEL,
   type MessageActionOutcome,
+  type MessageDraftChangedPayload,
+  type MessageDraftOutcome,
+  type MessageDraftSendEdits,
   type MessageAgentChoice,
   type MessageReplyInput,
   type MessagesChangedPayload,
@@ -3043,7 +3047,7 @@ const api = {
     thread: (threadId: string): Promise<MessageActionOutcome<{ messages: UserMessageFull[] }>> => ipcRenderer.invoke('messages:thread', threadId),
     /** The message and its files attached to a chat with the agent; the renderer prefills the composer. Never sends. */
     openWithAgent: (input: OpenWithAgentInput): Promise<MessageActionOutcome<OpenWithAgentResult>> => ipcRenderer.invoke('messages:open-with-agent', input),
-    makeTask: (input: { messageId: string; agentId: string }): Promise<MessageActionOutcome<{ taskId: string }>> => ipcRenderer.invoke('messages:make-task', input),
+    makeTask: (input: { messageId: string; agentId: string }): Promise<MessageActionOutcome<{ taskId: string | null }>> => ipcRenderer.invoke('messages:make-task', input),
     reply: (input: MessageReplyInput): Promise<MessageActionOutcome> => ipcRenderer.invoke('messages:reply', input),
     saveFile: (input: { messageId: string; fileId: string; name: string }): Promise<MessageActionOutcome<{ saved: boolean }>> => ipcRenderer.invoke('messages:save-file', input),
     /** Main's copy of the profile's messages changed. */
@@ -3051,6 +3055,18 @@ const api = {
       const listener = (_event: IpcRendererEvent, payload: MessagesChangedPayload): void => handler(payload)
       ipcRenderer.on(MESSAGES_CHANGED_CHANNEL, listener)
       return () => ipcRenderer.off(MESSAGES_CHANGED_CHANNEL, listener)
+    },
+    // Step 2 (`messages >= 2`): drafts a cloud agent or the CLI prepared on core. Every answer is data.
+    draft: (draftId: string): Promise<MessageDraftOutcome> => ipcRenderer.invoke('messages:draft', draftId),
+    pickDraftRecipient: (draftId: string, recipientId: string): Promise<MessageDraftOutcome> =>
+      ipcRenderer.invoke('messages:draft-recipient', { draftId, recipientId }),
+    sendDraft: (draftId: string, edits?: MessageDraftSendEdits): Promise<MessageDraftOutcome> => ipcRenderer.invoke('messages:draft-send', { draftId, edits }),
+    declineDraft: (draftId: string): Promise<MessageDraftOutcome> => ipcRenderer.invoke('messages:draft-decline', draftId),
+    /** A draft was created or changed (core's event, or an action here). */
+    onDraftChanged: (handler: (payload: MessageDraftChangedPayload) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: MessageDraftChangedPayload): void => handler(payload)
+      ipcRenderer.on(MESSAGES_DRAFT_CHANGED_CHANNEL, listener)
+      return () => ipcRenderer.off(MESSAGES_DRAFT_CHANGED_CHANNEL, listener)
     }
   },
 

@@ -67,6 +67,8 @@ interface FakeTask {
   updated_at: Date
   comments: { id: string; comment_type: string; content: string; author_name: string; created_at: Date }[]
   files: string[]
+  /** Made from someone's message: `execute` refuses it with a 409 until the caller says it approved it. */
+  outside_origin?: boolean
 }
 
 interface FakeMessage {
@@ -177,6 +179,7 @@ export function createFakeCinnaServer(options: FakeCinnaOptions = {}): FakeCinna
       agent_name: task.agent_name,
       parent_task_id: task.parent_task_id,
       external_ref: task.external_ref,
+      ...(task.outside_origin ? { outside_origin: true } : {}),
       delegation_metadata: task.delegation_metadata,
       delegation_result: task.delegation_result,
       subtask_count: children.length,
@@ -411,6 +414,9 @@ export function createFakeCinnaServer(options: FakeCinnaOptions = {}): FakeCinna
     }
 
     if (parts[2] === 'execute' && method === 'POST') {
+      if (task.outside_origin && (body as { approve_outside_content?: unknown } | null)?.approve_outside_content !== true) {
+        fail(409, 'outside_content_unapproved')
+      }
       if (executeFails) {
         // 200, and a failure. The trap.
         return { success: false, error: 'Task has no selected agent' }

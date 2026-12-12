@@ -224,6 +224,7 @@ interface CinnaTaskRow {
   subtask_completed_count?: unknown
   updated_at?: unknown
   external_ref?: unknown
+  outside_origin?: unknown
 }
 
 interface CinnaPage<T> {
@@ -373,6 +374,7 @@ export function createCinnaTaskAdapter(world: CinnaWorld): RemoteTaskAdapter {
       subtaskCount: num(row.subtask_count) ?? 0,
       subtaskCompletedCount: num(row.subtask_completed_count) ?? 0,
       updatedAt: date(row.updated_at) ?? new Date(),
+      ...(row.outside_origin === true ? { outsideOrigin: true } : {}),
       ...(row.delegation_result ? { result: delegationResult(row.delegation_result) } : {})
     }
   }
@@ -711,12 +713,12 @@ export function createCinnaTaskAdapter(world: CinnaWorld): RemoteTaskAdapter {
       return (page?.data ?? []).map((row) => snapshotOf(userId, row))
     },
 
-    async execute(userId, binding) {
+    async execute(userId, binding, opts) {
       require('execute', 'execute')
       const result = await call<{ success?: unknown; error?: unknown }>(
         userId,
         `/api/v1/tasks/${encodeURIComponent(binding.id)}/execute`,
-        { method: 'POST', body: { mode: 'conversation' } }
+        { method: 'POST', body: opts?.approvedOutsideContent === true ? { mode: 'conversation', approve_outside_content: true } : { mode: 'conversation' } }
       )
       if (result?.success !== true) {
         // A 200 that is a failure. Reporting a handover as successful here
@@ -905,6 +907,10 @@ function commentTypeFor(type: RemoteCommentDraft['type']): string {
  * `not_ours` unbinds and is never retried, `rejected` keeps the binding, and
  * both arrive as 400. See the module comment.
  */
+/** Core's refusal to run a task whose content came from someone's message before its owner approved it. */
+const OUTSIDE_CONTENT_UNAPPROVED = 'outside_content_unapproved'
+export const OUTSIDE_CONTENT_SENTENCE = 'This task came from someone’s message; approve it before it runs.'
+
 function asRemoteError(err: unknown, path: string): RemoteTaskError {
   if (err instanceof CinnaSessionChanged) return new RemoteTaskError('invalid_request', err.message)
   if (err instanceof RemoteTaskError) return err
@@ -926,6 +932,9 @@ function asRemoteError(err: unknown, path: string): RemoteTaskError {
     }
     if (err.status === 400 && detail === OWNERSHIP_REFUSAL) {
       return new RemoteTaskError('not_ours', 'That task is no longer on this account.', err.message)
+    }
+    if (err.status === 409 && detail.includes(OUTSIDE_CONTENT_UNAPPROVED)) {
+      return new RemoteTaskError('rejected', OUTSIDE_CONTENT_SENTENCE, err.message)
     }
     if (err.status !== undefined && err.status >= 400 && err.status < 500) {
       // Understood and refused: an illegal transition, a field it will not

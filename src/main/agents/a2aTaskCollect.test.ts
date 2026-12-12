@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { collectPollDelays, collectTask, readTask, replyLost, serverCopyWins, type CollectedTask, type TaskGetter } from './a2aTaskCollect'
+import { collectPollDelays, collectTask, findUserMessage, readTask, replyLost, serverCopyWins, type CollectedTask, type TaskGetter } from './a2aTaskCollect'
 import { A2aHttpError, AgentCardFetchError } from './a2a-client'
 
 vi.mock('../logger/logger', () => ({
@@ -485,3 +485,72 @@ describe('collectTask', () => {
     })
   })
 })
+
+describe('message drafts and [Cinna] rows', () => {
+  const saved = { ...collectPollDelays }
+  beforeEach(() => void Object.assign(collectPollDelays, { fastMs: 1, slowMs: 1 }))
+  afterEach(() => void Object.assign(collectPollDelays, saved))
+
+  const draftPart = (id: string, status: string): unknown => ({
+    kind: 'text', text: `Message ${status}: Q3`, metadata: {
+      'cinna.content_kind': 'message_draft', 'cinna.message_draft': { draft_id: id, status, to: 'Ana', title: 'Q3' }
+    }
+  })
+  const cinnaRow = (id: string, draftId: string, state = 'sent'): unknown => ({
+    kind: 'message', role: 'user', messageId: id,
+    parts: [{ kind: 'text', text: '[Cinna] The user sent your message "Q3" to Ana.' }],
+    metadata: { 'cinna.system_notice': { kind: 'message_draft', draft_id: draftId, state, title: 'Q3', message_id: 'm-9' } }
+  })
+  const byDraft = (draftId: string) => (message: { metadata?: Record<string, unknown> | null }): boolean =>
+    (message.metadata?.['cinna.system_notice'] as { draft_id?: string } | undefined)?.draft_id === draftId
+
+  it('rebuilds a draft part from history as its own part, once, outside the answer text', async () => {
+    const client = clientOf([answer('completed', [
+      user('u1', OURS),
+      agent('a1', [text('Drafting.'), draftPart('d-1', 'pending')]),
+      agent('a2', [draftPart('d-1', 'sent'), text(' Done.')])
+    ])])
+    const got = await collectTask(input(client))
+    if (!got.supported) throw new Error('unreachable')
+    expect(got.parts.filter((p) => p.kind === 'message_draft')).toEqual([
+      { kind: 'message_draft', text: 'Message pending: Q3', draft: { draftId: 'd-1', status: 'sent', to: 'Ana', title: 'Q3' } }
+    ])
+    expect(got.text).toBe('Drafting. Done.')
+  })
+
+  it('ends a collected normal turn at a [Cinna] row, whose words never join it', async () => {
+    const client = clientOf([answer('completed', [
+      user('u1', OURS), agent('a1', [text('Ours')]),
+      cinnaRow('c1', 'd-1'), agent('a2', [text('Thanks for sending it.')])
+    ])])
+    const got = await collectTask(input(client))
+    if (!got.supported) throw new Error('unreachable')
+    expect(got.parts.map((p) => p.text)).toEqual(['Ours'])
+    expect(got.userMessage).toBeUndefined()
+  })
+
+  it('collects the turn after the user row a predicate names, and hands that row back', async () => {
+    // Mutation: ignore `matchUserMessage` in `matcherOf` → nothing is found.
+    const client = clientOf([answer('completed', [
+      user('u1', OURS), agent('a1', [text('Old')]),
+      cinnaRow('c0', 'd-0'), agent('a0', [text('Other draft')]),
+      cinnaRow('c1', 'd-1'), agent('a2', [text('Thanks for sending it.')]),
+      cinnaRow('c2', 'd-2'), agent('a3', [text('A later draft’s answer')])
+    ])])
+    const got = await collectTask({ client, taskId: 't', matchUserMessage: byDraft('d-1'), signal: new AbortController().signal })
+    expect(got).toMatchObject({ supported: true, found: true, hasReply: true, text: 'Thanks for sending it.' })
+    if (!got.supported) throw new Error('unreachable')
+    expect(got.userMessage).toEqual({
+      messageId: 'c1', text: '[Cinna] The user sent your message "Q3" to Ana.',
+      metadata: { 'cinna.system_notice': { kind: 'message_draft', draft_id: 'd-1', state: 'sent', title: 'Q3', message_id: 'm-9' } }
+    })
+  })
+
+  it('finds the row in one read, for a caller that needs no turn', async () => {
+    const read = await readTask(clientOf([answer('working', [cinnaRow('c1', 'd-1', 'expired')])]), 't')
+    expect(findUserMessage(read, byDraft('d-1'))?.messageId).toBe('c1')
+    expect(findUserMessage(read, byDraft('d-2'))).toBeNull()
+    expect(findUserMessage({ failed: 'unreachable' }, byDraft('d-1'))).toBeNull()
+  })
+})
+

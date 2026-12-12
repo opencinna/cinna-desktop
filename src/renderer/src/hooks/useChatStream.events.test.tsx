@@ -195,6 +195,8 @@ const ERROR_CHANGES: Changes = { isStreaming: false }
 
 const FILE = { fileId: 'f-1', filename: 'report.pdf', mimeType: 'application/pdf', size: 1024 }
 const FILE_2 = { fileId: 'f-2', filename: 'chart.png', mimeType: 'image/png', size: 2048 }
+const DRAFT = { draftId: 'd-1', status: 'pending', to: 'Ana', title: 'Q3' }
+const DRAFT_2 = { draftId: 'd-2', status: 'pending', to: 'Ana', title: 'Q4' }
 const PERMISSION_INPUT = { action: 'bash', resources: ['rm -rf build'], savable: ['*'] }
 const QUESTION_INPUT = { questions: [{ question: 'Which branch?', options: ['main', 'dev'] }] }
 
@@ -417,6 +419,18 @@ const AGENT_ROWS: Row<RunEvent>[] = [
     event: { type: 'delta', kind: 'file', text: '', file: FILE_2 },
     settled: {
       streamingBlocks: [textBlock('file', '', { file: FILE }), textBlock('file', '', { file: FILE_2 })]
+    },
+    invalidates: []
+  },
+  {
+    name: 'delta message_draft carries the draft and never merges with the one before',
+    seed: [REQUEST_ID, { type: 'delta', kind: 'message_draft', text: 'Message to approve: Q3', draft: DRAFT }],
+    event: { type: 'delta', kind: 'message_draft', text: 'Message to approve: Q4', draft: DRAFT_2 },
+    settled: {
+      streamingBlocks: [
+        textBlock('message_draft', 'Message to approve: Q3', { draft: DRAFT }),
+        textBlock('message_draft', 'Message to approve: Q4', { draft: DRAFT_2 })
+      ]
     },
     invalidates: []
   },
@@ -867,6 +881,9 @@ const LLM_ROWS: Row<RunEvent>[] = [
   childRow('child delta file carries the file', { type: 'delta', kind: 'file', text: '', file: FILE }, [
     { kind: 'file', text: '', file: FILE }
   ]),
+  childRow('child delta message_draft carries the draft', { type: 'delta', kind: 'message_draft', text: 'Message to approve: Q3', draft: DRAFT }, [
+    { kind: 'message_draft', text: 'Message to approve: Q3', draft: DRAFT }
+  ]),
   childRow(
     'child local-agent permission ask (per_ id) is a plain sub-part',
     { type: 'delta', kind: 'tool', text: '', toolName: PERMISSION_TOOL_NAME, toolId: 'per_abc', toolInput: PERMISSION_INPUT },
@@ -1089,7 +1106,8 @@ const CONTENT_KINDS: Record<Exclude<ContentKind, 'cinna_notice'>, true> = {
   tool_result: true,
   notice: true,
   command_result: true,
-  file: true
+  file: true,
+  message_draft: true
 }
 
 describe('useChatStream event tables — coverage', () => {

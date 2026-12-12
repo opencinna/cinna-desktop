@@ -176,7 +176,16 @@ function AgentPicker({ kind, busy, onGo, onCancel }: {
             setChatId('')
           }}
         >
-          {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+          {agents.some((agent) => agent.kind === 'cloud') ? (
+            <>
+              <optgroup label="On this computer">
+                {agents.filter((agent) => agent.kind !== 'cloud').map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </optgroup>
+              <optgroup label="On Cinna">
+                {agents.filter((agent) => agent.kind === 'cloud').map((agent) => <option key={agent.id} value={agent.id}>{agent.name} (cloud)</option>)}
+              </optgroup>
+            </>
+          ) : agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
         </select>
       </label>
       {kind === 'open' && (
@@ -413,9 +422,14 @@ export function InboxUserMessageCard({ message, now, onActed }: {
           {panel === 'task' && (
             <AgentPicker kind="task" busy={busy === 'task'} onCancel={() => setPanel(null)} onGo={(agent) => void run('task',
               () => window.api.messages.makeTask({ messageId: message.id, agentId: agent.id }),
-              (result: { taskId: string }) => {
+              (result: { taskId: string | null }) => {
                 void queryClient.invalidateQueries({ queryKey: ['tasks'] })
-                setSettled({ text: `A Backlog task for ${agent.name}; it runs once you approve it.`, taskId: result.taskId })
+                setSettled({
+                  text: agent.kind === 'cloud'
+                    ? `A Backlog task for ${agent.name} on Cinna; it runs once you confirm it there.`
+                    : `A Backlog task for ${agent.name}; it runs once you approve it.`,
+                  ...(result.taskId ? { taskId: result.taskId } : {})
+                })
               })} />
           )}
           {panel === 'reply' && message.sender && (

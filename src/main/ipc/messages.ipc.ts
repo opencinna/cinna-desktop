@@ -1,7 +1,7 @@
 import { userActivation } from '../auth/activation'
 import { getProfileScopeUserId } from '../auth/scope'
 import { messageApprovals, messagesSupport, searchMessageRecipients } from '../services/messages/messageService'
-import { messageActions, messageSync } from '../services/messages/messageInbox'
+import { messageActions, messageDrafts, messageSync } from '../services/messages/messageInbox'
 import type {
   MessageActionOutcome,
   MessageAgentChoice,
@@ -11,6 +11,7 @@ import type {
   MessageApprovalAnswer,
   MessageApprovalEdits,
   MessageApprovalSummary,
+  MessageDraftOutcome,
   MessageSearchOutcome,
   MessagesSupport
 } from '../../shared/messages'
@@ -103,7 +104,7 @@ export function registerMessageHandlers(): void {
   })
 
   /** A Backlog task for the agent; it waits on the outside-content approval before it runs. */
-  ipcHandle('messages:make-task', (_event, input: unknown): Promise<MessageActionOutcome<{ taskId: string }>> => {
+  ipcHandle('messages:make-task', (_event, input: unknown): Promise<MessageActionOutcome<{ taskId: string | null }>> => {
     userActivation.requireActivated()
     return messageActions.makeTask(getProfileScopeUserId(), input)
   })
@@ -116,6 +117,32 @@ export function registerMessageHandlers(): void {
   ipcHandle('messages:save-file', (_event, input: unknown): Promise<MessageActionOutcome<{ saved: boolean }>> => {
     userActivation.requireActivated()
     return messageActions.saveFile(getProfileScopeUserId(), input)
+  })
+
+  // ---- Step 2: drafts a cloud agent or the CLI prepared on core (gated on `messages >= 2` in the service). ----
+
+  /** One draft with its body and, while pending, the people matching `to`. */
+  ipcHandle('messages:draft', (_event, draftId: unknown): Promise<MessageDraftOutcome> => {
+    userActivation.requireActivated()
+    return messageDrafts.get(getProfileScopeUserId(), draftId)
+  })
+
+  /** The owner picked who receives it; kept on core so every surface sees the pick. */
+  ipcHandle('messages:draft-recipient', (_event, input?: { draftId?: unknown; recipientId?: unknown }): Promise<MessageDraftOutcome> => {
+    userActivation.requireActivated()
+    return messageDrafts.pickRecipient(getProfileScopeUserId(), input?.draftId, input?.recipientId)
+  })
+
+  /** Send, with Edit's changes (re-checked field by field in the service). */
+  ipcHandle('messages:draft-send', (_event, input?: { draftId?: unknown; edits?: unknown }): Promise<MessageDraftOutcome> => {
+    userActivation.requireActivated()
+    return messageDrafts.send(getProfileScopeUserId(), input?.draftId, input?.edits)
+  })
+
+  /** Don't send: nothing leaves. */
+  ipcHandle('messages:draft-decline', (_event, draftId: unknown): Promise<MessageDraftOutcome> => {
+    userActivation.requireActivated()
+    return messageDrafts.decline(getProfileScopeUserId(), draftId)
   })
 }
 

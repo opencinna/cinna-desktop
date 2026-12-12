@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { StreamPartsAccumulator } from './streamPartsAccumulator'
+import type { RunDeltaEvent } from '../../shared/runEvents'
 
 it('updates a tool by identity after its permission and decision have arrived', () => {
   const accumulator = new StreamPartsAccumulator()
@@ -273,5 +274,65 @@ describe('cutTrailingText', () => {
     accumulator.cutTrailingText('')
     expect(accumulator.snapshotParts()).toHaveLength(2)
     expect(accumulator.answerText()).toBe('Before.')
+  })
+})
+
+describe('message_draft parts', () => {
+  const draftPart = (id: string, title: string, status = 'pending', prefix = 'Message to approve') => ({
+    kind: 'text', text: `${prefix}: ${title}`, metadata: {
+      'cinna.content_kind': 'message_draft',
+      'cinna.message_draft': { draft_id: id, status, to: 'Ana', title }
+    }
+  })
+  const say = (t: string) => ({ kind: 'text', text: t, metadata: { 'cinna.content_kind': 'text' } })
+  const sendCall = { kind: 'text', text: 'Using tool: messages_send', metadata: {
+    'cinna.content_kind': 'tool', 'cinna.tool_name': 'mcp__cinna__messages_send', 'cinna.tool_id': 'call-1'
+  } }
+
+  function setup() {
+    const accumulator = new StreamPartsAccumulator()
+    const events: RunDeltaEvent[] = []
+    const port = { postMessage: (event: RunDeltaEvent) => { events.push(event) } }
+    return { accumulator, events, port }
+  }
+
+  it('is its own part with the draft, posted whole, and left out of the answer text', () => {
+    // Mutation: drop 'message_draft' from VALID_KINDS → the line reads as text and joins the answer.
+    const { accumulator, events, port } = setup()
+    accumulator.ingestMessage({ messageId: 'm', parts: [say('I drafted it.'), sendCall, draftPart('d-1', 'Q3 numbers')] }, port)
+    const parts = accumulator.snapshotParts()
+    expect(parts.at(-1)).toEqual({
+      kind: 'message_draft', text: 'Message to approve: Q3 numbers',
+      draft: { draftId: 'd-1', status: 'pending', to: 'Ana', title: 'Q3 numbers' }
+    })
+    expect(accumulator.answerText()).toBe('I drafted it.')
+    expect(events.at(-1)).toEqual({
+      type: 'delta', kind: 'message_draft', text: 'Message to approve: Q3 numbers',
+      draft: { draftId: 'd-1', status: 'pending', to: 'Ana', title: 'Q3 numbers' }, newPart: true
+    })
+  })
+
+  it('never merges two drafts in a row', () => {
+    const { accumulator, port } = setup()
+    accumulator.ingestMessage({ messageId: 'm', parts: [draftPart('d-1', 'One'), draftPart('d-2', 'Two')] }, port)
+    expect(accumulator.snapshotParts().map((p) => p.draft?.draftId)).toEqual(['d-1', 'd-2'])
+  })
+
+  it('takes a draft once, whatever message repeats it; a repeat only refreshes its status', () => {
+    // Mutation: drop the held-part lookup in `ingestDraftPart` → the replayed draft is a second card.
+    const { accumulator, events, port } = setup()
+    accumulator.ingestMessage({ messageId: 'live', parts: [draftPart('d-1', 'Q3')] }, port)
+    accumulator.ingestMessage({ messageId: 'history', parts: [sendCall, draftPart('d-1', 'Q3', 'sent', 'Message sent')] }, port, { replay: true })
+    accumulator.ingestMessage({ messageId: 'final', parts: [draftPart('d-1', 'Q3', 'sent', 'Message sent')] }, port)
+    const drafts = accumulator.snapshotParts().filter((p) => p.kind === 'message_draft')
+    expect(drafts).toHaveLength(1)
+    expect(drafts[0].draft?.status).toBe('sent')
+    expect(events.filter((e) => e.kind === 'message_draft')).toHaveLength(1)
+  })
+
+  it('drops a draft part with no draft id', () => {
+    const { accumulator, port } = setup()
+    accumulator.ingestMessage({ messageId: 'm', parts: [{ kind: 'text', text: 'Message to approve: X', metadata: { 'cinna.content_kind': 'message_draft' } }] }, port)
+    expect(accumulator.snapshotParts()).toEqual([])
   })
 })

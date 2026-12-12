@@ -2,6 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import { userActivation } from '../../auth/activation'
 import { visibleChat } from '../../auth/chatScope'
 import { getProfileScopeUserId, getSettingsScopeUserId } from '../../auth/scope'
+import { agentOverrideRepo, agentRepo, agentSessionRepo } from '../../db/agents'
 import { chatRepo } from '../../db/chats'
 import { userMessageOriginRepo } from '../../db/userMessages'
 import { publishEvent } from '../../host/events'
@@ -10,10 +11,12 @@ import { createLogger } from '../../logger/logger'
 import { cinnaFetch, cinnaFetchBytes, cinnaSend } from '../cinna-http'
 import { chatService } from '../chatService'
 import { coreEvents } from '../dashboards/remote/coreEvents'
-import { MESSAGES_CHANGED_CHANNEL, type MessageAgentChoice, type MessagesChangedPayload, type UserMessage } from '../../../shared/messages'
+import { draftsSupported, MESSAGES_CHANGED_CHANNEL, MESSAGES_DRAFT_CHANGED_CHANNEL, type MessageDraftChangedPayload, type MessageAgentChoice, type MessagesChangedPayload, type UserMessage } from '../../../shared/messages'
+import { canDevelopAgent } from '../../../shared/agentDevelopment'
 import { localAgentService } from '../localAgents/localAgentService'
 import { messagesSupport } from './messageService'
 import { createMessageSync } from './messageSync'
+import { createMessageDrafts, MESSAGE_DRAFTS_LIMIT, MESSAGE_DRAFTS_PATH } from './messageDrafts'
 import { createMessageActions } from './messageActions'
 
 const logger = createLogger('messages')
@@ -56,6 +59,8 @@ export const messageSync = createMessageSync({
   supported: (profileId) => messagesSupport.supportedNow(profileId).supported,
   events: coreEvents,
   originChatFor: (profileId, id) => userMessageOriginRepo.originChatFor(profileId, id),
+  // Step 2: a message's core session names the chat that drafted it, when that chat is on this computer.
+  sessionChatFor: (profileId, coreSessionId) => (draftsSupported(messagesSupport.supportedNow(profileId)) ? sessionChat(profileId, coreSessionId) : null),
   publish: (profileId) => {
     const payload: MessagesChangedPayload = { profileId }
     publishEvent(MESSAGES_CHANGED_CHANNEL, payload, 'all')
@@ -69,8 +74,66 @@ export const messageSync = createMessageSync({
       }
     }
   },
+  warn: (message, data) => logger.warn(message, data),
+  // Step 2: pending drafts, only while the profile's core says `messages >= 2`.
+  draftsSupported: (profileId) => draftsSupported(messagesSupport.supportedNow(profileId)),
+  listDrafts: (profileId) => cinnaFetch<unknown>(profileId, `${MESSAGE_DRAFTS_PATH}?status=pending&limit=${MESSAGE_DRAFTS_LIMIT}`),
+  readDraft: (profileId, draftId) => cinnaFetch<unknown>(profileId, `${MESSAGE_DRAFTS_PATH}/${encodeURIComponent(draftId)}`),
+  publishDraftChanged: (payload: MessageDraftChangedPayload) => publishEvent(MESSAGES_DRAFT_CHANGED_CHANNEL, payload, 'all')
+})
+
+/**
+ * Step 2: Send, Edit, a recipient pick or Don't send on a draft a cloud agent
+ * or the CLI prepared on core. Each answer reads the pending list again and
+ * pushes `messages:draft-changed`.
+ */
+export const messageDrafts = createMessageDrafts({
+  supported: (profileId) => draftsSupported(messagesSupport.supportedNow(profileId)),
+  send: (profileId, path, opts) => cinnaSend(profileId, path, opts),
+  refreshDrafts: (profileId) => messageSync.refreshDrafts(profileId),
+  publishDraftChanged: (payload) => publishEvent(MESSAGES_DRAFT_CHANGED_CHANNEL, payload, 'all'),
   warn: (message, data) => logger.warn(message, data)
 })
+
+/**
+ * Step 2: the profile's chat bound to this core session — a chat whose A2A row
+ * was seeded with it (with this agent, when named) — newest first, or null.
+ */
+function sessionChat(profileId: string, coreSessionId: string, agentId?: string): string | null {
+  for (const row of agentSessionRepo.listByTaskId(coreSessionId)) {
+    if (agentId && row.agentId !== agentId) continue
+    const chat = visibleChat(profileId, row.chatId)
+    if (chat && !chat.deletedAt && chat.agentId === row.agentId) return chat.id
+  }
+  return null
+}
+
+/** Step 2: the profile's own enabled cloud agents (as `findCloudAgent` reads them) by row id. */
+function ownCloudAgents(profileId: string): Array<{ id: string; name: string; remoteTargetId: string }> {
+  return agentRepo
+    .listRemote(profileId)
+    .filter((row) => row.remoteTargetType === 'agent' && !!row.remoteTargetId && canDevelopAgent(row))
+    .filter((row) => agentOverrideRepo.get(profileId, row.id)?.enabled ?? row.enabled)
+    .map((row) => ({ id: row.id, name: row.name, remoteTargetId: row.remoteTargetId! }))
+}
+
+/** Step 2: those cloud agents with their recent chats that continue a core session (the only ones core can open into). */
+function cloudAgents(profileId: string): MessageAgentChoice[] {
+  const chats = chatService.list(profileId).filter((chat) => !chat.deletedAt && !chat.hiddenFromList && chat.agentId)
+  return ownCloudAgents(profileId)
+    .map((agent) => ({
+      id: agent.id,
+      name: agent.name,
+      kind: 'cloud' as const,
+      chats: chats
+        .filter((chat) => chat.agentId === agent.id)
+        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+        .filter((chat) => !!agentSessionRepo.getByChatAndAgent(chat.id, agent.id)?.taskId)
+        .slice(0, RECENT_CHATS)
+        .map((chat) => ({ id: chat.id, title: chat.title || 'Untitled chat', updatedAt: chat.updatedAt.toISOString() }))
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
 
 /** The folder agents on this computer that take files, and their recent chats. */
 function folderAgents(profileId: string): MessageAgentChoice[] {
@@ -130,6 +193,28 @@ export const messageActions = createMessageActions({
     return { id: task.id }
   },
   originChatFor: (profileId, id) => userMessageOriginRepo.originChatFor(profileId, id),
+  stepTwo: (profileId) => draftsSupported(messagesSupport.supportedNow(profileId)),
+  cloudAgents,
+  cloudAgent: (profileId, agentId) => ownCloudAgents(profileId).find((agent) => agent.id === agentId) ?? null,
+  chatSession: (chatId, agentId) => agentSessionRepo.getByChatAndAgent(chatId, agentId)?.taskId ?? null,
+  sessionChat,
+  createCloudChat: (profileId, agentId, coreSessionId) => {
+    // As the dashboard panel's cloud chat (`panelChat.ts` createRemote): bound `direct`, its A2A row
+    // seeded with the core session, which the driver sends as `message.taskId` and core resumes.
+    const chat = chatService.create(profileId)
+    chatService.update(profileId, chat.id, { router: 'direct', agentId })
+    agentSessionRepo.upsert({ chatId: chat.id, agentId, contextId: null, taskId: coreSessionId, taskState: null })
+    return chat.id
+  },
+  refreshTasks: async () => {
+    const { taskSyncScheduler } = await import('../taskSyncScheduler')
+    await taskSyncScheduler.refresh()
+  },
+  localTaskFor: async (profileId, coreTaskId) => {
+    const [{ taskRepo }, { CINNA_ADAPTER_ID }] = await Promise.all([import('../../db/tasks'), import('../../tasks/adapters/cinnaTaskAdapter')])
+    const row = taskRepo.getByRemote(profileId, CINNA_ADAPTER_ID, coreTaskId)
+    return row && !row.deletedAt ? row.id : null
+  },
   saveAs: async (defaultName, data) => {
     const dialogs = runtimeHost.dialogs
     if (!dialogs) throw new Error('This host has no save dialog.')

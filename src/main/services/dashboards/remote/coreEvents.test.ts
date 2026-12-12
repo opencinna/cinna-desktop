@@ -245,6 +245,26 @@ describe('coreEvents', () => {
     expect(tileUpdated).not.toHaveBeenCalled()
   })
 
+  it('routes user_message_draft_created and _updated with draft id, session id and status; drops one without a draft id', () => {
+    const { events, sockets } = setup()
+    const tileUpdated = vi.fn()
+    const userMessageDraftChanged = vi.fn()
+    const userMessageUpdated = vi.fn()
+    events.setHandlers({ tileUpdated, tileHighlight: vi.fn(), userMessageUpdated, userMessageDraftChanged })
+    events.want('p1', true, 'messages')
+    sockets[0].emit('event', { type: 'user_message_draft_created', meta: { draft_id: 'd1', session_id: 's1', status: 'pending' } })
+    sockets[0].emit('event', { type: 'user_message_draft_updated', meta: { draft_id: 'd1', session_id: null, status: 'sent' } })
+    sockets[0].emit('event', { type: 'user_message_draft_updated', meta: { draft_id: 'd2' } })
+    sockets[0].emit('event', { type: 'user_message_draft_updated', meta: { block_id: 'b1' } })
+    expect(userMessageDraftChanged.mock.calls).toEqual([
+      ['p1', { draftId: 'd1', sessionId: 's1', status: 'pending' }],
+      ['p1', { draftId: 'd1', sessionId: null, status: 'sent' }],
+      ['p1', { draftId: 'd2', sessionId: null, status: null }]
+    ])
+    expect(userMessageUpdated).not.toHaveBeenCalled()
+    expect(tileUpdated).not.toHaveBeenCalled()
+  })
+
   it('keeps the connection while any reason wants it: dashboards letting go never closes the messages want', () => {
     const { events, sockets, fire } = setup()
     events.want('p1', true, 'messages')

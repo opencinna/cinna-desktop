@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, isNotNull, ne, sql } from 'drizzle-orm'
 import { sep } from 'node:path'
 import { nanoid } from 'nanoid'
 import { getDb } from './client'
@@ -1210,6 +1210,20 @@ export const agentSessionRepo = {
       .select()
       .from(a2aSessions)
       .where(eq(a2aSessions.chatId, chatId))
+      .all()
+  },
+
+  /**
+   * Every chat's row continuing this A2A task id — for a cloud agent, the core
+   * session the chat was seeded with — newest first. The caller decides which
+   * of those chats the profile sees.
+   */
+  listByTaskId(taskId: string): A2ASessionRow[] {
+    return getDb()
+      .select()
+      .from(a2aSessions)
+      .where(eq(a2aSessions.taskId, taskId))
+      .orderBy(desc(a2aSessions.updatedAt))
       .all()
   },
 

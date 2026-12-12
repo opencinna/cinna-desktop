@@ -26,7 +26,8 @@ export interface PartMergeKey {
 
 /**
  * - Different kinds never merge.
- * - `file` never merges: two attachments are two badges.
+ * - `file` never merges: two attachments are two badges; nor does
+ *   `message_draft`: two drafts are two cards.
  * - Different notice tones never merge: a warning is drawn apart from the info
  *   notice before it.
  * - `tool_result` merges on `toolId` **and** `toolStream`, so interleaved
@@ -41,7 +42,7 @@ export interface PartMergeKey {
  *   frame of a part only.
  */
 export function continuesPart(last: PartMergeKey, next: PartMergeKey): boolean {
-  if (last.kind !== next.kind || next.kind === 'file') return false
+  if (last.kind !== next.kind || next.kind === 'file' || next.kind === 'message_draft') return false
   // Two lanes never merge: a subagent's text is not the agent's own.
   if (last.parentToolId !== next.parentToolId) return false
   // An info notice and a warning are two notices, each drawn in its own tone.

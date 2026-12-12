@@ -32,6 +32,12 @@
  * `role: 'system'` continuation row (capability discovery): `text` is empty
  * and `notice` carries what happened.
  *
+ * The `message_draft` kind is a message the agent prepared for the owner to
+ * approve (a cloud agent's `messages_send`, user messages step 2). It is its own
+ * part, never merged, one per draft (deduplicated by `draftId`), and left out
+ * of `answerText`; `text` is the server's line ("Message to approve: <title>")
+ * and `draft` names the draft the renderer's card fetches.
+ *
  * Keep this file purely type-only — it is imported from both Electron
  * processes and must not pull in any runtime dependencies.
  */
@@ -45,6 +51,7 @@ export type ContentKind =
   | 'command_result'
   | 'file'
   | 'cinna_notice'
+  | 'message_draft'
 
 export type ToolStream = 'stdout' | 'stderr'
 
@@ -68,6 +75,18 @@ export interface MessagePartFile {
   filename: string
   mimeType: string
   size: number
+}
+
+/**
+ * A `message_draft` part's draft, from `metadata['cinna.message_draft']`
+ * (`{draft_id, status, to, title}`). `status` is what the server said when the
+ * part was written; the card reads the current one itself.
+ */
+export interface MessagePartDraft {
+  draftId: string
+  status: string
+  to: string
+  title: string
 }
 
 export interface MessagePart {
@@ -121,4 +140,6 @@ export interface MessagePart {
    * agent's stream. See `shared/capabilityDiscovery.ts` `cinnaNoticeOf`.
    */
   notice?: import('./capabilityDiscovery').CapabilitySystemNotice
+  /** Only on `'message_draft'` parts: the draft the agent prepared (see {@link MessagePartDraft}). */
+  draft?: MessagePartDraft
 }

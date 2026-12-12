@@ -67,7 +67,8 @@ export function useRunEventHandler(): (chatId: string, event: RunEvent) => void 
             event.file,
             event.parentToolId,
             event.newPart,
-            event.tone
+            event.tone,
+            event.draft
           )
           break
         case 'tool_use':

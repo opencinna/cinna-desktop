@@ -331,6 +331,12 @@ export interface RemoteTaskSnapshot {
   customFields?: TaskCustomFields | null
   /** Present when the remote copy is a file on this machine. */
   file?: RemoteLocalFile | null
+  /**
+   * The remote made it from someone else's content (cinna's `outside_origin`:
+   * a task made from a received user message). The replica then needs the
+   * outside-content approval before anything here runs it.
+   */
+  outsideOrigin?: boolean
 }
 
 /**
@@ -674,8 +680,13 @@ export interface RemoteTaskAdapter {
   /** The remote's children of this task, flat. One level is shown; depth is a badge. */
   listSubtasks(userId: string, binding: RemoteBinding): Promise<RemoteTaskSnapshot[]>
 
-  /** Ask the remote to start working on it. */
-  execute(userId: string, binding: RemoteBinding): Promise<RemoteBinding>
+  /**
+   * Ask the remote to start working on it. `approvedOutsideContent`: the
+   * caller holds that the task's content from outside Cinna (someone's
+   * message) is already approved on this computer; an adapter whose remote
+   * asks for that says so to it. Never set for content that is not.
+   */
+  execute(userId: string, binding: RemoteBinding, opts?: { approvedOutsideContent?: boolean }): Promise<RemoteBinding>
 
   addComment(userId: string, binding: RemoteBinding, comment: RemoteCommentDraft): Promise<void>
   listComments(userId: string, binding: RemoteBinding): Promise<RemoteComment[]>

@@ -1,4 +1,4 @@
-import { CheckCircle2, CircleSlash, Hammer, Undo2, XCircle, type LucideIcon } from 'lucide-react'
+import { CheckCircle2, CircleSlash, Clock, Hammer, Send, Undo2, XCircle, type LucideIcon } from 'lucide-react'
 import type { CapabilitySystemNotice } from '../../../../shared/capabilityDiscovery'
 import { clipText } from '../../utils/toolStepPairs'
 import { DisclosureBlock } from './DisclosureBlock'
@@ -6,6 +6,17 @@ import { DisclosureBlock } from './DisclosureBlock'
 /** The sentence and glyph a continuation's notice is drawn as. Built from the notice, never from the content. */
 export function cinnaNoticeSentence(notice: CapabilitySystemNotice): { text: string; icon: LucideIcon } {
   if (notice.kind === 'building_mode') return { text: 'Switched this chat to building mode', icon: Hammer }
+  if (notice.kind === 'message_draft') {
+    // The draft's own card says what happened and to whom; this line says what the agent was told.
+    switch (notice.state) {
+      case 'sent':
+        return { text: 'Told the agent: you sent it.', icon: Send }
+      case 'declined':
+        return { text: "Told the agent: you didn't send it.", icon: CircleSlash }
+      case 'expired':
+        return { text: 'Told the agent: it expired unsent.', icon: Clock }
+    }
+  }
   const action = notice.action ?? null
   // A phase-2 action's item is not an addon (S5); phase 1 keeps its words.
   const phase2 = action === 'use_in_chat' || action === 'delegate' || action === 'install_agent'
@@ -36,14 +47,15 @@ export function cinnaNoticeSentence(notice: CapabilitySystemNotice): { text: str
   }
 }
 
-/** What the notice's dot and line are found by: `building_mode`, or the proposal's state. */
+/** What the notice's dot and line are found by: `building_mode`, `message_draft:<state>`, or the proposal's state. */
 export function cinnaNoticeId(notice: CapabilitySystemNotice): string {
-  return notice.kind === 'building_mode' ? 'building_mode' : notice.state
+  if (notice.kind === 'building_mode') return 'building_mode'
+  return notice.kind === 'message_draft' ? `message_draft:${notice.state}` : notice.state
 }
 
 /** A message about something that failed: red, where the others are blue. */
 export function cinnaNoticeFailed(notice: CapabilitySystemNotice): boolean {
-  return notice.kind !== 'building_mode' && notice.state === 'failed'
+  return notice.kind === 'capability_proposal' && notice.state === 'failed'
 }
 
 /** The blue of the desktop's own messages, the same as an agent notice's dot; red for a failure. */

@@ -218,3 +218,143 @@ describe('read, archive and mute', () => {
     ])
   })
 })
+
+describe('cloud agents (step 2)', () => {
+  const CLOUD = { id: 'row-c', name: 'Cloud Desk', kind: 'cloud' as const, chats: [{ id: 'chat-c', title: 'Bound', updatedAt: '' }] }
+  const OPENED = {
+    session_id: 'sess-new',
+    created: true,
+    prefill: 'Read the message from Ann Lee in message.md and tell me how you’d take it from here.',
+    files: [
+      { id: 'cf-md', filename: 'message.md', file_size: 120, mime_type: 'text/markdown', status: 'completed', uploaded_at: '', source: 'user_upload' },
+      { id: 'cf-1', filename: 'plan.md', file_size: 5, mime_type: 'text/markdown', status: 'completed', uploaded_at: '', source: 'user_upload' }
+    ]
+  }
+
+  function cloud(level2: boolean, overrides: Partial<Deps> = {}, answer?: (path: string, json: unknown) => { status: number; ok: boolean; body: unknown }) {
+    const created: Array<[string, string]> = []
+    return {
+      created,
+      ...setup({
+        stepTwo: () => level2,
+        cloudAgents: () => [{ ...CLOUD, kind: undefined }],
+        cloudAgent: (_profile, agentId) => (agentId === 'row-c' ? { remoteTargetId: 'core-agent-1', name: 'Cloud Desk' } : null),
+        chatSession: (chatId, agentId) => (chatId === 'chat-c' && agentId === 'row-c' ? 'sess-old' : null),
+        sessionChat: () => null,
+        createCloudChat: vi.fn((_profile, agentId, session) => { created.push([agentId, session]); return 'chat-cloud-new' }),
+        agentChat: (_profile, chatId, agentId) => (chatId === 'chat-old' && agentId === 'agent-a') || (chatId === 'chat-c' && agentId === 'row-c') || (chatId === 'chat-nosess' && agentId === 'row-c'),
+        send: vi.fn(async (_profile, path: string, opts) => {
+          return answer ? answer(path, opts.json) : { status: 200, ok: true, body: OPENED }
+        }),
+        ...overrides
+      })
+    }
+  }
+
+  it('lists the cloud agents, marked cloud, only at level 2', () => {
+    expect(cloud(false).actions.agents('p1')).toEqual([{ id: 'agent-a', name: 'Builder', chats: [{ id: 'chat-old', title: 'Earlier', updatedAt: '' }] }])
+    expect(cloud(true).actions.agents('p1')).toEqual([
+      { id: 'agent-a', name: 'Builder', chats: [{ id: 'chat-old', title: 'Earlier', updatedAt: '' }] },
+      CLOUD
+    ])
+  })
+
+  it('at level 1 a cloud agent is refused as today, and nothing reaches core', async () => {
+    const t = cloud(false)
+    expect(await t.actions.openWithAgent('p1', { messageId: 'm1', agentId: 'row-c' })).toEqual({ ok: false, message: 'Choose one of your agents on this computer.' })
+    expect(await t.actions.makeTask('p1', { messageId: 'm1', agentId: 'row-c' })).toEqual({ ok: false, message: 'Choose one of your agents on this computer.' })
+    expect(t.deps.send).not.toHaveBeenCalled()
+  })
+
+  it('opens into a new local chat seeded with core’s session, marks it opened, and lands core’s files as cinna attachments', async () => {
+    const t = cloud(true)
+    const result = await t.actions.openWithAgent('p1', { messageId: 'm1', agentId: 'row-c' })
+    expect(t.deps.send).toHaveBeenCalledWith('p1', '/api/v1/messages/m1/open', { method: 'POST', json: { agent_id: 'core-agent-1' } })
+    expect(t.created).toEqual([['row-c', 'sess-new']])
+    expect(t.opened).toEqual([['chat-cloud-new', 'm1']])
+    expect(result).toEqual({
+      ok: true,
+      chatId: 'chat-cloud-new',
+      prefill: OPENED.prefill,
+      attachments: [
+        { id: 'cf-md', filename: 'message.md', size: 120, mimeType: 'text/markdown', source: 'cinna' },
+        { id: 'cf-1', filename: 'plan.md', size: 5, mimeType: 'text/markdown', source: 'cinna' }
+      ]
+    })
+    // Nothing downloaded, ingested or PATCHed here: core prepared the chat and marked the message handled.
+    expect(t.ingested).toEqual([])
+    expect(t.deps.bytes).not.toHaveBeenCalled()
+    expect(t.deps.sync.refresh).toHaveBeenCalled()
+  })
+
+  it('reuses the local chat already bound to the session core answered with', async () => {
+    const t = cloud(true, { sessionChat: (_profile, session, agentId) => (session === 'sess-new' && agentId === 'row-c' ? 'chat-bound' : null) })
+    const result = await t.actions.openWithAgent('p1', { messageId: 'm1', agentId: 'row-c' })
+    expect(result).toMatchObject({ ok: true, chatId: 'chat-bound' })
+    expect(t.created).toEqual([])
+    expect(t.opened).toEqual([['chat-bound', 'm1']])
+  })
+
+  it('opens into a chosen chat by its core session', async () => {
+    const t = cloud(true, {}, () => ({ status: 200, ok: true, body: { ...OPENED, session_id: 'sess-old', created: false } }))
+    const result = await t.actions.openWithAgent('p1', { messageId: 'm1', agentId: 'row-c', chatId: 'chat-c' })
+    expect(t.deps.send).toHaveBeenCalledWith('p1', '/api/v1/messages/m1/open', { method: 'POST', json: { agent_id: 'core-agent-1', session_id: 'sess-old' } })
+    expect(result).toMatchObject({ ok: true, chatId: 'chat-c' })
+    expect(t.opened).toEqual([['chat-c', 'm1']])
+    expect(t.created).toEqual([])
+  })
+
+  it('refuses a chosen chat with no core session before asking core', async () => {
+    const t = cloud(true)
+    expect(await t.actions.openWithAgent('p1', { messageId: 'm1', agentId: 'row-c', chatId: 'chat-nosess' })).toEqual({ ok: false, message: 'That chat can’t take it; pick a new chat.' })
+    expect(t.deps.send).not.toHaveBeenCalled()
+  })
+
+  it('fails the whole open when the chat cannot be marked as opened from the message', async () => {
+    const t = cloud(true, { setOpenedMessageId: () => { throw new Error('gone') } })
+    expect(await t.actions.openWithAgent('p1', { messageId: 'm1', agentId: 'row-c' })).toEqual({ ok: false, message: 'The chat couldn’t be prepared for this message.' })
+  })
+
+  it.each([
+    [400, 'recipient_only', 'Only a message you received can be opened with an agent.'],
+    [404, 'agent_not_found', 'Cloud Desk is no longer one of your agents on Cinna.'],
+    [409, 'session_not_usable', 'That chat can’t take it; pick a new chat.'],
+    [409, 'agent_not_ready', 'Cloud Desk isn’t ready on Cinna yet; try again once its environment is running.'],
+    [404, 'Message not found', 'This message is no longer on Cinna.']
+  ])('answers core’s %i %s as a sentence, with no chat made', async (status, detail, sentence) => {
+    const t = cloud(true, {}, () => ({ status, ok: false, body: { detail } }))
+    expect(await t.actions.openWithAgent('p1', { messageId: 'm1', agentId: 'row-c' })).toEqual({ ok: false, message: sentence })
+    expect(t.created).toEqual([])
+    expect(t.opened).toEqual([])
+  })
+
+  it('makes a cloud task on core, pulls the tasks, and answers the local task once the pull brought it', async () => {
+    const refreshTasks = vi.fn(async () => {})
+    const localTaskFor = vi.fn(async (_profile: string, coreTaskId: string) => (coreTaskId === 'core-task-1' ? 'local-task-1' : null))
+    const t = cloud(true, { refreshTasks, localTaskFor }, () => ({ status: 201, ok: true, body: { id: 'core-task-1', status: 'new' } }))
+    expect(await t.actions.makeTask('p1', { messageId: 'm1', agentId: 'row-c' })).toEqual({ ok: true, taskId: 'local-task-1' })
+    expect(t.deps.send).toHaveBeenCalledWith('p1', '/api/v1/messages/m1/task', { method: 'POST', json: { agent_id: 'core-agent-1' } })
+    expect(refreshTasks).toHaveBeenCalledTimes(1)
+    expect(t.tasks).toEqual([])
+  })
+
+  it('answers a cloud task without a local id when the pull has not brought it, and core’s refusals as sentences', async () => {
+    const t = cloud(true, { refreshTasks: async () => {}, localTaskFor: async () => null }, () => ({ status: 201, ok: true, body: { id: 'core-task-1' } }))
+    expect(await t.actions.makeTask('p1', { messageId: 'm1', agentId: 'row-c' })).toEqual({ ok: true, taskId: null })
+    const refused = cloud(true, {}, () => ({ status: 400, ok: false, body: { detail: 'recipient_only' } }))
+    expect(await refused.actions.makeTask('p1', { messageId: 'm1', agentId: 'row-c' })).toEqual({ ok: false, message: 'Only a message you received can become a task.' })
+  })
+
+  it('takes the sent box’s origin from the chat bound to the drafting session at level 2, else the local origin', async () => {
+    const sentRaw = (id: string, session: string | null) => ({ ...raw(id, { sender: { id: ME, name: 'Me', email: 'me@x.com' }, recipient: ANN }), origin_session_id: session })
+    const getJson = vi.fn(async (_profile: string, path: string) => {
+      if (path.startsWith('/api/v1/messages/?box=sent')) return { data: [sentRaw('s1', 'sess-1'), sentRaw('s2', 'sess-unknown'), sentRaw('s3', null)] }
+      return { data: [] }
+    })
+    const level2 = cloud(true, { getJson, sessionChat: (_p, session) => (session === 'sess-1' ? 'chat-drafted' : null), originChatFor: (_p, id) => (id === 's2' || id === 's1' ? 'chat-local' : null) })
+    const origins = (await level2.actions.history('p1')).messages.map((m) => [m.id, m.originChatId])
+    expect(Object.fromEntries(origins)).toEqual({ s1: 'chat-drafted', s2: 'chat-local', s3: null })
+    const level1 = cloud(false, { getJson, sessionChat: () => 'chat-drafted', originChatFor: (_p, id) => (id === 's2' || id === 's1' ? 'chat-local' : null) })
+    expect(Object.fromEntries((await level1.actions.history('p1')).messages.map((m) => [m.id, m.originChatId]))).toEqual({ s1: 'chat-local', s2: 'chat-local', s3: null })
+  })
+})

@@ -33,7 +33,7 @@ import {
   type UserMessagesHistory
 } from '../../../shared/messages'
 import { MESSAGES_PATH, messageMultipart, messageSendError, SEND_REAUTH, SEND_UNREACHABLE, type MessagePayload } from './messageSend'
-import { userMessageOf, type MessageSync } from './messageSync'
+import { originSessionOf, userMessageOf, type MessageSync } from './messageSync'
 
 /** The attachment Open with agent writes the message itself into. */
 export const MESSAGE_MD = 'message.md'
@@ -64,6 +64,25 @@ export interface MessageActionsDeps {
   /** A Backlog task for the agent whose content needs the outside-content approval. */
   createTask(profileId: string, input: { agentId: string; title: string; description: string; outsideDigest: string }): Promise<{ id: string }>
   originChatFor(profileId: string, threadOrMessageId: string): string | null
+  /**
+   * Step 2 (core `messages >= 2`): cloud agents, origin by core session. Absent or
+   * false: step 1 exactly — folder agents only, local origins only.
+   */
+  stepTwo?(profileId: string): boolean
+  /** The profile's own enabled cloud agents (`kind: 'cloud'`) with their chats bound to a core session. */
+  cloudAgents?(profileId: string): MessageAgentChoice[]
+  /** One of {@link cloudAgents}: its core agent id and name; null for anything else. */
+  cloudAgent?(profileId: string, agentId: string): { remoteTargetId: string; name: string } | null
+  /** The core session this chat continues with the agent (its A2A task id), or null. */
+  chatSession?(chatId: string, agentId: string): string | null
+  /** The profile's chat bound to this core session (with this agent, when named), or null. */
+  sessionChat?(profileId: string, coreSessionId: string, agentId?: string): string | null
+  /** A new chat with the cloud agent whose A2A row is seeded with the core session; its id. */
+  createCloudChat?(profileId: string, agentId: string, coreSessionId: string): string
+  /** Pull the tasks from core now, so a task made there is listed. */
+  refreshTasks?(): Promise<void>
+  /** This profile's local task bound to that core task, or null before the pull brought it. */
+  localTaskFor?(profileId: string, coreTaskId: string): Promise<string | null>
   /** Save dialog (null: closed), the write, and the reveal; absent on a host without dialogs. */
   saveAs?(defaultName: string, data: Buffer): Promise<string | null>
   /** Formats the header's date. */
@@ -72,6 +91,49 @@ export interface MessageActionsDeps {
 }
 
 const messagePath = (id: string): string => `${MESSAGES_PATH}${encodeURIComponent(id)}`
+
+/** How long Make a task (cloud) waits for the task pull before answering without the local task. */
+export const CLOUD_TASK_PULL_WAIT_MS = 5_000
+
+export const SESSION_NOT_USABLE = 'That chat can’t take it; pick a new chat.'
+export const OUTSIDE_CONTENT_UNAPPROVED = 'This task came from another person’s message; confirm it on Cinna before it runs.'
+
+/** Core's bare-code refusal (`{detail: "<code>"}`), or null. */
+function detailOf(answer: CinnaSendResult): string | null {
+  const detail = (answer.body as { detail?: unknown } | null)?.detail
+  return typeof detail === 'string' ? detail : null
+}
+
+/** A refused open or task (step 2) in a sentence; `what` is the act ("opened with an agent", "become a task"). */
+function cloudRefusal(answer: CinnaSendResult, agentName: string, what: string): string {
+  const code = detailOf(answer)
+  if (code === 'recipient_only') return `Only a message you received can ${what}.`
+  if (code === 'agent_not_found') return `${agentName} is no longer one of your agents on Cinna.`
+  if (code === 'session_not_usable') return SESSION_NOT_USABLE
+  if (code === 'agent_not_ready') return `${agentName} isn’t ready on Cinna yet; try again once its environment is running.`
+  if (code === 'outside_content_unapproved') return OUTSIDE_CONTENT_UNAPPROVED
+  return refused(answer)
+}
+
+interface CoreFile {
+  id: string
+  filename: string
+  size: number
+  mimeType: string
+}
+
+/** Core's `FileUploadPublic`, or null. */
+function coreFileOf(value: unknown): CoreFile | null {
+  if (!value || typeof value !== 'object') return null
+  const file = value as Record<string, unknown>
+  if (typeof file.id !== 'string' || !file.id || typeof file.filename !== 'string') return null
+  return {
+    id: file.id,
+    filename: file.filename,
+    size: typeof file.file_size === 'number' && Number.isFinite(file.file_size) ? file.file_size : 0,
+    mimeType: typeof file.mime_type === 'string' && file.mime_type ? file.mime_type : 'application/octet-stream'
+  }
+}
 
 function failure(error: unknown): string {
   if (error instanceof CinnaApiError) {
@@ -156,8 +218,8 @@ export function attachmentNames(names: string[]): string[] {
   })
 }
 
-function fullOf(raw: unknown, me: string | null, origin: (id: string) => string | null): UserMessageFull | null {
-  const message = userMessageOf(raw, me, origin)
+function fullOf(raw: unknown, me: string | null, origin: (id: string) => string | null, sessionChat?: (coreSessionId: string) => string | null): UserMessageFull | null {
+  const message = userMessageOf(raw, me, origin, sessionChat)
   if (!message || !raw || typeof raw !== 'object') return null
   const body = (raw as { body?: unknown }).body
   return { ...message, body: typeof body === 'string' ? body : '' }
@@ -180,6 +242,16 @@ export function createMessageActions(deps: MessageActionsDeps) {
   const warn = deps.warn ?? (() => {})
   const format = deps.formatDate ?? defaultFormatDate
   const origin = (profile: string) => (id: string) => deps.originChatFor(profile, id)
+  const stepTwo = (profile: string): boolean => {
+    try {
+      return deps.stepTwo?.(profile) === true
+    } catch {
+      return false
+    }
+  }
+  /** Step 2: the local chat bound to a message's core session; undefined below it. */
+  const sessionOrigin = (profile: string): ((coreSessionId: string) => string | null) | undefined =>
+    stepTwo(profile) && deps.sessionChat ? (coreSessionId) => deps.sessionChat!(profile, coreSessionId) : undefined
 
   async function full(profile: string, messageId: string): Promise<{ ok: true; message: UserMessageFull } | { ok: false; message: string }> {
     let raw: unknown
@@ -188,7 +260,7 @@ export function createMessageActions(deps: MessageActionsDeps) {
     } catch (error) {
       return { ok: false, message: failure(error) }
     }
-    const message = fullOf(raw, deps.sync.me(profile), origin(profile))
+    const message = fullOf(raw, deps.sync.me(profile), origin(profile), sessionOrigin(profile))
     return message ? { ok: true, message } : { ok: false, message: GONE }
   }
 
@@ -212,15 +284,133 @@ export function createMessageActions(deps: MessageActionsDeps) {
     return { ok: true, id: messageId }
   }
 
+  /**
+   * Open with a cloud agent (step 2): core prepares the chat — its own session,
+   * or the one the chosen local chat continues — with `message.md` and fresh
+   * copies of the files, marks the message handled, and sends nothing. The
+   * local chat is the one bound to that session, or a new one seeded with it;
+   * it is marked as opened from the message before anything is returned. The
+   * files are already on Cinna: they land in the composer as `cinna`
+   * attachments, as an upload to a cloud chat would.
+   */
+  async function openWithCloudAgent(
+    profile: string,
+    messageId: string,
+    agentId: string,
+    agent: { remoteTargetId: string; name: string },
+    chosen: unknown
+  ): Promise<MessageActionOutcome<OpenWithAgentResult>> {
+    const chosenChat = typeof chosen === 'string' && chosen ? chosen : null
+    let sessionId: string | null = null
+    if (chosenChat) {
+      if (!deps.agentChat(profile, chosenChat, agentId)) return { ok: false, message: `That chat is no longer one of ${agent.name}’s.` }
+      sessionId = deps.chatSession?.(chosenChat, agentId) ?? null
+      if (!sessionId) return { ok: false, message: SESSION_NOT_USABLE }
+    }
+    let answer: CinnaSendResult
+    try {
+      answer = await deps.send(profile, `${messagePath(messageId)}/open`, {
+        method: 'POST',
+        json: { agent_id: agent.remoteTargetId, ...(sessionId ? { session_id: sessionId } : {}) }
+      })
+    } catch (error) {
+      return { ok: false, message: failure(error) }
+    }
+    if (!answer.ok) return { ok: false, message: cloudRefusal(answer, agent.name, 'be opened with an agent') }
+    const body = answer.body && typeof answer.body === 'object' ? (answer.body as Record<string, unknown>) : {}
+    const coreSession = typeof body.session_id === 'string' && body.session_id ? body.session_id : null
+    if (!coreSession) return { ok: false, message: 'Cinna didn’t say which chat it prepared.' }
+    const files = Array.isArray(body.files) ? body.files.map(coreFileOf).filter((file): file is CoreFile => file !== null) : []
+    const prefill = typeof body.prefill === 'string' && body.prefill.trim() ? body.prefill : openWithAgentPrefill(null)
+    // Handled on core by the open itself; the next delta brings it.
+    void deps.sync.refresh(profile).catch(() => {})
+
+    let chatId: string | null = chosenChat && coreSession === sessionId ? chosenChat : null
+    try {
+      chatId ??= deps.sessionChat?.(profile, coreSession, agentId) ?? null
+      if (!chatId) {
+        if (!deps.createCloudChat) return { ok: false, message: 'The chat couldn’t be started.' }
+        chatId = deps.createCloudChat(profile, agentId, coreSession)
+      }
+    } catch (error) {
+      warn('a chat for a message could not be created', { error: error instanceof Error ? error.message : String(error) })
+      return { ok: false, message: 'The chat couldn’t be started.' }
+    }
+    // The same invariant as a folder agent's chat: marked before it is handed back, or the whole action fails.
+    try {
+      deps.setOpenedMessageId(profile, chatId, messageId)
+    } catch (error) {
+      warn('a chat could not be marked as opened from a message', { error: error instanceof Error ? error.message : String(error) })
+      return { ok: false, message: 'The chat couldn’t be prepared for this message.' }
+    }
+    const attachments: MessageAttachment[] = files.map((file) => ({ ...file, source: 'cinna' as const }))
+    return { ok: true, chatId, attachments, prefill }
+  }
+
+  /**
+   * Make a task for a cloud agent (step 2): core makes a Backlog task with
+   * `message.md` and the files, marks the message handled, and runs it only
+   * once its owner confirms (`approve_outside_content` on execute). The task
+   * pull runs now so the task is listed; its local id when the pull brought it.
+   */
+  async function makeCloudTask(
+    profile: string,
+    messageId: string,
+    agent: { remoteTargetId: string; name: string }
+  ): Promise<MessageActionOutcome<{ taskId: string | null }>> {
+    let answer: CinnaSendResult
+    try {
+      answer = await deps.send(profile, `${messagePath(messageId)}/task`, { method: 'POST', json: { agent_id: agent.remoteTargetId } })
+    } catch (error) {
+      return { ok: false, message: failure(error) }
+    }
+    if (!answer.ok) return { ok: false, message: cloudRefusal(answer, agent.name, 'become a task') }
+    const coreTaskId = answer.body && typeof answer.body === 'object' && typeof (answer.body as { id?: unknown }).id === 'string' ? (answer.body as { id: string }).id : null
+    void deps.sync.refresh(profile).catch(() => {})
+    let taskId: string | null = null
+    if (deps.refreshTasks) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          deps.refreshTasks(),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, CLOUD_TASK_PULL_WAIT_MS)
+            ;(timer as { unref?: () => void }).unref?.()
+          })
+        ])
+      } catch (error) {
+        warn('the task pull after a message became a cloud task failed', { error: error instanceof Error ? error.message : String(error) })
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+    }
+    if (coreTaskId && deps.localTaskFor) {
+      try {
+        taskId = await deps.localTaskFor(profile, coreTaskId)
+      } catch {
+        taskId = null
+      }
+    }
+    return { ok: true, taskId }
+  }
+
   return {
-    /** The folder agents a message can go to (Open with agent, Make a task). */
+    /** The agents a message can go to (Open with agent, Make a task): folder agents, and from step 2 the cloud ones. */
     agents(profile: string): MessageAgentChoice[] {
       if (!deps.supported(profile)) return []
+      let folder: MessageAgentChoice[]
       try {
-        return deps.agents(profile)
+        folder = deps.agents(profile)
       } catch (error) {
         warn('the agents for a message could not be listed', { error: error instanceof Error ? error.message : String(error) })
-        return []
+        folder = []
+      }
+      if (!stepTwo(profile) || !deps.cloudAgents) return folder
+      try {
+        return [...folder, ...deps.cloudAgents(profile).map((agent) => ({ ...agent, kind: 'cloud' as const }))]
+      } catch (error) {
+        warn('the cloud agents for a message could not be listed', { error: error instanceof Error ? error.message : String(error) })
+        return folder
       }
     },
 
@@ -266,10 +456,21 @@ export function createMessageActions(deps: MessageActionsDeps) {
       try {
         const body = await deps.getJson(profile, `${MESSAGES_PATH}?box=sent&limit=100`)
         const data = body && typeof body === 'object' && Array.isArray((body as { data?: unknown }).data) ? (body as { data: unknown[] }).data : []
+        const bySession = sessionOrigin(profile)
         for (const raw of data) {
           const message = userMessageOf(raw, me, origin(profile))
-          // Whatever `me` says, the sent box is what was sent.
-          if (message) byId.set(message.id, { ...message, direction: 'sent', originChatId: deps.originChatFor(profile, message.id) })
+          if (!message) continue
+          // Whatever `me` says, the sent box is what was sent: its origin is the chat that drafted it (step 2), else the one it went from here.
+          const session = bySession ? originSessionOf(raw, 'sent') : null
+          let originChatId: string | null = null
+          if (session && bySession) {
+            try {
+              originChatId = bySession(session)
+            } catch {
+              originChatId = null
+            }
+          }
+          byId.set(message.id, { ...message, direction: 'sent', originChatId: originChatId ?? deps.originChatFor(profile, message.id) })
         }
       } catch (err) {
         error = `Sent messages couldn’t be read. ${failure(err)}`
@@ -298,7 +499,7 @@ export function createMessageActions(deps: MessageActionsDeps) {
       }
       const data = body && typeof body === 'object' && Array.isArray((body as { data?: unknown }).data) ? (body as { data: unknown[] }).data : []
       const me = deps.sync.me(profile)
-      const messages = data.map((raw) => fullOf(raw, me, origin(profile))).filter((message): message is UserMessageFull => message !== null)
+      const messages = data.map((raw) => fullOf(raw, me, origin(profile), sessionOrigin(profile))).filter((message): message is UserMessageFull => message !== null)
       return { ok: true, messages }
     },
 
@@ -314,7 +515,11 @@ export function createMessageActions(deps: MessageActionsDeps) {
       if (!checked.ok) return checked
       const agentId = typeof value.agentId === 'string' ? value.agentId : ''
       const agent = deps.agents(profile).find((choice) => choice.id === agentId)
-      if (!agent) return { ok: false, message: 'Choose one of your agents on this computer.' }
+      if (!agent) {
+        const cloud = agentId && stepTwo(profile) ? deps.cloudAgent?.(profile, agentId) ?? null : null
+        if (cloud) return openWithCloudAgent(profile, checked.id, agentId, cloud, value.chatId)
+        return { ok: false, message: 'Choose one of your agents on this computer.' }
+      }
       const chosenChat = typeof value.chatId === 'string' && value.chatId ? value.chatId : null
       if (chosenChat && !deps.agentChat(profile, chosenChat, agentId)) return { ok: false, message: `That chat is no longer one of ${agent.name}’s.` }
 
@@ -370,12 +575,16 @@ export function createMessageActions(deps: MessageActionsDeps) {
      * attached). Its content is from outside Cinna: it waits on the
      * outside-content approval before it runs (V6). The message is handled.
      */
-    async makeTask(profile: string, input: unknown): Promise<MessageActionOutcome<{ taskId: string }>> {
+    async makeTask(profile: string, input: unknown): Promise<MessageActionOutcome<{ taskId: string | null }>> {
       const value = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
       const checked = received(profile, value.messageId)
       if (!checked.ok) return checked
       const agentId = typeof value.agentId === 'string' ? value.agentId : ''
-      if (!deps.agents(profile).some((choice) => choice.id === agentId)) return { ok: false, message: 'Choose one of your agents on this computer.' }
+      if (!deps.agents(profile).some((choice) => choice.id === agentId)) {
+        const cloud = agentId && stepTwo(profile) ? deps.cloudAgent?.(profile, agentId) ?? null : null
+        if (cloud) return makeCloudTask(profile, checked.id, cloud)
+        return { ok: false, message: 'Choose one of your agents on this computer.' }
+      }
       const read = await full(profile, checked.id)
       if (!read.ok) return read
       const message = read.message

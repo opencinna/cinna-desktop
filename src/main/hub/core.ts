@@ -43,6 +43,9 @@ import { conductorBridge } from '../services/conductorBridge'
 import { artifactService } from '../services/artifacts/artifactService'
 import { messagesSupport, onMessagesSupportChanged } from '../services/messages/messageService'
 import { followActiveProfileMessages, messageSync } from '../services/messages/messageInbox'
+import { draftFollowUp } from '../services/messages/draftFollowUpService'
+import { onPublishedEvent } from '../host/events'
+import { MESSAGES_DRAFT_CHANGED_CHANNEL, type MessageDraftChangedPayload } from '../../shared/messages'
 import { dashboardRefreshService } from '../services/dashboards/dashboardRefreshService'
 import { coreEvents } from '../services/dashboards/remote/coreEvents'
 import { cloudFrames } from '../services/dashboards/remote/cloudFrames'
@@ -196,6 +199,13 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
     if (userActivation.isActivated() && getProfileScopeUserId() === profileId) messageSync.follow(profileId)
   })
   userActivation.onProfileClosing(() => messageSync.stop())
+  // Step 2: a draft decided (sent, declined, expired) in a cloud agent's session that a chat here is
+  // bound to: core's `[Cinna]` row and the agent's answer to it are collected into that chat.
+  onPublishedEvent(MESSAGES_DRAFT_CHANGED_CHANNEL, (payload) => {
+    const changed = payload as Partial<MessageDraftChangedPayload> | null
+    if (!changed || typeof changed.profileId !== 'string' || typeof changed.draftId !== 'string') return
+    void draftFollowUp.handle({ profileId: changed.profileId, draftId: changed.draftId, sessionId: changed.sessionId ?? null, status: changed.status ?? null })
+  })
   // Leaving a profile stops its dashboards' runs and forgets which tiles were on screen.
   userActivation.onProfileClosing(() => { void dashboardRefreshService.cancelAll() })
   // Core's events for cloud tiles (D6.7): matched to the active profile's tiles by block id; the socket closes with the profile.
@@ -219,6 +229,10 @@ export function initializeHubCore(openDatabase?: Parameters<typeof initDatabase>
     // Deletions are not in deltas: the full list.
     userMessageUpdated: (userId) => {
       if (userActivation.isActivated() && getProfileScopeUserId() === userId) void messageSync.updated(userId)
+    },
+    // Step 2: a draft was created or changed: the pending list, the Inbox and the chat's card.
+    userMessageDraftChanged: (userId, meta) => {
+      if (userActivation.isActivated() && getProfileScopeUserId() === userId) void messageSync.draftChanged(userId, meta)
     }
   })
   userActivation.onProfileClosing(() => {

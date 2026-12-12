@@ -12,7 +12,7 @@
  * Pure type-only module plus the guard: imported from both Electron processes
  * and the renderer; no runtime dependencies.
  */
-import type { ContentKind, MessagePartFile, NoticeTone, ToolStream } from './messageParts'
+import type { ContentKind, MessagePartDraft, MessagePartFile, NoticeTone, ToolStream } from './messageParts'
 import type { RequestResolution } from './localAgentRequests'
 
 /**
@@ -111,6 +111,8 @@ export interface RunDeltaEvent {
    * each file delta is a complete attachment.
    */
   file?: MessagePartFile
+  /** Set only when `kind === 'message_draft'`: the draft; each such delta is a whole part. */
+  draft?: MessagePartDraft
   /** A subagent's fragment: the Agent tool call it runs under (see `MessagePart.parentToolId`). */
   parentToolId?: string
   /** A `notice` fragment's tone, set only for `'warning'` (see `MessagePart.tone`). */

@@ -149,6 +149,46 @@ describe('a waiting message in the Inbox', () => {
     expect((await within(el).findByTestId('message-settled')).textContent).toContain('A Backlog task for Writer; it runs once you approve it.')
   })
 
+  it('step 2: lists cloud agents apart from folder ones and opens into a cloud chat with cinna attachments, unsent', async () => {
+    api.agents.mockResolvedValueOnce([
+      { id: 'folder:builder', name: 'Builder', chats: [] },
+      { id: 'row-c', name: 'Cloud Desk', kind: 'cloud', chats: [] } as never
+    ])
+    api.openWithAgent.mockResolvedValueOnce({
+      ok: true as const, chatId: 'chat-cloud', prefill: 'Read the message from Ann Lee in message.md and tell me how you’d take it from here.',
+      attachments: [{ id: 'cf-md', filename: 'message.md', size: 10, mimeType: 'text/markdown', source: 'cinna' as never }]
+    })
+    listMock.mockResolvedValue(snapshot([message('m1')]))
+    render(createElement(InboxView), { wrapper })
+    const el = await card()
+    fireEvent.click(within(el).getByTestId('message-open-with-agent'))
+    const select = await within(el).findByTestId('message-agent-select')
+    expect([...select.querySelectorAll('optgroup')].map((group) => group.getAttribute('label'))).toEqual(['On this computer', 'On Cinna'])
+    expect(within(select).getByText('Cloud Desk (cloud)')).toBeTruthy()
+    fireEvent.change(select, { target: { value: 'row-c' } })
+    fireEvent.click(within(el).getByTestId('message-open-go'))
+    await waitFor(() => expect(api.openWithAgent).toHaveBeenCalledWith({ messageId: 'm1', agentId: 'row-c' }))
+    await waitFor(() => expect(useChatStore.getState().activeChatId).toBe('chat-cloud'))
+    const draft = useComposerDraftStore.getState().drafts[composerDraftKey('p1', 'chat:chat-cloud')]
+    expect(draft.files.attachments).toEqual([{ id: 'cf-md', filename: 'message.md', size: 10, mimeType: 'text/markdown', source: 'cinna' }])
+    expect(draft.sending).toBe(false)
+  })
+
+  it('step 2: a cloud task says it is confirmed on Cinna and offers no local task before the pull brought it', async () => {
+    api.agents.mockResolvedValueOnce([{ id: 'row-c', name: 'Cloud Desk', kind: 'cloud', chats: [] } as never])
+    api.makeTask.mockResolvedValueOnce({ ok: true as const, taskId: null as never })
+    listMock.mockResolvedValue(snapshot([message('m1')]))
+    render(createElement(InboxView), { wrapper })
+    const el = await card()
+    fireEvent.click(within(el).getByTestId('message-make-task'))
+    await within(el).findByTestId('message-agent-select')
+    fireEvent.click(within(el).getByTestId('message-task-go'))
+    await waitFor(() => expect(api.makeTask).toHaveBeenCalledWith({ messageId: 'm1', agentId: 'row-c' }))
+    const settled = await within(el).findByTestId('message-settled')
+    expect(settled.textContent).toContain('A Backlog task for Cloud Desk on Cinna; it runs once you confirm it there.')
+    expect(within(el).queryByText('Open the task')).toBeNull()
+  })
+
   it('Reply sends with one client_ref per form, reused on a retry, and keeps a refusal on the card', async () => {
     listMock.mockResolvedValue(snapshot([message('m1')]))
     api.reply.mockResolvedValueOnce({ ok: false, message: 'Too many messages this hour; try again later.' })

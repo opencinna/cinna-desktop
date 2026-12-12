@@ -70,10 +70,11 @@
  * that would have to happen anyway, plus the bounded history window beside it.
  */
 
+import { createHash } from 'node:crypto'
 import { taskRepo, type TaskCreateInput, type TaskRow } from '../db/tasks'
 import type { TaskBoardColumn } from '../../shared/folderTasks'
 import { installTaskRunnerHooks } from './taskRunnerBridge'
-import { taskService, type RemoteSnapshotPatch } from './taskService'
+import { taskService, hasUntrustedContent, outsideContentDigest, type RemoteSnapshotPatch } from './taskService'
 import { taskStatusPath } from '../tasks/taskStatusPath'
 import { resolveTaskFieldFiles } from '../tasks/taskFieldFiles.wiring'
 import { adapterFor, allAdapters, localHomeFor } from '../tasks/adapters'
@@ -1646,6 +1647,9 @@ function upsert(
     customFields: snapshot.customFields ?? null,
     localFile: localFileOf(snapshot),
     trustedDigest: snapshot.file?.ours ? snapshot.file.digest : null,
+    // Made on the remote from someone's message: the local outside-content
+    // gate applies before any local run of it (a take-over included).
+    outsideDigest: snapshot.outsideOrigin ? outsideOriginDigest(snapshot) : null,
     assigneeAgentId: assigneeAgentId(snapshot),
     assigneeName: snapshot.assignee?.name ?? null,
     assigneeKind: snapshot.assignee?.kind ?? 'model',
@@ -1657,6 +1661,11 @@ function upsert(
     remoteState: snapshot.binding.state,
     updatedAt: snapshot.updatedAt
   }).id
+}
+
+/** What the outside-content approval is about for a pulled task made from someone's message. */
+function outsideOriginDigest(snapshot: RemoteTaskSnapshot): string {
+  return createHash('sha256').update(`${snapshot.title}\n${snapshot.goal ?? ''}\n${snapshot.description ?? ''}`).digest('hex')
 }
 
 /**
@@ -2119,7 +2128,9 @@ async function performHandoff(
     if (caps.execute) {
       saveReceipt('executing')
       ambiguousStage = 'execute'
-      binding = await adapter.execute(userId, binding)
+      // Only content approved on this computer is vouched for to the remote; the row is read now, not at the start.
+      const trusted = taskRepo.getById(userId, taskId)
+      binding = await adapter.execute(userId, binding, trusted && outsideContentDigest(trusted) !== null && !hasUntrustedContent(trusted) ? { approvedOutsideContent: true } : undefined)
       ambiguousStage = null
     }
     accepted = true

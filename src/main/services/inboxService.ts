@@ -40,7 +40,7 @@ import type {
   UpdateAvailableInboxItem
 } from '../../shared/inbox'
 import type { LocalAgentDto } from '../../shared/localAgents'
-import type { UserMessage } from '../../shared/messages'
+import type { MessageDraft, UserMessage } from '../../shared/messages'
 import { inboxDismissalRepo } from '../db/inboxDismissals'
 import type { TaskInputRequestStatus } from '../../shared/tasks'
 import { isVaultAgent } from '../vault/isVaultAgent'
@@ -369,6 +369,17 @@ async function waitingUserMessages(userId: string): Promise<UserMessage[]> {
     return messageSync.waiting(userId)
   } catch (err) {
     logger.warn('waiting messages could not be read', { error: err instanceof Error ? err.message : String(err) })
+    return []
+  }
+}
+
+/** Drafts waiting on this profile's Send (step 2), from main's in-memory copy; empty unless its core says `messages >= 2`. */
+async function pendingMessageDrafts(userId: string): Promise<MessageDraft[]> {
+  try {
+    const { messageSync } = await import('./messages/messageInbox')
+    return messageSync.drafts(userId)
+  } catch (err) {
+    logger.warn('message drafts could not be read', { error: err instanceof Error ? err.message : String(err) })
     return []
   }
 }
@@ -732,6 +743,7 @@ export const inboxService = {
     const disconnectedPending = skillDisconnectedItems(userId, kitAgentsPending, desktopUpdatesPending)
     const githubPending = githubNeedItems(userId)
     const messagesPending = waitingUserMessages(userId)
+    const draftsPending = pendingMessageDrafts(userId)
     const remote = await pending
     const dispatch = await dispatchPending
     const updates = [...((await desktopUpdatesPending) ?? []), ...cloudUpdateItems(), ...(await skillUpdatesPending)]
@@ -743,7 +755,8 @@ export const inboxService = {
       disconnected: await disconnectedPending,
       github: await githubPending,
       credentialsLocked: scheduledLockMisses.list(userId),
-      userMessages: await messagesPending
+      userMessages: await messagesPending,
+      drafts: await draftsPending
     }
   },
 

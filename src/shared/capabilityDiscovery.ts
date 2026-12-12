@@ -274,6 +274,17 @@ export type CapabilityActionResult =
 export type CapabilitySystemNotice =
   | { kind: 'capability_proposal'; proposalId: string; state: 'ready' | 'dismissed' | 'failed' | 'undone'; title: string; action?: CapabilityCardAction | null }
   | { kind: 'building_mode' }
+  /**
+   * A message the agent prepared was decided (user messages step 2): core
+   * posts this `[Cinna]` row itself (`cinna.system_notice` with snake_case
+   * keys, read by {@link cinnaNoticeOfSystemNotice}); the desktop writes it as
+   * a continuation row so the transcript shows the decision.
+   */
+  | { kind: 'message_draft'; draftId: string; state: MessageDraftNoticeState; title: string; messageId?: string }
+
+/** The final states a draft's `[Cinna]` row reports. */
+export type MessageDraftNoticeState = 'sent' | 'declined' | 'expired'
+const MESSAGE_DRAFT_NOTICE_STATES: readonly string[] = ['sent', 'declined', 'expired']
 
 export const CINNA_NOTICE_PREFIX = '[Cinna] '
 
@@ -444,6 +455,21 @@ export function cinnaNoticeOf(parts: unknown): CapabilitySystemNotice | null {
   const notice = part.notice as Record<string, unknown>
   if (notice.kind === 'building_mode') return { kind: 'building_mode' }
   if (
+    notice.kind === 'message_draft' &&
+    typeof notice.draftId === 'string' &&
+    typeof notice.title === 'string' &&
+    typeof notice.state === 'string' &&
+    MESSAGE_DRAFT_NOTICE_STATES.includes(notice.state)
+  ) {
+    return {
+      kind: 'message_draft',
+      draftId: notice.draftId,
+      state: notice.state as MessageDraftNoticeState,
+      title: notice.title,
+      ...(typeof notice.messageId === 'string' && notice.messageId ? { messageId: notice.messageId } : {})
+    }
+  }
+  if (
     notice.kind === 'capability_proposal' &&
     typeof notice.proposalId === 'string' &&
     typeof notice.title === 'string' &&
@@ -453,4 +479,22 @@ export function cinnaNoticeOf(parts: unknown): CapabilitySystemNotice | null {
     return { kind: 'capability_proposal', proposalId: notice.proposalId, state: notice.state, title: notice.title, ...(action ? { action } : {}) }
   }
   return null
+}
+
+/** The `cinna.system_notice` key on a core `[Cinna]` user row's A2A metadata. */
+export const CINNA_SYSTEM_NOTICE_KEY = 'cinna.system_notice'
+
+/**
+ * The notice a core `[Cinna]` user row carries in `cinna.system_notice`
+ * (snake_case, as core stores it), for the kinds the desktop draws; null for
+ * anything else. Read from untrusted JSON.
+ */
+export function cinnaNoticeOfSystemNotice(raw: unknown): CapabilitySystemNotice | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const notice = raw as Record<string, unknown>
+  if (notice.kind !== 'message_draft') return null
+  return cinnaNoticeOf([{
+    kind: CINNA_NOTICE_PART_KIND,
+    notice: { kind: 'message_draft', draftId: notice.draft_id, state: notice.state, title: notice.title, messageId: notice.message_id }
+  }])
 }

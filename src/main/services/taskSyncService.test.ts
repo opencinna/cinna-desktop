@@ -65,7 +65,7 @@ vi.mock('../tasks/adapters', async () => {
 const { taskRunnersByChat } = await import('./taskRunnerState')
 const { chatRepo } = await import('../db/chats')
 const { taskSyncService } = await import('./taskSyncService')
-const { taskService } = await import('./taskService')
+const { taskService, hasUntrustedContent } = await import('./taskService')
 const { taskRepo } = await import('../db/tasks')
 const { taskHandoffRepo } = await import('../db/taskHandoffs')
 const { createCinnaTaskAdapter } = await import('../tasks/adapters/cinnaTaskAdapter')
@@ -626,6 +626,8 @@ describe('pulling what changed there', () => {
 
     const [task] = taskService.list(USER)
     expect(task.title).toBe('Raised on the web')
+    expect(hasUntrustedContent(taskRepo.getById(USER, task.id)!)).toBe(false)
+    expect(taskRepo.getById(USER, task.id)?.outsideDigest).toBeNull()
     // The goal is the reason the snapshot carries one: `taskRepo.create`
     // requires it and `TaskPatch` refuses to update it, so an invented goal
     // could never be corrected.
@@ -1046,6 +1048,14 @@ describe('pulling one task', () => {
     expect(taskService.getById(USER, taskId).title).toBe('Reconcile payouts')
   })
 
+  it('creates a pulled task made from someone’s message with an outside digest, untrusted until approved', async () => {
+    const remote = cinna.seed({ title: 'From Ann', original_message: 'Please send the report', outside_origin: true })
+    await taskSyncService.pull(USER)
+    const row = taskRepo.getByRemote(USER, 'cinna', remote.id)
+    expect(row?.outsideDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(hasUntrustedContent(row!)).toBe(true)
+  })
+
   it('keeps the binding through a network failure', async () => {
     const taskId = await bound()
     cinna.behave('transport')
@@ -1075,6 +1085,22 @@ describe('moving the work across the seam (§5.10)', () => {
       expect(remote?.external_ref).toBe(task.id)
       expect(remote?.selected_agent_id).toBe('agent-on-the-service')
       expect(cinna.calls().some((c) => c.path.endsWith('/execute'))).toBe(true)
+    })
+
+    it('vouches for outside content to the service only when it is trusted on this computer', async () => {
+      const execute = vi.spyOn(holder.adapters[0], 'execute')
+      const mk = (init: Partial<Parameters<typeof taskService.create>[1]>) =>
+        taskService.create(USER, { title: 'Reconcile payouts', goal: 'Reconcile payouts', assigneeAgentId: 'agent-on-the-service', assigneeKind: 'remote_agent', ...init })
+      const lastOpts = (): unknown => execute.mock.calls[execute.mock.calls.length - 1][2]
+
+      await taskSyncService.handOff(USER, mk({ outsideDigest: 'd1', trustedDigest: 'd1' }).id)
+      expect(lastOpts()).toEqual({ approvedOutsideContent: true })
+      await taskSyncService.handOff(USER, mk({ outsideDigest: 'd2', trustedDigest: 'old' }).id)
+      expect(lastOpts()).toBeUndefined()
+      await taskSyncService.handOff(USER, mk({ outsideDigest: 'd3' }).id)
+      expect(lastOpts()).toBeUndefined()
+      await taskSyncService.handOff(USER, mk({}).id)
+      expect(lastOpts()).toBeUndefined()
     })
 
     it('blocks a repeated start and outgoing status after losing execute acknowledgement, including restart', async () => {

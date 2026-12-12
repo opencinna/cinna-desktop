@@ -4,7 +4,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useAgents } from '../../hooks/useAgents'
 import { describeUnreadable, INBOX_QUERY_KEY, inboxWaitingCount, useAnswerAsk, useInboxList, useInboxReadCount } from '../../hooks/useInbox'
 import { useRelativeNow } from '../../hooks/useRelativeNow'
-import { useUIStore } from '../../stores/ui.store'
+import { navigate, useUIStore } from '../../stores/ui.store'
+import { useChatStore } from '../../stores/chat.store'
 import { useOpenTask } from '../../hooks/useTasks'
 import { formatRelativeFromDate } from '../../utils/cinnaTime'
 import { unwrapIpcError } from '../../utils/ipcError'
@@ -23,7 +24,8 @@ import { MessageApprovalForRequest } from '../messages/MessageApprovalCard'
 import { InboxUserMessageCard } from './InboxUserMessageCard'
 import { InboxMessagesHistory } from './InboxMessagesHistory'
 import { useMessagesSupport } from '../../hooks/useMessages'
-import type { UserMessage } from '../../../../shared/messages'
+import type { MessageDraft, UserMessage } from '../../../../shared/messages'
+import { MessageDraftCard } from '../messages/MessageDraftCard'
 import type {
   CredentialsLockedInboxItem,
   GithubNeedInboxItem,
@@ -43,13 +45,14 @@ import type {
  * kinds share the order and the retention.
  */
 type InboxRowItem =
-  | { key: string; at: Date; ask: InboxEntry; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined; message?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch: TaskDispatchInboxItem; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined; message?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update: UpdateAvailableInboxItem; disconnected?: undefined; github?: undefined; locked?: undefined; message?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected: SkillDisconnectedInboxItem; github?: undefined; locked?: undefined; message?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github: GithubNeedInboxItem; locked?: undefined; message?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked: CredentialsLockedInboxItem; message?: undefined }
-  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined; message: UserMessage }
+  | { key: string; at: Date; ask: InboxEntry; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined; message?: undefined; draft?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch: TaskDispatchInboxItem; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined; message?: undefined; draft?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update: UpdateAvailableInboxItem; disconnected?: undefined; github?: undefined; locked?: undefined; message?: undefined; draft?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected: SkillDisconnectedInboxItem; github?: undefined; locked?: undefined; message?: undefined; draft?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github: GithubNeedInboxItem; locked?: undefined; message?: undefined; draft?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked: CredentialsLockedInboxItem; message?: undefined; draft?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined; message: UserMessage; draft?: undefined }
+  | { key: string; at: Date; ask?: undefined; dispatch?: undefined; update?: undefined; disconnected?: undefined; github?: undefined; locked?: undefined; message?: undefined; draft: MessageDraft }
 
 function dispatchKey(item: TaskDispatchInboxItem): string {
   return item.kind === 'dispatch_gate' ? `gate:${item.gateId}` : `paused:${item.agentId}:${item.pausedAt.getTime()}`
@@ -62,7 +65,8 @@ function rowsOf(
   disconnected: readonly SkillDisconnectedInboxItem[] = [],
   github: readonly GithubNeedInboxItem[] = [],
   locked: readonly CredentialsLockedInboxItem[] = [],
-  messages: readonly UserMessage[] = []
+  messages: readonly UserMessage[] = [],
+  drafts: readonly MessageDraft[] = []
 ): InboxRowItem[] {
   return [
     ...entries.map((ask): InboxRowItem => ({ key: ask.requestId, at: ask.createdAt, ask })),
@@ -90,7 +94,9 @@ function rowsOf(
     // One card per failed run main recorded (the newest per agent and schedule).
     ...locked.map((item): InboxRowItem => ({ key: `credentials-locked:${item.id}`, at: new Date(item.at), locked: item })),
     // One card per message someone sent that waits (received, not handled, not archived).
-    ...messages.map((item): InboxRowItem => ({ key: `message:${item.id}`, at: new Date(item.createdAt), message: item }))
+    ...messages.map((item): InboxRowItem => ({ key: `message:${item.id}`, at: new Date(item.createdAt), message: item })),
+    // One card per draft an agent or the CLI prepared on core that waits on Send (step 2).
+    ...drafts.map((item): InboxRowItem => ({ key: `draft:${item.id}`, at: new Date(item.createdAt), draft: item }))
   ]
 }
 
@@ -187,7 +193,7 @@ export function InboxView(): React.JSX.Element {
   const entries = useMemo(() => {
     const byId = new Map<string, InboxRowItem>()
     for (const row of retained) byId.set(row.key, row)
-    for (const row of rowsOf(data?.entries ?? [], data?.dispatch ?? [], data?.updates ?? [], data?.disconnected ?? [], data?.github ?? [], data?.credentialsLocked ?? [], data?.userMessages ?? [])) {
+    for (const row of rowsOf(data?.entries ?? [], data?.dispatch ?? [], data?.updates ?? [], data?.disconnected ?? [], data?.github ?? [], data?.credentialsLocked ?? [], data?.userMessages ?? [], data?.drafts ?? [])) {
       byId.set(row.key, row)
     }
     const known = new Set(order.current)
@@ -340,6 +346,8 @@ export function InboxView(): React.JSX.Element {
                 <CredentialsLockedCard key={row.key} item={row.locked} onActed={() => retain(row)} />
               ) : row.message ? (
                 <InboxUserMessageCard key={row.key} message={row.message} now={now} onActed={() => retain(row)} />
+              ) : row.draft ? (
+                <InboxDraftRow key={row.key} draft={row.draft} now={now} onActed={() => retain(row)} />
               ) : row.dispatch.kind === 'dispatch_gate' ? (
                 <DispatchGateCard
                   key={row.key}
@@ -383,6 +391,64 @@ export function InboxView(): React.JSX.Element {
         )}
       </div>
     </div>
+  )
+}
+
+/**
+ * A draft waiting on Send (user messages step 2): the same article shell as an ask (title, "source · time", a link back), around the draft's own card. Retained
+ * once acted on, like every row, so its settled line stays in place.
+ */
+function InboxDraftRow({ draft, now, onActed }: { draft: MessageDraft; now: Date; onActed: () => void }): React.JSX.Element {
+  const article = useRef<HTMLElement>(null)
+  const setActiveChatId = useChatStore((s) => s.setActiveChatId)
+  const setActiveView = useUIStore((s) => s.setActiveView)
+  /** The row's height when Send or Don't send was pressed, held as a floor so the rows below stay put (`ux_rules.md` §1, as `InboxRow`). */
+  const [floor, setFloor] = useState<number | null>(null)
+  return (
+    <article
+      ref={article}
+      data-testid="inbox-draft-row"
+      data-draft-id={draft.id}
+      style={floor === null ? undefined : { minHeight: floor }}
+      className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/40 px-3 py-2.5"
+    >
+      <div className="min-w-0 mb-2 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium text-[var(--color-text)] truncate">Message to approve</div>
+          <div className="text-[11px] text-[var(--color-text-muted)] truncate">
+            {[draft.sourceLabel, formatRelativeFromDate(new Date(draft.createdAt), now)].join(' · ')}
+          </div>
+        </div>
+        {draft.chatId && (
+          <button
+            type="button"
+            data-testid="inbox-draft-open-chat"
+            onClick={() => {
+              const chatId = draft.chatId
+              if (!chatId) return
+              navigate(() => {
+                setActiveChatId(chatId)
+                setActiveView('chat')
+              })
+            }}
+            className="shrink-0 text-[11px] font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] transition-colors"
+          >
+            Open the chat
+          </button>
+        )}
+      </div>
+      <MessageDraftCard
+        draftId={draft.id}
+        heading="Message to send"
+        fill
+        onActed={() => {
+          // Before the card settles, so the footprint kept is the one the user clicked in.
+          const height = article.current?.getBoundingClientRect().height
+          if (height) setFloor(height)
+          onActed()
+        }}
+      />
+    </article>
   )
 }
 

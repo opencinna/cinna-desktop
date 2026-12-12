@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createMessagesSupport, type MessagesSupportDeps } from './messagesSupport'
+import { draftsSupported } from '../../../shared/messages'
 
 const SERVER = 'https://core.example'
 
@@ -30,9 +31,9 @@ function setup(over: Partial<MessagesSupportDeps> & { discovery?: { messages?: n
 describe('messages support (V9)', () => {
   it('is supported only for a signed-in Cinna profile whose core advertises messages >= 1', async () => {
     const yes = setup()
-    expect(await yes.support.support()).toEqual({ supported: true, instanceName: 'Acme' })
+    expect(await yes.support.support()).toEqual({ supported: true, level: 1, instanceName: 'Acme' })
     expect(yes.support.supportedNow('p1').supported).toBe(true)
-    expect(yes.events).toEqual([{ channel: 'messages:support-changed', payload: { profileId: 'p1', support: { supported: true, instanceName: 'Acme' } } }])
+    expect(yes.events).toEqual([{ channel: 'messages:support-changed', payload: { profileId: 'p1', support: { supported: true, level: 1, instanceName: 'Acme' } } }])
 
     for (const discovery of [{}, { messages: 0 }, { artifacts: 1 } as never]) {
       const old = setup({ discovery })
@@ -49,7 +50,18 @@ describe('messages support (V9)', () => {
     const ctx = setup()
     expect(ctx.support.supportedNow('p1').supported).toBe(false)
     ctx.kept.set(`p1|${SERVER}`, { instanceName: 'Acme' })
-    expect(ctx.support.supportedNow('p1')).toEqual({ supported: true, instanceName: 'Acme' })
+    // Only remembered: read as step 1 until core answers again.
+    expect(ctx.support.supportedNow('p1')).toEqual({ supported: true, level: 1, instanceName: 'Acme' })
+  })
+
+  it('carries core’s messages level, so drafts (level 2) are offered only when core says so', async () => {
+    const two = setup({ discovery: { messages: 2, instance_name: 'Acme' } })
+    const support = await two.support.support()
+    expect(support).toEqual({ supported: true, level: 2, instanceName: 'Acme' })
+    expect(draftsSupported(support)).toBe(true)
+    expect(draftsSupported(await setup().support.support())).toBe(false)
+    expect(draftsSupported({ supported: false })).toBe(false)
+    expect(draftsSupported(null)).toBe(false)
   })
 
   it('forgets the kept answer when core no longer carries messages, and keeps it while core is unreachable', async () => {

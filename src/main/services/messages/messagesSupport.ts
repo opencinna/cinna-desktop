@@ -47,7 +47,8 @@ function defaultSchedule(run: () => void, ms: number): () => void {
   return () => clearTimeout(timer)
 }
 
-const same = (a: MessagesSupport, b: MessagesSupport): boolean => a.supported === b.supported && (a.instanceName ?? '') === (b.instanceName ?? '')
+const same = (a: MessagesSupport, b: MessagesSupport): boolean =>
+  a.supported === b.supported && (a.level ?? 0) === (b.level ?? 0) && (a.instanceName ?? '') === (b.instanceName ?? '')
 
 export function createMessagesSupport(deps: MessagesSupportDeps) {
   const answers = new Map<string, { serverUrl: string | null; support: MessagesSupport }>()
@@ -71,7 +72,8 @@ export function createMessagesSupport(deps: MessagesSupportDeps) {
     if (held && held.serverUrl === account.serverUrl && held.support.supported) return { support: held.support, serverUrl: account.serverUrl }
     const base = remembered(profile, account.serverUrl)
     if (!base) return null
-    const support: MessagesSupport = { supported: true, ...(base.instanceName ? { instanceName: base.instanceName } : {}) }
+    // Only remembered: read as step 1 until core answers again (no level is kept across launches).
+    const support: MessagesSupport = { supported: true, level: 1, ...(base.instanceName ? { instanceName: base.instanceName } : {}) }
     answers.set(profile, { serverUrl: account.serverUrl, support })
     return { support, serverUrl: account.serverUrl }
   }
@@ -117,7 +119,7 @@ export function createMessagesSupport(deps: MessagesSupportDeps) {
     }
     if (typeof discovery.messages !== 'number' || discovery.messages < 1) return { support: UNSUPPORTED, serverUrl: null, absentOn: account.serverUrl }
     const instanceName = typeof discovery.instance_name === 'string' ? discovery.instance_name.trim() : ''
-    return { support: { supported: true, ...(instanceName ? { instanceName } : {}) }, serverUrl: account.serverUrl }
+    return { support: { supported: true, level: Math.floor(discovery.messages), ...(instanceName ? { instanceName } : {}) }, serverUrl: account.serverUrl }
   }
 
   function supportFor(profile: string): Promise<{ support: MessagesSupport; serverUrl: string | null }> {
