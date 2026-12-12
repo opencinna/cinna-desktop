@@ -355,7 +355,7 @@ test('V9 positive control: a core that advertises messages offers the tool, its 
   try {
     await arrange(cinna, fake, core, { 'files/plan.md': PLAN_TEXT })
     const page = cinna.page
-    expect(await page.evaluate(() => window.api.messages.support())).toEqual({ supported: true, instanceName: 'Acme Labs' })
+    expect(await page.evaluate(() => window.api.messages.support())).toEqual({ supported: true, level: 1, instanceName: 'Acme Labs' })
     const configs = sessionConfigs(cinna)
     expect(configs.length).toBeGreaterThan(0)
     for (const config of configs) expect(config).toContain(PROMPT_LINE)

@@ -35,6 +35,16 @@ import { scriptAcpEngine, SCRIPT_MODEL } from '../fixtures/scriptAcpEngine'
  * A's session is the owner token minted by `/login/access-token`, written into
  * the sandbox profile (`linkLiveCinnaProfile`); no OAuth runs.
  *
+ * ## Step 2 (drafts, `messages: 2`)
+ *
+ * The second test mints an account CLI token for A through the API (an
+ * account setup token, then the one-time exchange, as `cinna account setup`
+ * does), prepares drafts through core's CLI route
+ * (`POST /cli/account/messages/drafts`), and approves or declines them in the
+ * desktop. Then Open with agent on one of A's own cloud agents when one with
+ * a running environment exists (core only copies the files and creates a
+ * session; no turn runs, nothing is billed). The token is revoked at the end.
+ *
  * ## Cleanup
  *
  * Every title carries a per-run tag. At the end (and whatever the outcome)
@@ -290,6 +300,165 @@ test.describe('user messages, two users on a real local core', () => {
     } finally {
       await fake.close()
       // Both sides, every box, only this run's tag.
+      await sweep(base, tokenA, tag)
+      await sweep(base, tokenB, tag)
+    }
+  })
+  test('W6 a draft prepared through the CLI route is in A’s Inbox; Send reaches B, Don’t send reaches nobody and a second answer is refused; Open with agent on a cloud agent', async ({ cinna }) => {
+    test.setTimeout(300_000)
+    const live = config as LiveCinnaConfig
+    const base = live.serverUrl
+    const checked = await preflight(live)
+    test.skip(!checked.ok, checked.ok ? '' : checked.reason)
+    test.skip(((checked as { discovery: { messages?: number } }).discovery.messages ?? 0) < 2, 'this core does not advertise messages: 2')
+
+    const tokenA = await signIn(live)
+    const tokenB = await signIn({ ...live, email: USER_EMAIL, password: USER_PASSWORD })
+    const [a, b] = [await whoAmI(base, tokenA), await whoAmI(base, tokenB)]
+    const tag = `E2E-${randomBytes(4).toString('hex')}`
+    const draftIds: string[] = []
+    const sessionIds: string[] = []
+    let cliTokenId: string | null = null
+    try {
+      // ---- an account CLI token for A, minted the way `cinna account setup` does ---------------------------
+      const before = new Set(((await rest(base, tokenA, 'GET', '/cli/account/tokens')).body?.data ?? []).map((row: Json) => String(row.id)))
+      const setup = await rest(base, tokenA, 'POST', '/cli/account/setup-tokens')
+      expect(setup.status, 'A may mint an account setup token (agent-developer or admin)').toBe(200)
+      const exchanged = await fetch(`${base}/api/cli-setup/account/${encodeURIComponent(String(setup.body.token))}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ machine_name: `e2e ${tag}` })
+      })
+      expect(exchanged.status).toBe(200)
+      const cliToken = String((await exchanged.json()).account_token)
+      expect(cliToken.length).toBeGreaterThan(20)
+      const after = (await rest(base, tokenA, 'GET', '/cli/account/tokens')).body?.data ?? []
+      cliTokenId = after.map((row: Json) => String(row.id)).find((id: string) => !before.has(id)) ?? null
+
+      const prepare = async (title: string, summary: string, file?: { name: string; text: string }): Promise<string> => {
+        const form = new FormData()
+        form.set('payload', JSON.stringify({ to: b.email, title, summary, body: `Brief ${tag}.` }))
+        if (file) form.append('files', new Blob([file.text]), file.name)
+        const answer = await rest(base, cliToken, 'POST', '/cli/account/messages/drafts', { form })
+        expect(answer.status, JSON.stringify(answer.body)).toBe(201)
+        expect(answer.body.status).toBe('pending')
+        draftIds.push(String(answer.body.draft_id))
+        return String(answer.body.draft_id)
+      }
+      const cliStatus = async (id: string): Promise<string> => String((await rest(base, cliToken, 'GET', `/cli/account/messages/drafts/${id}`)).body?.status)
+
+      // ---- arrange: A's app, signed in, no agent of its own --------------------------------------------------
+      await cinna.skipOnboarding()
+      await linkLiveCinnaProfile(cinna, live, tokenA)
+      await cinna.relaunch()
+      await cinna.skipOnboarding()
+      await expect.poll(() => cinna.page.evaluate(() => window.api.messages.support()), { timeout: 30_000 }).toMatchObject({ supported: true, level: 2 })
+      const page = (): Page => cinna.page
+      const refreshUntilDraft = async (id: string): Promise<void> => {
+        await expect.poll(async () => {
+          await page().evaluate(() => window.api.messages.refresh())
+          return (await page().evaluate(() => window.api.inbox.list())).drafts?.some((draft) => draft.id === id)
+        }, { timeout: 60_000 }).toBe(true)
+      }
+      const rowOf = (title: string): Locator => page().getByTestId('inbox-draft-row').filter({ hasText: title })
+
+      await test.step('a CLI draft is a To approve row; nothing has reached B', async () => {
+        const title = `${tag} cli plan`
+        const id = await prepare(title, `Summary ${tag}.`, { name: 'plan.txt', text: `Plan ${tag}\n` })
+        expect(await cliStatus(id)).toBe('pending')
+        await refreshUntilDraft(id)
+        await openInbox(page())
+        const row = rowOf(title)
+        await expect(row).toBeVisible({ timeout: 30_000 })
+        await expect(row).toContainText('Message to approve')
+        await expect(row.getByTestId('message-recipient')).toContainText(b.email)
+        await expect(row.getByTestId('message-title')).toHaveText(title)
+        await expect(row.getByTestId('message-file')).toHaveCount(1)
+        await expect(row.getByTestId('message-storage-note')).toBeVisible()
+        await shot(page(), 'step2-9-integration-to-approve.png')
+        expect((await listBox(base, tokenB, 'inbox')).data.some((message) => String(message.title).includes(tag))).toBe(false)
+      })
+
+      await test.step('Send from the desktop: B receives it with its file, the CLI’s status reads sent', async () => {
+        const title = `${tag} cli plan`
+        const row = rowOf(title)
+        await row.getByTestId('message-send').click()
+        await expect(row.getByTestId('message-draft-status')).toContainText(`Sent to ${b.name === b.email ? b.email : b.name}: ${title}`, { timeout: 30_000 })
+        const received = (await listBox(base, tokenB, 'inbox')).data.find((message) => message.title === title)
+        expect(received, 'B has it').toBeTruthy()
+        expect(received!.sender.id).toBe(a.id)
+        const one = await rest(base, tokenB, 'GET', `/messages/${received!.id}`)
+        expect(one.body).toMatchObject({ summary: `Summary ${tag}.`, body: `Brief ${tag}.` })
+        expect(one.body.files.map((file: Json) => file.name)).toEqual(['plan.txt'])
+        const bytes = await rest(base, tokenB, 'GET', `/messages/${received!.id}/files/${one.body.files[0].id}`)
+        expect(bytes.bytes.toString('utf8')).toBe(`Plan ${tag}\n`)
+        expect(await cliStatus(draftIds[0])).toBe('sent')
+        await shot(page(), 'step2-10-integration-sent.png')
+      })
+
+      await test.step('Don’t send: nothing reaches B; answering it again is refused as draft_not_pending', async () => {
+        const title = `${tag} cli second`
+        const id = await prepare(title, `Second ${tag}.`)
+        await refreshUntilDraft(id)
+        await openInbox(page())
+        const row = rowOf(title)
+        await expect(row).toBeVisible({ timeout: 30_000 })
+        await row.getByTestId('message-cancel').click()
+        await expect(row.getByTestId('message-draft-status')).toHaveText(`Not sent: ${title}`, { timeout: 30_000 })
+        expect(await cliStatus(id)).toBe('declined')
+        expect((await listBox(base, tokenB, 'inbox')).data.some((message) => message.title === title)).toBe(false)
+        const again = await page().evaluate((draftId) => window.api.messages.sendDraft(draftId), id)
+        expect(again).toMatchObject({ ok: false, code: 'draft_not_pending', message: 'It was already answered somewhere else.' })
+        const declinedAgain = await page().evaluate((draftId) => window.api.messages.declineDraft(draftId), id)
+        // Declining a declined draft is core's idempotent answer, not a refusal; the draft stays declined.
+        expect(declinedAgain).toMatchObject({ ok: true, draft: { status: 'declined' } })
+        expect(await cliStatus(id)).toBe('declined')
+      })
+
+      await test.step('Open with agent on one of A’s cloud agents: core’s files, message.md first, the prefill unsent', async () => {
+        // A cloud agent of A's own whose environment is running: core only copies the files and makes a session.
+        const targets: Json[] = (await rest(base, tokenA, 'GET', '/external/agents')).body?.targets ?? []
+        const running = new Set<string>(((await rest(base, tokenA, 'GET', '/agents/?limit=100')).body?.data ?? []).filter((row: Json) => row.active_environment_id).map((row: Json) => String(row.id)))
+        const target = targets.find((row) => row.target_type === 'agent' && !row.metadata?.bundle_uuid && !row.metadata?.is_publisher_install && running.has(String(row.target_id)))
+        test.skip(!target, 'none of A’s own agents has a running environment, so there is nothing to open a message with')
+        const agentName = String(target!.name)
+        const title = `${tag} to open`
+        const original = await restSend(base, tokenB, { recipient: a, title, summary: `Open me ${tag}.`, body: `Details ${tag}.`, files: [{ name: 'brief.txt', text: `Brief ${tag}\n` }] })
+        expect(await page().evaluate(() => window.api.agents.syncRemote())).toMatchObject({ success: true })
+        await expect.poll(async () => {
+          await page().evaluate(() => window.api.messages.refresh())
+          return (await page().evaluate(() => window.api.inbox.list())).userMessages?.some((message) => message.id === original.id)
+        }, { timeout: 60_000 }).toBe(true)
+        await openInbox(page())
+        const card = inboxCard(page(), b.name, title)
+        await expect(card).toBeVisible({ timeout: 30_000 })
+        await card.getByTestId('message-open-with-agent').click()
+        await card.getByTestId('message-agent-select').selectOption({ label: `${agentName} (cloud)` })
+        await shot(page(), 'step2-11-integration-open-picker.png')
+        await card.getByTestId('message-open-go').click()
+        const composer = page().getByRole('combobox', { name: /Type a message/ })
+        await expect(composer).toBeVisible({ timeout: 60_000 })
+        await expect(composer).not.toHaveValue('')
+        await expect(page().getByRole('button', { name: /^Preview message\.md$/ })).toBeVisible()
+        await expect(page().getByRole('button', { name: /^Preview brief\.txt$/ })).toBeVisible()
+        const previews = await page().getByRole('button', { name: /^Preview / }).allTextContents()
+        expect(previews[0]).toContain('message.md')
+        // Core marked it handled for A; nothing was sent to the agent.
+        const mine = (await listBox(base, tokenA, 'inbox')).data.find((message) => message.id === original.id)
+        expect(mine?.handled_at, 'the original is handled for A').toBeTruthy()
+        const chat = (await page().evaluate(() => window.api.chat.list()))[0]
+        expect(chat, 'a chat was made').toBeTruthy()
+        // Remember core's session for cleanup: the chat's title is the message's title.
+        const sessions = (await rest(base, tokenA, 'GET', '/sessions/?limit=100')).body?.data ?? []
+        for (const row of sessions) if (String(row.title ?? '').includes(tag)) sessionIds.push(String(row.id))
+        expect(sessionIds.length, 'core made a session titled after the message').toBeGreaterThan(0)
+        await shot(page(), 'step2-12-integration-open-chat.png')
+      })
+    } finally {
+      // Whatever the outcome: pending drafts declined, sessions and the token removed, both sides' messages swept.
+      for (const id of draftIds) await rest(base, tokenA, 'POST', `/messages/drafts/${id}/decline`).catch(() => undefined)
+      for (const id of sessionIds) await rest(base, tokenA, 'DELETE', `/sessions/${id}`).catch(() => undefined)
+      if (cliTokenId) await rest(base, tokenA, 'DELETE', `/cli/account/tokens/${cliTokenId}`).catch(() => undefined)
       await sweep(base, tokenA, tag)
       await sweep(base, tokenB, tag)
     }
