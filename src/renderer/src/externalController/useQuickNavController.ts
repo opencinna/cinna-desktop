@@ -206,6 +206,7 @@ export function useQuickNavController(): { columns: QuickNavColumns; router: Rea
       ...rotationInput,
       stored,
       statuses: feed?.statuses,
+      statusesPartial: feed?.statusesPartial,
       shownChatId,
       now: feed?.now ?? Date.now()
     }),

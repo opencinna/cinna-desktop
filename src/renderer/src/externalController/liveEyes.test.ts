@@ -157,11 +157,11 @@ describe('the gauge when idle', () => {
   const gauge = (statuses: LiveAgentStatus[], openAgent?: string) =>
     view({ statuses, chats: openAgent ? [chat('a', { agentId: openAgent })] : [], openChatId: 'a' }).gauge
 
-  it('week and 5h dimmed, no context; unknown without a plan', () => {
+  it('week and 5h dimmed, no context; no values without a plan', () => {
     expect(gauge([])).toEqual({
       rings: [{ id: 'week', v: 40, st: 'ok', dim: true }, { id: '5h', v: 91, st: 'warn', dim: true }],
       act: 'status',
-      sev: 'unknown'
+      sev: 'ok'
     })
     expect(view({ live: undefined }).gauge.rings).toEqual([{ id: 'week', v: null, st: 'ok', dim: true }, { id: '5h', v: null, st: 'ok', dim: true }])
   })
@@ -181,8 +181,34 @@ describe('the gauge when idle', () => {
     const statuses = [status('ag-a', 'ok'), status('ag-b', 'info')]
     expect(gauge(statuses, 'ag-b').sev).toBe('info')
     expect(gauge(statuses, 'ag-b')).not.toHaveProperty('title')
-    expect(gauge([status('ag-a', null)], 'ag-a').sev).toBe('unknown')
-    expect(gauge(statuses).sev).toBe('unknown')
+    expect(gauge([status('ag-a', 'ok')], 'ag-a').sev).toBe('ok')
+    expect(gauge([status('ag-a', null)], 'ag-a').sev).toBe('ok')
+    expect(gauge([status('ag-a', 'unknown')], 'ag-a').sev).toBe('unknown')
+    expect(gauge(statuses).sev).toBe('ok')
+  })
+
+  const open = (over: Partial<LiveViewInput> = {}) =>
+    view({ chats: [chat('a', { agentId: 'ag-a' })], openChatId: 'a', shownChatId: 'a', ...over }).gauge
+
+  it('after a restart, the open chat’s agent that reported nothing is ok', () => {
+    expect(open({ statuses: [] }).sev).toBe('ok')
+    expect(view({ chats: [chat('a')], openChatId: 'a' }).gauge.sev).toBe('ok')
+  })
+
+  it('unknown while the statuses are not read, open chat or not', () => {
+    expect(open({ statuses: undefined }).sev).toBe('unknown')
+    expect(view({ statuses: undefined }).gauge.sev).toBe('unknown')
+  })
+
+  it('a list read in part: unknown only for a remote agent with no entry', () => {
+    const remote: LiveAgent[] = [{ id: 'ag-a', name: 'Alpha', remoteTargetId: 'srv-a' }]
+    const folder: LiveAgent[] = [{ id: 'ag-a', name: 'Alpha', remoteTargetId: null }]
+    expect(open({ agents: remote, statusesPartial: true }).sev).toBe('unknown')
+    expect(open({ agents: remote }).sev).toBe('ok')
+    expect(open({ agents: undefined, statusesPartial: true }).sev).toBe('unknown')
+    expect(open({ agents: folder, statusesPartial: true }).sev).toBe('ok')
+    expect(open({ agents: remote, statusesPartial: true, statuses: [status('ag-a', 'info')] }).sev).toBe('info')
+    expect(open({ agents: remote, statusesPartial: true, statuses: [status('ag-b', 'warning', 'Beta')] })).toMatchObject({ sev: 'warning', title: 'Beta' })
   })
 })
 

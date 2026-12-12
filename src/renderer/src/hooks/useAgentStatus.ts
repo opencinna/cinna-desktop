@@ -111,6 +111,8 @@ export function useAgentStatus(): {
   /** What the indicators and the main list show. */
   active: AgentStatusSnapshot[]
   muted: AgentStatusSnapshot[]
+  /** The list has been read at least once; an empty `data` alone does not say. */
+  hasData: boolean
   isLoading: boolean
   error: AgentStatusRequestError | null
   /** Resolves `true` when the refetch succeeded, `false` on any error. */
@@ -147,6 +149,7 @@ export function useAgentStatus(): {
   return {
     data: query.data?.items ?? [],
     ...split,
+    hasData: query.data !== undefined,
     isLoading: query.isLoading,
     error: toRequestError(query.error, partial),
     refetch: async () => {

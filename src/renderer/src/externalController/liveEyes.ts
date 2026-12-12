@@ -36,6 +36,8 @@ export interface LiveAgent {
   name: string
   /** Not an agent the user knows by name. */
   conductor?: boolean
+  /** Set for a server agent, whose status comes through the server. */
+  remoteTargetId?: string | null
 }
 
 /** The fields of an (unmuted) agent status this reads. */
@@ -93,7 +95,10 @@ export interface LiveView {
 export interface LiveViewInput extends RotationInput {
   /** Stored telemetry of the rotation's chats that are not active. */
   stored?: ReadonlyMap<string, LiveSession['telemetry']>
+  /** Undefined while the list has not been read. */
   statuses: readonly LiveAgentStatus[] | undefined
+  /** Part of the list could not be read: the remote agents' rows may be missing. */
+  statusesPartial?: boolean
   /** Which session the screens show (the rotation's). */
   shownChatId: string | null
   now: number
@@ -209,12 +214,19 @@ function idleRings(plan: LiveSessionsSnapshot['plan'], now: number): GaugeRing[]
   ]
 }
 
-/** The agent status eye 1 shows: an error anywhere, else a warning, else the open chat's agent. */
+/**
+ * The agent status eye 1 shows: an error anywhere, else a warning, else the
+ * open chat's agent. The list has only agents that reported, so no entry is ok,
+ * as is a report without a state. Unknown is for what cannot be read: the list,
+ * a server agent's row, or a state the agent worded so that nothing knows it.
+ */
 function idleStatus(
-  statuses: readonly LiveAgentStatus[],
+  statuses: readonly LiveAgentStatus[] | undefined,
   agents: readonly LiveAgent[],
-  openAgentId: string | null
+  openAgentId: string | null,
+  partial: boolean
 ): { sev: AgentStatusSeverity; title?: string } {
+  if (!statuses) return { sev: 'unknown' }
   for (const severity of ['error', 'warning'] as const) {
     const [first] = statuses
       .filter((s) => s.severity === severity)
@@ -223,18 +235,21 @@ function idleStatus(
     if (first) return { sev: severity, title: first.name }
   }
   const own = openAgentId ? statuses.find((s) => s.agentId === openAgentId) : undefined
-  return { sev: own?.severity ?? 'unknown' }
+  // An agent not in the agents list (not loaded yet) may be a server one too.
+  const agent = agents.find((a) => a.id === openAgentId)
+  if (partial && !own && openAgentId && (!agent || agent.remoteTargetId)) return { sev: 'unknown' }
+  return { sev: own?.severity ?? 'ok' }
 }
 
 const dotOf = (session: RotationSession): WhereDot =>
   session.kind === 'active' ? (session.waiting ? 'input' : 'run') : session.kind
 
 export function buildLiveView(input: LiveViewInput): LiveView {
-  const { chats = [], agents = [], statuses = [], openChatId, now } = input
+  const { chats = [], agents = [], statuses, statusesPartial = false, openChatId, now } = input
   const plan = input.live?.plan ?? null
   const sessions = rotationSessions(input)
   const open = openChatId ? chats.find((c) => c.id === openChatId) : undefined
-  const status = (): ReturnType<typeof idleStatus> => idleStatus(statuses, agents, open?.agentId ?? null)
+  const status = (): ReturnType<typeof idleStatus> => idleStatus(statuses, agents, open?.agentId ?? null, statusesPartial)
 
   if (sessions.length > 0) {
     const index = Math.max(0, sessions.findIndex((s) => s.chatId === input.shownChatId))

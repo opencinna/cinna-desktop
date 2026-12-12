@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LiveSession, LiveSessionsSnapshot } from '../../../shared/liveSessions'
-import { PLAN_AFTER_TURN_MS, PLAN_REFRESH_MS, useLiveSessions, usePlanRefresh } from './liveFeed'
+import { CLOCK_MS, LiveSessionsFeed, PLAN_AFTER_TURN_MS, PLAN_REFRESH_MS, useLiveFeedStore, useLiveSessions, usePlanRefresh } from './liveFeed'
 
 const snapshot = (...ids: string[]): LiveSessionsSnapshot => ({
   sessions: ids.map((chatId) => ({ chatId, since: 1, activity: 'work', waiting: false, ended: false, telemetry: null })),
@@ -122,5 +122,67 @@ describe('usePlanRefresh', () => {
     run(snapshot())
     await vi.advanceTimersByTimeAsync(0)
     expect(refreshPlan).toHaveBeenCalled()
+  })
+})
+
+describe('LiveSessionsFeed: the agent statuses', () => {
+  const list = vi.fn<() => Promise<unknown>>()
+  beforeEach(() => {
+    list.mockReset()
+    get.mockResolvedValue(snapshot())
+    Object.assign((window as unknown as { api: object }).api, {
+      agents: { list: async () => [], onRemoteSyncComplete: () => () => {}, onReadinessChanged: () => () => {} },
+      agentStatus: { list }
+    })
+  })
+  function run() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const view = render(createElement(QueryClientProvider, { client }, createElement(LiveSessionsFeed)))
+    return { client, unmount: view.unmount }
+  }
+  const feed = () => useLiveFeedStore.getState().feed!
+  const settled = (client: QueryClient) =>
+    waitFor(() => expect(client.getQueryState(['agent-status'])?.status).not.toBe('pending'))
+
+  it('undefined while loading, then the rows', async () => {
+    let answer!: (result: unknown) => void
+    list.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const { unmount } = run()
+    expect(feed().statuses).toBeUndefined()
+    await act(async () => { answer({ success: true, items: [] }) })
+    await waitFor(() => expect(feed().statuses).toEqual([]))
+    expect(feed().statusesPartial).toBe(false)
+    unmount()
+  })
+
+  it('undefined when the read failed with nothing to show', async () => {
+    list.mockResolvedValue({ success: false, code: 'unknown', error: 'no' })
+    const { client, unmount } = run()
+    await settled(client)
+    expect(feed().statuses).toBeUndefined()
+    unmount()
+  })
+
+  it('the clock alone moves `now` on', async () => {
+    vi.useFakeTimers()
+    try {
+      list.mockResolvedValue({ success: true, items: [] })
+      const { unmount } = run()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      const before = feed().now
+      await act(() => vi.advanceTimersByTimeAsync(CLOCK_MS))
+      expect(feed().now - before).toBeGreaterThanOrEqual(CLOCK_MS)
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a partial failure is said, with the rows it has', async () => {
+    list.mockResolvedValue({ success: true, items: [], remoteError: { code: 'remote_unreachable', message: 'no' } })
+    const { unmount } = run()
+    await waitFor(() => expect(feed().statusesPartial).toBe(true))
+    expect(feed().statuses).toEqual([])
+    unmount()
   })
 })

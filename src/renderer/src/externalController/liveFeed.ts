@@ -26,7 +26,10 @@ export const CLOCK_MS = 30_000
 export interface LiveFeed {
   live: LiveSessionsSnapshot
   agents: readonly LiveAgent[] | undefined
-  statuses: readonly LiveAgentStatus[]
+  /** Undefined while the list has not been read. */
+  statuses: readonly LiveAgentStatus[] | undefined
+  /** Part of the list could not be read. */
+  statusesPartial: boolean
   /** Chats whose last turn was seen to end on a usage limit. */
   limited: ReadonlySet<string>
   now: number
@@ -110,7 +113,9 @@ export function LiveSessionsFeed(): null {
   const live = useLiveSessions()
   usePlanRefresh(live)
   const { data: agents } = useAgents()
-  const { active: statuses } = useAgentStatus()
+  const { active, hasData, error } = useAgentStatus()
+  const statuses = hasData ? active : undefined
+  const statusesPartial = hasData && error !== null
   const [tick, setTick] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => setTick((n) => n + 1), CLOCK_MS)
@@ -122,8 +127,8 @@ export function LiveSessionsFeed(): null {
       if (activity === 'limit') limited.current.add(chatId)
       else limited.current.delete(chatId)
     }
-    useLiveFeedStore.setState({ feed: { live, agents, statuses, limited: limited.current, now: Date.now() } })
-  }, [live, agents, statuses, tick])
+    useLiveFeedStore.setState({ feed: { live, agents, statuses, statusesPartial, limited: limited.current, now: Date.now() } })
+  }, [live, agents, statuses, statusesPartial, tick])
   useEffect(() => () => useLiveFeedStore.setState({ feed: null }), [])
   return null
 }
