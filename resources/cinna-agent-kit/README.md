@@ -3,7 +3,7 @@
 This is the index of `.cinna-kit/`. Read this file at the start of any session that
 changes an agent. Then read only the guides whose trigger has fired.
 
-Kit version `ad2329e3f4789dd0` · contract version in `CONTRACT_VERSION` · instance https://opencinna.io
+Kit version `3b5bc4cba07037fd` · contract version in `CONTRACT_VERSION` · instance https://opencinna.io
 
 ## Documents
 
@@ -43,7 +43,7 @@ Kit version `ad2329e3f4789dd0` · contract version in `CONTRACT_VERSION` · inst
 | `protocols/dashboards-tools.schema.json` | You implement a host's `dashboards_tiles` and `dashboards_update_tile` tools on the `cinna` server, through which an agent changes its own tiles' params and highlights from a dashboard chat (since 1.20.0). |
 | `skills/cinna-dashboards/` | The skill that teaches agents to build dashboard components, live views the owner keeps, and its `scripts/check_component.py`. Hosts deliver it beside `cinna-artifacts`. |
 | `templates/dashboard-list/`, `templates/dashboard-html/` | Starter components: a native `list` view, and a web view with a dependency-free SVG chart helper. Copy one to `dashboards/<name>/`. |
-| `protocols/messages.schema.json` | You implement Cinna Desktop's `messages_send` tool on the `cinna` server, or need its exact schema (since 1.42.0). Cloud agents don't have it. |
+| `protocols/messages.schema.json` | You implement Cinna Desktop's `messages_send` tool on the `cinna` server, or need its exact schema (since 1.42.0). Cloud agents and the CLI prepare drafts with it and return `pending` (since 1.44.0). |
 | `layout.json` | You need the folder model as data: what each folder is for, what a kit refresh may replace, what never travels to the cloud, and which file Cinna Desktop owns. |
 | `CONTRACT_VERSION` | You need the contract version this kit ships — the number `kit.py validate` gates a folder against. |
 | `templates/root/` | Setting up the root folder. |

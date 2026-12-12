@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MESSAGES_SCHEMA_REPO_PATH, MESSAGES_PROTOCOL_VERSION } from '../kit/messagesProtocol'
+import type { MessageSendStatus } from '../../shared/messages'
 import { MessageToolProvider, MESSAGES_REPLY_TO_SCHEMA, MESSAGES_TOOL_SCHEMAS } from './messages/messageToolProvider'
 
 /**
@@ -23,7 +24,11 @@ type Schema = {
   server: string
   tools: Record<string, { description: string; inputSchema: { properties: Record<string, unknown> } & Record<string, unknown> }>
   'x-conditional-properties': Record<string, { tool: string; schema: unknown }>
+  'x-hosts'?: Record<string, { blocking: boolean; results: string[] }>
 }
+
+/** The results this desktop's blocking tool returns (`MessageSendStatus`). */
+const DESKTOP_RESULTS: MessageSendStatus[] = ['sent', 'declined', 'failed']
 
 function provider(opened: string | null) {
   const session = { scope: { profileUserId: 'p', settingsUserId: 's' }, chatId: 'c', agentId: 'a' }
@@ -59,5 +64,17 @@ describe.skipIf(!available)('the cinna MCP message tool matches messages.schema.
     // Never required, and nowhere without an opened message.
     expect((tool.inputSchema as { required: string[] }).required).not.toContain('reply_to')
     expect(Object.keys((provider(null).getTools()[0].inputSchema as { properties: object }).properties)).not.toContain('reply_to')
+  })
+
+  it('returns only the desktop host’s results, each in the schema’s status enum (pending and draft_id are other hosts’)', () => {
+    const hosts = schema!['x-hosts']
+    if (hosts) {
+      expect(hosts.desktop).toEqual({ blocking: true, results: DESKTOP_RESULTS })
+    }
+    const result = (schema!.tools.messages_send as unknown as {
+      result: { properties: { status: { enum: string[] }; draft_id?: unknown }; required?: string[] }
+    }).result
+    for (const status of DESKTOP_RESULTS) expect(result.properties.status.enum).toContain(status)
+    expect(result.required ?? []).not.toContain('draft_id')
   })
 })

@@ -3,7 +3,7 @@
 Conventions that changed between kit versions. Read this after every
 `kit.py refresh` that reports a new version. Newest entry first.
 
-Your current kit is version `ad2329e3f4789dd0`.
+Your current kit is version `3b5bc4cba07037fd`.
 
 Entries are headed by the **contract version** they belong to — the number in
 `CONTRACT_VERSION`, in `kit.json`'s `contract_version`, and in every manifest
@@ -15,6 +15,34 @@ The contract version is a semantic version. **Major** bumps are breaking — a
 folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
+
+## 1.44.0 — messages from cloud agents and the CLI (drafts)
+
+Additive. Every 1.x folder stays valid, and nothing in it changes. The tool's
+name, description and `inputSchema` are the same, so the tool Cinna Desktop
+registers still matches.
+
+### Changed
+
+- **`protocols/messages.schema.json`**: cloud agents now have `messages_send`
+  too, and the Cinna CLI prepares messages the same way. They don't wait for the
+  user: the call prepares a draft for the user to approve and returns at once.
+  - `result.status` gains `pending`: prepared for the user to approve, nothing
+    sent yet, don't call again. `result.draft_id` (optional) names the draft.
+  - New top-level `x-hosts` says which host blocks and which results it returns:
+    `desktop` blocks and returns `sent`, `declined` or `failed`; `cloud` and
+    `cli` don't block and return `pending` or `failed`.
+  - The `reply_to` note says where the id is: the `Message id:` line of the
+    opened `message.md`.
+- In the cloud, the outcome reaches the agent later as a `[Cinna]` message in
+  the same chat: sent (and whether the user edited it), declined, or expired
+  after 7 days.
+
+### Hosts
+
+- Cinna Desktop keeps returning only `sent`, `declined` and `failed`. Its parity
+  check must accept `pending` in the result enum, the optional `draft_id`, and
+  the `x-hosts` key.
 
 ## 1.43.0 — message files from storage
 
