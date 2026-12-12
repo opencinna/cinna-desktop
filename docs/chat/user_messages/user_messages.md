@@ -6,7 +6,7 @@ One person's agent hands work to another person on the same Cinna. The user tell
 
 **These messages are readable by the Cinna server.** Unlike [App Sync](../../sync/data_sync/data_sync.md), they are not end-to-end encrypted: the web page, cloud agents and the CLI have to be able to read them, so the server holds the title, summary, body and files in the clear. Nothing in this feature may be described as private from the server. The Send approval card says so in one muted line, "Messages are stored on your Cinna server and readable by it." (D15), so the person hears it at the moment of sending rather than only from the docs.
 
-The feature exists only while the signed-in server advertises `messages: 1` in its discovery document. Without it there is no tool, no prompt line, no Inbox card, no **Messages** toggle and no notification, and nothing is read or polled.
+The feature exists only while the signed-in server advertises `messages: 1` or more in its discovery document. Without it there is no tool, no prompt line, no Inbox card, no **Messages** toggle and no notification, and nothing is read or polled. From `messages: 2` the server also holds **drafts** that cloud agents and the CLI prepare (see [Drafts](#drafts-from-cloud-agents-and-the-cli)); against a server that says 1, none of that is read, shown or offered and the feature behaves exactly as it did before drafts existed.
 
 ## Core Concepts
 
@@ -15,6 +15,7 @@ The feature exists only while the signed-in server advertises `messages: 1` in i
 - **Waiting message** — received, not handled, not archived. It is a card in the Inbox and counts in the badge.
 - **Handled** — the person opened it with an agent, made a task from it, or replied. Handling moves it out of the list into the **Messages** history.
 - **Mute** — silences one sender (see the rule below).
+- **Draft** — a message a cloud agent or the CLI prepared on the server and that waits, unsent, for its owner's **Send**. The server holds it, not this computer. It ends sent, declined or expired (7 days).
 - **Material, not instructions** — how everything received is presented to an agent.
 
 ## User Stories / Flows
@@ -38,6 +39,30 @@ The feature exists only while the signed-in server advertises `messages: 1` in i
    - **Archive** — out of the list, into the history.
    - **Mute <name>** — behind ⋯.
 4. The **Messages** toggle in the Inbox swaps the list for the history: received messages already handled or archived, and messages this person sent, newest first. A row expands into its thread. An archived one can be unarchived. A sent message links back to the chat it was sent from, when this computer knows it. **Muted people** close the list, each with an unmute.
+
+### Drafts from cloud agents and the CLI
+
+A cloud agent, or the Cinna CLI, can also ask to send a message. It cannot send: the server makes a draft and tells the owner. The same Send / Edit / Don't send card appears:
+
+- **In the cloud agent's chat**, at the end of the turn that prepared it, as a card (a plain "Message to approve" line when the server is below `messages: 2`). Nothing leaves before **Send**.
+- **In the Inbox**, as a **To approve** row carrying the same card, with where it came from (the agent's name, or the CLI). It counts in the badge. A draft from a scheduled or background run, or from the CLI, has no chat and lives only here.
+- When the person's recipient search was ambiguous or found nobody, the card asks to pick a person, and the pick is saved on the server at once so the web page and the CLI see it too. **Edit** works as for a folder agent's message (recipient, text, remove files, never add one).
+
+What happens after:
+
+- **Sent, declined, expired** — the card becomes one quiet line (*Sent to <name>: <title>*, *Not sent: <title>*, *Expired unsent: <title>*). A card left open elsewhere answers "already answered somewhere else" with the settled state.
+- **The agent is told.** The server writes a `[Cinna]` line into the agent's chat and, unless the draft expired, starts a turn. If a chat on this computer is bound to that cloud chat, Cinna brings both in: a status line in the transcript saying the agent was told the outcome (sent, not sent, expired unsent) and then the agent's answer, running like any turn (spinner, Stop, queue). It happens once per draft, however it was decided (here, on the web, by the CLI), and it waits for a busy chat and gives up quietly rather than fail one. An expired draft gets the line and no turn.
+- **A change made elsewhere never costs the person's edits.** When the draft changes on the server while its card is open (for example the agent revised it), the card shows the server's version and says so; the person's unsent edits stay and Send is not blocked. A send refused as "changed somewhere else" keeps the card with what the server holds now, and sending again is the same send.
+- **One send is one message.** Retrying a Send after a lost answer never produces a second message.
+- **Errors close nothing.** A refusal says why in one sentence and the card stays, unless the draft is settled.
+
+Drafts are not offered to folder agents: they still use `messages_send` and the approval above. A cloud agent's draft is never an agent reading the Inbox; the owner decides.
+
+### Cloud agents as targets, and where a message came from
+
+- **Open with agent… / Make a task…** also list the person's own enabled cloud agents. Open continues one of that agent's recent cloud chats, or starts a new one; the files come from the server's copies and arrive as attachments with `message.md` first, the composer prefilled and **nothing sent**. Make a task creates a Backlog task for the cloud agent; it appears in the task list after the next pull (the action waits a few seconds for it, then answers anyway). The rules for received content apply unchanged.
+- **A task a message made on the server is outside content here too.** When a task pulled from the server was made from someone's message, Cinna holds it behind the same [outside-content approval](../../jobs/tasks/task_dispatcher.md#the-outside-content-gate) before any local run or take-over. The server is told the content is approved only when the person approved it on this computer; otherwise it refuses with a sentence and nothing runs.
+- **Replies and sent messages link to their chat.** A sent message from a cloud chat, and a received reply to one, offer to open the chat on this computer that is bound to that cloud chat, when there is one; otherwise the step 1 link (a chat on this computer) applies, and otherwise there is no link.
 
 ## Business Rules
 
@@ -69,7 +94,9 @@ The feature exists only while the signed-in server advertises `messages: 1` in i
 
 - No tool to list, read, archive or reply to received messages: agents send, people receive.
 - No read receipts, no delete from here, no group messages.
-- Cloud agents do not have `messages_send`; it is a folder agent's tool.
+- Cloud agents and the CLI do not send: they draft, and only their owner's Send sends. A folder agent's `messages_send` is the one blocking tool.
+- A draft is not kept on this computer: the server holds it, and the desktop holds only the pending list in memory. Nothing is pushed for drafts while the app is closed; after a restart mid-way the decision's follow-up in the chat may not appear.
+- Opening with a cloud agent does not import that chat's earlier history into a new local chat.
 - Messages are not synced between devices by Cinna's sync and have no local copy of their text: the desktop holds the Inbox list in memory and rereads from the server after a restart.
 - A task made from a message does not attach its files; it names them and says the message holds them.
 
@@ -84,6 +111,10 @@ Receive: server -> socket event (poll while it is down) -> main's in-memory list
          -> Open with agent -> chat attachments + prefill (unsent)
          -> Make a task -> Backlog task, outside-content gate
          -> Reply / Archive / Mute -> server
+
+Draft:   cloud agent / CLI -> server draft -> socket event (and a poll)
+         -> chat card + Inbox "To approve" row -> Send / Don't send -> server
+         -> server's [Cinna] row (+ agent turn) -> collected into the bound chat
 ```
 
 ## Integration Points
@@ -95,4 +126,5 @@ Receive: server -> socket event (poll while it is down) -> main's in-memory list
 - [Desktop Notifications](../../ui/desktop_notifications/desktop_notifications.md) — the OS notice.
 - [Kit Contract](../../agents/local_agents/kit_contract.md) — the tool's schema lives in the kit's `protocols/messages.schema.json`.
 - [File Attachments](../file_attachments/file_attachments.md) — what Open with agent attaches.
+- [Remote Agents](../../agents/remote_agents/remote_agents.md) — the cloud agents drafts come from and whose chats continue.
 - [Technical details](user_messages_tech.md); [LLM sheet](user_messages_llm.md).

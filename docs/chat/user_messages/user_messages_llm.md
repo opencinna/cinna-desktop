@@ -4,7 +4,7 @@ Behaviour: [user_messages.md](user_messages.md); files: [user_messages_tech.md](
 
 ## Invariants (break none)
 
-- Exists only when `messagesSupport.supportedNow(profile)` — discovery `messages >= 1`. Tool, prompt line, Inbox rows, toggle, notification, sync, socket want: all gated on it.
+- Exists only when `messagesSupport.supportedNow(profile)` — discovery `messages >= 1`. Drafts, cloud targets, session origin and the follow-up additionally need `draftsSupported(support)` (`level >= 2`); a level-1 core must see step 1 behaviour and no draft request. Tool, prompt line, Inbox rows, toggle, notification, sync, socket want: all gated on it.
 - Messages are readable by the server. Never describe them as end-to-end encrypted or private.
 - Sending always asks: the gate is `MessageToolProvider` + `messageApprovals`, not an engine permission. No "always allow", no setting.
 - Agents have no read/list tool. Nothing in `messageActions` / `messageSync` may be reachable from a tool provider.
@@ -14,6 +14,10 @@ Behaviour: [user_messages.md](user_messages.md); files: [user_messages_tech.md](
 - Tool result is always `isError: false` with `{status: sent|declined|failed, message}`.
 - One `client_ref` per send call and per opened reply form, reused on every retry.
 - Delta cursors advance only after both boxes were read.
+- A draft is core's and readable by the server; the desktop keeps only the in-memory pending list. Only its owner's Send sends; one `client_ref` per draft in main, reused on every retry.
+- Draft answers are data (`MessageDraftOutcome`); 409/422 reread the draft and the card stays; the card writes its own answers into the query cache.
+- A decided draft's follow-up (`[Cinna]` row + agent turn) is collected once per draft into the chat bound to its session, never failing the chat.
+- A pulled core task with `outside_origin` gets `outsideDigest`; `approve_outside_content` goes to core only when the task was approved locally.
 - Never name future transports or senders in docs.
 
 ## Where things are
@@ -33,18 +37,24 @@ Behaviour: [user_messages.md](user_messages.md); files: [user_messages_tech.md](
 | Cloud grant exception | `delegationService.ts` (`openedMessage`, `messageTask`) |
 | notification | `notificationService.ts:showUserMessage` |
 | socket reasons | `coreEvents.ts` (`dashboards`, `messages`) |
+| draft actions, client_ref, 409/422 sentences | `messageDrafts.ts` |
+| pending drafts, vanished-draft read, `draftChanged` | `messageSync.ts` |
+| draft follow-up | `draftFollowUp.ts`, `draftFollowUpRows.ts`, `draftFollowUpService.ts`; `a2aTaskCollect.ts` (`matchUserMessage`) |
+| draft card / transcript part / Inbox row | `MessageDraftCard.tsx`, `MessageDraftPart.tsx`, `InboxView.tsx` (`InboxDraftRow`) |
+| cloud Open / Task | `messageActions.ts` (`openWithCloudAgent`, `makeCloudTask`) |
+| outside-origin pulled task | `taskSyncService.ts`, `cinnaTaskAdapter.ts` |
 
 ## Tables
 
-`chats.opened_message_id`; `message_support`; `user_message_origins`; `tasks.outside_digest`. Received messages: no table.
+`chats.opened_message_id`; `message_support`; `user_message_origins`; `tasks.outside_digest`. Received messages and drafts: no table; step 2 added no migration.
 
 ## Channels
 
-`messages:*` (see tech); pushes `messages:approvals-changed`, `messages:support-changed`, `messages:changed`. Approval id `msg_<toolCallId>`.
+`messages:*` (see tech); pushes `messages:approvals-changed`, `messages:support-changed`, `messages:changed`, `messages:draft-changed`. Approval id `msg_<toolCallId>`.
 
 ## Kit
 
-Contract 1.42.0 `protocols/messages.schema.json`. Change the tool only in core, `make kit-sync`, then `messagesProtocolParity.test.ts` / `MESSAGES_TOOL_SCHEMAS` must agree; `reply_to` is `x-conditional-properties`.
+Contract 1.44.0 `protocols/messages.schema.json`. Change the tool only in core, `make kit-sync`, then `messagesProtocolParity.test.ts` / `MESSAGES_TOOL_SCHEMAS` must agree; `reply_to` is `x-conditional-properties`; the desktop's results are `x-hosts.desktop` (no `pending`).
 
 ## Pitfalls
 
@@ -52,4 +62,8 @@ Contract 1.42.0 `protocols/messages.schema.json`. Change the tool only in core, 
 - `skip` beside a cursor is a 422.
 - A deleted message is not in a delta: `user_message_updated` rereads in full.
 - The prompt line sits outside the building-mode section (a model read it as a building rule inside it).
+- A draft path that forgets `draftsSupported` sends a step 1 core requests it does not have: gate on `level >= 2`, never on `supported` alone.
+- One `client_ref` per draft, in main: a new one per click turns a lost answer into a second message.
+- The follow-up must not run twice: the action here and core's event both announce a decision.
+- Do not put a draft answer in a mutate-level callback; the card may unmount while it runs.
 - Add new message-bearing IPC as data (`ok:false, message`), never a thrown code.
