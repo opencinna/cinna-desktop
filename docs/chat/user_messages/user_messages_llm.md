@@ -16,6 +16,7 @@ Behaviour: [user_messages.md](user_messages.md); files: [user_messages_tech.md](
 - Delta cursors advance only after both boxes were read.
 - A draft is core's and readable by the server; the desktop keeps only the in-memory pending list. Only its owner's Send sends; one `client_ref` per draft in main, reused on every retry.
 - Draft answers are data (`MessageDraftOutcome`); 409/422 reread the draft and the card stays; the card writes its own answers into the query cache.
+- A draft's files can be saved before Send (`messages:save-draft-file`, level 2); saving never answers the draft. Local-agent approval cards have no such rows.
 - A decided draft's follow-up (`[Cinna]` row + agent turn) is collected once per draft into the chat bound to its session, never failing the chat.
 - A pulled core task with `outside_origin` gets `outsideDigest`; `approve_outside_content` goes to core only when the task was approved locally.
 - Never name future transports or senders in docs.

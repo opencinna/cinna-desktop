@@ -47,6 +47,7 @@ A cloud agent, or the Cinna CLI, can also ask to send a message. It cannot send:
 - **In the cloud agent's chat**, at the end of the turn that prepared it, as a card (a plain "Message to approve" line when the server is below `messages: 2`). Nothing leaves before **Send**.
 - **In the Inbox**, as a **To approve** row carrying the same card, with where it came from (the agent's name, or the CLI). It counts in the badge. A draft from a scheduled or background run, or from the CLI, has no chat and lives only here.
 - When the person's recipient search was ambiguous or found nobody, the card asks to pick a person, and the pick is saved on the server at once so the web page and the CLI see it too. **Edit** works as for a folder agent's message (recipient, text, remove files, never add one).
+- **The files can be looked at first.** Clicking a file's row, in the chat or in the Inbox, saves a copy where the person chooses, because approving a file one cannot open is approving it blind. Saving answers nothing: the card stays, and a failed download is said at its foot, so the buttons do not move. A folder agent's approval card lists its files as plain text.
 
 What happens after:
 
@@ -86,7 +87,7 @@ Drafts are not offered to folder agents: they still use `messages_send` and the 
 - **A reply is text.** Up to 500 characters go as the summary alone; longer text becomes the body with its start as the summary. A reply that is a retry reuses its `client_ref`. Sending a reply marks the original handled.
 - **Replies link back.** A message sent from a chat remembers that chat on this computer only, so a reply, found by message or thread, can offer **Open the chat it was sent from**.
 - **A chat opened on a message gains `reply_to`.** In such a chat the agent's `messages_send` schema carries `reply_to` and it must be that message's id, and the recipient is its sender. In any other chat the parameter does not exist.
-- **Open with agent is all or nothing.** If the chat cannot be marked as opened from the message — which is what withholds the Cloud grant — the action fails and nothing is attached.
+- **Open with agent is all or nothing.** If the chat cannot be marked as opened from the message — which is what withholds the Cloud grant — the action fails and nothing is attached. When the server wants another person's message confirmed before a cloud agent opens it, the refusal says to confirm it on Cinna, in words about opening rather than about running a task.
 - **Emails carry the sender, the title and a link only (D9)**; that is core's, and the desktop never sees it.
 - **Anyone on the instance can message anyone (D3)**; mute is the control.
 
