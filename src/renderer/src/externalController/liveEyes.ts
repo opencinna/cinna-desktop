@@ -4,7 +4,7 @@ import type { ChatRunResult } from '../../../shared/chatRunResult'
 import type { GaugeAct, GaugeRing, ScreenMessage, WhereDot } from '../../../shared/externalController/protocol'
 import { EMPTY_LIVE_SESSIONS, type LiveActivity, type LiveSession, type LiveSessionsSnapshot } from '../../../shared/liveSessions'
 import { PLAN_USAGE_KNOWN } from '../../../shared/sessionTelemetry'
-import { planWindowView, weeklyWindowFor } from '../../../shared/planUsage'
+import { planWindowView, weeklyWindowFor, type PlanWindowView } from '../../../shared/planUsage'
 import { unreadResultIndicator } from '../components/ui/runResultIndicators'
 
 /**
@@ -175,6 +175,20 @@ function contextRing(telemetry: LiveSession['telemetry']): GaugeRing {
   }
 }
 
+type PlanRing = Extract<GaugeRing, { st: string }>
+
+const PLAN_PERIOD_MS: Record<PlanRing['id'], number> = { week: 7 * 24 * 3_600_000, '5h': 5 * 3_600_000 }
+
+/** A plan window's ring; `p` is how much of its period has gone by (0–100). */
+function planRing(id: PlanRing['id'], view: PlanWindowView | null, now: number): PlanRing {
+  const v = view?.v ?? null
+  const ring: PlanRing = { id, v, st: view?.st ?? 'ok' }
+  if (v === null || view?.resetsAt === undefined) return ring
+  const length = PLAN_PERIOD_MS[id]
+  const gone = now - (view.resetsAt - length)
+  return { ...ring, p: Math.round(Math.max(0, Math.min(100, (100 * gone) / length))) }
+}
+
 function sessionRings(session: Pick<RotationSession, 'telemetry'>, plan: LiveSessionsSnapshot['plan'], now: number): GaugeRing[] {
   const { telemetry } = session
   // Only a Claude subscription's limits are known; any other login's are not these.
@@ -182,18 +196,16 @@ function sessionRings(session: Pick<RotationSession, 'telemetry'>, plan: LiveSes
   const week = own ? weeklyWindowFor(own, telemetry?.model ?? null, now) : null
   const fiveHour = own ? planWindowView(own.fiveHour, now) : null
   return [
-    { id: 'week', v: week?.v ?? null, st: week?.st ?? 'ok' },
-    { id: '5h', v: fiveHour?.v ?? null, st: fiveHour?.st ?? 'ok' },
+    planRing('week', week, now),
+    planRing('5h', fiveHour, now),
     contextRing(telemetry)
   ]
 }
 
 function idleRings(plan: LiveSessionsSnapshot['plan'], now: number): GaugeRing[] {
-  const week = weeklyWindowFor(plan, null, now)
-  const fiveHour = planWindowView(plan?.fiveHour ?? null, now)
   return [
-    { id: 'week', v: week.v, st: week.st, dim: true },
-    { id: '5h', v: fiveHour.v, st: fiveHour.st, dim: true }
+    { ...planRing('week', weeklyWindowFor(plan, null, now), now), dim: true },
+    { ...planRing('5h', planWindowView(plan?.fiveHour ?? null, now), now), dim: true }
   ]
 }
 

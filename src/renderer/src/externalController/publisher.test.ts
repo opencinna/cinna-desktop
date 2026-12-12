@@ -3,7 +3,7 @@ import { V1_SCREEN_KINDS, type ControllerOutput, type ScreenMessage } from '../.
 import { createPublisher, derive, listWindow, type PublisherInput } from './publisher'
 import type { QuickNavItem } from './quickNavModel'
 import { PACED_SCREEN_MS } from './publisher'
-import type { LiveView } from './liveEyes'
+import { buildLiveView, type LiveView } from './liveEyes'
 import type { FreshSessionState } from './session'
 import { levelFromRms, pcmRms } from './voiceBridge'
 
@@ -331,6 +331,34 @@ describe('createPublisher', () => {
     live = true
     publisher.publish(derive(input()))
     expect(send).toHaveBeenCalledTimes(6)
+  })
+})
+
+describe('the pacing of the plan rings on the clock alone', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('sends eye 1 again only when a later now changes a rounded p', () => {
+    const start = Date.now()
+    const plan = { engine: 'claude' as const, fiveHour: { used: 41, at: start, resetsAt: start + 2 * 3_600_000 }, sevenDay: null, modelWeekly: [] }
+    const at = (now: number): FreshSessionState => derive(input({
+      live: buildLiveView({ live: { sessions: [], plan }, chats: [], agents: [], statuses: [], openChatId: null, shownChatId: null, now }),
+      kinds: ['gauge', 'where']
+    }))
+    const sent: ControllerOutput[] = []
+    const publisher = createPublisher((out) => { sent.push(out); return true })
+    publisher.publish(at(start))
+    vi.advanceTimersByTime(PACED_SCREEN_MS)
+    const after = (ms: number): ControllerOutput[] => {
+      const mark = sent.length
+      vi.setSystemTime(start + ms)
+      publisher.publish(at(Date.now()))
+      vi.advanceTimersByTime(PACED_SCREEN_MS)
+      return sent.slice(mark)
+    }
+    // 1% of 5 h is 3 min: 30 s later p is still 60, 2 min later it is 61.
+    expect(after(30_000)).toEqual([])
+    expect(after(120_000)).toEqual([expect.objectContaining({ t: 'scr', eye: 1, kind: 'gauge', rings: [expect.objectContaining({ id: 'week' }), { id: '5h', v: 41, st: 'ok', dim: true, p: 61 }] })])
   })
 })
 

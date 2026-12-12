@@ -73,6 +73,50 @@ describe('the gauge of an active session', () => {
   })
 })
 
+describe('how far into its period a plan window is (p)', () => {
+  const HOUR = 3_600_000
+  const DAY = 24 * HOUR
+  /** A reset that leaves `share` percent of a period `len` long gone. */
+  const at = (share: number, len: number): number => NOW + len * (1 - share / 100)
+  const usage = (fiveHour: object, sevenDay: object, modelWeekly: PlanUsage['modelWeekly'] = []): PlanUsage => ({
+    engine: 'claude',
+    fiveHour: { used: 41, at: NOW, ...fiveHour },
+    sevenDay: { used: 40, at: NOW, ...sevenDay },
+    modelWeekly
+  })
+  const running = (p: PlanUsage, now = NOW) =>
+    view({ live: { sessions: [session('a', 1)], plan: p }, chats: [chat('a')], shownChatId: 'a', now }).gauge.rings
+  const idle = (p: PlanUsage) => view({ live: { sessions: [], plan: p } }).gauge.rings
+
+  it('of 5 hours and of 7 days, on running and on idle rings', () => {
+    const p = usage({ resetsAt: at(63, 5 * HOUR) }, { resetsAt: at(25, 7 * DAY) })
+    expect(running(p).slice(0, 2)).toStrictEqual([{ id: 'week', v: 40, st: 'ok', p: 25 }, { id: '5h', v: 41, st: 'ok', p: 63 }])
+    expect(idle(p)).toStrictEqual([{ id: 'week', v: 40, st: 'ok', p: 25, dim: true }, { id: '5h', v: 41, st: 'ok', p: 63, dim: true }])
+  })
+
+  it('a whole number, within 0 and 100', () => {
+    expect(running(usage({ resetsAt: NOW + 6 * HOUR }, { resetsAt: NOW + 1 }))).toMatchObject([{ p: 100 }, { p: 0 }, {}])
+    expect(running(usage({ resetsAt: at(62.6, 5 * HOUR) }, {}))[1]).toMatchObject({ p: 63 })
+  })
+
+  it('the weekly one is of the window the ring shows', () => {
+    const p = usage({}, { resetsAt: at(25, 7 * DAY) }, [{ model: 'opus', used: 90, at: NOW, resetsAt: at(75, 7 * DAY) }])
+    expect(running(p)[0]).toStrictEqual({ id: 'week', v: 90, st: 'ok', p: 75 })
+    expect(idle(p)[0]).toStrictEqual({ id: 'week', v: 40, st: 'ok', p: 25, dim: true })
+  })
+
+  it.each([
+    ['a reset that is unknown', {}, 41],
+    ['a reset that passed', { resetsAt: NOW }, 0],
+    ['an unknown share', { used: null, resetsAt: NOW + HOUR }, null]
+  ])('none for %s', (_label, window, v) => {
+    const p = usage(window, window)
+    const week = v === 41 ? 40 : v
+    expect(running(p).slice(0, 2)).toStrictEqual([{ id: 'week', v: week, st: 'ok' }, { id: '5h', v, st: 'ok' }])
+    expect(idle(p)).toStrictEqual([{ id: 'week', v: week, st: 'ok', dim: true }, { id: '5h', v, st: 'ok', dim: true }])
+  })
+})
+
 describe('where', () => {
   it('active ones by since, input where one waits, then unseen; the shown one highlighted', () => {
     const v = view({

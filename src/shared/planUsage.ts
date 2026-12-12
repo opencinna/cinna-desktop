@@ -18,6 +18,8 @@ export interface PlanWindowView {
   /** 0–100, whole. */
   v: number | null
   st: 'ok' | 'warn' | 'limit' | 'stale'
+  /** When the window starts over, when that is known and still ahead. */
+  resetsAt?: number
 }
 
 /** A report older than this says little about now. */
@@ -195,10 +197,11 @@ export function planWindowView(w: PlanWindow | null, now: number): PlanWindowVie
   if (!w) return { v: null, st: 'ok' }
   if (w.resetsAt !== undefined && w.resetsAt <= now) return { v: 0, st: 'ok' }
   const old = now - w.at > PLAN_USAGE_STALE_MS
+  const reset = w.resetsAt === undefined ? {} : { resetsAt: w.resetsAt }
   // A limit stands until its window starts over, however long ago it was reported.
-  if (w.status === 'rejected' && (w.resetsAt !== undefined || !old)) return { v: 100, st: 'limit' }
+  if (w.status === 'rejected' && (w.resetsAt !== undefined || !old)) return { v: 100, st: 'limit', ...reset }
   const v = w.used === null ? null : Math.round(Math.min(100, Math.max(0, w.used)))
-  return { v, st: old ? 'stale' : w.status === 'allowed_warning' ? 'warn' : 'ok' }
+  return { v, st: old ? 'stale' : w.status === 'allowed_warning' ? 'warn' : 'ok', ...reset }
 }
 
 /** A model's name or id, so that "Opus 4.5" is found in `claude-opus-4-5`. */

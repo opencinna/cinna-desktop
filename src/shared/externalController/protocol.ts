@@ -148,9 +148,11 @@ export type ScreenEye = 1 | 2
  * One ring of the `gauge` screen. `v` is 0–100, or null when unknown (drawn
  * dim and dotted). `week` and `5h` are the plan usage limits, `ctx` the
  * session's context window with the eco and mid budgets as `bands` (% of it).
+ * `p` (0–100) is how much of a plan window's period has gone by, absent when
+ * `v` is null or the reset is unknown or passed.
  */
 export type GaugeRing =
-  | { id: 'week' | '5h'; v: number | null; st: 'ok' | 'warn' | 'limit' | 'stale'; dim?: boolean }
+  | { id: 'week' | '5h'; v: number | null; st: 'ok' | 'warn' | 'limit' | 'stale'; dim?: boolean; p?: number }
   | { id: 'ctx'; v: number | null; bands?: [number, number] }
 
 /** What the `gauge` screen's centre shows: a session's activity, or the agent status. */

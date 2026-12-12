@@ -118,14 +118,15 @@ describe('merging reports', () => {
 describe('a window on screen', () => {
   it.each([
     ['no window', null, AT, { v: null, st: 'ok' }],
-    ['a share', win({ used: 41.6 }), AT, { v: 42, st: 'ok' }],
-    ['an unknown share', win({ used: null, status: 'allowed' }), AT, { v: null, st: 'ok' }],
-    ['a warning', win({ status: 'allowed_warning' }), AT, { v: 40, st: 'warn' }],
-    ['a limit', win({ status: 'rejected' }), AT, { v: 100, st: 'limit' }],
+    ['a share', win({ used: 41.6 }), AT, { v: 42, st: 'ok', resetsAt: RESET }],
+    ['an unknown share', win({ used: null, status: 'allowed' }), AT, { v: null, st: 'ok', resetsAt: RESET }],
+    ['a warning', win({ status: 'allowed_warning' }), AT, { v: 40, st: 'warn', resetsAt: RESET }],
+    ['a limit', win({ status: 'rejected' }), AT, { v: 100, st: 'limit', resetsAt: RESET }],
+    ['a share with no reset', win({ resetsAt: undefined }), AT, { v: 40, st: 'ok' }],
     ['a reset passed', win({ status: 'rejected' }), RESET, { v: 0, st: 'ok' }],
-    ['thirty minutes', win({ status: 'allowed_warning' }), AT + PLAN_USAGE_STALE_MS, { v: 40, st: 'warn' }],
-    ['longer', win({ status: 'allowed_warning' }), AT + PLAN_USAGE_STALE_MS + 1, { v: 40, st: 'stale' }],
-    ['an old limit, until its reset', win({ status: 'rejected' }), RESET - 1, { v: 100, st: 'limit' }],
+    ['thirty minutes', win({ status: 'allowed_warning' }), AT + PLAN_USAGE_STALE_MS, { v: 40, st: 'warn', resetsAt: RESET }],
+    ['longer', win({ status: 'allowed_warning' }), AT + PLAN_USAGE_STALE_MS + 1, { v: 40, st: 'stale', resetsAt: RESET }],
+    ['an old limit, until its reset', win({ status: 'rejected' }), RESET - 1, { v: 100, st: 'limit', resetsAt: RESET }],
     ['an old limit with no reset', win({ status: 'rejected', resetsAt: undefined }), AT + PLAN_USAGE_STALE_MS + 1, { v: 40, st: 'stale' }]
   ] as const)('reads %s', (_label, window, now, view) => {
     expect(planWindowView(window, now)).toEqual(view)
@@ -133,14 +134,20 @@ describe('a window on screen', () => {
 
   it('takes the fullest weekly window that binds the session’s model', () => {
     const weekly = plan({ sevenDay: win({ used: 30 }), modelWeekly: [{ ...win({ used: 80, status: 'allowed_warning' }), model: 'opus' }, { ...win({ used: 10 }), model: 'sonnet' }, { ...win({ used: 99 }), model: 'haiku 4.5' }] })
-    expect(weeklyWindowFor(weekly, 'claude-Opus-4-7[1m]', AT)).toEqual({ v: 80, st: 'warn' })
-    expect(weeklyWindowFor(weekly, 'claude-sonnet-5', AT)).toEqual({ v: 30, st: 'ok' })
-    expect(weeklyWindowFor(weekly, 'claude-haiku-4-5', AT)).toEqual({ v: 99, st: 'ok' })
-    expect(weeklyWindowFor(weekly, null, AT)).toEqual({ v: 30, st: 'ok' })
+    expect(weeklyWindowFor(weekly, 'claude-Opus-4-7[1m]', AT)).toEqual({ v: 80, st: 'warn', resetsAt: RESET })
+    expect(weeklyWindowFor(weekly, 'claude-sonnet-5', AT)).toEqual({ v: 30, st: 'ok', resetsAt: RESET })
+    expect(weeklyWindowFor(weekly, 'claude-haiku-4-5', AT)).toEqual({ v: 99, st: 'ok', resetsAt: RESET })
+    expect(weeklyWindowFor(weekly, null, AT)).toEqual({ v: 30, st: 'ok', resetsAt: RESET })
     expect(weeklyWindowFor({ ...weekly, sevenDay: null }, 'opus', AT).v).toBe(80)
     expect(weeklyWindowFor(null, 'opus', AT)).toEqual({ v: null, st: 'ok' })
     // Equal shares: the one that stops the user.
-    expect(weeklyWindowFor(plan({ sevenDay: win({ used: 100 }), modelWeekly: [{ ...win({ status: 'rejected' }), model: 'opus' }] }), 'opus', AT)).toEqual({ v: 100, st: 'limit' })
+    expect(weeklyWindowFor(plan({ sevenDay: win({ used: 100 }), modelWeekly: [{ ...win({ status: 'rejected' }), model: 'opus' }] }), 'opus', AT)).toEqual({ v: 100, st: 'limit', resetsAt: RESET })
+  })
+
+  it('says the reset of the window it picked', () => {
+    const weekly = plan({ sevenDay: win({ used: 30 }), modelWeekly: [{ ...win({ used: 80, resetsAt: RESET + 5 }), model: 'opus' }] })
+    expect(weeklyWindowFor(weekly, 'opus', AT).resetsAt).toBe(RESET + 5)
+    expect(weeklyWindowFor(weekly, 'sonnet', AT).resetsAt).toBe(RESET)
   })
 })
 

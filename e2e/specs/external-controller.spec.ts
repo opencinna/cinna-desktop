@@ -683,7 +683,9 @@ test.describe('external controller', () => {
       await expect.poll(() => existsSync(join(cinna.sandbox.userData, 'external-controller.json'))).toBe(true)
 
       let fake = await connectWhenReady(cinna, caps(KINDS))
-      const ringsOf = (m: HostMessage | undefined) => m?.rings as { id: string; v: number | null; st?: string; dim?: boolean; bands?: number[] }[]
+      const ringsOf = (m: HostMessage | undefined) => m?.rings as { id: string; v: number | null; st?: string; dim?: boolean; bands?: number[]; p?: number }[]
+      // The pacing moves with the clock: compared without it where only the readings matter.
+      const unpaced = (rings: ReturnType<typeof ringsOf>) => rings.map(({ p: _p, ...ring }) => ring)
 
       await test.step('fully idle: eye 1 gauge with act status and dim plan rings, no ctx; eye 2 where with cur null', async () => {
         await expect.poll(() => eye(fake, 1)?.kind).toBe('gauge')
@@ -701,8 +703,8 @@ test.describe('external controller', () => {
       })
 
       const brightA = [
-        { id: 'week', v: 40, st: 'ok' },
-        { id: '5h', v: 20, st: 'ok' },
+        { id: 'week', v: 40, st: 'ok', p: expect.any(Number) },
+        { id: '5h', v: 20, st: 'ok', p: expect.any(Number) },
         { id: 'ctx', v: 50, bands: [60, 80] }
       ]
 
@@ -726,11 +728,7 @@ test.describe('external controller', () => {
         expect(e1.kind).toBe('gauge')
         expect(typeof e1.act).toBe('string')
         expect(e1.act).not.toBe('status')
-        expect(ringsOf(e1)).toEqual([
-          { id: 'week', v: 40, st: 'ok' },
-          { id: '5h', v: 20, st: 'ok' },
-          { id: 'ctx', v: 50, bands: [60, 80] }
-        ])
+        expect(ringsOf(e1)).toEqual(brightA)
         expect(e2).toMatchObject({ kind: 'where', title: PROMPT_A, dots: ['run'], cur: 0 })
       })
 
@@ -804,7 +802,7 @@ test.describe('external controller', () => {
         await expect.poll(() => eye(fake, 2)?.dots, { timeout: 15_000 }).toEqual(['idle'])
         await expect.poll(() => eye(fake, 1)?.act).toBe('status')
         expect(eye(fake, 2)).toMatchObject({ title: PROMPT_B, cur: 0 })
-        expect(ringsOf(eye(fake, 1))).toEqual(running)
+        expect(unpaced(ringsOf(eye(fake, 1)))).toEqual(unpaced(running))
         // Never the dim screen, nor another session, on the way.
         const since = fake.messages.slice(mark)
         expect(since.filter((m) => m.kind === 'gauge' && ringsOf(m).some((r) => r.dim))).toEqual([])
