@@ -11,7 +11,7 @@ interface JobFolderEditModalProps {
 
 /**
  * Modal popup for editing a job folder's name. Styled to match the other
- * sidebar modals (JobTypePicker, DeleteJobConfirm) — centered, frosted
+ * sidebar modals (JobTypePicker) — centered, frosted
  * surface, ESC + click-outside dismiss. Save flushes the rename and closes;
  * Enter inside the input triggers Save.
  */

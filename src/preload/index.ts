@@ -1794,6 +1794,9 @@ const api = {
       ipcRenderer.invoke('job:save-local', jobId, input),
     delete: (jobId: string): Promise<{ success: boolean }> =>
       ipcRenderer.invoke('job:delete', jobId),
+    /** Brings a deleted job back (the toast's Undo). */
+    restore: (jobId: string): Promise<{ success: boolean }> =>
+      ipcRenderer.invoke('job:restore', jobId),
     setMcpProviders: (
       jobId: string,
       mcpProviderIds: string[]

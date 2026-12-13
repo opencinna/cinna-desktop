@@ -23,6 +23,7 @@ import { jobRunsOnMobile } from './jobExecution/mobileOnly'
 import { jobHasNoAgent, SCHEDULE_NO_AGENT_MESSAGE } from './jobExecution/noAgent'
 import { ASSISTANT_JOB_MODE_LABEL } from '../../shared/jobMode'
 import { createLogger } from '../logger/logger'
+import { onJobRestored } from './jobEvents'
 
 const logger = createLogger('job-schedule')
 
@@ -39,9 +40,15 @@ export function jobScheduleRevision(job: JobRow): string {
   return hash([job.userId, job.id, job.type, job.title, job.prompt, job.router, job.script, job.budget, job.modeId,
     job.agentId, job.cinnaPriority, job.syncDeps, jobAgentRepo.listAgentIds(job.id).sort(), jobMcpRepo.listProviderIds(job.id).sort()])
 }
+function isLiveJob(scope: RunScope, jobId: string): boolean {
+  const job = jobsRepo.getById(scope.profileUserId, jobId)
+  return !!job && !job.deletedAt
+}
+/** The reason `check` turns a schedule off with while its Job is deleted; `jobRestored` looks for it. */
+const JOB_GONE = 'This Job is no longer available in the active profile.'
 function requireJob(scope: RunScope, id: string): JobRow {
   const job = typeof id === 'string' ? jobsRepo.getById(scope.profileUserId, id) : undefined
-  if (!job || job.deletedAt) throw new Error('This Job is no longer available in the active profile.')
+  if (!job || job.deletedAt) throw new Error(JOB_GONE)
   if (!canScheduleJob(job.type)) throw new Error('Only local Jobs can run on this device’s scheduler.')
   jobRuntimeDefinition(job)
   if (!job.prompt.trim() || job.prompt.length > 64000) throw new Error('The Job needs instructions of 1–64000 characters before scheduling.')
@@ -184,6 +191,23 @@ export const jobScheduleService = {
     const row = reviewedBinding(scope, input)
     return this.save(scope, { ...input, name: row.name, cron: row.definition.cron, timezone: row.definition.timezone, enabled: true, editorMetadata: row.editorMetadata }, now)
   },
+  /**
+   * A deleted Job brought back (the toast's Undo): the schedules the scheduler
+   * turned off *because* it was deleted go back on, through `enable`, so the
+   * next due time is worked out as on any re-enable. One the user turned off,
+   * or that went off for another reason, stays off. Best effort: a schedule
+   * that cannot go back on keeps its reason on the Schedules tab.
+   */
+  jobRestored(scope: RunScope, jobId: string, now = Date.now()): void {
+    const job = jobsRepo.getById(scope.profileUserId, jobId)
+    if (!job || job.deletedAt) return
+    for (const row of rows(scope, jobId)) {
+      if (row.enabled || row.reason !== JOB_GONE) continue
+      try {
+        this.enable(scope, { profileUserId: scope.profileUserId, jobId, id: row.id, revision: row.revision, jobRevision: jobScheduleRevision(job) }, now)
+      } catch { /* stays off with its reason */ }
+    }
+  },
   disable(scope: RunScope, input: JobScheduleMutationInput): void {
     const row = reviewedBinding(scope, input)
     localScheduleRepo.save({ ...row, enabled: false, reason: null, revision: nanoid(), cursorVersion: row.cursorVersion + 1 })
@@ -218,6 +242,12 @@ export const jobScheduleService = {
     for (const binding of localScheduleRepo.list(scope.profileUserId).filter(isJobBinding)) {
       if (!current()) return
       for (const row of localScheduleRepo.unfinished(scope.profileUserId, binding.id)) reconcileOccurrence(row)
+      // Off only because its Job was deleted, and the Job is back (an Undo here
+      // or synced from another device): on again, from the next due time.
+      if (!binding.enabled && binding.reason === JOB_GONE && !binding.definition.deletedAt && isLiveJob(scope, binding.jobId)) {
+        this.jobRestored(scope, binding.jobId, now())
+        continue
+      }
       if (!binding.enabled || binding.definition.deletedAt) continue
       const problem = jobProblem(scope, binding)
       if (problem) { localScheduleRepo.save({ ...binding, enabled: false, reason: problem }); continue }
@@ -300,3 +330,6 @@ async function admit(scope: RunScope, binding: JobBinding, current: () => boolea
     localScheduleRepo.updateOccurrence(scope.profileUserId, receipt.id, { status: 'interrupted', reason })
   }
 }
+
+// A Job brought back by Undo: its schedules go back on now, not at the next minute's check.
+onJobRestored((scope, jobId) => jobScheduleService.jobRestored(scope, jobId))

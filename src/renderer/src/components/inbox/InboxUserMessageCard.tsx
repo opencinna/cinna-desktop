@@ -11,6 +11,8 @@ import { MENU_ITEM, MENU_SURFACE } from '../ui/menuClasses'
 import { CHEVRON_ONLY, HEADER_BUTTON, HEADER_PRIMARY, MENU_ITEM_DISABLED, SEPARATOR, SPLIT_CHEVRON, SPLIT_MAIN, SPLIT_SHELL } from '../ui/buttonClasses'
 import { useMessageAgents } from '../../hooks/useMessages'
 import { INBOX_QUERY_KEY } from '../../hooks/useInbox'
+import { showUndoToast } from '../../stores/toast.store'
+import { animateRowLeave, restoreRow } from '../ui/animateRowLeave'
 import { useOpenTask } from '../../hooks/useTasks'
 import { useAuthStore } from '../../stores/auth.store'
 import { useChatStore } from '../../stores/chat.store'
@@ -20,6 +22,7 @@ import { navigate, useUIStore } from '../../stores/ui.store'
 import { formatRelativeFromDate } from '../../utils/cinnaTime'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { previewKindFor } from '../../../../shared/filePreview'
+import type { InboxSnapshot } from '../../../../shared/inbox'
 import {
   REPLY_TEXT_MAX,
   personName,
@@ -292,11 +295,13 @@ function ReplyDialog({ messageId, to, onSent, onClose }: { messageId: string; to
 
 type Dialog = null | 'delegate' | 'task' | 'reply'
 
-export function InboxUserMessageCard({ message, now, onActed }: {
+export function InboxUserMessageCard({ message, now, onActed, onRemoved }: {
   message: UserMessage
   now: Date
   /** Acted on here: the Inbox keeps the row while it is on screen. */
   onActed: (message: UserMessage) => void
+  /** Archived here: the Inbox lets go of the row even if an earlier step (Mute) had it kept. */
+  onRemoved?: (message: UserMessage) => void
 }): React.JSX.Element {
   const queryClient = useQueryClient()
   const openTask = useOpenTask()
@@ -307,7 +312,8 @@ export function InboxUserMessageCard({ message, now, onActed }: {
   const [error, setError] = useState<string | null>(null)
   /** What a step that leaves the message waiting did (Mute). */
   const [note, setNote] = useState<string | null>(null)
-  const [settled, setSettled] = useState<{ text: string; taskId?: string; archived?: boolean } | null>(null)
+  const [settled, setSettled] = useState<{ text: string; taskId?: string } | null>(null)
+  const cardRef = useRef<HTMLElement>(null)
   const sender = personName(message.sender)
   const senderGone = message.sender === null
 
@@ -371,8 +377,52 @@ export function InboxUserMessageCard({ message, now, onActed }: {
       })
     })
 
-  const archive = (): void => void run('archive',
-    () => window.api.messages.archive(message.id, true), () => setSettled({ text: 'Archived.', archived: true }))
+  /**
+   * Archive fades the card out and then takes it out of the list (the cached
+   * read loses it, so the sidebar count drops with it), and the Undo is the
+   * toast's: the card is held only for the fade, not kept like the other
+   * steps, since it would only say "Archived." where the message used to be. Undo brings it back in its old place — the
+   * Inbox keeps the order a row was first seen in.
+   */
+  const archive = async (): Promise<void> => {
+    if (busy) return
+    setBusy('archive')
+    setError(null)
+    setNote(null)
+    try {
+      const result = await window.api.messages.archive(message.id, true)
+      if (!result.ok) {
+        setError(result.message)
+        return
+      }
+      // Held by the Inbox while it fades, so a read landing mid-fade cannot
+      // pull it out before it has folded away; released once it has.
+      onActed(message)
+      // The toast comes up as the card fades, so Undo is there from the start;
+      // one that lands mid-fade must not be overwritten by the removal below.
+      let undone = false
+      showUndoToast(`Archived “${message.title}”.`, async () => {
+        const result = await window.api.messages.archive(message.id, false)
+        if (!result.ok) throw new Error(result.message)
+        undone = true
+        await queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
+      }, 'It couldn’t be unarchived; it is in Messages.')
+      await animateRowLeave(cardRef.current)
+      if (undone) {
+        restoreRow(cardRef.current)
+        return
+      }
+      await queryClient.cancelQueries({ queryKey: INBOX_QUERY_KEY })
+      queryClient.setQueryData<InboxSnapshot>(INBOX_QUERY_KEY, (prev) =>
+        prev ? { ...prev, userMessages: (prev.userMessages ?? []).filter((m) => m.id !== message.id) } : prev)
+      onRemoved?.(message)
+      void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
+    } catch (err) {
+      setError(unwrapIpcError(err, 'That didn’t work; try again.'))
+    } finally {
+      setBusy(null)
+    }
+  }
 
   // The chevron's menu: the message's steps until it settles, then only Mute.
   const steps = !settled
@@ -399,6 +449,7 @@ export function InboxUserMessageCard({ message, now, onActed }: {
 
   return (
     <article
+      ref={cardRef}
       data-testid="inbox-user-message"
       data-message-id={message.id}
       aria-label={`Message from ${sender}: ${message.title}`}
@@ -430,12 +481,6 @@ export function InboxUserMessageCard({ message, now, onActed }: {
               {settled.taskId && (
                 <button type="button" className={`${TEXT_ACTION} shrink-0`} onClick={() => openTask(settled.taskId!)}>Open the task</button>
               )}
-              {settled.archived && (
-                <button type="button" data-testid="message-undo-archive" aria-disabled={busy !== null || undefined} className={`${TEXT_ACTION} shrink-0 aria-disabled:opacity-50`} onClick={() => { if (!busy) void run('unarchive',
-                  () => window.api.messages.archive(message.id, false), () => setSettled(null)) }}>
-                  Undo
-                </button>
-              )}
             </div>
             {menuShown && chevron(CHEVRON_ONLY)}
             </>
@@ -465,7 +510,7 @@ export function InboxUserMessageCard({ message, now, onActed }: {
                 <ListTodo size={12} />
                 Make a task
               </button>
-              <button type="button" role="menuitem" data-testid="message-menu-archive" aria-disabled={busy !== null || undefined} className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`} onClick={() => pick(archive)}>
+              <button type="button" role="menuitem" data-testid="message-menu-archive" aria-disabled={busy !== null || undefined} className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`} onClick={() => pick(() => void archive())}>
                 <Archive size={12} />
                 Archive
               </button>

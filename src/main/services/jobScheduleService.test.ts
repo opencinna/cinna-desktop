@@ -3,6 +3,7 @@ import { createTestDatabase, type TestDatabase } from '../db/testSupport/nodeSql
 import type { JobScheduleSaveInput } from '../../shared/localJobSchedules'
 import type { JobRow } from '../db/jobs'
 import type { RunHandle } from './runExecutionService'
+import { emitJobRestored } from './jobEvents'
 
 const state = vi.hoisted(() => ({ database: null as TestDatabase | null, prepare: vi.fn(), launch: vi.fn(), interrupt: vi.fn(), interruptOrphan: vi.fn() }))
 vi.mock('../db/client', () => ({ getDb: () => state.database!.db, getRawSqlite: () => state.database!.sqlite }))
@@ -312,6 +313,29 @@ describe('device-local Job schedules', () => {
     await check(Date.parse('2026-09-14T08:00:00Z'))
     expect(localScheduleRepo.get(USER, binding.id)?.enabled).toBe(false)
     expect(localScheduleRepo.occurrences(USER, binding.id)).toEqual([])
+  })
+  it('a Job brought back by Undo turns on again the schedules its deletion turned off, and no others', async () => {
+    const binding = save()
+    const userOff = save({ name: 'Turned off by hand' })
+    jobScheduleService.disable(scope, { profileUserId: USER, jobId: job.id, id: userOff.id, revision: localScheduleRepo.get(USER, userOff.id)!.revision })
+    jobsRepo.softDelete(USER, job.id)
+    await check(Date.parse('2026-09-14T08:00:00Z'))
+    expect(localScheduleRepo.get(USER, binding.id)?.enabled).toBe(false)
+    expect(jobsRepo.restore(USER, job.id)).toBe(true)
+    // What `jobService.restore` raises; this module listens from the moment it loads.
+    emitJobRestored(scope, job.id)
+    expect(localScheduleRepo.get(USER, binding.id)).toMatchObject({ enabled: true, reason: null })
+    expect(localScheduleRepo.get(USER, userOff.id)?.enabled).toBe(false)
+    expect(jobsRepo.restore(USER, job.id)).toBe(false)
+  })
+  it('a Job restored elsewhere (synced) has its schedules turned on again by the next check', async () => {
+    const binding = save()
+    jobsRepo.softDelete(USER, job.id)
+    await check(Date.parse('2026-09-14T08:00:00Z'))
+    expect(localScheduleRepo.get(USER, binding.id)?.enabled).toBe(false)
+    jobsRepo.restore(USER, job.id)
+    await check(Date.parse('2026-09-14T08:00:30Z'))
+    expect(localScheduleRepo.get(USER, binding.id)).toMatchObject({ enabled: true, reason: null })
   })
   it('skips a due occurrence of a Job mobile runs as the Assistant, quietly and once', async () => {
     const saved = save()

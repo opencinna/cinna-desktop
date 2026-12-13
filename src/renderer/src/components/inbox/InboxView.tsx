@@ -119,7 +119,9 @@ function rowsOf(
  * under the outcome the user is still reading and jump everything below it
  * (`ux_rules.md` §1). So an entry that has been answered *here* is retained for
  * as long as this view is mounted, showing what it settled as; leaving the
- * inbox and coming back is what clears it.
+ * inbox and coming back is what clears it, and so does opening the Messages
+ * history. An archived message is the exception: it leaves at once, its Undo
+ * on the toast.
  *
  * Rows that leave for any other reason — answered in the transcript, expired
  * with the turn that raised them — do disappear on the next read. Nothing the
@@ -238,6 +240,10 @@ export function InboxView(): React.JSX.Element {
     )
   }
 
+  const release = (row: InboxRowItem): void => {
+    setRetained((prev) => prev.filter((e) => e.key !== row.key))
+  }
+
   return (
     /*
       The asks, and only the asks: what is waiting on the user. The recent
@@ -273,7 +279,12 @@ export function InboxView(): React.JSX.Element {
               data-testid="inbox-messages-toggle"
               aria-pressed={showHistory}
               title={showHistory ? 'Back to what is waiting' : 'Messages handled, archived and sent'}
-              onClick={() => setHistoryOn(!historyOn)}
+              onClick={() => {
+                // Opening the history is leaving the list: what was kept for being
+                // acted on here goes, so coming back shows only what still waits.
+                if (!historyOn) setRetained([])
+                setHistoryOn(!historyOn)
+              }}
               className={`ambient-button -my-1 ml-auto flex items-center gap-1.5 rounded-md border border-[var(--color-border)] px-3 py-1.5 text-xs font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-hover)] ${
                 showHistory ? 'bg-[var(--color-bg-hover)]' : ''
               }`}
@@ -345,7 +356,7 @@ export function InboxView(): React.JSX.Element {
               ) : row.locked ? (
                 <CredentialsLockedCard key={row.key} item={row.locked} onActed={() => retain(row)} />
               ) : row.message ? (
-                <InboxUserMessageCard key={row.key} message={row.message} now={now} onActed={() => retain(row)} />
+                <InboxUserMessageCard key={row.key} message={row.message} now={now} onActed={() => retain(row)} onRemoved={() => release(row)} />
               ) : row.draft ? (
                 <InboxDraftRow key={row.key} draft={row.draft} now={now} onActed={() => retain(row)} />
               ) : row.dispatch.kind === 'dispatch_gate' ? (

@@ -57,6 +57,12 @@ export function registerJobHandlers(): void {
     return { success: true }
   })
 
+  ipcHandle('job:restore', async (_event, jobId: string) => {
+    userActivation.requireActivated()
+    jobService.restore(getProfileScopeUserId(), jobId)
+    return { success: true }
+  })
+
   ipcHandle(
     'job:set-mcp-providers',
     async (_event, jobId: string, mcpProviderIds: string[]) => {

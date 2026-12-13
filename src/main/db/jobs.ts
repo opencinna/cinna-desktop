@@ -191,6 +191,16 @@ export const jobsRepo = {
     return result.changes > 0
   },
 
+  /** Clears a soft delete; bumps `updatedAt` so sync pushes it, as softDelete does. */
+  restore(userId: string, jobId: string): boolean {
+    const result = getDb()
+      .update(jobs)
+      .set({ deletedAt: null, updatedAt: new Date() })
+      .where(and(eq(jobs.id, jobId), eq(jobs.userId, userId), isNotNull(jobs.deletedAt)))
+      .run()
+    return result.changes > 0
+  },
+
   /**
    * Count how many of the given job ids belong to the user and are live
    * (not soft-deleted). Used as a single-query ownership check before a

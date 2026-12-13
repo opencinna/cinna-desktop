@@ -554,7 +554,7 @@ export function LocalJobFormPage({
   )
 }
 
-/** Back over unsaved changes. Built like `DeleteJobConfirm`; Keep editing takes focus. */
+/** Back over unsaved changes. A top-anchored modal; Keep editing takes focus. */
 export function DiscardChangesConfirm({
   draft,
   onCancel,

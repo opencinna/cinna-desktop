@@ -4,6 +4,7 @@ import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InboxSnapshot } from '../../../../shared/inbox'
 import type { UserMessage } from '../../../../shared/messages'
+import { useToastStore } from '../../stores/toast.store'
 
 /**
  * A message someone sent, waiting in the Inbox (user messages, part B): the
@@ -307,15 +308,50 @@ describe('a waiting message in the Inbox', () => {
     expect(screen.queryByTestId('message-reply-dialog')).toBeNull()
   })
 
-  it('Archive, from the chevron, archives it and offers Undo in place', async () => {
+  it('Archive, from the chevron, takes the card out and offers Undo on the toast', async () => {
     listMock.mockResolvedValue(snapshot([message('m1')]))
     render(createElement(InboxView), { wrapper })
     const el = await card()
+    listMock.mockResolvedValue(snapshot([]))
     fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-archive'))
     await waitFor(() => expect(api.archive).toHaveBeenCalledWith('m1', true))
-    expect((await within(el).findByTestId('message-settled')).textContent).toContain('Archived.')
-    fireEvent.click(within(el).getByTestId('message-undo-archive'))
-    await waitFor(() => expect(api.archive).toHaveBeenLastCalledWith('m1', false))
+    await waitFor(() => expect(screen.queryByTestId('inbox-user-message')).toBeNull())
+    const toast = useToastStore.getState().toast
+    expect(toast?.message).toContain('Archived')
+    expect(toast?.action?.label).toBe('Undo')
+    expect(toast?.durationMs).toBeGreaterThanOrEqual(5000)
+    listMock.mockResolvedValue(snapshot([message('m1')]))
+    await act(async () => { await toast!.action!.run() })
+    expect(api.archive).toHaveBeenLastCalledWith('m1', false)
+    expect(await card()).toBeTruthy()
+  })
+
+  it('Archive after Mute still takes the card out, though Mute had it kept', async () => {
+    listMock.mockResolvedValue(snapshot([message('m1')]))
+    render(createElement(InboxView), { wrapper })
+    const el = await card()
+    fireEvent.click(within(await openMenu(el)).getByRole('menuitem', { name: 'Mute Ann Lee' }))
+    fireEvent.click(within(el).getByTestId('message-mute-go'))
+    await waitFor(() => expect(api.mute).toHaveBeenCalled())
+    listMock.mockResolvedValue(snapshot([]))
+    fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-archive'))
+    await waitFor(() => expect(api.archive).toHaveBeenCalledWith('m1', true))
+    await waitFor(() => expect(screen.queryByTestId('inbox-user-message')).toBeNull())
+  })
+
+  it('a card kept for a step taken here is let go once the Messages history opens', async () => {
+    listMock.mockResolvedValue(snapshot([message('m1')]))
+    render(createElement(InboxView), { wrapper })
+    const el = await card()
+    fireEvent.click(within(await openMenu(el)).getByRole('menuitem', { name: 'Mute Ann Lee' }))
+    fireEvent.click(within(el).getByTestId('message-mute-go'))
+    await waitFor(() => expect(api.mute).toHaveBeenCalled())
+    listMock.mockResolvedValue(snapshot([]))
+    await act(async () => { await client.refetchQueries({ queryKey: ['inbox'] }) })
+    expect(screen.getByTestId('inbox-user-message')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('inbox-messages-toggle'))
+    fireEvent.click(screen.getByTestId('inbox-messages-toggle'))
+    await waitFor(() => expect(screen.queryByTestId('inbox-user-message')).toBeNull())
   })
 
   it('Mute is behind the chevron and confirms inline before muting the sender', async () => {

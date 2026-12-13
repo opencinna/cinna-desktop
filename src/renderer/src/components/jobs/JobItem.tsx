@@ -1,6 +1,5 @@
 import { AlertTriangle, Loader2, Play } from 'lucide-react'
-import { useState, useEffect, useRef } from 'react'
-import { createPortal } from 'react-dom'
+import { useState } from 'react'
 import { useUIStore } from '../../stores/ui.store'
 import { useExecuteJob } from '../../hooks/useJobs'
 import type { JobData } from '../../../../shared/jobs'
@@ -246,98 +245,5 @@ export function JobItem({ job, onDropJob }: JobItemProps): React.JSX.Element {
         ))
       )}
     </div>
-  )
-}
-
-interface DeleteJobConfirmProps {
-  jobTitle: string
-  pending: boolean
-  onCancel: () => void
-  onConfirm: () => void
-  /** Why the last attempt failed. Shown last, so it moves nothing above it. */
-  error?: string | null
-}
-
-/**
- * Standard delete-job confirmation modal. Exported so other surfaces (e.g.
- * the JobDetail header's delete button) can reuse the same dialog.
- */
-export function DeleteJobConfirm({
-  jobTitle,
-  pending,
-  onCancel,
-  onConfirm,
-  error
-}: DeleteJobConfirmProps): React.JSX.Element {
-  const modalRef = useRef<HTMLDivElement>(null)
-  const cancelRef = useRef<HTMLButtonElement>(null)
-  // Cancel takes focus, so Enter does not delete (ux_rules §5).
-  useEffect(() => cancelRef.current?.focus(), [])
-  // Undismissable while the delete runs (`ux_rules.md` §5): closing would
-  // cancel nothing and only hide what is happening.
-  const pendingRef = useRef(pending)
-  pendingRef.current = pending
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !pendingRef.current) onCancel()
-    }
-    const onClick = (e: MouseEvent): void => {
-      if (pendingRef.current) return
-      if (modalRef.current && !modalRef.current.contains(e.target as Node)) onCancel()
-    }
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('mousedown', onClick)
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('mousedown', onClick)
-    }
-  }, [onCancel])
-
-  return createPortal(
-    // Anchored at a fixed top, like the task delete dialog: a line appearing
-    // under the buttons lengthens the card downwards and moves neither (§1).
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/25 pt-[20vh]">
-      <div
-        ref={modalRef}
-        role="dialog"
-        aria-label="Delete job"
-        className="app-popover-surface w-96 rounded-lg border border-[var(--color-border)] shadow-xl p-5 space-y-4"
-      >
-        <div className="flex items-center gap-2 text-sm font-medium text-red-400">
-          <AlertTriangle size={16} />
-          Delete job
-        </div>
-        <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-          Delete <strong className="text-[var(--color-text)]">{jobTitle}</strong>? The job's
-          run history is kept on disk but the job itself will be removed from the sidebar.
-        </p>
-        <div className="flex justify-end gap-2">
-          <button
-            ref={cancelRef}
-            type="button"
-            onClick={onCancel}
-            disabled={pending}
-            className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors disabled:opacity-50"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            disabled={pending}
-            className="px-3 py-1.5 rounded-md text-xs font-medium bg-red-500 hover:bg-red-600 text-white transition-colors disabled:opacity-50"
-          >
-            {pending ? 'Deleting…' : 'Delete'}
-          </button>
-        </div>
-        {error && (
-          <div role="alert" className="text-[11px] leading-relaxed text-[var(--color-danger)]">
-            {error}
-          </div>
-        )}
-      </div>
-    </div>,
-    document.body
   )
 }

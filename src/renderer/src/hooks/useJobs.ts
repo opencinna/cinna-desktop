@@ -7,6 +7,7 @@ import type {
   LocalJobFormInput
 } from '../../../shared/jobs'
 import { useUIStore, navigateUnguarded } from '../stores/ui.store'
+import { showUndoToast, useToastStore } from '../stores/toast.store'
 import { useChatStore } from '../stores/chat.store'
 import { useChatStream } from './useChatStream'
 import { useChatModes } from './useChatModes'
@@ -151,11 +152,16 @@ export function useUpdateJob() {
   })
 }
 
+/**
+ * Deletes a job at once, with Undo on the toast: the job is only marked
+ * deleted (`job:restore` clears the mark), so there is no confirm first.
+ * Hook-level, so the toast still comes when the page that asked has left.
+ */
 export function useDeleteJob() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (jobId: string) => window.api.jobs.delete(jobId),
-    onSuccess: (_data, jobId) => {
+    mutationFn: ({ id }: { id: string; title: string }) => window.api.jobs.delete(id),
+    onSuccess: (_data, { id: jobId, title }) => {
       queryClient.invalidateQueries({ queryKey: ['jobs'] })
       // A deleted job's getRunOrigin now returns null — drop the banner for any
       // open job-spawned chat by refreshing the origin lookups.
@@ -164,7 +170,8 @@ export function useDeleteJob() {
       // time can be stale if the user navigated between firing the mutation
       // and the server roundtrip resolving.
       const ui = useUIStore.getState()
-      if (ui.activeJobId === jobId) {
+      const wasOpen = ui.activeJobId === jobId
+      if (wasOpen) {
         // The job is gone: an unsaved edit of it has nothing to be saved to.
         navigateUnguarded(() => {
           ui.setActiveJobId(null)
@@ -173,6 +180,22 @@ export function useDeleteJob() {
           }
         })
       }
+      // Where deleting it left the user; Undo reopens the job only if they are still there.
+      const left = { view: useUIStore.getState().activeView, chatId: useChatStore.getState().activeChatId }
+      showUndoToast(`Deleted “${title}”.`, async () => {
+        await window.api.jobs.restore(jobId)
+        await queryClient.invalidateQueries({ queryKey: ['jobs'] })
+        void queryClient.invalidateQueries({ queryKey: ['job-run-origin'] })
+        const now = useUIStore.getState()
+        if (wasOpen && now.activeView === left.view && now.activeJobId === null && useChatStore.getState().activeChatId === left.chatId) {
+          now.setActiveJobId(jobId)
+          now.setActiveView('job-detail')
+        }
+      }, 'It couldn’t be brought back; try again.')
+    },
+    // No dialog stays open to carry the reason, so the toast does (§6).
+    onError: (err) => {
+      useToastStore.getState().show(unwrapIpcError(err, 'The job could not be deleted.'), { link: null, kind: 'error' })
     }
   })
 }

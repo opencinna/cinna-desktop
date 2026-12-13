@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronLeft, Loader2, Trash2 } from 'lucide-react'
-import { useUIStore, navigateUnguarded } from '../../stores/ui.store'
+import { useUIStore, navigate, navigateUnguarded } from '../../stores/ui.store'
 import { useAuthStore } from '../../stores/auth.store'
 import { useJob, useDeleteJob, useSaveLocalJob } from '../../hooks/useJobs'
 import type { JobDetailData } from '../../../../shared/jobs'
 import { JobEditForm, type JobEditFormHandle } from './JobEditForm'
 import { LocalJobFormPage, useLocalJobForm } from './LocalJobForm'
-import { DeleteJobConfirm } from './JobItem'
 import { unwrapIpcError } from '../../utils/ipcError'
 
 /**
@@ -41,47 +40,28 @@ function Loading(): React.JSX.Element {
   )
 }
 
-/** The trash button in the edit header and its confirm; a failure keeps the confirm open with the reason (§6). */
+/**
+ * The trash button in the edit header: deletes at once, Undo on the toast
+ * (`useDeleteJob`). Through `navigate`, so unsaved edits ask "Discard changes?"
+ * first — Undo brings the job back, not what was typed into it.
+ */
 function DeleteJobControl({ job }: { job: JobDetailData }): React.JSX.Element {
   const deleteJob = useDeleteJob()
-  const [confirmingDelete, setConfirmingDelete] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => {
-          setDeleteError(null)
-          setConfirmingDelete(true)
-        }}
-        className="shrink-0 inline-flex items-center justify-center p-1.5 rounded-md
-          border border-[var(--color-border)] text-[var(--color-text-muted)]
-          hover:text-[var(--color-danger)] hover:bg-[var(--color-danger)]/10 transition-colors"
-        title="Delete job"
-        aria-label="Delete job"
-      >
-        <Trash2 size={12} />
-      </button>
-      {confirmingDelete && (
-        <DeleteJobConfirm
-          jobTitle={job.title}
-          pending={deleteJob.isPending}
-          error={deleteError}
-          onCancel={() => setConfirmingDelete(false)}
-          onConfirm={() => {
-            setDeleteError(null)
-            // useDeleteJob.onSuccess handles routing (clears activeJobId and
-            // switches activeView back to 'chat' when this job was active),
-            // so we just close the modal. A failure keeps it open with the
-            // reason in it, as on JobDetail (§6).
-            deleteJob.mutate(job.id, {
-              onSuccess: () => setConfirmingDelete(false),
-              onError: (err) => setDeleteError(unwrapIpcError(err, 'The job could not be deleted.'))
-            })
-          }}
-        />
-      )}
-    </>
+    <button
+      type="button"
+      aria-disabled={deleteJob.isPending || undefined}
+      onClick={() => {
+        if (!deleteJob.isPending) navigate(() => deleteJob.mutate({ id: job.id, title: job.title }))
+      }}
+      className="shrink-0 inline-flex items-center justify-center p-1.5 rounded-md
+        border border-[var(--color-border)] text-[var(--color-text-muted)]
+        hover:text-[var(--color-danger)] hover:bg-[var(--color-danger)]/10 transition-colors aria-disabled:cursor-wait"
+      title="Delete job"
+      aria-label="Delete job"
+    >
+      <Trash2 size={12} />
+    </button>
   )
 }
 

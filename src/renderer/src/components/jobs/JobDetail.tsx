@@ -33,7 +33,6 @@ import { MENU_ITEM, MENU_SURFACE } from '../ui/menuClasses'
 import { JobRunRow } from './JobRunRow'
 import { Detail, DETAIL_LINK, HEADER_BUTTON, Section } from '../tasks/DetailParts'
 import { hasAgentPage, useOpenAgentPage } from '../../hooks/useOpenAgentPage'
-import { DeleteJobConfirm } from './JobItem'
 import { useTaskRowsInPlace } from '../tasks/useTaskRowsInPlace'
 import type { JobDetailData, JobRunData } from '../../../../shared/jobs'
 import { canScheduleJob } from '../../../../shared/localJobSchedules'
@@ -63,14 +62,8 @@ export function JobDetail(): React.JSX.Element {
   const { data: job, isLoading } = useJob(activeJobId)
   const { data: runs } = useJobRuns(activeJobId)
   const executeJob = useExecuteJob()
-  /*
-    Owned by the page, not the dialog. `useDeleteJob`'s own success handler
-    leaves the page (it clears `activeJobId`), and a mutate-level callback would
-    be dropped with a dialog that unmounted first.
-  */
+  /* No confirm: the hook deletes, leaves the page and offers Undo on a toast. */
   const deleteJob = useDeleteJob()
-  const [confirmingDelete, setConfirmingDelete] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
   /*
     Held here, above the early returns, so the chosen tab persists from job to
     job, as the local agent page's tabs do (ux_rules rule 2).
@@ -191,8 +184,7 @@ export function JobDetail(): React.JSX.Element {
             </button>
             <JobActionsMenu
               onDelete={() => {
-                setDeleteError(null)
-                setConfirmingDelete(true)
+                if (!deleteJob.isPending) deleteJob.mutate({ id: job.id, title: job.title })
               }}
             />
           </div>
@@ -351,22 +343,6 @@ export function JobDetail(): React.JSX.Element {
         </div>
       </div>
 
-      {confirmingDelete && (
-        <DeleteJobConfirm
-          jobTitle={job.title}
-          pending={deleteJob.isPending}
-          error={deleteError}
-          onCancel={() => setConfirmingDelete(false)}
-          onConfirm={() => {
-            setDeleteError(null)
-            // `useDeleteJob`'s own onSuccess leaves this page; a failure keeps
-            // the dialog open with the reason in it (§6).
-            deleteJob.mutate(job.id, {
-              onError: (err) => setDeleteError(unwrapIpcError(err, 'The job could not be deleted.'))
-            })
-          }}
-        />
-      )}
     </div>
   )
 }
@@ -498,7 +474,7 @@ function JobActionsMenu({ onDelete }: { onDelete: () => void }): React.JSX.Eleme
               }}
             >
               <Trash2 size={12} />
-              Delete job…
+              Delete job
             </button>
           </div>,
           document.body

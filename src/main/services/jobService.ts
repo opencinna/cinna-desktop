@@ -57,6 +57,7 @@ import {
 import type { JobDependencyStatus } from '../../shared/sync'
 import { isAssistantJobMode } from '../../shared/jobMode'
 import { createLogger } from '../logger/logger'
+import { emitJobRestored } from './jobEvents'
 
 const logger = createLogger('job')
 
@@ -281,6 +282,22 @@ export const jobService = {
     const ok = jobsRepo.softDelete(userId, jobId)
     if (!ok) throw new JobError('not_found', 'Job not found')
     logger.info('job deleted', { jobId })
+    syncService.markDirty(userId)
+  },
+
+  /**
+   * Undoes {@link softDelete}. The row was only marked, so its agents, MCPs and
+   * schedules are all still there. A peer that applied the delete cleared its
+   * refs; the next push carries the manifest again and it rebuilds them.
+   * Schedules the scheduler turned off while it was deleted go back on now
+   * (`jobScheduleService` listens on `jobEvents`);
+   * on a peer, its own scheduler check does that (`jobScheduleService.check`).
+   */
+  restore(userId: string, jobId: string): void {
+    const ok = jobsRepo.restore(userId, jobId)
+    if (!ok) throw new JobError('not_found', 'Job not found')
+    emitJobRestored({ profileUserId: userId, settingsUserId: getSettingsScopeUserId() }, jobId)
+    logger.info('job restored', { jobId })
     syncService.markDirty(userId)
   },
 

@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useChatStore } from '../stores/chat.store'
 import { useUIStore } from '../stores/ui.store'
+import { showUndoToast } from '../stores/toast.store'
 import { useEffect } from 'react'
 import { type ChatRouter } from '../../../shared/chatRouting'
 
@@ -79,12 +80,26 @@ export function useDeleteChat() {
 
   return useMutation({
     mutationFn: (chatId: string) => window.api.chat.delete(chatId),
+    // Hook-level, so the toast still comes when the row unmounts first.
     onSuccess: (_data, chatId) => {
+      const title = queryClient.getQueryData<Array<{ id: string; title?: string | null }>>(['chats'])
+        ?.find((chat) => chat.id === chatId)?.title
       queryClient.invalidateQueries({ queryKey: ['chats'] })
       queryClient.invalidateQueries({ queryKey: ['trash'] })
-      if (activeChatId === chatId) {
+      const wasOpen = activeChatId === chatId
+      if (wasOpen) {
         setActiveChatId(null)
       }
+      // The Trash keeps it, so the toast can take it straight back; one that
+      // was open opens again, unless another chat has been opened since.
+      showUndoToast(title ? `Moved “${title}” to Trash.` : 'Moved the chat to Trash.', async () => {
+        await window.api.chat.restore(chatId)
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['chats'] }),
+          queryClient.invalidateQueries({ queryKey: ['trash'] })
+        ])
+        if (wasOpen && useChatStore.getState().activeChatId === null) useChatStore.getState().setActiveChatId(chatId)
+      }, 'It couldn’t be restored; it is in Settings → Trash.')
     }
   })
 }
