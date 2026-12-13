@@ -46,7 +46,8 @@ Where a user makes the same choice repeatedly, the last pick becomes the default
 
 ## 5. Destructive actions confirm, and say what is and is not recoverable
 
-- Always a confirm dialog, with the object named, the recoverable part first ("the folder can be put back from the Trash") and the consequence stated plainly. Copy must match the schema: if chats survive with a dangling binding, say that, not "chats are removed".
+- A confirm dialog (unless the step can be undone whole — next rule), with the object named, the recoverable part first ("the folder can be put back from the Trash") and the consequence stated plainly. Copy must match the schema: if chats survive with a dangling binding, say that, not "chats are removed".
+- **A step that can be taken back whole is undone, not confirmed.** Moving a chat to Trash, deleting a job and archiving a message act at once and raise `showUndoToast` (8 s, Undo). A confirm there is a click that protects nothing, and the toast is the place the step's failure and its undo's failure are said. Anything that cannot be taken back (a job run) keeps its confirm.
 - Prefer the recoverable operation (`shell.trashItem`) over the irreversible one (`rm -rf`).
 - **In a managed list the confirm is the row's own** (`ManagedListRow`'s `confirm`; ui_guidelines "Managed List Pattern"): the row swaps to the question with the object named, Cancel focused and the danger button, Escape cancels it without closing the dialog around it, and both are inert while the action runs. Where nothing has been sent yet (a person still being chosen in a Share dialog) there is nothing to confirm.
 - **Undismissable while pending.** Escape, outside-click and Cancel are ignored while the action runs; the button reads `Deleting…`. Dismissing would cancel nothing and hide what is happening.

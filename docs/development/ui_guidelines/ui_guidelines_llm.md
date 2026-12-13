@@ -278,6 +278,10 @@ A button whose work is still going on behind it shows that, whether or not its s
 - **Not for brief waits.** A save or a refresh is a spinner inside the button (ux rule 1).
 - **Read the state without re-rendering the page.** Select only the answer from a polled list, as `useDashboardChatRunning` does: list rows hold dates, so every poll is a new list.
 
+## Undo toast
+
+A step that can be taken back whole (chat to Trash, job delete, message archive) calls `showUndoToast(message, undo)` from `stores/toast.store.ts` instead of opening a confirm; the rule is `ux_rules.md` §5. The toast's button is the composer action size (`h-7`, `rounded-lg`, `text-xs`), stays 8 s, pauses on hover and while it runs, and a failure of the step or of the undo is an error toast. Details in [App Shell tech](../../ui/app_shell/app_shell_tech.md).
+
 ## Toggle Switch Pattern
 
 One switch visual in the app (ux_rules rule 14), defined once in `ui/SwitchTrack.tsx` in two sizes: `md` (36×20, the settings switch) and `sm` (28×16, the same switch scaled to a menu row or a compact line inside a modal). On is `--color-accent`, off is `--color-border`, the thumb is white. Never hand-draw a track and thumb.
