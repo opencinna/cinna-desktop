@@ -249,6 +249,8 @@ All buttons: `px-3 py-1.5 rounded-md font-medium transition-colors`, at `text-[1
 
 Primary and destructive buttons use `text-white`, never `text-[var(--color-on-accent)]`: that token is **dark** in the light theme (`#1a1a1a`), so an accent-filled button styled with it comes out blue with dark text while every settings button is blue with white text. `--color-on-accent` is for the accent-tinted chips and popup highlights that use it today, not for filled buttons.
 
+`ui/buttonClasses.ts` holds the header-size buttons for cards that act like the agent header (the Inbox message card, the message send-approval card): `HEADER_BUTTON` (secondary) and `HEADER_PRIMARY`, and the split button, `SPLIT_*` bordered and `SPLIT_PRIMARY_*` accent-filled, whose chevron opens the other steps as a menu (`MENU_ITEM_DISABLED`, `SEPARATOR`). They disable through `aria-disabled`, so a busy button keeps its focus and title. Use the primary split when one step is the point of the card and the rest must not sit beside it.
+
 Disabled: `disabled:opacity-30 disabled:cursor-not-allowed` (or `disabled:opacity-50` for less critical)
 
 ### Inline Action Buttons (icon-only in card headers)

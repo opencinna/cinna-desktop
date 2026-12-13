@@ -2,7 +2,7 @@
 
 ## Purpose
 
-One read-only modal for looking at a file **in place**, reached three ways.
+One read-only modal for looking at a file **in place**, reached from several places (attachments, agent files, composer files, and files of a received message).
 
 **An attachment badge or thumbnail in a chat message.**
 - **What previews:** `txt`, `csv`, `md`, `json`, JSON Lines (`jsonl`, `ndjson`), `yaml`/`yml`, Python (`py`/`pyi`), diffs (`diff`, `patch`), XML and its dialects (`xml`, `xsd`, `xsl`/`xslt`, `plist`, `rss`, `atom`, `kml`, `gpx`, `csproj`, `xaml`), HTML (`html`, `htm`, `xhtml`), and images (`png`, `jpg`/`jpeg`, `gif`, `webp`, `bmp`, `svg`). These open the modal instead of the save dialog; a `.diff` or `.patch` attachment used to download. An image attachment shows in the transcript as a 64×64 thumbnail rather than a badge ([File Attachments](../file_attachments/file_attachments.md#thumbnails)).
@@ -37,7 +37,7 @@ One read-only modal for looking at a file **in place**, reached three ways.
   - The preview read is separate from `files:download`, which writes the *full* file to a path the user chooses.
   - An image is read whole instead, as a `data:` URL: `files:read-image`, refused above 25 MB rather than cut. The thumbnails use `files:read-thumbnail`, a scaled-down copy.
   - A composer file not sent yet is read by path: `files:read-preview-path` for text, `files:read-image` with `{ path }` for an image, only for a path the user picked, dropped or pasted this session.
-- **Preview target**: what is open — an `attachment` (marked `composer` when opened from the composer), an `agentFile` (an agent id plus the resolved reference), or a `path` (a new chat's composer file).
+- **Preview target**: what is open — an `attachment` (marked `composer` when opened from the composer), an `agentFile` (an agent id plus the resolved reference), a `path` (a new chat's composer file), or a `messageFile` (a file chip on an Inbox [user message](../user_messages/user_messages.md), or a file of a draft waiting for its owner: `holder` says which, with the holder's id and the file id, read from core through `messages:read-file-preview` or `messages:read-draft-file-preview`, which returns text capped at `MAX_PREVIEW_BYTES` or an image as a `data:` URL refused above `MAX_IMAGE_PREVIEW_BYTES`). A message file gets an icon-only Download in the header (`messages:save-file`, or `messages:save-draft-file` for a draft; a refusal stays with the preview) and no Copy content, ⋯ menu or Publish; its HTML shows as source, there being no frame to serve it.
 - **Single global modal**: one `FilePreviewModal` mounted at the app root, driven by `useFilePreviewStore`. Its card motion (entrance and exit) is shared with the [Run Script window](../run_commands/run_commands.md), a sibling modal; a preview opened from that window's ⋯ menu sits over it and takes Escape and outside presses first.
   - Opening a second preview replaces the first.
   - A monotonic `requestId` discards a stale fetch that finishes after the user opened another file or closed the modal.
@@ -94,7 +94,7 @@ One read-only modal for looking at a file **in place**, reached three ways.
 2. The store reads the whole image as a `data:` URL (`files:read-image`) and decodes it before the modal counts as loaded, so the card appears at its final size.
 3. The image sits centred, scaled down to fit the card and never enlarged. The title icon is an image.
 4. **Download** in the header saves the original file.
-5. An image over 25 MB is not shown: the body reads "Couldn't load preview: Image too large to preview." Bytes that are not an image the preview can show, or do not decode, say so the same way.
+5. An image over 25 MB is not shown: the body reads "Couldn't load preview: Image too large to preview." Bytes that are not an image the preview can show, or do not decode, say so the same way: a data URL the browser then fails to paint shows "The image could not be shown." instead of an empty body.
 
 ### Previewing a file still in the composer
 1. The user clicks a thumbnail or a previewable badge above the composer.

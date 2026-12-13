@@ -12,11 +12,15 @@ Behaviour: [user_messages.md](user_messages.md); files: [user_messages_tech.md](
 - Mute is silent: archived, no notification, sender not told.
 - Notification = sender + title only.
 - Tool result is always `isError: false` with `{status: sent|declined|failed, message}`.
+- The card's Delegate always opens a new chat (no `chatId` from the UI; main still accepts one). It navigates only while the Inbox is still the active view.
+- A reply dialog holding text is not dismissible (`DialogShell dismissible=false`): Escape and outside presses keep it; only Cancel closes it.
+- A file chip previews only when `previewKindFor(name, mimeType)` is non-null; otherwise it saves. `messages:read-file-preview` re-derives the kind in main and refuses a type with no preview.
 - One `client_ref` per send call and per opened reply form, reused on every retry.
 - Delta cursors advance only after both boxes were read.
 - A draft is core's and readable by the server; the desktop keeps only the in-memory pending list. Only its owner's Send sends; one `client_ref` per draft in main, reused on every retry.
 - Draft answers are data (`MessageDraftOutcome`); 409/422 reread the draft and the card stays; the card writes its own answers into the query cache.
-- A draft's files can be saved before Send (`messages:save-draft-file`, level 2); saving never answers the draft. Local-agent approval cards have no such rows.
+- The send card's actions are one primary split button: Send, chevron `message-more-actions` -> Edit / Revert (editing only) / separator / Don't send. Only Send is outside the menu.
+- The card's files are pills like a received message's chips. A pill previews when `previewKindFor` allows it, saves otherwise, right-click Download; none of it answers the card. Draft files: `messages:read-draft-file-preview` / `messages:save-draft-file` (level 2). Folder-agent approval files: the agent-file preview by `MessageFile.absPath`; main re-authorizes inside the folder, and a moved folder leaves `absPath` stale as for Send.
 - A decided draft's follow-up (`[Cinna]` row + agent turn) is collected once per draft into the chat bound to its session, never failing the chat.
 - A pulled core task with `outside_origin` gets `outsideDigest`; `approve_outside_content` goes to core only when the task was approved locally.
 - Never name future transports or senders in docs.
@@ -30,7 +34,8 @@ Behaviour: [user_messages.md](user_messages.md); files: [user_messages_tech.md](
 | POST body, recipient, refusal sentences | `messageSend.ts` (post timeout 100 s) |
 | file checks (twice, inode) | `messageFiles.ts` |
 | in-memory list, deltas, poll (60 s) | `messageSync.ts` |
-| Open with agent / Make a task / Reply / history | `messageActions.ts` |
+| Delegate (`openWithAgent`) / Make a task / Reply / history / file preview | `messageActions.ts` |
+| Inbox card, file chips, reply dialog | `InboxUserMessageCard.tsx` (`MessageFileChips`, `ReplyDialog`) |
 | wiring, folder agents, waiting listener | `messageInbox.ts` |
 | types, limits, channel names | `src/shared/messages.ts` |
 | gate digest | `taskService.ts:outsideContentDigest`, `hasUntrustedContent` |

@@ -24,30 +24,30 @@ The feature exists only while the signed-in server advertises `messages: 1` or m
 
 1. In a folder agent's chat the user asks to send, share or forward something to a person.
 2. The agent calls `messages_send` with `to` (a name or an email), a title, a summary, a body and optionally files from its own folder.
-3. A card appears in the transcript and, at the same time, in the Inbox: the recipient, the text, the files, and **Don't send**, **Edit** and **Send**. The recipient is found by searching Cinna's users; an ambiguous or unknown name is settled on the card by picking a person.
-4. **Edit** changes the recipient, title, summary and body, and can remove files (never add one); a resolved recipient is changed with **Change** beside *To*, and **Revert** puts the agent's version back. **Send** uploads exactly what the card shows. **Don't send** sends nothing and tells the agent it was declined.
+3. A card appears in the transcript and, at the same time, in the Inbox: the recipient, the text, the files, and one split button, **Send**, whose chevron opens **Edit**, **Revert** (while editing) and, apart under a separator, **Don't send**. Send is the one step in the open, so a decline or an edit is never one mis-click from sending. The recipient is found by searching Cinna's users; an ambiguous or unknown name is settled on the card by picking a person.
+4. **Edit** changes the recipient, title, summary and body, and can remove files (never add one); a resolved recipient is changed with **Change** beside *To*, and **Revert** puts the agent's version back (both in the chevron menu). **Send** uploads exactly what the card shows. **Don't send** sends nothing and tells the agent it was declined.
 5. The agent is told the outcome in a sentence it can act on: sent, declined, or failed with the reason.
 
 ### Receiving
 
 1. A message arrives. If the Cinna window is not in front, the OS shows the sender and the title. A click opens the Inbox.
-2. The Inbox shows a card: sender, date, title, summary and the files (each can be saved). The badge counts it.
+2. The Inbox shows a card: sender, date, title and summary, then its files, then a footer with one split button on the right: **Delegate**, and a chevron for the rest. The badge counts it.
 3. The person chooses:
-   - **Open with agent…** — pick one of this computer's folder agents, and a new chat or one of its recent chats. The chat opens with `message.md` and the message's files attached, and the composer prefilled. **Nothing is sent**; the person reads, edits and sends.
-   - **Make a task…** — a Backlog task for a chosen agent holding the message's text. It does not run until the person approves it in the Inbox.
-   - **Reply** — text back to the sender, as `Re: <title>`, in the same thread.
-   - **Archive** — out of the list, into the history.
-   - **Mute <name>** — behind ⋯.
+   - **Delegate** — the one button on the card. It opens the composer's agent picker (each agent with its description) over this computer's folder agents; one click on an agent opens a **new chat** with `message.md` and the message's files attached and the composer prefilled. **Nothing is sent**; the person reads, edits and sends. It never continues an existing chat. If the person has left the Inbox while the chat was being made, the prefill waits in that chat's composer and they are not pulled away.
+   - Behind the chevron: **Make a task** (the same picker, titled "Make a task for an agent") — a Backlog task for the chosen agent holding the message's text, which does not run until the person approves it in the Inbox; **Archive** — out of the list, into the history; **Reply**; and, apart under a separator, **Mute <name>**.
+   - **Reply** opens a dialog (`Reply to <name>`) with one text field and its counter; the text goes back to the sender as `Re: <title>`, in the same thread. While the field holds text, Escape and a press outside leave the dialog open and only its Cancel closes it, so typing is never lost to a stray click; empty, it closes as any dialog.
+   - **A file chip** shows the name and size. A click previews the file in the app when it is a kind the [file preview](../file_preview/file_preview.md) can show (the chip says "Preview <name>") and saves it through the save dialog otherwise ("Save <name>"). The preview has a Download in its header; right-click on a chip offers **Download**, which saves without previewing.
+   - Once the message is acted on, the **sentence it settled as** ("Delegated to <name>.", "Reply sent to <name>.", "Archived." with Undo, the task line with Open the task) takes the split button's place in the footer, so the card keeps its height. A chevron alone beside it then offers only Mute.
 4. The **Messages** toggle in the Inbox swaps the list for the history: received messages already handled or archived, and messages this person sent, newest first. A row expands into its thread. An archived one can be unarchived. A sent message links back to the chat it was sent from, when this computer knows it. **Muted people** close the list, each with an unmute.
 
 ### Drafts from cloud agents and the CLI
 
-A cloud agent, or the Cinna CLI, can also ask to send a message. It cannot send: the server makes a draft and tells the owner. The same Send / Edit / Don't send card appears:
+A cloud agent, or the Cinna CLI, can also ask to send a message. It cannot send: the server makes a draft and tells the owner. The same card appears (Send, with Edit and Don't send behind its chevron):
 
 - **In the cloud agent's chat**, at the end of the turn that prepared it, as a card (a plain "Message to approve" line when the server is below `messages: 2`). Nothing leaves before **Send**.
 - **In the Inbox**, as a **To approve** row carrying the same card, with where it came from (the agent's name, or the CLI). It counts in the badge. A draft from a scheduled or background run, or from the CLI, has no chat and lives only here.
 - When the person's recipient search was ambiguous or found nobody, the card asks to pick a person, and the pick is saved on the server at once so the web page and the CLI see it too. **Edit** works as for a folder agent's message (recipient, text, remove files, never add one).
-- **The files can be looked at first.** Clicking a file's row, in the chat or in the Inbox, saves a copy where the person chooses, because approving a file one cannot open is approving it blind. Saving answers nothing: the card stays, and a failed download is said at its foot, so the buttons do not move. A folder agent's approval card lists its files as plain text.
+- **The files can be looked at first.** A file's row, in the chat or in the Inbox, previews the file in the app when it is a kind the [file preview](../file_preview/file_preview.md) can show (the row says "Preview <name>") and saves a copy where the person chooses otherwise ("Save <name>"); right-click offers **Download**, which saves without previewing. Approving a file one cannot open is approving it blind. Neither answers the card: it stays, and a failed save or preview is said at its foot, so the buttons do not move. A folder agent's approval card does the same, from the agent's folder: the preview reads the file by the absolute path main resolved when the approval was made and re-authorizes it inside the folder. A folder moved or a file replaced while the approval waits leaves that path stale, as it does for Send; the preview then says why.
 
 What happens after:
 
@@ -61,7 +61,7 @@ Drafts are not offered to folder agents: they still use `messages_send` and the 
 
 ### Cloud agents as targets, and where a message came from
 
-- **Open with agent… / Make a task…** also list the person's own enabled cloud agents. Open continues one of that agent's recent cloud chats, or starts a new one; the files come from the server's copies and arrive as attachments with `message.md` first, the composer prefilled and **nothing sent**. Make a task creates a Backlog task for the cloud agent; it appears in the task list after the next pull (the action waits a few seconds for it, then answers anyway). The rules for received content apply unchanged.
+- **Delegate / Make a task** also list the person's own enabled cloud agents, marked "Cinna" and grouped under "On this computer" / "On Cinna" when both exist. Delegate starts a new cloud chat (the card offers no way to continue an old one, though main's open still accepts a chat id); the files come from the server's copies and arrive as attachments with `message.md` first, the composer prefilled and **nothing sent**. Make a task creates a Backlog task for the cloud agent; it appears in the task list after the next pull (the action waits a few seconds for it, then answers anyway). The rules for received content apply unchanged.
 - **A task a message made on the server is outside content here too.** When a task pulled from the server was made from someone's message, Cinna holds it behind the same [outside-content approval](../../jobs/tasks/task_dispatcher.md#the-outside-content-gate) before any local run or take-over. The server is told the content is approved only when the person approved it on this computer; otherwise it refuses with a sentence and nothing runs.
 - **Replies and sent messages link to their chat.** A sent message from a cloud chat, and a received reply to one, offer to open the chat on this computer that is bound to that cloud chat, when there is one; otherwise the step 1 link (a chat on this computer) applies, and otherwise there is no link.
 
@@ -87,7 +87,7 @@ Drafts are not offered to folder agents: they still use `messages_send` and the 
 - **A reply is text.** Up to 500 characters go as the summary alone; longer text becomes the body with its start as the summary. A reply that is a retry reuses its `client_ref`. Sending a reply marks the original handled.
 - **Replies link back.** A message sent from a chat remembers that chat on this computer only, so a reply, found by message or thread, can offer **Open the chat it was sent from**.
 - **A chat opened on a message gains `reply_to`.** In such a chat the agent's `messages_send` schema carries `reply_to` and it must be that message's id, and the recipient is its sender. In any other chat the parameter does not exist.
-- **Open with agent is all or nothing.** If the chat cannot be marked as opened from the message — which is what withholds the Cloud grant — the action fails and nothing is attached. When the server wants another person's message confirmed before a cloud agent opens it, the refusal says to confirm it on Cinna, in words about opening rather than about running a task.
+- **Delegate (Open with agent) is all or nothing.** If the chat cannot be marked as opened from the message — which is what withholds the Cloud grant — the action fails and nothing is attached. When the server wants another person's message confirmed before a cloud agent opens it, the refusal says to confirm it on Cinna, in words about opening rather than about running a task.
 - **Emails carry the sender, the title and a link only (D9)**; that is core's, and the desktop never sees it.
 - **Anyone on the instance can message anyone (D3)**; mute is the control.
 
@@ -109,9 +109,10 @@ Send:    Agent -> cinna MCP messages_send -> checks -> Approval card (transcript
 
 Receive: server -> socket event (poll while it is down) -> main's in-memory list
          -> Inbox snapshot + badge + OS notification
-         -> Open with agent -> chat attachments + prefill (unsent)
+         -> Delegate -> new chat attachments + prefill (unsent)
          -> Make a task -> Backlog task, outside-content gate
          -> Reply / Archive / Mute -> server
+         -> file chip -> preview (messages:read-file-preview) or save-as
 
 Draft:   cloud agent / CLI -> server draft -> socket event (and a poll)
          -> chat card + Inbox "To approve" row -> Send / Don't send -> server
@@ -126,6 +127,6 @@ Draft:   cloud agent / CLI -> server draft -> socket event (and a poll)
 - [Handover Bus](../../jobs/tasks/handover_bus.md) — the standing Cloud grant a message never uses.
 - [Desktop Notifications](../../ui/desktop_notifications/desktop_notifications.md) — the OS notice.
 - [Kit Contract](../../agents/local_agents/kit_contract.md) — the tool's schema lives in the kit's `protocols/messages.schema.json`.
-- [File Attachments](../file_attachments/file_attachments.md) — what Open with agent attaches.
+- [File Attachments](../file_attachments/file_attachments.md) — what Delegate attaches.
 - [Remote Agents](../../agents/remote_agents/remote_agents.md) — the cloud agents drafts come from and whose chats continue.
 - [Technical details](user_messages_tech.md); [LLM sheet](user_messages_llm.md).

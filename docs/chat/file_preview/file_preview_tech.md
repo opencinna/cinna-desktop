@@ -93,7 +93,7 @@
 ### Renderer — store / hook
 - `src/renderer/src/stores/filePreview.store.ts`: `useFilePreviewStore` (Zustand).
   - **What is open:**
-    - `target`: `{ type: 'attachment', attachment, composer? }`, `{ type: 'agentFile', agentId, ref }` or `{ type: 'path', path, filename, mimeType }`;
+    - `target`: `{ type: 'attachment', attachment, composer? }`, `{ type: 'agentFile', agentId, ref }` `{ type: 'path', path, filename, mimeType }` or `{ type: 'messageFile', holder: 'message' | 'draft', id, fileId, filename, mimeType }` (`id` is the message's or the draft's);
     - `attachment`: set for attachment targets only;
     - `kind`, `text`, `image` (`PreviewImage`: `url`, natural `width` and `height`, 0 when unknown), `isLoading` and `truncated`.
   - **What went wrong:**
@@ -107,6 +107,7 @@
     2. Bumps `openSeq`, and bumps `agentOpenToken` so a pending agent-file open cannot replace it.
     3. Fills under `requestId` through `fill`.
   - `openPathPreview(file, kind)`: the same steps for a `path` target, reading with `readPreviewPath` or an `ImageRef` of type `path`.
+  - `openMessageFilePreview(file, kind)`: the same steps for a `messageFile` target (an Inbox message's file chip, or a draft's file), reading through `window.api.messages.readFilePreview` (`messages:read-file-preview`, `src/main/services/messages/messageActions.ts:readFilePreview`) or, for `holder: 'draft'`, `readDraftFilePreview` (`messages:read-draft-file-preview`) for text and, through `fill`'s function form, for an image (not put in the shared image cache). `downloadMessageFile()` saves it through `messages.saveFile` (`saveDraftFile` for a draft); a refusal stays in `actionError`.
   - `fill(requestId, kind, imageRef, readText)` (private): for `image`, `loadImage(ref)` from the shared `imageDataCache` (the `full` LRU), then `decodePreviewImage` (`new Image()`, `decode()`, natural size; skipped where `decode` is missing), and only then `image` is set and `isLoading` cleared — a failed decode is "The image could not be decoded."; otherwise `readText()`. Every step drops its result when `requestId` moved.
   - `openAgentFile`, `openAgentFileExternally` and `revealAgentFile`: see [File References — Technical Details](../file_references/file_references_tech.md).
   - `openInBrowser()`: for an agent file, `runAction('browser')` (the Open / Open folder path, `window.api.agentFiles.openInBrowser`); for an attachment, its own `pendingAction: 'browser'` run of `window.api.files.openInBrowser`, dropped if the target changed meanwhile. A failure is an `actionError` with `action: 'browser'`, `code: 'launch_failed'` only when main said so.
