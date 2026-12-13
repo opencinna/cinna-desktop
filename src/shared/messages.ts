@@ -69,6 +69,12 @@ export interface MessageRecipient {
 export interface MessageFile {
   path: string
   size: number
+  /**
+   * The same file's absolute path inside the agent folder's realpath, as the
+   * send check resolved it: what the agent-file preview and download take
+   * (`agent-files:authorize` accepts only absolute paths).
+   */
+  absPath: string
 }
 
 /** What an agent asks to send, as the approval card shows it. */
@@ -245,6 +251,8 @@ export interface UserMessagesHistory {
 export interface MessageAgentChoice {
   id: string
   name: string
+  /** The agent's own description, where it has one (the picker shows it). */
+  description?: string
   /** Absent: a folder agent on this computer. */
   kind?: 'cloud'
   /** Its most recent chats, newest first. */
@@ -264,6 +272,27 @@ export interface OpenWithAgentResult {
   attachments: MessageAttachment[]
   prefill: string
 }
+
+/** A file chip's in-app preview (`messages:read-file-preview`); main decides text or image from the name and type. */
+export interface MessageFilePreviewInput {
+  messageId: string
+  fileId: string
+  name: string
+  mimeType?: string
+}
+
+/** A draft file's in-app preview (`messages:read-draft-file-preview`), as {@link MessageFilePreviewInput} for a draft. */
+export interface MessageDraftFilePreviewInput {
+  draftId: string
+  fileId: string
+  name: string
+  mimeType?: string
+}
+
+/** The previewed file: its text (capped, `truncated` when cut), or an image as a `data:` URL. */
+export type MessageFilePreview =
+  | { kind: 'text'; text: string; truncated: boolean }
+  | { kind: 'image'; dataUrl: string; mimeType: string }
 
 export interface MessageReplyInput {
   messageId: string

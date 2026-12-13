@@ -1,19 +1,25 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { Archive, BellOff, Bot, FileText, ListTodo, Loader2, MoreHorizontal, Reply } from 'lucide-react'
-import { NoticeButton, StableLabel } from '../chat/ComposerNoticePanel'
+import { Archive, BellOff, Bot, ChevronDown, Download, FileText, ListTodo, Loader2, Reply } from 'lucide-react'
+import { StableLabel } from '../chat/ComposerNoticePanel'
+import { AgentPickerModal, type AgentPickerItem } from '../agents/AgentPickerModal'
+import { CANCEL, DIALOG_LABEL, DialogFooter, DialogShell, FIELD_BASE, PRIMARY } from '../agents/local/sharing/ShareDialogs'
+import { CONTEXT_MENU_ITEM, ContextMenu } from '../ui/ContextMenu'
 import { usePopover } from '../ui/usePopover'
 import { MENU_ITEM, MENU_SURFACE } from '../ui/menuClasses'
+import { CHEVRON_ONLY, HEADER_BUTTON, HEADER_PRIMARY, MENU_ITEM_DISABLED, SEPARATOR, SPLIT_CHEVRON, SPLIT_MAIN, SPLIT_SHELL } from '../ui/buttonClasses'
 import { useMessageAgents } from '../../hooks/useMessages'
 import { INBOX_QUERY_KEY } from '../../hooks/useInbox'
 import { useOpenTask } from '../../hooks/useTasks'
 import { useAuthStore } from '../../stores/auth.store'
 import { useChatStore } from '../../stores/chat.store'
 import { composerDraftKey, useComposerDraftStore } from '../../stores/composerDraft.store'
+import { useFilePreviewStore } from '../../stores/filePreview.store'
 import { navigate, useUIStore } from '../../stores/ui.store'
 import { formatRelativeFromDate } from '../../utils/cinnaTime'
 import { unwrapIpcError } from '../../utils/ipcError'
+import { previewKindFor } from '../../../../shared/filePreview'
 import {
   REPLY_TEXT_MAX,
   personName,
@@ -25,24 +31,25 @@ import {
 
 /**
  * A message someone sent, waiting in the Inbox (user messages, part B): who
- * and when, the title and summary, its files, and what to do with it —
- * **Open with agent…**, **Make a task…**, **Reply**, **Archive**, and
- * **Mute <name>** behind ⋯. The shell is every Inbox row's (`InboxView`'s
- * ask row, the dispatcher's cards); its actions are the composer's
- * `NoticeButton`s. A form or a confirm opens under the actions, so nothing
- * above them moves (`ux_rules.md` §1); a refusal is said there and closes
- * nothing (§6). Once acted on, the row stays with what it settled as
- * (`InboxView` retains it).
+ * and when, the title and summary, its files, and a footer holding only a
+ * split button on the right, drawn like the agent header's Quick actions.
+ * Its main half, **Delegate**, picks an agent in the composer's agent picker
+ * and opens the message with it in a new chat. Its chevron holds the rest:
+ * **Make a task** (the same picker), **Archive**, **Reply** (a
+ * dialog to write and send) and, apart, **Mute <name>**. A file chip
+ * previews the file where the app can show it and saves it otherwise; its
+ * right-click menu offers Download. The shell is every Inbox row's
+ * (`InboxView`'s ask row, the dispatcher's cards). Mute's confirm, a note and
+ * a refusal appear under the footer, so nothing above it moves
+ * (`ux_rules.md` §1); a refusal closes nothing (§6). Once acted on, the row
+ * stays with what it settled as (`InboxView` retains it).
  *
- * Nothing here sends a message to an agent: Open with agent fills the
- * composer of the chosen chat and stops there (V5).
+ * Nothing here sends a message to an agent: Delegate fills the composer of
+ * the new chat and stops there (V5).
  */
 
 const LINE = 'text-[11px] text-[var(--color-text-muted)]'
 const TEXT_ACTION = 'text-[11px] font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] transition-colors'
-const FIELD =
-  'w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1 text-[12px] text-[var(--color-text)] ' +
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]'
 
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -58,10 +65,27 @@ export function repliedTitle(title: string): string {
 /** The agent last chosen for a message, offered first next time (`ux_rules.md` §4). */
 let lastAgentId: string | null = null
 
-/** A message's files: name and size; a click saves one where the person chooses. */
-export function MessageFileChips({ messageId, files }: { messageId: string; files: UserMessageFileInfo[] }): React.JSX.Element | null {
-  const [error, setError] = useState<string | null>(null)
+/**
+ * A message's files: name and size. A click previews a file the app can show
+ * and saves any other where the person chooses; the right-click menu's
+ * Download saves it either way.
+ */
+export function MessageFileChips({ messageId, files, className = 'mt-2', listClassName = '', onError }: {
+  messageId: string
+  files: UserMessageFileInfo[]
+  /** The wrapper's spacing; the card's footer sets its own. */
+  className?: string
+  /** Added to the chips' row (the card's footer gives it the button's height). */
+  listClassName?: string
+  /** Where an error goes instead of the chips' own line (the card has one error slot). */
+  onError?: (message: string | null) => void
+}): React.JSX.Element | null {
+  const [ownError, setOwnError] = useState<string | null>(null)
+  const error = onError ? null : ownError
+  const setError = onError ?? setOwnError
   const [saving, setSaving] = useState<string | null>(null)
+  const [menu, setMenu] = useState<{ file: UserMessageFileInfo; x: number; y: number; anchor: HTMLElement } | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
   if (files.length === 0) return null
   const save = async (file: UserMessageFileInfo): Promise<void> => {
     setSaving(file.id)
@@ -75,25 +99,55 @@ export function MessageFileChips({ messageId, files }: { messageId: string; file
       setSaving(null)
     }
   }
+  const open = (file: UserMessageFileInfo): void => {
+    const kind = previewKindFor(file.name, file.mimeType)
+    if (!kind) {
+      void save(file)
+      return
+    }
+    setError(null)
+    void useFilePreviewStore.getState().openMessageFilePreview({ holder: 'message', id: messageId, fileId: file.id, filename: file.name, mimeType: file.mimeType }, kind)
+  }
   return (
-    <div className="mt-2">
-      <div className="flex flex-wrap gap-1.5">
-        {files.map((file) => (
-          <button
-            key={file.id}
-            type="button"
-            data-testid="message-file-chip"
-            title={`Save ${file.name}`}
-            onClick={() => void save(file)}
-            className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-bg-secondary)] px-1.5 py-0.5 text-[11px] text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-hover)]"
-          >
-            {saving === file.id ? <Loader2 size={11} className="shrink-0 animate-spin" /> : <FileText size={11} className="shrink-0 text-[var(--color-text-muted)]" />}
-            <span className="truncate">{file.name}</span>
-            <span className="shrink-0 tabular-nums text-[var(--color-text-muted)]">{formatFileSize(file.size)}</span>
-          </button>
-        ))}
+    <div className={className}>
+      <div className={`flex flex-wrap items-center gap-1.5 ${listClassName}`}>
+        {files.map((file) => {
+          const verb = previewKindFor(file.name, file.mimeType) ? 'Preview' : 'Save'
+          return (
+            <button
+              key={file.id}
+              type="button"
+              data-testid="message-file-chip"
+              title={`${verb} ${file.name}`}
+              aria-label={`${verb} ${file.name}`}
+              onClick={() => open(file)}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                const rect = event.currentTarget.getBoundingClientRect()
+                setMenu({ file, x: event.clientX || rect.left, y: event.clientY || rect.bottom, anchor: event.currentTarget })
+              }}
+              className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-bg-secondary)] px-1.5 py-0.5 text-[11px] text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-hover)]"
+            >
+              {saving === file.id ? <Loader2 size={11} className="shrink-0 animate-spin" /> : <FileText size={11} className="shrink-0 text-[var(--color-text-muted)]" />}
+              <span className="truncate">{file.name}</span>
+              <span className="shrink-0 tabular-nums text-[var(--color-text-muted)]">{formatFileSize(file.size)}</span>
+            </button>
+          )
+        })}
       </div>
       {error && <p role="alert" className="mt-1 text-[11px] text-[var(--color-danger)]">{error}</p>}
+      {menu && (
+        <ContextMenu x={menu.x} y={menu.y} anchor={menu.anchor} label={`${menu.file.name} actions`} onClose={closeMenu}>
+          <button type="button" role="menuitem" data-testid="message-file-download" className={CONTEXT_MENU_ITEM} onClick={() => {
+            const file = menu.file
+            closeMenu()
+            void save(file)
+          }}>
+            <Download size={12} />
+            Download
+          </button>
+        </ContextMenu>
+      )}
     </div>
   )
 }
@@ -130,93 +184,54 @@ function landInChat(result: OpenWithAgentResult): void {
     text: draft.text.trim() === '' ? result.prefill : `${draft.text.replace(/\s+$/, '')}\n\n${result.prefill}`,
     files: { ...draft.files, attachments: [...draft.files.attachments, ...result.attachments] }
   }))
+  // The user may have gone elsewhere while the chat was being made: the draft waits there, and they are not pulled away.
+  if (useUIStore.getState().activeView !== 'inbox') return
   navigate(() => {
     useChatStore.getState().setActiveChatId(result.chatId)
     useUIStore.getState().setActiveView('chat')
   })
 }
 
-type Panel = null | 'open' | 'task' | 'reply' | 'mute'
-
-/** Choose a folder agent (and, for Open with agent, a chat), then go. */
-function AgentPicker({ kind, busy, onGo, onCancel }: {
-  kind: 'open' | 'task'
-  busy: boolean
-  onGo: (agent: MessageAgentChoice, chatId: string | null) => void
-  onCancel: () => void
-}): React.JSX.Element {
+/** The composer's agent picker over the message's agents: folder ones, then those on Cinna. */
+function MessageAgentPicker({ title, onPick, onClose }: {
+  title: string
+  onPick: (agent: MessageAgentChoice) => void
+  onClose: () => void
+}): React.JSX.Element | null {
   const { agents, loading } = useMessageAgents(true)
-  const [agentId, setAgentId] = useState<string | null>(null)
-  const [chatId, setChatId] = useState<string>('')
-  const chosen = agents.find((agent) => agent.id === agentId) ?? agents.find((agent) => agent.id === lastAgentId) ?? agents[0] ?? null
-  const chats = chosen?.chats ?? []
-  if (loading) {
-    return <div className={`mt-2 flex items-center gap-1.5 ${LINE}`}><Loader2 size={12} className="animate-spin" />Loading your agents…</div>
-  }
-  if (!chosen) {
-    return (
-      <div className="mt-2 flex items-center justify-between gap-2">
-        <span className={LINE}>None of your agents on this computer can take a message.</span>
-        <NoticeButton onClick={onCancel}>Close</NoticeButton>
-      </div>
-    )
-  }
+  const mixed = agents.some((agent) => agent.kind === 'cloud')
+  const items: AgentPickerItem[] = agents.map((agent) => ({
+    id: agent.id,
+    name: agent.name,
+    ...(agent.description ? { description: agent.description } : {}),
+    ...(agent.kind === 'cloud' ? { meta: 'Cinna' } : {}),
+    ...(mixed ? { group: agent.kind === 'cloud' ? 'On Cinna' : 'On this computer' } : {})
+  }))
   return (
-    <div data-testid={`message-${kind}-picker`} className="mt-2 flex flex-wrap items-end gap-2">
-      <label className="min-w-[10rem] flex-1">
-        <span className={LINE}>Agent</span>
-        <select
-          aria-label="Agent"
-          data-testid="message-agent-select"
-          className={FIELD}
-          value={chosen.id}
-          disabled={busy}
-          onChange={(event) => {
-            setAgentId(event.target.value)
-            setChatId('')
-          }}
-        >
-          {agents.some((agent) => agent.kind === 'cloud') ? (
-            <>
-              <optgroup label="On this computer">
-                {agents.filter((agent) => agent.kind !== 'cloud').map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-              </optgroup>
-              <optgroup label="On Cinna">
-                {agents.filter((agent) => agent.kind === 'cloud').map((agent) => <option key={agent.id} value={agent.id}>{agent.name} (cloud)</option>)}
-              </optgroup>
-            </>
-          ) : agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-        </select>
-      </label>
-      {kind === 'open' && (
-        <label className="min-w-[10rem] flex-1">
-          <span className={LINE}>Chat</span>
-          <select aria-label="Chat" data-testid="message-chat-select" className={FIELD} value={chatId} disabled={busy} onChange={(event) => setChatId(event.target.value)}>
-            <option value="">New chat</option>
-            {chats.map((chat) => <option key={chat.id} value={chat.id}>{chat.title}</option>)}
-          </select>
-        </label>
-      )}
-      <div className="flex items-center gap-1.5 pb-0.5">
-        <NoticeButton data-testid={`message-${kind}-cancel`} aria-disabled={busy || undefined} onClick={() => { if (!busy) onCancel() }}>Cancel</NoticeButton>
-        <NoticeButton data-testid={`message-${kind}-go`} className="composer-notice-button-primary" aria-disabled={busy} onClick={() => {
-          if (busy) return
-          lastAgentId = chosen.id
-          onGo(chosen, kind === 'open' && chatId ? chatId : null)
-        }}>
-          <StableLabel label={kind === 'open' ? 'Open' : 'Make task'} pending={busy} pendingLabel={kind === 'open' ? 'Opening…' : 'Making…'} />
-        </NoticeButton>
-      </div>
-    </div>
+    <AgentPickerModal
+      open
+      title={title}
+      items={items}
+      selectedId={lastAgentId}
+      onClose={onClose}
+      emptyLabel={loading ? 'Loading your agents…' : 'None of your agents can take a message.'}
+      onSelect={(id) => {
+        const agent = agents.find((choice) => choice.id === id)
+        if (!agent) return
+        lastAgentId = agent.id
+        onPick(agent)
+      }}
+    />
   )
 }
 
-/** One textarea, its counter in a fixed slot, Send / Cancel. One `client_ref` per opened form. */
-function ReplyForm({ messageId, to, onSent, onCancel, onText }: { messageId: string; to: string; onSent: () => void; onCancel: () => void; onText: (hasText: boolean) => void }): React.JSX.Element {
+/** Write and send a reply: one textarea, its counter in a fixed slot. One `client_ref` per opened dialog, reused on every retry. */
+function ReplyDialog({ messageId, to, onSent, onClose }: { messageId: string; to: string; onSent: () => void; onClose: () => void }): React.JSX.Element {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // Made once per opened form and reused on every retry, so a retry that already reached Cinna is one message.
+  const textRef = useRef<HTMLTextAreaElement>(null)
+  // Made once per opened dialog and reused on every retry, so a retry that already reached Cinna is one message.
   const clientRef = useRef<string>(crypto.randomUUID())
   const length = [...text].length
   const over = length > REPLY_TEXT_MAX
@@ -226,45 +241,56 @@ function ReplyForm({ messageId, to, onSent, onCancel, onText }: { messageId: str
     setError(null)
     try {
       const result = await window.api.messages.reply({ messageId, text, clientRef: clientRef.current })
-      if (result.ok) onSent()
-      else setError(result.message)
+      if (result.ok) {
+        onSent()
+        return
+      }
+      setError(result.message)
     } catch (err) {
       setError(unwrapIpcError(err, 'The reply couldn’t be sent.'))
-    } finally {
-      setBusy(false)
     }
+    setBusy(false)
   }
   return (
-    <div data-testid="message-reply-form" className="mt-2">
-      <div className="mb-0.5 flex items-baseline justify-between">
-        <label htmlFor={`reply-${messageId}`} className={LINE}>Reply to {to}</label>
-        <span data-testid="message-reply-count" className={`tabular-nums text-[10px] ${over ? 'text-[var(--color-danger)]' : 'text-[var(--color-text-muted)]'}`}>
-          {length.toLocaleString('en-US')}/{REPLY_TEXT_MAX.toLocaleString('en-US')}
-        </span>
+    <DialogShell
+      title={`Reply to ${to}`}
+      pending={busy}
+      onDismiss={onClose}
+      initialFocusRef={textRef}
+      // Text in the field is the user's work: neither Escape nor a press outside discards it; its Cancel does.
+      dismissible={text.length === 0}
+      testId="message-reply-dialog"
+    >
+      <div>
+        <div className="mb-1 flex items-baseline justify-between gap-2">
+          <label htmlFor={`reply-${messageId}`} className={DIALOG_LABEL}>Message</label>
+          <span data-testid="message-reply-count" className={`tabular-nums text-[12px] ${over ? 'text-[var(--color-danger)]' : 'text-[var(--color-text-muted)]'}`}>
+            {length.toLocaleString('en-US')}/{REPLY_TEXT_MAX.toLocaleString('en-US')}
+          </span>
+        </div>
+        <textarea
+          ref={textRef}
+          id={`reply-${messageId}`}
+          data-testid="message-reply-text"
+          rows={6}
+          autoFocus
+          value={text}
+          disabled={busy}
+          onChange={(event) => setText(event.target.value)}
+          className={`w-full resize-y ${FIELD_BASE}`}
+        />
       </div>
-      <textarea
-        id={`reply-${messageId}`}
-        data-testid="message-reply-text"
-        rows={4}
-        autoFocus
-        value={text}
-        disabled={busy}
-        onChange={(event) => {
-          setText(event.target.value)
-          onText(event.target.value.length > 0)
-        }}
-        className={`${FIELD} resize-y`}
-      />
-      <div className="mt-1.5 flex items-center justify-end gap-1.5">
-        <NoticeButton data-testid="message-reply-cancel" aria-disabled={busy || undefined} onClick={() => { if (!busy) onCancel() }}>Cancel</NoticeButton>
-        <NoticeButton data-testid="message-reply-send" className="composer-notice-button-primary" aria-disabled={busy || !text.trim() || over} onClick={() => void send()}>
+      <DialogFooter error={error} errorTestId="message-reply-error">
+        <button type="button" data-testid="message-reply-cancel" className={CANCEL} disabled={busy} onClick={onClose}>Cancel</button>
+        <button type="button" data-testid="message-reply-send" className={PRIMARY} disabled={busy || !text.trim() || over} aria-busy={busy || undefined} onClick={() => void send()}>
           <StableLabel label="Send" pending={busy} pendingLabel="Sending…" />
-        </NoticeButton>
-      </div>
-      {error && <p role="alert" data-testid="message-reply-error" className="mt-1 text-[11px] text-[var(--color-danger)]">{error}</p>}
-    </div>
+        </button>
+      </DialogFooter>
+    </DialogShell>
   )
 }
+
+type Dialog = null | 'delegate' | 'task' | 'reply'
 
 export function InboxUserMessageCard({ message, now, onActed }: {
   message: UserMessage
@@ -275,11 +301,10 @@ export function InboxUserMessageCard({ message, now, onActed }: {
   const queryClient = useQueryClient()
   const openTask = useOpenTask()
   const menu = usePopover<HTMLButtonElement>('below-right')
-  const [panel, setPanel] = useState<Panel>(null)
+  const [dialog, setDialog] = useState<Dialog>(null)
+  const [muteConfirm, setMuteConfirm] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  /** The reply form holds text: nothing else on the card may close it (only its Cancel or a sent reply). */
-  const [replyDraft, setReplyDraft] = useState(false)
   /** What a step that leaves the message waiting did (Mute). */
   const [note, setNote] = useState<string | null>(null)
   const [settled, setSettled] = useState<{ text: string; taskId?: string; archived?: boolean } | null>(null)
@@ -298,6 +323,7 @@ export function InboxUserMessageCard({ message, now, onActed }: {
     if (busy) return
     setBusy(name)
     setError(null)
+    setNote(null)
     try {
       const result = await call()
       if (!result.ok) {
@@ -314,12 +340,62 @@ export function InboxUserMessageCard({ message, now, onActed }: {
     }
   }
 
-  const choose = (next: Panel): void => {
-    if (replyDraft) return
+  const closeDialog = useCallback(() => setDialog(null), [])
+
+  /** A menu item: the menu closes and the step starts; a busy card takes none. */
+  const pick = (step: () => void): void => {
+    menu.setOpen(false)
+    if (busy) return
     setError(null)
     setNote(null)
-    setPanel((current) => (current === next ? null : next))
+    step()
   }
+
+  const delegate = (agent: MessageAgentChoice): void => void run('delegate',
+    // Always a new chat: no chat id.
+    () => window.api.messages.openWithAgent({ messageId: message.id, agentId: agent.id }),
+    (result: OpenWithAgentResult) => {
+      setSettled({ text: `Delegated to ${agent.name}.` })
+      landInChat(result)
+    })
+
+  const makeTask = (agent: MessageAgentChoice): void => void run('task',
+    () => window.api.messages.makeTask({ messageId: message.id, agentId: agent.id }),
+    (result: { taskId: string | null }) => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      setSettled({
+        text: agent.kind === 'cloud'
+          ? `A Backlog task for ${agent.name} on Cinna; it runs once you confirm it there.`
+          : `A Backlog task for ${agent.name}; it runs once you approve it.`,
+        ...(result.taskId ? { taskId: result.taskId } : {})
+      })
+    })
+
+  const archive = (): void => void run('archive',
+    () => window.api.messages.archive(message.id, true), () => setSettled({ text: 'Archived.', archived: true }))
+
+  // The chevron's menu: the message's steps until it settles, then only Mute.
+  const steps = !settled
+  const menuShown = steps || message.sender !== null
+  // A step behind the chevron in flight: its spinner takes the chevron's place.
+  const menuBusy = busy === 'task' || busy === 'archive'
+
+  const chevron = (className: string): React.JSX.Element => (
+    <button
+      ref={menu.triggerRef}
+      type="button"
+      data-testid="message-more"
+      aria-haspopup="menu"
+      aria-expanded={menu.open}
+      aria-busy={menuBusy || undefined}
+      aria-label="More actions"
+      title="More actions"
+      onClick={() => menu.setOpen(!menu.open)}
+      className={className}
+    >
+      {menuBusy ? <Loader2 size={12} className="animate-spin" /> : <ChevronDown size={12} />}
+    </button>
+  )
 
   return (
     <article
@@ -333,143 +409,127 @@ export function InboxUserMessageCard({ message, now, onActed }: {
           <div className="text-[13px] font-medium text-[var(--color-text)] truncate" title={message.title}>{message.title}</div>
           <div className={`${LINE} truncate`}>{[sender, formatRelativeFromDate(new Date(message.createdAt), now)].join(' · ')}</div>
         </div>
-        {!senderGone && message.sender && (
-          <>
-            <button
-              ref={menu.triggerRef}
-              type="button"
-              data-testid="message-more"
-              aria-haspopup="menu"
-              aria-expanded={menu.open}
-              aria-label="More actions"
-              title="More actions"
-              aria-disabled={replyDraft || undefined}
-              onClick={() => { if (!replyDraft) menu.setOpen(!menu.open) }}
-              className="shrink-0 rounded-md p-1 text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)]"
-            >
-              <MoreHorizontal size={14} />
-            </button>
-            {menu.open && menu.style && createPortal(
-              <div ref={menu.popoverRef} role="menu" aria-label="Message actions" style={menu.style} className={MENU_SURFACE}>
-                <button type="button" role="menuitem" data-testid="message-mute" className={MENU_ITEM} onClick={() => {
-                  menu.setOpen(false)
-                  choose('mute')
-                }}>
-                  <BellOff size={12} />
-                  Mute {sender}
-                </button>
-              </div>,
-              document.body
-            )}
-          </>
-        )}
       </div>
       <ReplyOrigin message={message} />
       {message.summary && (
         <div className="mt-1.5 whitespace-pre-wrap break-words text-[12px] text-[var(--color-text)]">{message.summary}</div>
       )}
-      <MessageFileChips messageId={message.id} files={message.files} />
 
-      {settled ? (
-        <div data-testid="message-settled" className="mt-2 flex min-h-[26px] flex-wrap items-center gap-x-2 text-[11px] text-[var(--color-text-secondary)]">
-          <span>{settled.text}</span>
-          {settled.taskId && (
-            <button type="button" className={TEXT_ACTION} onClick={() => openTask(settled.taskId!)}>Open the task</button>
-          )}
-          {settled.archived && (
-            <button type="button" data-testid="message-undo-archive" className={TEXT_ACTION} onClick={() => void run('unarchive',
-              () => window.api.messages.archive(message.id, false), () => setSettled(null))}>
-              Undo
-            </button>
-          )}
-        </div>
-      ) : (
-        <>
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <NoticeButton data-testid="message-open-with-agent" className="composer-notice-button-primary" aria-disabled={replyDraft || undefined} aria-expanded={panel === 'open'} onClick={() => choose('open')}>
-              <Bot size={12} />
-              Open with agent…
-            </NoticeButton>
-            <NoticeButton data-testid="message-make-task" aria-disabled={replyDraft || undefined} aria-expanded={panel === 'task'} onClick={() => choose('task')}>
-              <ListTodo size={12} />
-              Make a task…
-            </NoticeButton>
-            <NoticeButton
-              data-testid="message-reply"
-              aria-expanded={panel === 'reply'}
-              aria-disabled={senderGone || replyDraft || undefined}
-              title={senderGone ? 'The person who sent this no longer has an account' : undefined}
-              onClick={() => { if (!senderGone) choose('reply') }}
-            >
-              <Reply size={12} />
-              Reply
-            </NoticeButton>
-            <NoticeButton data-testid="message-archive" title="Archive" aria-label="Archive" aria-busy={busy === 'archive' || undefined} aria-disabled={busy !== null || replyDraft || undefined}
-              onClick={() => { if (!replyDraft) void run('archive',
-                () => window.api.messages.archive(message.id, true), () => setSettled({ text: 'Archived.', archived: true })) }}>
-              {busy === 'archive' ? <Loader2 size={12} className="animate-spin" /> : <Archive size={12} />}
-            </NoticeButton>
-          </div>
+      <MessageFileChips messageId={message.id} files={message.files} onError={setError} />
 
-          {panel === 'open' && (
-            <AgentPicker kind="open" busy={busy === 'open'} onCancel={() => setPanel(null)} onGo={(agent, chatId) => void run('open',
-              () => window.api.messages.openWithAgent({ messageId: message.id, agentId: agent.id, ...(chatId ? { chatId } : {}) }),
-              (result: OpenWithAgentResult) => {
-                setSettled({ text: `Opened with ${agent.name}.` })
-                landInChat(result)
-              })} />
-          )}
-          {panel === 'task' && (
-            <AgentPicker kind="task" busy={busy === 'task'} onCancel={() => setPanel(null)} onGo={(agent) => void run('task',
-              () => window.api.messages.makeTask({ messageId: message.id, agentId: agent.id }),
-              (result: { taskId: string | null }) => {
-                void queryClient.invalidateQueries({ queryKey: ['tasks'] })
-                setSettled({
-                  text: agent.kind === 'cloud'
-                    ? `A Backlog task for ${agent.name} on Cinna; it runs once you confirm it there.`
-                    : `A Backlog task for ${agent.name}; it runs once you approve it.`,
-                  ...(result.taskId ? { taskId: result.taskId } : {})
-                })
-              })} />
-          )}
-          {panel === 'reply' && message.sender && (
-            <ReplyForm
-              messageId={message.id}
-              to={sender}
-              onText={setReplyDraft}
-              onCancel={() => {
-                setReplyDraft(false)
-                setPanel(null)
-              }}
-              onSent={() => {
-                setReplyDraft(false)
-                onActed(message)
-                setSettled({ text: `Reply sent to ${sender}.` })
-                void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
-              }}
-            />
-          )}
-          {panel === 'mute' && message.sender && (
-            <div data-testid="message-mute-confirm" className="mt-2 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--color-text-secondary)]">
-                Mute {sender}? Their messages will arrive archived, without a notification. They aren’t told.
-              </span>
-              <div className="flex items-center gap-1.5">
-                <NoticeButton data-testid="message-mute-cancel" aria-disabled={busy !== null} onClick={() => { if (busy === null) setPanel(null) }}>Cancel</NoticeButton>
-                <NoticeButton data-testid="message-mute-go" className="composer-notice-button-primary" aria-disabled={busy !== null} onClick={() => void run('mute',
-                  () => window.api.messages.mute(message.sender!.id, true),
-                  () => {
-                    setPanel(null)
-                    setNote(`Muted ${sender}. Their next messages arrive archived.`)
-                  })}>
-                  <StableLabel label="Mute" pending={busy === 'mute'} pendingLabel="Muting…" />
-                </NoticeButton>
-              </div>
+      {/*
+        One footer for idle and settled, the actions alone on it: the settled
+        sentence takes the split button's slot, right-anchored and growing
+        leftwards, so the card keeps its height.
+      */}
+      <div data-testid="message-footer" className="mt-2 flex min-h-[28px] items-stretch justify-end gap-2">
+          {settled ? (
+            <>
+            <div data-testid="message-settled" className="flex min-w-0 items-center justify-end gap-x-2 text-right text-[11px] text-[var(--color-text-secondary)]">
+              <span className="min-w-0 truncate" title={settled.text}>{settled.text}</span>
+              {settled.taskId && (
+                <button type="button" className={`${TEXT_ACTION} shrink-0`} onClick={() => openTask(settled.taskId!)}>Open the task</button>
+              )}
+              {settled.archived && (
+                <button type="button" data-testid="message-undo-archive" aria-disabled={busy !== null || undefined} className={`${TEXT_ACTION} shrink-0 aria-disabled:opacity-50`} onClick={() => { if (!busy) void run('unarchive',
+                  () => window.api.messages.archive(message.id, false), () => setSettled(null)) }}>
+                  Undo
+                </button>
+              )}
+            </div>
+            {menuShown && chevron(CHEVRON_ONLY)}
+            </>
+          ) : (
+            <div className={SPLIT_SHELL}>
+              <button
+                type="button"
+                data-testid="message-delegate"
+                aria-disabled={busy !== null || undefined}
+                aria-busy={busy === 'delegate' || undefined}
+                onClick={() => { if (!busy) pick(() => setDialog('delegate')) }}
+                className={SPLIT_MAIN}
+              >
+                <Bot size={13} />
+                <StableLabel label="Delegate" pending={busy === 'delegate'} pendingLabel="Delegating…" />
+              </button>
+              {chevron(SPLIT_CHEVRON)}
             </div>
           )}
-          {note && !error && <p data-testid="message-note" className="mt-1.5 text-[11px] text-[var(--color-text-secondary)]">{note}</p>}
-          {error && <p role="alert" data-testid="message-action-error" className="mt-1.5 text-[11px] text-[var(--color-danger)]">{error}</p>}
-        </>
+      </div>
+      {/* The split button's menu (its chevron half, or the chevron alone once settled). */}
+      {menu.open && menu.style && createPortal(
+        <div ref={menu.popoverRef} role="menu" aria-label="Message actions" style={menu.style} className={MENU_SURFACE}>
+          {steps && (
+            <>
+              <button type="button" role="menuitem" data-testid="message-menu-make-task" aria-disabled={busy !== null || undefined} className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`} onClick={() => pick(() => setDialog('task'))}>
+                <ListTodo size={12} />
+                Make a task
+              </button>
+              <button type="button" role="menuitem" data-testid="message-menu-archive" aria-disabled={busy !== null || undefined} className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`} onClick={() => pick(archive)}>
+                <Archive size={12} />
+                Archive
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="message-menu-reply"
+                aria-disabled={senderGone || busy !== null || undefined}
+                title={senderGone ? 'The person who sent this no longer has an account' : undefined}
+                className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`}
+                onClick={() => { if (!senderGone && !busy) pick(() => setDialog('reply')) }}
+              >
+                <Reply size={12} />
+                Reply
+              </button>
+            </>
+          )}
+          {message.sender && (
+            <>
+              {steps && <div role="separator" className={SEPARATOR} />}
+              <button type="button" role="menuitem" data-testid="message-mute" aria-disabled={busy !== null || undefined} className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`} onClick={() => pick(() => setMuteConfirm(true))}>
+                <BellOff size={12} />
+                Mute {sender}
+              </button>
+            </>
+          )}
+        </div>,
+        document.body
+      )}
+      {muteConfirm && message.sender && (
+        <div data-testid="message-mute-confirm" className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-[var(--color-text-secondary)]">
+            Mute {sender}? Their messages will arrive archived, without a notification. They aren’t told.
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button type="button" data-testid="message-mute-cancel" className={HEADER_BUTTON} aria-disabled={busy !== null || undefined} onClick={() => { if (busy === null) setMuteConfirm(false) }}>Cancel</button>
+            <button type="button" data-testid="message-mute-go" className={HEADER_PRIMARY} aria-disabled={busy !== null || undefined} onClick={() => void run('mute',
+              () => window.api.messages.mute(message.sender!.id, true),
+              () => {
+                setMuteConfirm(false)
+                setNote(`Muted ${sender}. Their next messages arrive archived.`)
+              })}>
+              <StableLabel label="Mute" pending={busy === 'mute'} pendingLabel="Muting…" />
+            </button>
+          </div>
+        </div>
+      )}
+      {note && !error && <p data-testid="message-note" className="mt-1.5 text-[11px] text-[var(--color-text-secondary)]">{note}</p>}
+      {error && <p role="alert" data-testid="message-action-error" className="mt-1.5 text-[11px] text-[var(--color-danger)]">{error}</p>}
+
+      {dialog === 'delegate' && <MessageAgentPicker title="Delegate to an agent" onClose={closeDialog} onPick={delegate} />}
+      {dialog === 'task' && <MessageAgentPicker title="Make a task for an agent" onClose={closeDialog} onPick={makeTask} />}
+      {dialog === 'reply' && message.sender && (
+        <ReplyDialog
+          messageId={message.id}
+          to={sender}
+          onClose={closeDialog}
+          onSent={() => {
+            setDialog(null)
+            onActed(message)
+            setSettled({ text: `Reply sent to ${sender}.` })
+            void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
+          }}
+        />
       )}
     </article>
   )

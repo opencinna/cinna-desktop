@@ -342,7 +342,7 @@ function useCachedChatAgentId(chatId: string | null): string | null | undefined 
  */
 export function FilePreviewModal(): React.JSX.Element | null {
   const live = useFilePreviewStore()
-  const { close, openAgentFileExternally, revealAgentFile, openInBrowser, runAgentFile, downloadAgentFile, reloadAgentFile } = live
+  const { close, openAgentFileExternally, revealAgentFile, openInBrowser, runAgentFile, downloadAgentFile, downloadMessageFile, reloadAgentFile } = live
   // While the ⋯ menu is open it shows a Download refusal itself, under the item.
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false)
   const activeChatId = useChatStore((s) => s.activeChatId)
@@ -434,7 +434,9 @@ export function FilePreviewModal(): React.JSX.Element | null {
       ? `attachment:${target.attachment.id}`
       : target.type === 'path'
         ? `path:${target.path}`
-        : `agent-file:${target.agentId}:${target.ref.path}`
+        : target.type === 'messageFile'
+          ? `message-file:${target.holder}:${target.id}:${target.fileId}`
+          : `agent-file:${target.agentId}:${target.ref.path}`
   const canFillWindow = error === null && !notice
   const fill = usePreviewFullWindow(canFillWindow)
   const fullWindow = fill.on
@@ -640,11 +642,13 @@ export function FilePreviewModal(): React.JSX.Element | null {
   if (!target) return null
   const agentFile = target.type === 'agentFile' ? target : null
   const attachmentTarget = target.type === 'attachment' ? target.attachment : null
+  // A file of a person's message, read from core: it renders as an attachment and downloads through `messages.saveFile`.
+  const messageFile = target.type === 'messageFile' ? target : null
   // A file still in the composer is the user's own and not sent yet: no Download.
-  const downloadable = attachmentTarget !== null && !(target.type === 'attachment' && target.composer)
+  const downloadable = (attachmentTarget !== null && !(target.type === 'attachment' && target.composer)) || messageFile !== null
   const filename = agentFile
     ? agentFileName(agentFile.ref.path)
-    : target.type === 'path'
+    : target.type === 'path' || target.type === 'messageFile'
       ? target.filename
       : (attachmentTarget?.filename ?? '')
   // What the file's source lets the preview offer (main refuses the rest).
@@ -680,7 +684,8 @@ export function FilePreviewModal(): React.JSX.Element | null {
   // A composer file not sent yet has no preview frame to serve it: its HTML
   // shows as source (see PreviewBody).
   // A source that cannot serve the frame (a vault's file) shows the HTML as source.
-  const html = kind === 'html' && target.type !== 'path' && refActions?.openInBrowser !== false
+  // A message file has no frame to serve it either: its HTML shows as source.
+  const html = kind === 'html' && target.type !== 'path' && target.type !== 'messageFile' && refActions?.openInBrowser !== false
   const imageShown = kind === 'image' && image !== null && !isLoading && bodyError === null
   // The page fills a fixed-height body, so the card never resizes as the frame loads.
   const htmlRendered = html && htmlView === 'rendered' && !isLoading && bodyError === null && !notice
@@ -970,6 +975,20 @@ export function FilePreviewModal(): React.JSX.Element | null {
                 )}
               </button>
             )}
+            {messageFile && (
+              <button
+                type="button"
+                data-testid="preview-message-file-download"
+                onClick={() => void downloadMessageFile()}
+                disabled={pendingAction !== null}
+                className={MODAL_HEADER_ICON + ` text-[var(--color-text-muted)]
+                  hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)] disabled:opacity-50`}
+                title={`Download ${messageFile.filename}`}
+                aria-label={`Download ${messageFile.filename}`}
+              >
+                {pendingAction === 'download' ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+              </button>
+            )}
             <button
               type="button"
               onClick={close}
@@ -1164,9 +1183,13 @@ function ImagePreview({
   alt: string
   fullWindow: boolean
 }): React.JSX.Element {
+  // A data URL that decoded in the store can still fail to paint; say so instead of leaving an empty body.
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null)
+  if (brokenUrl === image.url) return <div className="text-xs text-[var(--color-danger)]">The image could not be shown.</div>
   return (
     <img
       data-testid="image-preview"
+      onError={() => setBrokenUrl(image.url)}
       src={image.url}
       alt={alt}
       width={image.width || undefined}

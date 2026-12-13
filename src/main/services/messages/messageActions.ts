@@ -25,6 +25,7 @@ import {
   MESSAGE_LIMITS,
   type MessageActionOutcome,
   type MessageAgentChoice,
+  type MessageFilePreview,
   type OpenWithAgentResult,
   type UserMessage,
   type UserMessageFull,
@@ -32,6 +33,14 @@ import {
   type UserMessagePerson,
   type UserMessagesHistory
 } from '../../../shared/messages'
+import {
+  IMAGE_TOO_LARGE_ERROR,
+  MAX_IMAGE_PREVIEW_BYTES,
+  MAX_PREVIEW_BYTES,
+  decodePreviewText,
+  previewKindFor,
+  sniffPreviewImageMime
+} from '../../../shared/filePreview'
 import { MESSAGES_PATH, messageMultipart, messageSendError, SEND_REAUTH, SEND_UNREACHABLE, type MessagePayload } from './messageSend'
 import { DRAFT_ID, draftPath } from './messageDrafts'
 import { originSessionOf, userMessageOf, type MessageSync } from './messageSync'
@@ -303,6 +312,34 @@ export function createMessageActions(deps: MessageActionsDeps) {
     } catch (error) {
       return { ok: false, message: error instanceof Error && error.message ? `The file couldn’t be saved: ${error.message}` : 'The file couldn’t be saved.' }
     }
+  }
+
+  /**
+   * One file of a message or draft for the in-app preview: its text (cut at
+   * `MAX_PREVIEW_BYTES`), or an image as a `data:` URL, refused rather than cut
+   * over `MAX_IMAGE_PREVIEW_BYTES`. `value` carries the file's `name` and
+   * `mimeType`, which decide text or image; a type with no preview is refused.
+   */
+  async function readPreview(profile: string, path: string, value: Record<string, unknown>, gone: string): Promise<MessageActionOutcome<MessageFilePreview>> {
+    const name = typeof value.name === 'string' ? value.name : ''
+    const kind = previewKindFor(name, typeof value.mimeType === 'string' ? value.mimeType : undefined)
+    if (!kind) return { ok: false, message: 'This file has no preview; download it instead.' }
+    const image = kind === 'image'
+    let got: CinnaBytesResult
+    try {
+      got = await deps.bytes(profile, path, image ? MAX_IMAGE_PREVIEW_BYTES : MESSAGE_LIMITS.fileBytes)
+    } catch (error) {
+      return { ok: false, message: error instanceof CinnaApiError && error.status === 404 ? gone : failure(error) }
+    }
+    if (image) {
+      if (!got.ok || got.bytes.length > MAX_IMAGE_PREVIEW_BYTES) return { ok: false, message: IMAGE_TOO_LARGE_ERROR }
+      const mimeType = sniffPreviewImageMime(got.bytes)
+      if (!mimeType) return { ok: false, message: 'This file is not an image the preview can show.' }
+      return { ok: true, kind: 'image', dataUrl: `data:${mimeType};base64,${got.bytes.toString('base64')}`, mimeType }
+    }
+    if (!got.ok) return { ok: false, message: 'That file is larger than Cinna allows.' }
+    const truncated = got.bytes.length > MAX_PREVIEW_BYTES
+    return { ok: true, kind: 'text', text: decodePreviewText(truncated ? got.bytes.subarray(0, MAX_PREVIEW_BYTES) : got.bytes, truncated), truncated }
   }
 
   /**
@@ -677,6 +714,35 @@ export function createMessageActions(deps: MessageActionsDeps) {
       const fileId = typeof value.fileId === 'string' && value.fileId.length <= 100 ? value.fileId : ''
       if (!fileId) return { ok: false, message: FILE_GONE }
       return downloadAndSave(profile, `${messagePath(checked.id)}/files/${encodeURIComponent(fileId)}`, value.name)
+    },
+
+    /**
+     * A file chip's in-app preview: the file downloaded as {@link saveFile}
+     * downloads it, then its UTF-8 text (cut at `MAX_PREVIEW_BYTES`, said by
+     * `truncated`), or for an image a `data:` URL, refused rather than cut over
+     * `MAX_IMAGE_PREVIEW_BYTES`. Which of the two follows from the name and
+     * type, as the renderer decides it; a type with no preview is refused.
+     */
+    async readFilePreview(profile: string, input: unknown): Promise<MessageActionOutcome<MessageFilePreview>> {
+      const value = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+      const checked = received(profile, value.messageId)
+      if (!checked.ok) return checked
+      const fileId = typeof value.fileId === 'string' && value.fileId.length <= 100 ? value.fileId : ''
+      if (!fileId) return { ok: false, message: FILE_GONE }
+      return readPreview(profile, `${messagePath(checked.id)}/files/${encodeURIComponent(fileId)}`, value, GONE)
+    },
+
+    /**
+     * A draft file's in-app preview (`messages >= 2`), as {@link readFilePreview}
+     * reads a message's: the file {@link saveDraftFile} saves, as text or an image.
+     */
+    async readDraftFilePreview(profile: string, input: unknown): Promise<MessageActionOutcome<MessageFilePreview>> {
+      const value = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+      if (!stepTwo(profile)) return { ok: false, message: UNSUPPORTED }
+      const { draftId, fileId } = value
+      if (typeof draftId !== 'string' || !DRAFT_ID.test(draftId)) return { ok: false, message: GONE }
+      if (typeof fileId !== 'string' || !DRAFT_ID.test(fileId)) return { ok: false, message: FILE_GONE }
+      return readPreview(profile, `${draftPath(draftId)}/files/${encodeURIComponent(fileId)}`, value, FILE_GONE)
     },
 
     /** A file of a draft still on core, so its owner can open it before Send (`messages >= 2`). */

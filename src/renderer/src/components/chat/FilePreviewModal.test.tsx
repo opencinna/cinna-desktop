@@ -1594,3 +1594,38 @@ describe('FilePreviewModal: Copy content in the header', () => {
     expect(screen.queryByRole('button', { name: /Copy content/ })).toBeNull()
   })
 })
+
+describe('a file of a person’s message', () => {
+  const target = { type: 'messageFile' as const, holder: 'message' as const, id: 'm1', fileId: 'f1', filename: 'page.html', mimeType: 'text/html' }
+
+  it('shows like an attachment, its HTML as source, with a Download that saves it through messages', () => {
+    render(<FilePreviewModal />)
+    open({ target, kind: 'html', text: '<p>hi</p>', isLoading: false })
+    expect(screen.getByText('page.html')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /in browser/ })).toBeNull()
+    const real = useFilePreviewStore.getState().downloadMessageFile
+    const download = vi.fn(async () => {})
+    act(() => useFilePreviewStore.setState({ downloadMessageFile: download }))
+    fireEvent.click(screen.getByRole('button', { name: 'Download page.html' }))
+    expect(download).toHaveBeenCalledTimes(1)
+    act(() => useFilePreviewStore.setState({ downloadMessageFile: real }))
+    act(() => useFilePreviewStore.setState({ actionError: { action: 'download', code: null, reason: 'This message is no longer on Cinna.' } }))
+    expect(screen.getByText('This message is no longer on Cinna.')).toBeTruthy()
+  })
+})
+
+describe('an image that fails to paint', () => {
+  it('says so instead of leaving an empty body', () => {
+    render(<FilePreviewModal />)
+    open({
+      target: { type: 'messageFile' as const, holder: 'message' as const, id: 'm1', fileId: 'f1', filename: 'bad.png', mimeType: 'image/png' },
+      kind: 'image',
+      image: { url: 'data:image/png;base64,AAAA', width: 10, height: 10 },
+      isLoading: false
+    })
+    const img = screen.getByTestId('image-preview')
+    fireEvent.error(img)
+    expect(screen.queryByTestId('image-preview')).toBeNull()
+    expect(screen.getByText('The image could not be shown.')).toBeTruthy()
+  })
+})

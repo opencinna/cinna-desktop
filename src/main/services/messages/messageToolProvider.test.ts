@@ -127,6 +127,8 @@ describe('messages_send: the approval (D2)', () => {
     const { result, runEvents } = call(ctx.provider, message)
     const summary = await opened(ctx)
     expect(summary).toMatchObject({ recipient: ann, title: 'Q3 handover', body: '## Goal\nFinish Q3.', files: [{ path: 'reports/q3.md', size: 4 }, { path: 'notes.txt', size: 5 }], busy: false, error: null })
+    // The card previews a file through the agent-file preview, which takes the absolute path inside the folder.
+    expect(summary.files.map((file) => file.absPath)).toEqual([join(agentDir, 'reports/q3.md'), join(agentDir, 'notes.txt')])
     expect(ctx.approvals.list('p1', 'chat-1')).toHaveLength(1)
     expect(runEvents[0]).toMatchObject({ type: 'needs_input', requestId: 'msg_tc1', resume: 'reply', request: { kind: 'question' } })
     expect(ctx.posts).toEqual([])

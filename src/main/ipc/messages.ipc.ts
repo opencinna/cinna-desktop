@@ -5,6 +5,7 @@ import { messageActions, messageDrafts, messageSync } from '../services/messages
 import type {
   MessageActionOutcome,
   MessageAgentChoice,
+  MessageFilePreview,
   OpenWithAgentResult,
   UserMessageFull,
   UserMessagesHistory,
@@ -119,6 +120,12 @@ export function registerMessageHandlers(): void {
     return messageActions.saveFile(getProfileScopeUserId(), input)
   })
 
+  /** A file chip's in-app preview: its text, or an image as a `data:` URL; refusals as data. */
+  ipcHandle('messages:read-file-preview', (_event, input: unknown): Promise<MessageActionOutcome<MessageFilePreview>> => {
+    userActivation.requireActivated()
+    return messageActions.readFilePreview(getProfileScopeUserId(), input)
+  })
+
   // ---- Step 2: drafts a cloud agent or the CLI prepared on core (gated on `messages >= 2` in the service). ----
 
   /** One draft with its body and, while pending, the people matching `to`. */
@@ -137,6 +144,12 @@ export function registerMessageHandlers(): void {
   ipcHandle('messages:draft-send', (_event, input?: { draftId?: unknown; edits?: unknown }): Promise<MessageDraftOutcome> => {
     userActivation.requireActivated()
     return messageDrafts.send(getProfileScopeUserId(), input?.draftId, input?.edits)
+  })
+
+  /** A draft file's in-app preview: its text, or an image as a `data:` URL; refusals as data. */
+  ipcHandle('messages:read-draft-file-preview', (_event, input: unknown): Promise<MessageActionOutcome<MessageFilePreview>> => {
+    userActivation.requireActivated()
+    return messageActions.readDraftFilePreview(getProfileScopeUserId(), input)
   })
 
   /** A draft's file, saved where the owner chooses, to be looked at before Send. */

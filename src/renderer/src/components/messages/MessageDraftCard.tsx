@@ -4,7 +4,9 @@ import { CircleSlash, Clock, Send } from 'lucide-react'
 import { MessageComposeCard, type MessageComposeEdits } from './MessageComposeCard'
 import { messageDraftKey, useMessageDraft, useMessagesSupport } from '../../hooks/useMessages'
 import { INBOX_QUERY_KEY } from '../../hooks/useInbox'
+import { useFilePreviewStore } from '../../stores/filePreview.store'
 import { unwrapIpcError } from '../../utils/ipcError'
+import { previewKindFor } from '../../../../shared/filePreview'
 import {
   draftStatusLine,
   draftsSupported,
@@ -21,7 +23,8 @@ const MUTED = 'text-[var(--color-text-muted)]'
  * owner (user messages step 2, D-c/D-d): the same card as an agent's
  * `messages_send` ({@link MessageComposeCard}) — recipient (a picker while
  * `to` matched several people or nobody), title, summary, brief, files
- * (removable in Edit), Don't send / Edit / Send. Core holds the draft; a
+ * (removable in Edit; a row previews the file or saves it, the right-click
+ * menu downloads it), Don't send / Edit / Send. Core holds the draft; a
  * pick is saved there at once so every surface sees it.
  *
  * Settled (sent, declined, expired): one quiet line instead of the card.
@@ -156,10 +159,20 @@ export function MessageDraftCard({ draftId, compact, fallback, onActed, heading,
       .finally(() => setPicking((n) => n - 1))
   }
 
-  const onOpenFile = async (key: string): Promise<string | null> => {
+  const onDownloadFile = async (key: string): Promise<string | null> => {
     const name = draft.files.find((file) => file.id === key)?.name ?? 'file'
     const result = await window.api.messages.saveDraftFile({ draftId, fileId: key, name })
     return result.ok ? null : result.message
+  }
+
+  // The preview's own failures (core refused, too large) show in it, as for a received message's file.
+  const onPreviewFile = async (key: string): Promise<string | null> => {
+    const file = draft.files.find((entry) => entry.id === key)
+    if (!file) return 'That file is no longer on Cinna.'
+    const kind = previewKindFor(file.name, file.mimeType || undefined)
+    if (!kind) return onDownloadFile(key)
+    await useFilePreviewStore.getState().openMessageFilePreview({ holder: 'draft', id: draftId, fileId: file.id, filename: file.name, mimeType: file.mimeType }, kind)
+    return null
   }
 
   const recipientNote = draft.recipientState === 'ambiguous'
@@ -184,7 +197,7 @@ export function MessageDraftCard({ draftId, compact, fallback, onActed, heading,
         title: draft.title,
         summary: draft.summary,
         body: draft.body,
-        files: draft.files.map((file) => ({ key: file.id, label: file.name, size: file.size })),
+        files: draft.files.map((file) => ({ key: file.id, label: file.name, size: file.size, ...(file.mimeType ? { mimeType: file.mimeType } : {}) })),
         replyTo: draft.replyTo,
         busy: false,
         holding: picking > 0,
@@ -192,7 +205,8 @@ export function MessageDraftCard({ draftId, compact, fallback, onActed, heading,
       }}
       onAnswer={onAnswer}
       onPickRecipient={onPickRecipient}
-      onOpenFile={onOpenFile}
+      onPreviewFile={onPreviewFile}
+      onDownloadFile={onDownloadFile}
       rootProps={{ 'data-testid': 'message-draft-card', 'data-message-draft': draftId }}
     />
   )

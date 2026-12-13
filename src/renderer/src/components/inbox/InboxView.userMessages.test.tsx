@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InboxSnapshot } from '../../../../shared/inbox'
@@ -26,7 +26,8 @@ const api = {
   })),
   makeTask: vi.fn(async (_input: unknown) => ({ ok: true as const, taskId: 'task-1' })),
   reply: vi.fn(async (_input: { clientRef: string }): Promise<{ ok: true } | { ok: false; message: string }> => ({ ok: true })),
-  saveFile: vi.fn(async () => ({ ok: true as const, saved: true })),
+  saveFile: vi.fn(async (_input: unknown) => ({ ok: true as const, saved: true })),
+  readFilePreview: vi.fn(async (_input: unknown) => ({ ok: true as const, kind: 'text' as const, text: '# Plan', truncated: false })),
   history: vi.fn(async () => ({
     messages: [
       { ...message('h1'), title: 'Old handover', handledAt: '2026-12-10T10:00:00Z', readAt: '2026-12-10T10:00:00Z' },
@@ -78,6 +79,7 @@ const { useAuthStore } = await import('../../stores/auth.store')
 const { useMessagesSupportStore } = await import('../../hooks/useMessages')
 const { inboxWaitingCount } = await import('../../hooks/useInbox')
 const { composerDraftKey, useComposerDraftStore } = await import('../../stores/composerDraft.store')
+const { useFilePreviewStore } = await import('../../stores/filePreview.store')
 
 const snapshot = (userMessages: UserMessage[]): InboxSnapshot =>
   ({ entries: [], unreadable: [], dispatch: [], updates: [], disconnected: [], github: [], credentialsLocked: [], userMessages })
@@ -120,36 +122,83 @@ describe('a waiting message in the Inbox', () => {
     expect(inboxWaitingCount(snapshot([message('a'), message('b')]))).toBe(2)
   })
 
-  it('Open with agent… fills the chosen chat’s composer with the attachments and prefill, opens the chat, and sends nothing', async () => {
+  async function openMenu(el: HTMLElement): Promise<HTMLElement> {
+    fireEvent.click(within(el).getByTestId('message-more'))
+    return screen.findByRole('menu', { name: 'Message actions' })
+  }
+
+  async function pickAgent(title: string, name: string): Promise<void> {
+    const dialog = await screen.findByRole('dialog', { name: title })
+    fireEvent.click(await within(dialog).findByRole('button', { name: new RegExp(`^${name}`) }))
+  }
+
+  it('Delegate picks an agent in the agent picker and opens the message with it in a new chat: composer filled, nothing sent', async () => {
     listMock.mockResolvedValue(snapshot([message('m1')]))
     render(createElement(InboxView), { wrapper })
     const el = await card()
-    fireEvent.click(within(el).getByTestId('message-open-with-agent'))
-    const chat = await within(el).findByTestId('message-chat-select')
-    fireEvent.change(chat, { target: { value: 'chat-old' } })
-    fireEvent.click(within(el).getByTestId('message-open-go'))
-    await waitFor(() => expect(api.openWithAgent).toHaveBeenCalledWith({ messageId: 'm1', agentId: 'folder:builder', chatId: 'chat-old' }))
+    // The card body's one button besides the file chips and the chevron.
+    expect(within(el).queryByTestId('message-open-with-agent')).toBeNull()
+    expect(within(el).queryByTestId('message-archive')).toBeNull()
+    fireEvent.click(within(el).getByTestId('message-delegate'))
+    await pickAgent('Delegate to an agent', 'Builder')
+    // Mutation: pass a chat id from the picker → the call carries one.
+    await waitFor(() => expect(api.openWithAgent).toHaveBeenCalledWith({ messageId: 'm1', agentId: 'folder:builder' }))
+    expect(screen.queryByRole('dialog', { name: 'Delegate to an agent' })).toBeNull()
     await waitFor(() => expect(useChatStore.getState().activeChatId).toBe('chat-old'))
     expect(useUIStore.getState().activeView).toBe('chat')
     const draft = useComposerDraftStore.getState().drafts[composerDraftKey('p1', 'chat:chat-old')]
     expect(draft.text).toBe('Read the message from Ann Lee in message.md and tell me how you’d take it from here.')
     expect(draft.files.attachments.map((a) => a.filename)).toEqual(['message.md'])
     expect(draft.sending).toBe(false)
+    expect((await within(el).findByTestId('message-settled')).textContent).toContain('Delegated to Builder.')
+    expect(within(el).queryByTestId('message-delegate')).toBeNull()
   })
 
-  it('Make a task… creates it for the chosen agent and says it waits for approval', async () => {
+  it('Delegate fills the new chat’s composer but does not navigate when the user has left the Inbox meanwhile', async () => {
+    let resolveOpen!: (value: never) => void
+    api.openWithAgent.mockImplementationOnce(() => new Promise((resolve) => { resolveOpen = resolve as never }))
     listMock.mockResolvedValue(snapshot([message('m1')]))
     render(createElement(InboxView), { wrapper })
     const el = await card()
-    fireEvent.click(within(el).getByTestId('message-make-task'))
-    const agent = await within(el).findByTestId('message-agent-select')
-    fireEvent.change(agent, { target: { value: 'folder:writer' } })
-    fireEvent.click(within(el).getByTestId('message-task-go'))
+    fireEvent.click(within(el).getByTestId('message-delegate'))
+    await pickAgent('Delegate to an agent', 'Builder')
+    await waitFor(() => expect(api.openWithAgent).toHaveBeenCalled())
+    act(() => useUIStore.setState({ activeView: 'tasks' } as never))
+    await act(async () => {
+      resolveOpen({ ok: true, chatId: 'chat-away', prefill: 'Read it.', attachments: [] } as never)
+    })
+    // Mutation: navigate unconditionally → the view flips to chat.
+    expect(useUIStore.getState().activeView).toBe('tasks')
+    expect(useChatStore.getState().activeChatId).not.toBe('chat-away')
+    expect(useComposerDraftStore.getState().drafts[composerDraftKey('p1', 'chat:chat-away')].text).toBe('Read it.')
+  })
+
+  it('a refused Delegate says why under the footer and closes nothing', async () => {
+    api.openWithAgent.mockResolvedValueOnce({ ok: false, message: 'This message is no longer on Cinna.' } as never)
+    listMock.mockResolvedValue(snapshot([message('m1')]))
+    render(createElement(InboxView), { wrapper })
+    const el = await card()
+    fireEvent.click(within(el).getByTestId('message-delegate'))
+    await pickAgent('Delegate to an agent', 'Writer')
+    expect((await within(el).findByTestId('message-action-error')).textContent).toBe('This message is no longer on Cinna.')
+    expect(within(el).getByTestId('message-delegate')).toBeTruthy()
+    expect(within(el).queryByTestId('message-settled')).toBeNull()
+  })
+
+  it('Make a task, from the chevron, creates it for the agent picked and says it waits for approval', async () => {
+    listMock.mockResolvedValue(snapshot([message('m1')]))
+    render(createElement(InboxView), { wrapper })
+    const el = await card()
+    const menu = await openMenu(el)
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Make a task', 'Archive', 'Reply', 'Mute Ann Lee'])
+    expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(1)
+    fireEvent.click(within(menu).getByTestId('message-menu-make-task'))
+    await pickAgent('Make a task for an agent', 'Writer')
     await waitFor(() => expect(api.makeTask).toHaveBeenCalledWith({ messageId: 'm1', agentId: 'folder:writer' }))
     expect((await within(el).findByTestId('message-settled')).textContent).toContain('A Backlog task for Writer; it runs once you approve it.')
   })
 
-  it('step 2: lists cloud agents apart from folder ones and opens into a cloud chat with cinna attachments, unsent', async () => {
+  it('step 2: the picker lists cloud agents apart from folder ones and opens into a cloud chat with cinna attachments, unsent', async () => {
     api.agents.mockResolvedValueOnce([
       { id: 'folder:builder', name: 'Builder', chats: [] },
       { id: 'row-c', name: 'Cloud Desk', kind: 'cloud', chats: [] } as never
@@ -161,12 +210,12 @@ describe('a waiting message in the Inbox', () => {
     listMock.mockResolvedValue(snapshot([message('m1')]))
     render(createElement(InboxView), { wrapper })
     const el = await card()
-    fireEvent.click(within(el).getByTestId('message-open-with-agent'))
-    const select = await within(el).findByTestId('message-agent-select')
-    expect([...select.querySelectorAll('optgroup')].map((group) => group.getAttribute('label'))).toEqual(['On this computer', 'On Cinna'])
-    expect(within(select).getByText('Cloud Desk (cloud)')).toBeTruthy()
-    fireEvent.change(select, { target: { value: 'row-c' } })
-    fireEvent.click(within(el).getByTestId('message-open-go'))
+    fireEvent.click(within(el).getByTestId('message-delegate'))
+    const dialog = await screen.findByRole('dialog', { name: 'Delegate to an agent' })
+    await within(dialog).findByText('On Cinna')
+    expect(within(dialog).getByText('On this computer')).toBeTruthy()
+    expect(within(within(dialog).getByRole('button', { name: /^Cloud Desk/ })).getByText('Cinna')).toBeTruthy()
+    await pickAgent('Delegate to an agent', 'Cloud Desk')
     await waitFor(() => expect(api.openWithAgent).toHaveBeenCalledWith({ messageId: 'm1', agentId: 'row-c' }))
     await waitFor(() => expect(useChatStore.getState().activeChatId).toBe('chat-cloud'))
     const draft = useComposerDraftStore.getState().drafts[composerDraftKey('p1', 'chat:chat-cloud')]
@@ -180,77 +229,107 @@ describe('a waiting message in the Inbox', () => {
     listMock.mockResolvedValue(snapshot([message('m1')]))
     render(createElement(InboxView), { wrapper })
     const el = await card()
-    fireEvent.click(within(el).getByTestId('message-make-task'))
-    await within(el).findByTestId('message-agent-select')
-    fireEvent.click(within(el).getByTestId('message-task-go'))
+    fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-make-task'))
+    await pickAgent('Make a task for an agent', 'Cloud Desk')
     await waitFor(() => expect(api.makeTask).toHaveBeenCalledWith({ messageId: 'm1', agentId: 'row-c' }))
     const settled = await within(el).findByTestId('message-settled')
     expect(settled.textContent).toContain('A Backlog task for Cloud Desk on Cinna; it runs once you confirm it there.')
     expect(within(el).queryByText('Open the task')).toBeNull()
   })
 
-  it('Reply sends with one client_ref per form, reused on a retry, and keeps a refusal on the card', async () => {
+  it('Reply opens a dialog that sends with one client_ref, reused on a retry, and keeps a refusal inside it', async () => {
     listMock.mockResolvedValue(snapshot([message('m1')]))
     api.reply.mockResolvedValueOnce({ ok: false, message: 'Too many messages this hour; try again later.' })
     render(createElement(InboxView), { wrapper })
     const el = await card()
-    fireEvent.click(within(el).getByTestId('message-reply'))
-    const text = within(el).getByTestId('message-reply-text')
-    expect(within(el).getByTestId('message-reply-count').textContent).toBe('0/20,000')
+    fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-reply'))
+    const dialog = await screen.findByTestId('message-reply-dialog')
+    expect(dialog.getAttribute('aria-label')).toBe('Reply to Ann Lee')
+    const text = within(dialog).getByTestId('message-reply-text')
+    await waitFor(() => expect(document.activeElement).toBe(text))
+    expect(within(dialog).getByTestId('message-reply-count').textContent).toBe('0/20,000')
+    expect((within(dialog).getByTestId('message-reply-send') as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(text, { target: { value: 'On it.' } })
-    expect(within(el).getByTestId('message-reply-count').textContent).toBe('6/20,000')
-    fireEvent.click(within(el).getByTestId('message-reply-send'))
-    expect((await within(el).findByTestId('message-reply-error')).textContent).toBe('Too many messages this hour; try again later.')
-    fireEvent.click(within(el).getByTestId('message-reply-send'))
+    expect(within(dialog).getByTestId('message-reply-count').textContent).toBe('6/20,000')
+    fireEvent.click(within(dialog).getByTestId('message-reply-send'))
+    expect((await within(dialog).findByTestId('message-reply-error')).textContent).toBe('Too many messages this hour; try again later.')
+    expect(screen.getByTestId('message-reply-dialog')).toBe(dialog)
+    fireEvent.click(within(dialog).getByTestId('message-reply-send'))
     await waitFor(() => expect(api.reply).toHaveBeenCalledTimes(2))
     const [first, second] = api.reply.mock.calls.map(([input]) => input as { messageId: string; text: string; clientRef: string })
     expect(first).toMatchObject({ messageId: 'm1', text: 'On it.' })
     expect(second.clientRef).toBe(first.clientRef)
     expect((await within(el).findByTestId('message-settled')).textContent).toContain('Reply sent to Ann Lee.')
+    expect(screen.queryByTestId('message-reply-dialog')).toBeNull()
   })
 
-  it('while the reply holds text the other triggers are disabled and only its Cancel closes it', async () => {
+  it('Send is disabled over the limit', async () => {
     listMock.mockResolvedValue(snapshot([message('m1')]))
     render(createElement(InboxView), { wrapper })
     const el = await card()
-    fireEvent.click(within(el).getByTestId('message-reply'))
-    fireEvent.change(within(el).getByTestId('message-reply-text'), { target: { value: 'draft' } })
-    for (const id of ['message-open-with-agent', 'message-make-task', 'message-more', 'message-reply', 'message-archive']) {
-      expect(within(el).getByTestId(id).getAttribute('aria-disabled')).toBe('true')
-    }
-    fireEvent.click(within(el).getByTestId('message-reply'))
-    fireEvent.click(within(el).getByTestId('message-make-task'))
-    expect(within(el).getByTestId('message-reply-form')).toBeTruthy()
-    expect(api.archive).not.toHaveBeenCalled()
-    fireEvent.click(within(el).getByTestId('message-reply-cancel'))
-    expect(within(el).queryByTestId('message-reply-form')).toBeNull()
-    expect(within(el).getByTestId('message-make-task').getAttribute('aria-disabled')).toBeNull()
+    fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-reply'))
+    const dialog = await screen.findByTestId('message-reply-dialog')
+    fireEvent.change(within(dialog).getByTestId('message-reply-text'), { target: { value: 'x'.repeat(20_001) } })
+    expect((within(dialog).getByTestId('message-reply-send') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('Archive archives it and offers Undo in place', async () => {
+  it('a reply holding text survives a press outside and Escape; only Cancel closes it, and Escape closes an empty one', async () => {
     listMock.mockResolvedValue(snapshot([message('m1')]))
     render(createElement(InboxView), { wrapper })
     const el = await card()
-    fireEvent.click(within(el).getByTestId('message-archive'))
+    fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-reply'))
+    let dialog = await screen.findByTestId('message-reply-dialog')
+    fireEvent.change(within(dialog).getByTestId('message-reply-text'), { target: { value: 'draft' } })
+    // Mutation: let the backdrop dismiss with text → the dialog is gone here.
+    fireEvent.mouseDown(document.body)
+    expect(screen.getByTestId('message-reply-dialog')).toBe(dialog)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.getByTestId('message-reply-dialog')).toBe(dialog)
+    expect(api.reply).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByTestId('message-reply-cancel'))
+    expect(screen.queryByTestId('message-reply-dialog')).toBeNull()
+
+    // Empty, a press outside closes it, and so does Escape.
+    fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-reply'))
+    await screen.findByTestId('message-reply-dialog')
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByTestId('message-reply-dialog')).toBeNull()
+
+    fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-reply'))
+    dialog = await screen.findByTestId('message-reply-dialog')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('message-reply-dialog')).toBeNull()
+
+    fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-reply'))
+    dialog = await screen.findByTestId('message-reply-dialog')
+    fireEvent.change(within(dialog).getByTestId('message-reply-text'), { target: { value: 'draft' } })
+    fireEvent.click(within(dialog).getByTestId('message-reply-cancel'))
+    expect(screen.queryByTestId('message-reply-dialog')).toBeNull()
+  })
+
+  it('Archive, from the chevron, archives it and offers Undo in place', async () => {
+    listMock.mockResolvedValue(snapshot([message('m1')]))
+    render(createElement(InboxView), { wrapper })
+    const el = await card()
+    fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-archive'))
     await waitFor(() => expect(api.archive).toHaveBeenCalledWith('m1', true))
     expect((await within(el).findByTestId('message-settled')).textContent).toContain('Archived.')
     fireEvent.click(within(el).getByTestId('message-undo-archive'))
     await waitFor(() => expect(api.archive).toHaveBeenLastCalledWith('m1', false))
   })
 
-  it('Mute is behind ⋯ and confirms inline before muting the sender', async () => {
+  it('Mute is behind the chevron and confirms inline before muting the sender', async () => {
     listMock.mockResolvedValue(snapshot([message('m1')]))
     render(createElement(InboxView), { wrapper })
     const el = await card()
-    fireEvent.click(within(el).getByTestId('message-more'))
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Mute Ann Lee' }))
+    fireEvent.click(within(await openMenu(el)).getByRole('menuitem', { name: 'Mute Ann Lee' }))
     expect(api.mute).not.toHaveBeenCalled()
     fireEvent.click(within(el).getByTestId('message-mute-go'))
     await waitFor(() => expect(api.mute).toHaveBeenCalledWith('ann', true))
     expect((await within(el).findByTestId('message-note')).textContent).toContain('Muted Ann Lee.')
   })
 
-  it('names a deleted sender and offers no Reply or Mute; a reply links to the chat it answers', async () => {
+  it('names a deleted sender, keeps the chevron with Reply disabled and no Mute; a reply links to the chat it answers', async () => {
     listMock.mockResolvedValue(snapshot([
       message('gone', { sender: null }),
       message('re', { title: 'Re: Q3 report', replyTo: 'orig', originChatId: 'chat-origin' })
@@ -258,11 +337,48 @@ describe('a waiting message in the Inbox', () => {
     render(createElement(InboxView), { wrapper })
     const [gone, re] = await screen.findAllByTestId('inbox-user-message')
     expect(within(gone).getByText(/^Deleted user · /)).toBeTruthy()
-    expect(within(gone).getByTestId('message-reply').getAttribute('aria-disabled')).toBe('true')
-    expect(within(gone).queryByTestId('message-more')).toBeNull()
+    const menu = await openMenu(gone)
+    const reply = within(menu).getByTestId('message-menu-reply')
+    expect(reply.getAttribute('aria-disabled')).toBe('true')
+    expect(reply.getAttribute('title')).toBe('The person who sent this no longer has an account')
+    expect(within(menu).queryByTestId('message-mute')).toBeNull()
+    expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(0)
+    fireEvent.click(reply)
+    expect(screen.queryByTestId('message-reply-dialog')).toBeNull()
     expect(within(re).queryByText(/Reply to your message/)).toBeNull()
     fireEvent.click(within(re).getByTestId('message-origin-chat'))
     await waitFor(() => expect(useChatStore.getState().activeChatId).toBe('chat-origin'))
+  })
+
+  it('a file chip previews a file the app can show and saves any other; its right-click Download saves', async () => {
+    useFilePreviewStore.getState().close()
+    listMock.mockResolvedValue(snapshot([message('m1', {
+      files: [
+        { id: 'f1', name: 'plan.md', size: 2048, mimeType: 'text/markdown' },
+        { id: 'f2', name: 'bundle.zip', size: 4096, mimeType: 'application/zip' }
+      ]
+    })]))
+    render(createElement(InboxView), { wrapper })
+    const el = await card()
+    const [plan, bundle] = within(el).getAllByTestId('message-file-chip')
+    expect(plan.getAttribute('aria-label')).toBe('Preview plan.md')
+    expect(bundle.getAttribute('aria-label')).toBe('Save bundle.zip')
+    fireEvent.click(plan)
+    await waitFor(() => expect(api.readFilePreview).toHaveBeenCalledWith({ messageId: 'm1', fileId: 'f1', name: 'plan.md', mimeType: 'text/markdown' }))
+    expect(useFilePreviewStore.getState().target).toEqual({ type: 'messageFile', holder: 'message', id: 'm1', fileId: 'f1', filename: 'plan.md', mimeType: 'text/markdown' })
+    await waitFor(() => expect(useFilePreviewStore.getState().text).toBe('# Plan'))
+    expect(api.saveFile).not.toHaveBeenCalled()
+    useFilePreviewStore.getState().close()
+
+    fireEvent.click(bundle)
+    await waitFor(() => expect(api.saveFile).toHaveBeenCalledWith({ messageId: 'm1', fileId: 'f2', name: 'bundle.zip' }))
+    expect(api.readFilePreview).toHaveBeenCalledTimes(1)
+
+    fireEvent.contextMenu(plan, { clientX: 10, clientY: 10 })
+    fireEvent.click(await screen.findByTestId('message-file-download'))
+    await waitFor(() => expect(api.saveFile).toHaveBeenLastCalledWith({ messageId: 'm1', fileId: 'f1', name: 'plan.md' }))
+    expect(screen.queryByTestId('message-file-download')).toBeNull()
+    expect(api.readFilePreview).toHaveBeenCalledTimes(1)
   })
 })
 

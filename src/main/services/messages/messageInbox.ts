@@ -109,12 +109,12 @@ function sessionChat(profileId: string, coreSessionId: string, agentId?: string)
 }
 
 /** Step 2: the profile's own enabled cloud agents (as `findCloudAgent` reads them) by row id. */
-function ownCloudAgents(profileId: string): Array<{ id: string; name: string; remoteTargetId: string }> {
+function ownCloudAgents(profileId: string): Array<{ id: string; name: string; description: string | null; remoteTargetId: string }> {
   return agentRepo
     .listRemote(profileId)
     .filter((row) => row.remoteTargetType === 'agent' && !!row.remoteTargetId && canDevelopAgent(row))
     .filter((row) => agentOverrideRepo.get(profileId, row.id)?.enabled ?? row.enabled)
-    .map((row) => ({ id: row.id, name: row.name, remoteTargetId: row.remoteTargetId! }))
+    .map((row) => ({ id: row.id, name: row.name, description: row.description, remoteTargetId: row.remoteTargetId! }))
 }
 
 /** Step 2: those cloud agents with their recent chats that continue a core session (the only ones core can open into). */
@@ -124,6 +124,7 @@ function cloudAgents(profileId: string): MessageAgentChoice[] {
     .map((agent) => ({
       id: agent.id,
       name: agent.name,
+      ...(agent.description ? { description: agent.description } : {}),
       kind: 'cloud' as const,
       chats: chats
         .filter((chat) => chat.agentId === agent.id)
@@ -144,6 +145,7 @@ function folderAgents(profileId: string): MessageAgentChoice[] {
     .map((agent) => ({
       id: agent.id,
       name: agent.name,
+      ...(agent.description ? { description: agent.description } : {}),
       chats: chats
         .filter((chat) => chat.agentId === agent.id)
         .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())

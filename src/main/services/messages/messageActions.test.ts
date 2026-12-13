@@ -5,6 +5,7 @@ vi.mock('../../logger/logger', () => ({ createLogger: () => ({ debug: () => {}, 
 const { CinnaApiError } = await import('../../errors')
 const { createMessageActions, messageHeader, replyParts, replyTitle, attachmentNames, MESSAGE_MD } = await import('./messageActions')
 type Deps = import('./messageActions').MessageActionsDeps
+const { MAX_IMAGE_PREVIEW_BYTES, MAX_PREVIEW_BYTES, IMAGE_TOO_LARGE_ERROR } = await import('../../../shared/filePreview')
 
 const ME = 'me-1'
 const ANN = { id: 'ann', name: 'Ann Lee', email: 'ann@x.com' }
@@ -383,6 +384,82 @@ describe('a draft’s file (step 2)', () => {
     expect((await old.actions.saveDraftFile('p1', input)).ok).toBe(false)
     const t = setup({ stepTwo: () => true, saveAs })
     for (const bad of [{ ...input, draftId: '../x' }, { ...input, fileId: 'a/b' }, null]) expect((await t.actions.saveDraftFile('p1', bad)).ok).toBe(false)
+    expect(old.deps.bytes).not.toHaveBeenCalled()
+    expect(t.deps.bytes).not.toHaveBeenCalled()
+  })
+})
+
+describe('a file chip’s preview', () => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+  const serve = (data: Buffer) => vi.fn(async () => ({ ok: true as const, bytes: data, headers: new Headers() }))
+
+  it('reads a text file from the message as UTF-8, whole', async () => {
+    const t = setup({ bytes: serve(Buffer.from('# Plan\n\nnaïve ✓', 'utf8')) })
+    expect(await t.actions.readFilePreview('p1', { messageId: 'm1', fileId: 'f1', name: 'plan.md', mimeType: 'text/markdown' }))
+      .toEqual({ ok: true, kind: 'text', text: '# Plan\n\nnaïve ✓', truncated: false })
+    expect(t.deps.bytes).toHaveBeenCalledWith('p1', '/api/v1/messages/m1/files/f1', expect.any(Number))
+  })
+
+  it('cuts a text file at the preview cap and says it was cut', async () => {
+    const t = setup({ bytes: serve(Buffer.alloc(MAX_PREVIEW_BYTES + 10, 0x61)) })
+    const result = await t.actions.readFilePreview('p1', { messageId: 'm1', fileId: 'f1', name: 'log.txt' })
+    expect(result.ok && result.kind === 'text' && result.truncated).toBe(true)
+    expect(result.ok && result.kind === 'text' && result.text.length).toBe(MAX_PREVIEW_BYTES)
+  })
+
+  it('hands an image back as a data: URL of the type its bytes say, read under the image cap', async () => {
+    const t = setup({ bytes: serve(PNG) })
+    expect(await t.actions.readFilePreview('p1', { messageId: 'm1', fileId: 'f2', name: 'shot.png', mimeType: 'image/png' }))
+      .toEqual({ ok: true, kind: 'image', dataUrl: `data:image/png;base64,${PNG.toString('base64')}`, mimeType: 'image/png' })
+    expect(t.deps.bytes).toHaveBeenCalledWith('p1', '/api/v1/messages/m1/files/f2', MAX_IMAGE_PREVIEW_BYTES)
+  })
+
+  it('refuses an image over the cap rather than cutting it', async () => {
+    const refused = setup({ bytes: vi.fn(async () => ({ ok: false as const, reason: 'too_large' as const })) })
+    expect(await refused.actions.readFilePreview('p1', { messageId: 'm1', fileId: 'f2', name: 'big.png' })).toEqual({ ok: false, message: IMAGE_TOO_LARGE_ERROR })
+    const served = setup({ bytes: serve(Buffer.concat([PNG, Buffer.alloc(MAX_IMAGE_PREVIEW_BYTES)])) })
+    expect(await served.actions.readFilePreview('p1', { messageId: 'm1', fileId: 'f2', name: 'big.png' })).toEqual({ ok: false, message: IMAGE_TOO_LARGE_ERROR })
+  })
+
+  it('says the message is gone on a 404, and reads nothing for a type with no preview', async () => {
+    const t = setup({ bytes: vi.fn(async () => { throw new CinnaApiError('request_failed', 'Not found', undefined, 404) }) })
+    expect(await t.actions.readFilePreview('p1', { messageId: 'm1', fileId: 'f1', name: 'plan.md' })).toEqual({ ok: false, message: 'This message is no longer on Cinna.' })
+    const none = setup()
+    expect(await none.actions.readFilePreview('p1', { messageId: 'm1', fileId: 'f1', name: 'archive.zip', mimeType: 'application/zip' })).toMatchObject({ ok: false })
+    expect(none.deps.bytes).not.toHaveBeenCalled()
+  })
+})
+
+describe('a draft file’s preview (step 2)', () => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+  const serve = (data: Buffer) => vi.fn(async () => ({ ok: true as const, bytes: data, headers: new Headers() }))
+
+  it('reads a text file from the draft’s file path', async () => {
+    const t = setup({ stepTwo: () => true, bytes: serve(Buffer.from('# Plan', 'utf8')) })
+    expect(await t.actions.readDraftFilePreview('p1', { draftId: 'd1', fileId: 'f1', name: 'plan.md', mimeType: 'text/markdown' }))
+      .toEqual({ ok: true, kind: 'text', text: '# Plan', truncated: false })
+    expect(t.deps.bytes).toHaveBeenCalledWith('p1', '/api/v1/messages/drafts/d1/files/f1', expect.any(Number))
+  })
+
+  it('hands an image back as a data: URL, read under the image cap', async () => {
+    const t = setup({ stepTwo: () => true, bytes: serve(PNG) })
+    expect(await t.actions.readDraftFilePreview('p1', { draftId: 'd1', fileId: 'f2', name: 'shot.png' }))
+      .toEqual({ ok: true, kind: 'image', dataUrl: `data:image/png;base64,${PNG.toString('base64')}`, mimeType: 'image/png' })
+    expect(t.deps.bytes).toHaveBeenCalledWith('p1', '/api/v1/messages/drafts/d1/files/f2', MAX_IMAGE_PREVIEW_BYTES)
+  })
+
+  it('says the file is gone on a 404', async () => {
+    const t = setup({ stepTwo: () => true, bytes: vi.fn(async () => { throw new CinnaApiError('request_failed', 'Not found', undefined, 404) }) })
+    expect(await t.actions.readDraftFilePreview('p1', { draftId: 'd1', fileId: 'f1', name: 'plan.md' })).toEqual({ ok: false, message: 'That file is no longer on Cinna.' })
+  })
+
+  it('reads nothing on a step-1 core, for an id that isn’t one, or for a type with no preview', async () => {
+    const old = setup({ stepTwo: () => false })
+    expect((await old.actions.readDraftFilePreview('p1', { draftId: 'd1', fileId: 'f1', name: 'plan.md' })).ok).toBe(false)
+    const t = setup({ stepTwo: () => true })
+    for (const bad of [{ draftId: '../x', fileId: 'f1', name: 'a.md' }, { draftId: 'd1', fileId: 'a/b', name: 'a.md' }, { draftId: 'd1', fileId: 'f1', name: 'a.zip' }, null]) {
+      expect((await t.actions.readDraftFilePreview('p1', bad)).ok).toBe(false)
+    }
     expect(old.deps.bytes).not.toHaveBeenCalled()
     expect(t.deps.bytes).not.toHaveBeenCalled()
   })

@@ -91,6 +91,8 @@ export function DialogShell({
   width = 'w-[28rem]',
   align = 'center',
   overlayAttrs,
+  dismissible = true,
+  testId,
   children
 }: {
   title: string
@@ -115,10 +117,14 @@ export function DialogShell({
    * as part of that surface with them.
    */
   overlayAttrs?: Record<string, string>
+  /** False while the dialog holds the user's typing: Escape and a press outside leave it open; only its own Cancel closes it. */
+  dismissible?: boolean
+  /** `data-testid` on the dialog itself. */
+  testId?: string
   children: ReactNode
 }): React.JSX.Element {
   const modalRef = useRef<HTMLDivElement>(null)
-  useDialogChrome({ modalRef, initialFocusRef, pending, onDismiss })
+  useDialogChrome({ modalRef, initialFocusRef, pending, onDismiss, dismissible })
   // `center`: centred once, then its top stays where it opened, so a refusal
   // that lengthens the dialog under its buttons grows it downward and moves
   // nothing above (ux_rules rule 1). Measured before the first paint; a
@@ -145,6 +151,7 @@ export function DialogShell({
         ref={modalRef}
         role="dialog"
         aria-modal="true"
+        data-testid={testId}
         // The accessible name is the visible heading (ux_rules rule 10).
         aria-label={title}
         // Pinned, it may not run past the window's bottom: a refusal too long
@@ -182,6 +189,7 @@ export function DialogFooter({
   error,
   hint,
   notice,
+  errorTestId,
   children
 }: {
   error: string | null
@@ -189,6 +197,8 @@ export function DialogFooter({
   hint?: string | null
   /** A neutral line in the error's place, while there is none. */
   notice?: string | null
+  /** `data-testid` on the error line. */
+  errorTestId?: string
   /** The buttons, Cancel first. */
   children: ReactNode
 }): React.JSX.Element {
@@ -198,7 +208,7 @@ export function DialogFooter({
         {children}
       </div>
       {error ? (
-        <p role="alert" data-dialog-message className="text-[13px] leading-5 text-[var(--color-danger)]">
+        <p role="alert" data-dialog-message data-testid={errorTestId} className="text-[13px] leading-5 text-[var(--color-danger)]">
           {error}
           {hint && <> {hint}</>}
         </p>

@@ -11,7 +11,7 @@ import {
 } from '../../../shared/agentFiles'
 import { authorizeAgentFile as authorize } from '../utils/agentFileAccess'
 import { unwrapIpcError } from '../utils/ipcError'
-import { loadImage, type ImageRef } from '../utils/imageDataCache'
+import { loadImage, type ImageLoad, type ImageRef } from '../utils/imageDataCache'
 import { createLogger } from './logger.store'
 import { useRunScriptStore } from './runScript.store'
 
@@ -25,14 +25,30 @@ export interface PreviewOrigin {
 
 /**
  * What the modal shows: a message attachment, a file in a folder agent's
- * folder, or a composer file not sent yet (a new chat holds its files as
- * paths). `composer` marks an attachment opened from the composer, whose
- * preview offers no Download: the file is the user's own and not yet sent.
+ * folder, a composer file not sent yet (a new chat holds its files as
+ * paths), or a file a message carries on core (`messageFile`: a person's
+ * message in the Inbox, `holder: 'message'`, or a draft waiting for its
+ * owner, `holder: 'draft'`; read from core by the holder's id, and its
+ * Download saves it through `messages.saveFile` or `messages.saveDraftFile`
+ * to match). `composer` marks an attachment opened from the
+ * composer, whose preview offers no Download: the file is the user's own and
+ * not yet sent.
  */
 export type PreviewTarget =
   | { type: 'attachment'; attachment: MessageAttachment; composer?: boolean }
   | { type: 'agentFile'; agentId: string; ref: AgentFileRef; messageId?: string | null }
   | { type: 'path'; path: string; filename: string; mimeType: string }
+  | ({ type: 'messageFile' } & MessageFilePreviewFile)
+
+/** A file of a person's message or of a draft, previewed from core. */
+export interface MessageFilePreviewFile {
+  /** A received message (`id` is its message id) or a draft on core (`id` is the draft's). */
+  holder: 'message' | 'draft'
+  id: string
+  fileId: string
+  filename: string
+  mimeType: string
+}
 
 /** A composer file not sent yet, previewed by its path. */
 export interface PathPreviewFile {
@@ -160,6 +176,10 @@ interface FilePreviewState {
   ) => Promise<void>
   /** A composer file not sent yet, read by its path. */
   openPathPreview: (file: PathPreviewFile, kind: PreviewRenderKind) => Promise<void>
+  /** A file of a person's message in the Inbox, or of a draft waiting for its owner, read from core. */
+  openMessageFilePreview: (file: MessageFilePreviewFile, kind: PreviewRenderKind) => Promise<void>
+  /** **Download** the open message file: the save dialog; a refusal stays with the preview (`actionError`). */
+  downloadMessageFile: () => Promise<void>
   /** `messageId`: the persisted message the reference was in, where a publish from the preview anchors its card. */
   openAgentFile: (agentId: string, ref: AgentFileRef, origin?: PreviewOrigin | null, messageId?: string | null) => Promise<void>
   openAgentFileExternally: () => Promise<void>
@@ -352,12 +372,13 @@ export const useFilePreviewStore = create<FilePreviewState>((set, get) => {
   const fill = async (
     requestId: number,
     kind: PreviewRenderKind,
-    image: ImageRef,
+    /** The image by its ref (through the shared cache), or a read of its own (a message file, not cached). */
+    image: ImageRef | (() => Promise<ImageLoad>),
     readText: () => Promise<{ success: true; text: string; truncated: boolean } | { success: false; error: string }>
   ): Promise<void> => {
     try {
       if (kind === 'image') {
-        const load = await loadImage(image)
+        const load = typeof image === 'function' ? await image() : await loadImage(image)
         if (get().requestId !== requestId) return
         if (!load.ok) {
           set({ error: load.error, isLoading: false })
@@ -538,6 +559,63 @@ export const useFilePreviewStore = create<FilePreviewState>((set, get) => {
       await fill(requestId, kind, { type: 'path', path: file.path }, () =>
         window.api.files.readPreviewPath({ path: file.path })
       )
+    },
+
+    openMessageFilePreview: async (file, kind) => {
+      agentOpenToken += 1
+      const requestId = get().requestId + 1
+      set({
+        ...closedState,
+        target: { type: 'messageFile', ...file },
+        kind,
+        isLoading: true,
+        origin: recentPointer(),
+        openSeq: get().openSeq + 1,
+        requestId
+      })
+      const read = () =>
+        file.holder === 'draft'
+          ? window.api.messages.readDraftFilePreview({ draftId: file.id, fileId: file.fileId, name: file.filename, mimeType: file.mimeType })
+          : window.api.messages.readFilePreview({ messageId: file.id, fileId: file.fileId, name: file.filename, mimeType: file.mimeType })
+      const wrongKind = 'The preview could not be read.'
+      await fill(
+        requestId,
+        kind,
+        async (): Promise<ImageLoad> => {
+          try {
+            const result = await read()
+            if (!result.ok) return { ok: false, error: result.message }
+            return result.kind === 'image' ? { ok: true, dataUrl: result.dataUrl } : { ok: false, error: wrongKind }
+          } catch (err) {
+            return { ok: false, error: unwrapIpcError(err) }
+          }
+        },
+        async () => {
+          const result = await read().catch((err: unknown) => ({ ok: false as const, message: unwrapIpcError(err) }))
+          if (!result.ok) return { success: false, error: result.message }
+          return result.kind === 'text' ? { success: true, text: result.text, truncated: result.truncated } : { success: false, error: wrongKind }
+        }
+      )
+    },
+
+    downloadMessageFile: async () => {
+      const target = get().target
+      if (target?.type !== 'messageFile' || get().pendingAction) return
+      const fail = (reason: string): void => {
+        if (get().target !== target) return
+        set({ pendingAction: null, actionError: { action: 'download', code: null, reason } })
+      }
+      set({ pendingAction: 'download', actionError: null })
+      try {
+        const result = target.holder === 'draft'
+          ? await window.api.messages.saveDraftFile({ draftId: target.id, fileId: target.fileId, name: target.filename })
+          : await window.api.messages.saveFile({ messageId: target.id, fileId: target.fileId, name: target.filename })
+        if (get().target !== target) return
+        if (result.ok) set({ pendingAction: null })
+        else fail(result.message)
+      } catch (err) {
+        fail(unwrapIpcError(err, 'The file couldn’t be saved.'))
+      }
     },
 
     openAgentFile: async (agentId, ref, origin = null, messageId = null) => {

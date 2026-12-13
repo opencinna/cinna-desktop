@@ -268,7 +268,7 @@ export class MessageToolProvider implements ToolProvider {
       title,
       summary,
       body,
-      files: files.files.map(({ path, size }) => ({ path, size })),
+      files: files.files.map(({ path, size, abs }) => ({ path, size, absPath: abs })),
       replyTo,
       busy: false,
       error: null,

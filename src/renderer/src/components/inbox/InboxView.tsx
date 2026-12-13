@@ -263,7 +263,9 @@ export function InboxView(): React.JSX.Element {
           )}
           {/*
             At the far end of the title's line, where appearing (only while the
-            core carries messages) moves nothing; no taller than the title.
+            core carries messages) moves nothing. Styled as the agent header's
+            secondary buttons; the negative margin keeps the line no taller
+            than the title, so the list below does not shift when it appears.
           */}
           {messagesSupported && (
             <button
@@ -272,13 +274,11 @@ export function InboxView(): React.JSX.Element {
               aria-pressed={showHistory}
               title={showHistory ? 'Back to what is waiting' : 'Messages handled, archived and sent'}
               onClick={() => setHistoryOn(!historyOn)}
-              className={`ml-auto flex items-center gap-1 rounded-md border border-[var(--color-border)] px-2 py-1 text-[11px] font-medium transition-colors ${
-                showHistory
-                  ? 'bg-[var(--color-bg-hover)] text-[var(--color-text)]'
-                  : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text)]'
+              className={`ambient-button -my-1 ml-auto flex items-center gap-1.5 rounded-md border border-[var(--color-border)] px-3 py-1.5 text-xs font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-hover)] ${
+                showHistory ? 'bg-[var(--color-bg-hover)]' : ''
               }`}
             >
-              <MessageSquare size={12} aria-hidden="true" />
+              <MessageSquare size={13} aria-hidden="true" />
               Messages
             </button>
           )}

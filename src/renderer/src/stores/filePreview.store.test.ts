@@ -13,8 +13,9 @@ const api = vi.hoisted(() => {
     download: vi.fn()
   }
   const files = { readPreview: vi.fn() }
-  Object.assign(window, { api: { agentFiles, files } })
-  return { agentFiles, files }
+  const messages = { readFilePreview: vi.fn(), saveFile: vi.fn(), readDraftFilePreview: vi.fn(), saveDraftFile: vi.fn() }
+  Object.assign(window, { api: { agentFiles, files, messages } })
+  return { agentFiles, files, messages }
 })
 
 vi.mock('./logger.store', () => ({
@@ -46,6 +47,10 @@ const store = () => useFilePreviewStore.getState()
 beforeEach(() => {
   for (const fn of Object.values(api.agentFiles)) fn.mockReset()
   api.files.readPreview.mockReset()
+  api.messages.readFilePreview.mockReset()
+  api.messages.readDraftFilePreview.mockReset()
+  api.messages.saveDraftFile.mockReset()
+  api.messages.saveFile.mockReset()
   // Main approves by default; tests that deny or fail say so.
   api.agentFiles.authorize.mockResolvedValue({ success: true, approved: true })
   store().close()
@@ -424,5 +429,45 @@ describe('openPreview (attachments)', () => {
     await store().openPreview(attachment, 'text')
     expect(api.files.readPreview).toHaveBeenCalledWith({ fileId: 'f1', source: 'local' })
     expect(store()).toMatchObject({ target: { type: 'attachment', attachment }, attachment, kind: 'text', text: 'hello', failedStep: null })
+  })
+})
+
+describe('a file of a person’s message', () => {
+  const file = { holder: 'message' as const, id: 'm1', fileId: 'f1', filename: 'shot.png', mimeType: 'image/png' }
+
+  it('previews an image from core’s read, and its Download saves it through messages, keeping a refusal in the preview', async () => {
+    api.messages.readFilePreview.mockResolvedValue({ ok: true, kind: 'image', dataUrl: 'data:image/png;base64,AA==', mimeType: 'image/png' })
+    await store().openMessageFilePreview(file, 'image')
+    expect(api.messages.readFilePreview).toHaveBeenCalledWith({ messageId: 'm1', fileId: 'f1', name: 'shot.png', mimeType: 'image/png' })
+    expect(store()).toMatchObject({ target: { type: 'messageFile', ...file }, kind: 'image', isLoading: false, image: { url: 'data:image/png;base64,AA==' } })
+
+    api.messages.saveFile.mockResolvedValue({ ok: false, message: 'This message is no longer on Cinna.' })
+    await store().downloadMessageFile()
+    expect(api.messages.saveFile).toHaveBeenCalledWith({ messageId: 'm1', fileId: 'f1', name: 'shot.png' })
+    expect(store()).toMatchObject({ pendingAction: null, actionError: { action: 'download', code: null, reason: 'This message is no longer on Cinna.' } })
+  })
+
+  it('shows main’s refusal as the body', async () => {
+    api.messages.readFilePreview.mockResolvedValue({ ok: false, message: 'Image too large to preview.' })
+    await store().openMessageFilePreview(file, 'image')
+    expect(store()).toMatchObject({ isLoading: false, image: null, error: 'Image too large to preview.' })
+    api.messages.readFilePreview.mockResolvedValue({ ok: false, message: 'This message is no longer on Cinna.' })
+    await store().openMessageFilePreview({ ...file, filename: 'plan.md', mimeType: 'text/markdown' }, 'markdown')
+    expect(store()).toMatchObject({ isLoading: false, text: '', error: 'This message is no longer on Cinna.' })
+  })
+
+  it('reads a draft’s file through the draft preview, and its Download saves it through the draft', async () => {
+    const draft = { holder: 'draft' as const, id: 'd1', fileId: 'f9', filename: 'plan.md', mimeType: 'text/markdown' }
+    api.messages.readDraftFilePreview.mockResolvedValue({ ok: true, kind: 'text', text: '# Plan', truncated: false })
+    await store().openMessageFilePreview(draft, 'markdown')
+    expect(api.messages.readDraftFilePreview).toHaveBeenCalledWith({ draftId: 'd1', fileId: 'f9', name: 'plan.md', mimeType: 'text/markdown' })
+    expect(api.messages.readFilePreview).not.toHaveBeenCalled()
+    expect(store()).toMatchObject({ target: { type: 'messageFile', ...draft }, isLoading: false, text: '# Plan' })
+
+    api.messages.saveDraftFile.mockResolvedValue({ ok: true, saved: true })
+    await store().downloadMessageFile()
+    expect(api.messages.saveDraftFile).toHaveBeenCalledWith({ draftId: 'd1', fileId: 'f9', name: 'plan.md' })
+    expect(api.messages.saveFile).not.toHaveBeenCalled()
+    expect(store()).toMatchObject({ pendingAction: null, actionError: null })
   })
 })

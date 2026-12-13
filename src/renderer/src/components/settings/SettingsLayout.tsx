@@ -521,13 +521,16 @@ export function useDialogChrome({
   modalRef,
   initialFocusRef,
   pending,
-  onDismiss
+  onDismiss,
+  dismissible = true
 }: {
   modalRef: RefObject<HTMLElement | null>
   /** Focused on mount. The recoverable choice, so Enter on arrival cancels. */
   initialFocusRef: RefObject<HTMLElement | null>
   pending: boolean
   onDismiss: () => void
+  /** False while the dialog holds the user's typing: neither Escape nor a press outside may discard it; only its own Cancel closes it. */
+  dismissible?: boolean
 }): void {
   useEffect(() => {
     const returnTo = document.activeElement as HTMLElement | null
@@ -553,7 +556,7 @@ export function useDialogChrome({
     const onKey = (event: KeyboardEvent): void => {
       if (!isTopmost()) return
       // Escape while an info tip is open is the tip's (it is portaled outside the modal).
-      if (event.key === 'Escape' && !pending && document.querySelector(`[${INFO_TIP_ATTR}]`) === null) onDismiss()
+      if (event.key === 'Escape' && !pending && dismissible && !event.isComposing && document.querySelector(`[${INFO_TIP_ATTR}]`) === null) onDismiss()
       if (event.key !== 'Tab' || !modalRef.current) return
       const focusable = modalRef.current.querySelectorAll<HTMLElement>(
         'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -572,7 +575,7 @@ export function useDialogChrome({
       }
     }
     const onClick = (event: MouseEvent): void => {
-      if (pending || !isTopmost()) return
+      if (pending || !dismissible || !isTopmost()) return
       // A press on an open info tip or a field's dropdown is not a press outside: both live in <body>.
       if ((event.target as Element | null)?.closest?.(`[${INFO_TIP_ATTR}], [${DIALOG_POPOVER_ATTR}]`)) return
       if (modalRef.current && !modalRef.current.contains(event.target as Node)) onDismiss()
@@ -583,7 +586,7 @@ export function useDialogChrome({
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('mousedown', onClick)
     }
-  }, [modalRef, pending, onDismiss])
+  }, [modalRef, pending, onDismiss, dismissible])
 }
 
 /**

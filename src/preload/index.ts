@@ -348,6 +348,9 @@ import {
   type MessageDraftOutcome,
   type MessageDraftSendEdits,
   type MessageAgentChoice,
+  type MessageFilePreview,
+  type MessageFilePreviewInput,
+  type MessageDraftFilePreviewInput,
   type MessageReplyInput,
   type MessagesChangedPayload,
   type OpenWithAgentInput,
@@ -3050,6 +3053,10 @@ const api = {
     makeTask: (input: { messageId: string; agentId: string }): Promise<MessageActionOutcome<{ taskId: string | null }>> => ipcRenderer.invoke('messages:make-task', input),
     reply: (input: MessageReplyInput): Promise<MessageActionOutcome> => ipcRenderer.invoke('messages:reply', input),
     saveFile: (input: { messageId: string; fileId: string; name: string }): Promise<MessageActionOutcome<{ saved: boolean }>> => ipcRenderer.invoke('messages:save-file', input),
+    /** A file chip's in-app preview: text (capped) or an image `data:` URL; refusals as data. */
+    readFilePreview: (input: MessageFilePreviewInput): Promise<MessageActionOutcome<MessageFilePreview>> => ipcRenderer.invoke('messages:read-file-preview', input),
+    /** A draft file's in-app preview (`messages >= 2`): text (capped) or an image `data:` URL; refusals as data. */
+    readDraftFilePreview: (input: MessageDraftFilePreviewInput): Promise<MessageActionOutcome<MessageFilePreview>> => ipcRenderer.invoke('messages:read-draft-file-preview', input),
     /** A file of a draft still on core (`messages >= 2`). */
     saveDraftFile: (input: { draftId: string; fileId: string; name: string }): Promise<MessageActionOutcome<{ saved: boolean }>> => ipcRenderer.invoke('messages:save-draft-file', input),
     /** Main's copy of the profile's messages changed. */

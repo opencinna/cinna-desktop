@@ -1,13 +1,26 @@
 import { MessageComposeCard, type MessageComposeEdits } from './MessageComposeCard'
 import { useMessageApproval } from '../../hooks/useMessages'
-import type { MessageApprovalEdits, MessageApprovalSummary } from '../../../../shared/messages'
+import { downloadAgentFileRef, useFilePreviewStore } from '../../stores/filePreview.store'
+import type { AgentFileRef } from '../../../../shared/agentFiles'
+import type { MessageApprovalEdits, MessageApprovalSummary, MessageFile } from '../../../../shared/messages'
+
+/**
+ * A file the agent attaches, as the agent-file preview and download take it:
+ * main's absolute path inside the agent folder (what `agent-files:authorize`
+ * accepts), named by its folder-relative path.
+ */
+export function messageFileRef(file: MessageFile): AgentFileRef {
+  return { text: file.path, path: file.absPath, displayPath: file.path, kind: 'file', inside: true }
+}
 
 /**
  * An agent asks to send a message (user messages D2): who it goes to, the
  * title and summary, the brief for their agent in full, the files — and
  * Don't send / Edit / Send. The call waits on this card, in the transcript and in
  * the Inbox alike. Edit turns the text editable and lets files be removed,
- * never added. A refused send says why under the buttons and the card stays.
+ * never added. A file row previews the file from the agent's folder (the
+ * file preview's own agent-file view) or saves a copy; its right-click menu
+ * offers Download. A refused send says why under the buttons and the card stays.
  * The look is {@link MessageComposeCard}'s, shared with a draft on core.
  */
 export function MessageApprovalCard({ summary, onAnswered }: {
@@ -38,6 +51,23 @@ export function MessageApprovalCard({ summary, onAnswered }: {
     return null
   }
 
+  const fileFor = (key: string): MessageFile | undefined => summary.files.find((file) => file.path === key)
+
+  const onPreviewFile = async (key: string): Promise<string | null> => {
+    const file = fileFor(key)
+    if (!file) return 'That file is no longer part of the message.'
+    // The preview's own failures (a refused path, a vanished file) open it saying why.
+    await useFilePreviewStore.getState().openAgentFile(summary.agentId, messageFileRef(file))
+    return null
+  }
+
+  const onDownloadFile = async (key: string): Promise<string | null> => {
+    const file = fileFor(key)
+    if (!file) return 'That file is no longer part of the message.'
+    const outcome = await downloadAgentFileRef(summary.agentId, messageFileRef(file))
+    return outcome.status === 'failed' ? outcome.error : null
+  }
+
   return (
     <MessageComposeCard
       view={{
@@ -57,6 +87,8 @@ export function MessageApprovalCard({ summary, onAnswered }: {
         error: summary.error
       }}
       onAnswer={onAnswer}
+      onPreviewFile={onPreviewFile}
+      onDownloadFile={onDownloadFile}
       rootProps={{ 'data-testid': 'message-approval-card', 'data-message-approval': id }}
     />
   )

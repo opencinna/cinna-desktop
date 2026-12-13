@@ -25,6 +25,14 @@ const base: MessageDraftDetail = {
   createdAt: '2026-12-11T10:00:00Z', updatedAt: '2026-12-11T10:00:00Z', expiresAt: '2026-12-18T10:00:00Z', candidates: []
 }
 
+/** Files the app has no preview for: a row click saves them. */
+const BINARY_FILES = [{ id: 'f1', name: 'bundle.zip', size: 2048, mimeType: 'application/zip' }, { id: 'f2', name: 'data.bin', size: 5, mimeType: 'application/octet-stream' }]
+
+const openMessageFilePreview = vi.fn()
+vi.mock('../../stores/filePreview.store', () => ({
+  useFilePreviewStore: { getState: () => ({ openMessageFilePreview }) }
+}))
+
 const draft = vi.fn()
 const sendDraft = vi.fn()
 const declineDraft = vi.fn()
@@ -53,10 +61,24 @@ beforeEach(() => {
   pickDraftRecipient.mockReset()
   searchUsers.mockReset().mockResolvedValue({ ok: true, people: [anna] })
   saveDraftFile.mockReset().mockResolvedValue({ ok: true, saved: true })
+  openMessageFilePreview.mockReset().mockResolvedValue(undefined)
   window.api = { messages: { draft, sendDraft, declineDraft, pickDraftRecipient, searchUsers, saveDraftFile } } as never
   useAuthStore.setState({ currentUser: { id: 'alice' } as never })
   level(2)
 })
+
+
+/** A step behind Send's chevron (Edit, Revert, Don't send): its menu opened first when it is closed. */
+function menuItem(id: string): HTMLElement {
+  if (!screen.queryByTestId(id)) fireEvent.click(screen.getByTestId('message-more-actions'))
+  return screen.getByTestId(id)
+}
+
+/** Click a menu step and let what it starts settle (the menu is opened outside `act`, which would defer its render). */
+async function clickMenuItem(id: string): Promise<void> {
+  const item = menuItem(id)
+  await act(async () => fireEvent.click(item))
+}
 
 describe('a draft on core waiting for its owner', () => {
   it('shows who, what, the brief and the files with only the storage line; Send sends it as is and settles to one line', async () => {
@@ -77,31 +99,56 @@ describe('a draft on core waiting for its owner', () => {
     expect(screen.queryByTestId('message-draft-card')).toBeNull()
   })
 
-  it('saves a file from its row, one at a time, while the card stays answerable; a failure names the file under the buttons', async () => {
+  it('saves a file with no preview from its row, one at a time, while the card stays answerable; a failure names the file under the buttons', async () => {
+    draft.mockResolvedValue({ ok: true, draft: { ...base, files: BINARY_FILES } })
     let finish: (value: unknown) => void = () => {}
     saveDraftFile.mockReturnValue(new Promise((resolve) => { finish = resolve }))
     mount({ compact: true })
     await screen.findByTestId('message-draft-card')
     const [open, other] = screen.getAllByTestId('message-draft-file-open')
-    expect(open.getAttribute('title')).toBe('Save report.csv')
-    expect(open.getAttribute('aria-label')).toBe('Save report.csv')
-    expect(screen.getAllByTestId('message-file-download')).toHaveLength(2)
+    expect(open.getAttribute('title')).toBe('Save bundle.zip')
+    expect(open.getAttribute('aria-label')).toBe('Save bundle.zip')
+    const width = open.innerHTML.length
     fireEvent.click(open)
     fireEvent.click(other)
     fireEvent.click(open)
     expect(saveDraftFile).toHaveBeenCalledTimes(1)
     expect(open.contains(screen.getByTestId('message-file-busy'))).toBe(true)
-    expect(screen.getAllByTestId('message-file-download')).toHaveLength(1)
-    expect(saveDraftFile).toHaveBeenCalledWith({ draftId: 'd1', fileId: 'f1', name: 'report.csv' })
-    expect(screen.getByTestId('message-file-busy')).toBeTruthy()
-    for (const id of ['message-send', 'message-cancel', 'message-edit']) expect(screen.getByTestId(id).getAttribute('aria-disabled')).toBeNull()
+    expect(saveDraftFile).toHaveBeenCalledWith({ draftId: 'd1', fileId: 'f1', name: 'bundle.zip' })
+    expect(openMessageFilePreview).not.toHaveBeenCalled()
+    for (const id of ['message-send', 'message-cancel', 'message-edit']) expect((id === 'message-send' ? screen.getByTestId(id) : menuItem(id)).getAttribute('aria-disabled')).toBeNull()
     await act(async () => finish({ ok: false, message: 'That file is larger than Cinna allows.' }))
     expect(screen.queryByTestId('message-file-busy')).toBeNull()
+    expect(open.innerHTML.length).toBe(width)
     const failed = screen.getByTestId('message-file-error')
-    expect(failed.textContent).toBe('report.csv: That file is larger than Cinna allows.')
+    expect(failed.textContent).toBe('bundle.zip: That file is larger than Cinna allows.')
     expect(screen.getByTestId('message-send').compareDocumentPosition(failed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.queryByTestId('message-error')).toBeNull()
     expect(screen.getByTestId('message-draft-card')).toBeTruthy()
+  })
+
+  it('previews a file the app can show from its row, through the draft’s file preview', async () => {
+    mount()
+    await screen.findByTestId('message-draft-card')
+    const [csv] = screen.getAllByTestId('message-draft-file-open')
+    expect(csv.getAttribute('aria-label')).toBe('Preview report.csv')
+    expect(csv.getAttribute('title')).toBe('Preview report.csv')
+    await act(async () => fireEvent.click(csv))
+    expect(openMessageFilePreview).toHaveBeenCalledWith({ holder: 'draft', id: 'd1', fileId: 'f1', filename: 'report.csv', mimeType: 'text/csv' }, 'csv')
+    expect(saveDraftFile).not.toHaveBeenCalled()
+  })
+
+  it('downloads any file from its right-click menu', async () => {
+    mount()
+    await screen.findByTestId('message-draft-card')
+    const [csv] = screen.getAllByTestId('message-draft-file-open')
+    fireEvent.contextMenu(csv)
+    const item = await screen.findByTestId('message-file-download')
+    expect(item.textContent).toBe('Download')
+    await act(async () => fireEvent.click(item))
+    expect(saveDraftFile).toHaveBeenCalledWith({ draftId: 'd1', fileId: 'f1', name: 'report.csv' })
+    expect(openMessageFilePreview).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('message-file-download')).toBeNull()
   })
 
   it.each([
@@ -110,6 +157,7 @@ describe('a draft on core waiting for its owner', () => {
     ['Revert', ['message-edit', 'message-revert']],
     ['removing a file', ['message-edit', 'message-file-remove']]
   ])('drops the file’s error on %s', async (_name, clicks) => {
+    draft.mockResolvedValue({ ok: true, draft: { ...base, files: BINARY_FILES } })
     saveDraftFile.mockResolvedValue({ ok: false, message: 'No.' })
     // A refused answer keeps the card on screen, so the error would still be there to see.
     sendDraft.mockResolvedValue({ ok: false, code: 'unreachable', message: 'Not now.' })
@@ -118,7 +166,10 @@ describe('a draft on core waiting for its owner', () => {
     await screen.findByTestId('message-draft-card')
     await act(async () => fireEvent.click(screen.getAllByTestId('message-draft-file-open')[0]))
     expect(screen.getByTestId('message-file-error')).toBeTruthy()
-    for (const id of clicks) await act(async () => fireEvent.click(screen.getAllByTestId(id)[0]))
+    for (const id of clicks) {
+      if (id === 'message-send' || id === 'message-file-remove') await act(async () => fireEvent.click(screen.getAllByTestId(id)[0]))
+      else await clickMenuItem(id)
+    }
     expect(screen.getByTestId('message-draft-card')).toBeTruthy()
     expect(screen.queryByTestId('message-file-error')).toBeNull()
   })
@@ -126,7 +177,7 @@ describe('a draft on core waiting for its owner', () => {
   it('sends Edit’s changes with the files removed by id', async () => {
     mount()
     await screen.findByTestId('message-draft-card')
-    fireEvent.click(screen.getByTestId('message-edit'))
+    fireEvent.click(menuItem('message-edit'))
     fireEvent.change(screen.getByTestId('message-edit-title'), { target: { value: 'Numbers, edited' } })
     fireEvent.click(screen.getAllByTestId('message-file-remove')[0])
     await act(async () => fireEvent.click(screen.getByTestId('message-send')))
@@ -159,7 +210,7 @@ describe('a draft on core waiting for its owner', () => {
     await screen.findByTestId('message-draft-card')
     await act(async () => fireEvent.click(screen.getAllByTestId('message-recipient-option')[1]))
     expect(screen.getByTestId('message-send').getAttribute('aria-disabled')).toBe('true')
-    expect(screen.getByTestId('message-cancel').getAttribute('aria-disabled')).toBe('true')
+    expect(menuItem('message-cancel').getAttribute('aria-disabled')).toBe('true')
     expect(screen.getByTestId('message-send').getAttribute('aria-busy')).toBeNull()
     await act(async () => fireEvent.click(screen.getByTestId('message-send')))
     expect(sendDraft).not.toHaveBeenCalled()
@@ -173,7 +224,7 @@ describe('a draft on core waiting for its owner', () => {
     sendDraft.mockResolvedValue({ ok: false, code: 'draft_changed', message: 'It was changed somewhere else. Your edits are kept; check them and send again.', draft: { ...base, title: 'Retitled on the web', summary: 'Summary from core' } })
     mount()
     await screen.findByTestId('message-draft-card')
-    fireEvent.click(screen.getByTestId('message-edit'))
+    fireEvent.click(menuItem('message-edit'))
     fireEvent.change(screen.getByTestId('message-edit-title'), { target: { value: 'Mine' } })
     await act(async () => fireEvent.click(screen.getByTestId('message-send')))
     expect(screen.getByTestId('message-draft-card')).toBeTruthy()
@@ -191,7 +242,7 @@ describe('a draft on core waiting for its owner', () => {
     declineDraft.mockResolvedValue({ ok: false, code: 'draft_not_pending', message: 'It was already answered somewhere else.', draft: { ...base, status: 'sent' } })
     const first = mount()
     await screen.findByTestId('message-draft-card')
-    await act(async () => fireEvent.click(screen.getByTestId('message-cancel')))
+    await clickMenuItem('message-cancel')
     expect((await screen.findByTestId('message-draft-status')).textContent).toBe('Sent to Ann Lee: Weekly numbers')
     first.unmount()
 

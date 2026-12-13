@@ -1,12 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Download, FileText, Loader2, Search, Send, X } from 'lucide-react'
-import { NoticeButton, StableLabel } from '../chat/ComposerNoticePanel'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { ChevronDown, CircleSlash, Download, FileText, Loader2, Pencil, Search, Send, Undo2, X } from 'lucide-react'
+import { StableLabel } from '../chat/ComposerNoticePanel'
 import { ambientMeshStyle } from '../ui/ambientMesh'
+import { MENU_ITEM_DISABLED, SEPARATOR, SPLIT_PRIMARY_CHEVRON, SPLIT_PRIMARY_MAIN, SPLIT_PRIMARY_SHELL } from '../ui/buttonClasses'
+import { CONTEXT_MENU_ITEM, ContextMenu } from '../ui/ContextMenu'
+import { MENU_ITEM, MENU_SURFACE } from '../ui/menuClasses'
+import { usePopover } from '../ui/usePopover'
 import { unwrapIpcError } from '../../utils/ipcError'
+import { previewKindFor } from '../../../../shared/filePreview'
 import { MESSAGE_LIMITS, recipientLabel, utf8Length, type MessageRecipient } from '../../../../shared/messages'
 
 const LINE = 'text-[11px] text-[var(--color-text-secondary)]'
 const MUTED = 'text-[var(--color-text-muted)]'
+/** A file pill: the Inbox card's file chip (`MessageFileChips`), so a file looks the same sent and received. */
+const FILE_PILL =
+  'inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-bg-secondary)] px-1.5 py-0.5 text-[11px] text-[var(--color-text)] transition-colors'
 const FIELD =
   'w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1 text-[12px] text-[var(--color-text)] ' +
   'placeholder:text-[var(--color-text-muted)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]'
@@ -108,6 +117,8 @@ export interface MessageComposeFile {
   key: string
   label: string
   size: number
+  /** Its type where the holder knows it; otherwise whether it previews follows from `label`'s extension. */
+  mimeType?: string
 }
 
 /** What a message to approve shows, whoever holds it: an agent's pending `messages_send`, or a draft on core. */
@@ -150,18 +161,26 @@ export interface MessageComposeEdits {
 /**
  * The look and the editing of a message waiting for its owner: who it goes
  * to, the title and summary, the brief for their agent in full, the files —
- * and Don't send / Edit / Send. Edit turns the text editable and lets files be
- * removed, never added. The holder answers (`onAnswer`); a refusal is said
- * under the buttons and the card stays (UX rule 6).
+ * and one split button at the agent header's size: Send, with Edit, Revert
+ * and Don't send behind its chevron. Edit
+ * turns the text editable and lets files be removed, never added. A file row
+ * previews a file the app can show and saves any other; its right-click menu
+ * offers Download either way. The holder answers (`onAnswer`); a refusal is
+ * said under the buttons and the card stays (UX rule 6).
  */
-export function MessageComposeCard({ view, onAnswer, onPickRecipient, onOpenFile, compact, fill, rootProps }: {
+export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewFile, onDownloadFile, compact, fill, rootProps }: {
   view: MessageComposeView
   /** Send (with the edits) or Don't send. Resolves to the sentence to show under the buttons, or null. Never rejects on purpose. */
   onAnswer: (action: 'send' | 'cancel', edits: MessageComposeEdits | undefined) => Promise<string | null>
   /** Someone was picked while the recipient was unsettled (not a Change in Edit). */
   onPickRecipient?: (person: MessageRecipient) => void
-  /** A file's row opens it (saves a copy to look at). Resolves to why it couldn't, or null. Absent: rows are plain text. */
-  onOpenFile?: (key: string) => Promise<string | null>
+  /**
+   * A previewable file's row opens the in-app preview. Resolves to why it
+   * couldn't, or null. Absent (with {@link onDownloadFile}): rows are plain text.
+   */
+  onPreviewFile?: (key: string) => Promise<string | null>
+  /** Any other file's row, and the row menu's Download: a copy saved where the person chooses. Resolves to why it couldn't, or null. */
+  onDownloadFile?: (key: string) => Promise<string | null>
   /** Leaves out the brief until Edit (a list row). */
   compact?: boolean
   /** The card fills its container instead of stopping at a reading width (inside a row that sets the width). */
@@ -186,6 +205,11 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onOpenFile
   /** The file being opened, and why the last one couldn't be; neither touches the card's own answer. */
   const [opening, setOpening] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
+  const actions = usePopover<HTMLButtonElement>('below-right')
+  const [menu, setMenu] = useState<{ file: MessageComposeFile; x: number; y: number; anchor: HTMLElement } | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const fileActions = onPreviewFile !== undefined && onDownloadFile !== undefined
+  const previewable = (file: MessageComposeFile): boolean => previewKindFor(file.label, file.mimeType) !== null
 
   const recipient = picked ?? view.recipient
   const busy = pending !== null || view.busy || view.holding === true
@@ -241,16 +265,17 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onOpenFile
   }
 
   // One at a time: a click while any file is on its way is ignored.
-  const openFile = async (file: MessageComposeFile): Promise<void> => {
-    if (!onOpenFile || opening !== null) return
+  const fileStep = async (file: MessageComposeFile, step: 'preview' | 'download'): Promise<void> => {
+    const handler = step === 'preview' ? onPreviewFile : onDownloadFile
+    if (!handler || opening !== null) return
     setOpening(file.key)
     setFileError(null)
     const failed = (why: string): void => setFileError(`${file.label}: ${why}`)
     try {
-      const why = await onOpenFile(file.key)
+      const why = await handler(file.key)
       if (why) failed(why)
     } catch (err) {
-      failed(unwrapIpcError(err, 'The file couldn’t be saved.'))
+      failed(unwrapIpcError(err, step === 'preview' ? 'The preview couldn’t be opened.' : 'The file couldn’t be saved.'))
     } finally {
       setOpening(null)
     }
@@ -311,65 +336,119 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onOpenFile
         </>
       )}
 
+      {/* The files as pills, as a received message's chips and a chat's attachments show them. */}
       {view.files.length > 0 && (
-        <div role="list" aria-label="Files to send" className="mt-2 max-h-28 overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] py-1">
-          {files.map((file) => (
-            <div key={file.key} role="listitem" data-testid="message-file" className="flex items-center gap-2 px-2 py-px text-[11px]">
-              <FileText size={11} aria-hidden="true" className={`shrink-0 ${MUTED}`} />
-              {onOpenFile ? (
-                <button type="button" aria-label={`Save ${file.label}`} title={`Save ${file.label}`} data-testid="message-draft-file-open" aria-busy={opening === file.key || undefined}
-                  onClick={() => void openFile(file)}
-                  className="group flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-accent)]">
-                  <span className="min-w-0 flex-1 truncate font-mono text-[var(--color-text)] group-hover:underline">{file.label}</span>
-                  <span className={`shrink-0 text-[10px] ${MUTED}`}>{formatBytes(file.size)}</span>
-                  {/* One slot for both, so the row doesn't shift while the file is on its way. */}
-                  {opening === file.key
-                    ? <Loader2 size={11} aria-hidden="true" data-testid="message-file-busy" className={`shrink-0 animate-spin ${MUTED}`} />
-                    : <Download size={11} aria-hidden="true" data-testid="message-file-download" className={`shrink-0 ${MUTED} group-hover:text-[var(--color-text)]`} />}
-                </button>
-              ) : (
-                <>
-                  <span className="min-w-0 flex-1 truncate font-mono text-[var(--color-text)]">{file.label}</span>
-                  <span className={`shrink-0 text-[10px] ${MUTED}`}>{formatBytes(file.size)}</span>
-                </>
-              )}
-              {editing && (
-                <button type="button" aria-label={`Remove ${file.label}`} title={`Remove ${file.label}`} data-testid="message-file-remove"
-                  onClick={() => {
-                    setRemoved(new Set([...removed, file.key]))
-                    setFileError(null)
-                  }}
-                  className={`shrink-0 rounded p-0.5 ${MUTED} hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]`}>
-                  <X size={11} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          ))}
-          {files.length === 0 && <div className={`px-2 ${LINE}`}>No files</div>}
+        <div role="list" aria-label="Files to send" className="mt-2 flex flex-wrap gap-1.5">
+          {files.map((file) => {
+            const icon = opening === file.key
+              ? <Loader2 size={11} aria-hidden="true" data-testid="message-file-busy" className={`shrink-0 animate-spin ${MUTED}`} />
+              : <FileText size={11} aria-hidden="true" className={`shrink-0 ${MUTED}`} />
+            const body = (
+              <>
+                {icon}
+                <span className="truncate">{file.label}</span>
+                <span className={`shrink-0 tabular-nums ${MUTED}`}>{formatBytes(file.size)}</span>
+              </>
+            )
+            const verb = previewable(file) ? 'Preview' : 'Save'
+            return (
+              <div key={file.key} role="listitem" data-testid="message-file" className={`${FILE_PILL} ${fileActions ? 'hover:bg-[var(--color-bg-hover)]' : ''}`}>
+                {fileActions ? (
+                  <button type="button" aria-label={`${verb} ${file.label}`} title={`${verb} ${file.label}`} data-testid="message-draft-file-open" aria-busy={opening === file.key || undefined}
+                    onClick={() => void fileStep(file, verb === 'Preview' ? 'preview' : 'download')}
+                    onContextMenu={(event) => {
+                      event.preventDefault()
+                      const rect = event.currentTarget.getBoundingClientRect()
+                      setMenu({ file, x: event.clientX || rect.left, y: event.clientY || rect.bottom, anchor: event.currentTarget })
+                    }}
+                    className="inline-flex min-w-0 items-center gap-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]">
+                    {body}
+                  </button>
+                ) : (
+                  <span className="inline-flex min-w-0 items-center gap-1">{body}</span>
+                )}
+                {editing && (
+                  <button type="button" aria-label={`Remove ${file.label}`} title={`Remove ${file.label}`} data-testid="message-file-remove"
+                    onClick={() => {
+                      setRemoved(new Set([...removed, file.key]))
+                      setFileError(null)
+                    }}
+                    className={`-mr-0.5 shrink-0 rounded p-px ${MUTED} hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]`}>
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )
+          })}
+          {files.length === 0 && <div className={LINE}>No files</div>}
         </div>
       )}
 
       <p data-testid="message-storage-note" className={`mt-2 text-[10px] ${MUTED}`}>Messages are stored on your Cinna server and readable by it.</p>
-      <div className="mt-1.5 flex justify-end gap-1.5">
-        <NoticeButton data-testid="message-cancel" aria-disabled={busy || undefined} onClick={() => void answer('cancel')}>
-          <StableLabel label="Don't send" pending={pending === 'cancel'} pendingLabel="Declining…" />
-        </NoticeButton>
-        {editing && (
-          <NoticeButton data-testid="message-revert" aria-disabled={busy || undefined} onClick={revert}>
-            Revert
-          </NoticeButton>
-        )}
-        <NoticeButton data-testid="message-edit" aria-pressed={editing} aria-disabled={busy || editing || undefined} onClick={() => { if (!busy) setEditing(true) }}>
-          Edit
-        </NoticeButton>
-        <NoticeButton data-testid="message-send" className="composer-notice-button-primary" aria-disabled={!canSend || undefined} aria-busy={pending === 'send' || view.busy || undefined}
-          title={recipient ? `Send to ${recipientLabel(recipient)}` : 'Pick who receives it first'} onClick={() => void answer('send')}>
-          <StableLabel label="Send" pending={pending === 'send' || view.busy} pendingLabel="Sending…" />
-        </NoticeButton>
+      <div className="mt-1.5 flex justify-end">
+        <div className={SPLIT_PRIMARY_SHELL}>
+          <button type="button" data-testid="message-send" className={SPLIT_PRIMARY_MAIN} aria-disabled={!canSend || undefined} aria-busy={pending === 'send' || view.busy || undefined}
+            title={recipient ? `Send to ${recipientLabel(recipient)}` : 'Pick who receives it first'} onClick={() => void answer('send')}>
+            <StableLabel label="Send" pending={pending === 'send' || view.busy} pendingLabel="Sending…" />
+          </button>
+          <button ref={actions.triggerRef} type="button" data-testid="message-more-actions" aria-haspopup="menu" aria-expanded={actions.open}
+            aria-busy={pending === 'cancel' || undefined} aria-label="More actions" title="More actions"
+            onClick={() => actions.setOpen(!actions.open)} className={SPLIT_PRIMARY_CHEVRON}>
+            {pending === 'cancel' ? <Loader2 size={12} className="animate-spin" /> : <ChevronDown size={12} />}
+          </button>
+        </div>
       </div>
+      {/* The chevron's menu: the steps other than Send. A busy card takes none (the items stay, refusing the click). */}
+      {actions.open && actions.style && createPortal(
+        <div ref={actions.popoverRef} role="menu" aria-label="Message actions" style={actions.style} className={MENU_SURFACE}>
+          <button type="button" role="menuitem" data-testid="message-edit" aria-pressed={editing} aria-disabled={busy || editing || undefined}
+            className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`} onClick={() => {
+              if (busy || editing) return
+              actions.setOpen(false)
+              setEditing(true)
+            }}>
+            <Pencil size={12} />
+            Edit
+          </button>
+          {editing && (
+            <button type="button" role="menuitem" data-testid="message-revert" aria-disabled={busy || undefined}
+              className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`} onClick={() => {
+                if (busy) return
+                actions.setOpen(false)
+                revert()
+              }}>
+              <Undo2 size={12} />
+              Revert
+            </button>
+          )}
+          <div role="separator" className={SEPARATOR} />
+          <button type="button" role="menuitem" data-testid="message-cancel" aria-disabled={busy || undefined}
+            className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`} onClick={() => {
+              if (busy) return
+              actions.setOpen(false)
+              void answer('cancel')
+            }}>
+            <CircleSlash size={12} />
+            Don't send
+          </button>
+        </div>,
+        document.body
+      )}
       {shownError && <p role="alert" data-testid="message-error" className="mt-1.5 text-[11px] text-[var(--color-danger)]">{shownError}</p>}
       {/* Last in the card: a failed download never pushes the buttons down. */}
       {fileError && <p role="alert" data-testid="message-file-error" className="mt-1.5 break-words text-[11px] text-[var(--color-danger)]">{fileError}</p>}
+      {menu && (
+        <ContextMenu x={menu.x} y={menu.y} anchor={menu.anchor} label={`${menu.file.label} actions`} onClose={closeMenu}>
+          <button type="button" role="menuitem" data-testid="message-file-download" className={CONTEXT_MENU_ITEM} onClick={() => {
+            const file = menu.file
+            closeMenu()
+            void fileStep(file, 'download')
+          }}>
+            <Download size={12} />
+            Download
+          </button>
+        </ContextMenu>
+      )}
     </div>
   )
 }
