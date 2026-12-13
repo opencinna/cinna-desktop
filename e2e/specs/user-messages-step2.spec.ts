@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Locator, Page } from '@playwright/test'
@@ -237,7 +237,9 @@ test('W1 an ambiguous recipient needs a pick that is PATCHed; Edit’s changes a
 
     await test.step('Edit: a new title and summary, one file removed; those arrive', async () => {
       const notesId = draft.files.find((file) => file.name === 'notes.txt')!.id
-      await draftCard.getByTestId('message-edit').click()
+      await draftCard.getByTestId('message-more-actions').click()
+      // The menu is portaled: found from the page.
+      await page.getByTestId('message-edit').click()
       await draftCard.getByTestId('message-edit-title').fill('The Q3 plan, revised')
       await draftCard.getByTestId('message-edit-summary').fill('Revised: please review by Thursday.')
       await draftCard.getByRole('button', { name: 'Remove notes.txt', exact: true }).click()
@@ -272,7 +274,9 @@ test('W1 Don’t send posts a decline; the continuation says so; a second answer
     const page = cinna.page
     await chatWithAgent(cinna, core, { text: 'I prepared the plan for Bob.', drafts: [PLAN_DRAFT] })
     const draft = [...core.drafts.values()][0]
-    await card(page, PLAN_DRAFT.title).getByTestId('message-cancel').click()
+    await card(page, PLAN_DRAFT.title).getByTestId('message-more-actions').click()
+    // The menu is portaled: found from the page.
+    await page.getByTestId('message-cancel').click()
     await expect(page.getByTestId('message-draft-status')).toHaveText(`Not sent: ${PLAN_DRAFT.title}`)
     expect(core.draftDeclines).toEqual([draft.id])
     expect(core.draftSends).toEqual([])
@@ -360,7 +364,7 @@ test('W1 a Send that finds the draft expired settles the card with the reason; c
   }
 })
 
-test('W1 a draft’s files open from the chat card before any answer: the save dialog, the bytes on disk; a failed download closes nothing', async ({ cinna }) => {
+test('W1 a draft’s files open from the chat card before any answer: a text file previews, a binary one saves, right-click Download saves either; a failed download closes nothing', async ({ cinna }) => {
   test.setTimeout(180_000)
   const core = await fakeUserMessagesCore({ messages: true, level: 2, cloudAgents: [AGENT] })
   try {
@@ -374,17 +378,40 @@ test('W1 a draft’s files open from the chat card before any answer: the save d
     await expect(draftCard).toBeVisible({ timeout: 30_000 })
     const open = draftCard.getByTestId('message-draft-file-open')
     await expect(open).toHaveText([/^plan\.md/, /^figures\.bin/])
-    await expect(open.first()).toHaveAccessibleName('Save plan.md')
+    await expect(open.first()).toHaveAccessibleName('Preview plan.md')
+    await expect(open.nth(1)).toHaveAccessibleName('Save figures.bin')
     const saves = await stubSaveDialog(cinna)
     await keep(page, draftCard, 'draft-card-files.png')
+    const [plan, figures] = draft.files
 
-    for (const [index, file] of draft.files.entries()) {
-      await open.nth(index).click()
-      await expect.poll(() => bytesAt(join(saves.folder, file.name))?.equals(file.data) ?? null).toBe(true)
-      expect(core.requests).toContain(`GET /api/v1/messages/drafts/${draft.id}/files/${file.id}`)
-    }
-    expect((await saves.calls()).asked).toEqual(['plan.md', 'figures.bin'])
-    expect((await saves.calls()).revealed.map((path) => basename(path))).toEqual(['plan.md', 'figures.bin'])
+    await test.step('a click on the text file previews it in the app, read from the draft; its Download saves it', async () => {
+      await open.first().click()
+      await expect(page.getByRole('heading', { name: 'Plan — é' })).toBeVisible({ timeout: 30_000 })
+      expect(core.requests).toContain(`GET /api/v1/messages/drafts/${draft.id}/files/${plan.id}`)
+      expect((await saves.calls()).asked).toEqual([])
+      await page.getByTestId('preview-message-file-download').click()
+      await expect.poll(() => bytesAt(join(saves.folder, 'plan.md'))?.equals(plan.data) ?? null).toBe(true)
+      await page.getByRole('button', { name: 'Close preview', exact: true }).click()
+      await expect(page.getByTestId('preview-message-file-download')).toHaveCount(0)
+    })
+
+    await test.step('a click on the binary file saves it without a preview', async () => {
+      await open.nth(1).click()
+      await expect.poll(() => bytesAt(join(saves.folder, 'figures.bin'))?.equals(figures.data) ?? null).toBe(true)
+      expect(core.requests).toContain(`GET /api/v1/messages/drafts/${draft.id}/files/${figures.id}`)
+      await expect(page.getByTestId('preview-message-file-download')).toHaveCount(0)
+    })
+
+    await test.step('right-click Download saves the text file without opening the preview', async () => {
+      rmSync(join(saves.folder, 'plan.md'))
+      await open.first().click({ button: 'right' })
+      await page.getByTestId('message-file-download').click()
+      await expect.poll(() => bytesAt(join(saves.folder, 'plan.md'))?.equals(plan.data) ?? null).toBe(true)
+      await expect(page.getByTestId('message-file-download')).toHaveCount(0)
+      await expect(page.getByTestId('preview-message-file-download')).toHaveCount(0)
+    })
+    expect((await saves.calls()).asked).toEqual(['plan.md', 'figures.bin', 'plan.md'])
+    expect((await saves.calls()).revealed.map((path) => basename(path))).toEqual(['plan.md', 'figures.bin', 'plan.md'])
     await expect(draftCard.getByTestId('message-file-busy')).toHaveCount(0)
     await expect(draftCard.getByTestId('message-file-error')).toHaveCount(0)
 
@@ -392,15 +419,15 @@ test('W1 a draft’s files open from the chat card before any answer: the save d
       const sendOffset = async (): Promise<number> => (await draftCard.getByTestId('message-send').boundingBox())!.y - (await draftCard.boundingBox())!.y
       const before = await sendOffset()
       core.flags.draftFileFailure = 500
-      await open.first().click()
-      await expect(draftCard.getByTestId('message-file-error')).toHaveText('plan.md: Couldn’t reach Cinna; check the connection and try again.')
+      await open.nth(1).click()
+      await expect(draftCard.getByTestId('message-file-error')).toHaveText('figures.bin: Couldn’t reach Cinna; check the connection and try again.')
       // Under the buttons: they stay where they were.
       expect(await sendOffset()).toBeCloseTo(before, 0)
       await expect(draftCard).toBeVisible()
       await expect(open).toHaveCount(2)
       await expect(draftCard.getByTestId('message-send')).toBeEnabled()
       await expect(draftCard.getByTestId('message-error')).toHaveCount(0)
-      expect((await saves.calls()).asked).toHaveLength(2)
+      expect((await saves.calls()).asked).toHaveLength(3)
       await shot(page, 'step2-10-draft-file-error.png')
     })
 
@@ -408,7 +435,7 @@ test('W1 a draft’s files open from the chat card before any answer: the save d
     expect(core.draftSends).toEqual([])
     expect(core.draftDeclines).toEqual([])
     expect(core.draftPatches).toEqual([])
-    await open.first().click()
+    await open.nth(1).click()
     await expect(draftCard.getByTestId('message-file-error')).toHaveCount(0)
     await draftCard.getByTestId('message-send').click()
     await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to Bob Baker: ${PLAN_DRAFT.title}`)
@@ -417,7 +444,7 @@ test('W1 a draft’s files open from the chat card before any answer: the save d
   }
 })
 
-test('W2 a To approve row’s files open from the Inbox, and a failed download leaves the row waiting', async ({ cinna }) => {
+test('W2 a To approve row’s file previews from the Inbox, downloads from its right-click menu, and a failed download leaves the row waiting', async ({ cinna }) => {
   test.setTimeout(180_000)
   const core = await fakeUserMessagesCore({ messages: true, level: 2, cloudAgents: [AGENT] })
   try {
@@ -429,16 +456,25 @@ test('W2 a To approve row’s files open from the Inbox, and a failed download l
     const row = page.getByTestId('inbox-draft-row')
     const open = row.getByTestId('message-draft-file-open')
     await expect(open).toHaveText([/^numbers\.csv/])
-    await expect(open).toHaveAccessibleName('Save numbers.csv')
+    await expect(open).toHaveAccessibleName('Preview numbers.csv')
     const saves = await stubSaveDialog(cinna)
 
     await open.click()
-    await expect.poll(() => bytesAt(join(saves.folder, 'numbers.csv'))?.toString('utf8') ?? null).toBe('week,revenue\n49,120\n')
+    await expect(page.getByTestId('preview-message-file-download')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByText('revenue', { exact: true }).first()).toBeVisible()
     expect(core.requests).toContain(`GET /api/v1/messages/drafts/${draft.id}/files/${draft.files[0].id}`)
+    expect((await saves.calls()).asked).toEqual([])
+    await page.getByRole('button', { name: 'Close preview', exact: true }).click()
+    await expect(page.getByTestId('preview-message-file-download')).toHaveCount(0)
+
+    await open.click({ button: 'right' })
+    await page.getByTestId('message-file-download').click()
+    await expect.poll(() => bytesAt(join(saves.folder, 'numbers.csv'))?.toString('utf8') ?? null).toBe('week,revenue\n49,120\n')
     await keep(page, row, 'inbox-row-files.png')
 
     core.flags.draftFileFailure = 500
-    await open.click()
+    await open.click({ button: 'right' })
+    await page.getByTestId('message-file-download').click()
     await expect(row.getByTestId('message-file-error')).toHaveText('numbers.csv: Couldn’t reach Cinna; check the connection and try again.')
     await expect(row.getByTestId('message-draft-card')).toBeVisible()
     await expect(row.getByTestId('message-send')).toBeEnabled()
@@ -462,16 +498,18 @@ test('W4 an Open with agent refused as outside_content_unapproved says so, close
     await openInbox(page)
     const received = inboxCard(page, 'Bob Baker', 'Q3 review notes')
     core.flags.openRefusal = 'outside_content_unapproved'
-    await received.getByTestId('message-open-with-agent').click()
-    await received.getByTestId('message-open-go').click()
+    await received.getByTestId('message-delegate').click()
+    await page.getByRole('dialog', { name: 'Delegate to an agent', exact: true }).getByRole('button', { name: new RegExp(`^${AGENT}`) }).click()
     await expect(received.getByTestId('message-action-error')).toHaveText('This message is from another person; confirm it on Cinna before an agent opens it.')
 
     expect(core.opens).toHaveLength(1)
     await expect(received).toBeVisible()
-    await expect(received.getByTestId('message-open-picker')).toBeVisible()
-    await expect(received.getByTestId('message-open-go')).toBeEnabled()
+    await expect(page.getByRole('dialog', { name: 'Delegate to an agent', exact: true })).toHaveCount(0)
+    await expect(received.getByTestId('message-delegate')).toBeVisible()
+    await expect(received.getByTestId('message-delegate')).not.toHaveAttribute('aria-disabled', 'true')
     await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: /^Preview / })).toHaveCount(0)
+    // No chat opened: message.md is never attached anywhere (the card's own file chip is not it).
+    await expect(page.getByRole('button', { name: 'Preview message.md', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Inbox — 1 waiting', exact: true })).toBeVisible()
     expect(await page.evaluate(() => window.api.chat.list())).toEqual([])
     expect(core.cloud.sessions.size).toBe(0)
@@ -524,7 +562,9 @@ test('W2 a scheduled run’s draft is a To approve row in the Inbox, counted in 
 
     await test.step('Don’t send on the other row', async () => {
       const row = page.getByTestId('inbox-draft-row').filter({ hasText: 'Churn report' })
-      await row.getByTestId('message-cancel').click()
+      await row.getByTestId('message-more-actions').click()
+      // The menu is portaled: found from the page.
+      await page.getByTestId('message-cancel').click()
       await expect(row.getByTestId('message-draft-status')).toHaveText('Not sent: Churn report')
       expect(core.draftDeclines).toHaveLength(1)
       await expect(page.getByRole('button', { name: 'Inbox', exact: true })).toBeVisible()
@@ -551,11 +591,11 @@ test('W4 Open with agent and Make a task work for a cloud agent: core’s files,
 
     await test.step('Open with agent: a new core session, the files as attachments, the composer prefilled, nothing sent', async () => {
       const message = inboxCard(page, 'Bob Baker', 'Q3 review notes')
-      await message.getByTestId('message-open-with-agent').click()
-      await expect(message.getByTestId('message-open-picker')).toBeVisible()
-      await expect(message.getByTestId('message-agent-select')).toContainText(`${AGENT} (cloud)`)
+      await message.getByTestId('message-delegate').click()
+      const picker = page.getByRole('dialog', { name: 'Delegate to an agent', exact: true })
+      await expect(picker.getByRole('button', { name: new RegExp(`^${AGENT}`) })).toContainText('Cinna')
       await shot(page, 'step2-6-open-with-cloud-agent-picker.png')
-      await message.getByTestId('message-open-go').click()
+      await picker.getByRole('button', { name: new RegExp(`^${AGENT}`) }).click()
       const composer = page.getByRole('combobox', { name: /Type a message/ })
       await expect(composer).toBeVisible({ timeout: 30_000 })
       await expect(composer).toHaveValue(`Read message.md: Bob Baker sent it through Cinna. Tell me how you would take it from here.`)
@@ -578,26 +618,26 @@ test('W4 Open with agent and Make a task work for a cloud agent: core’s files,
       await expect(page.getByRole('paragraph').filter({ hasText: 'Noted.' })).toBeVisible({ timeout: 30_000 })
     })
 
-    await test.step('Open into the same chat: the session is handed to core, no second chat', async () => {
+    await test.step('Delegate always opens a new chat: no session is handed to core, and the first chat is left alone', async () => {
       await openInbox(page)
       const message = inboxCard(page, 'Bob Baker', 'Q4 outlook')
-      await message.getByTestId('message-open-with-agent').click()
-      await message.getByTestId('message-chat-select').selectOption({ index: 1 })
-      await message.getByTestId('message-open-go').click()
+      await message.getByTestId('message-delegate').click()
+      await page.getByRole('dialog', { name: 'Delegate to an agent', exact: true }).getByRole('button', { name: new RegExp(`^${AGENT}`) }).click()
       await expect(page.getByRole('combobox', { name: /Type a message/ })).toHaveValue(/Bob Baker sent it/, { timeout: 30_000 })
       expect(core.opens).toHaveLength(2)
       expect(core.opens[1].messageId).toBe(followUp.id)
-      expect(core.opens[1].body).toEqual({ agent_id: core.cloud.agents[0].id, session_id: [...core.cloud.sessions.keys()][0] })
+      expect(core.opens[1].body).toEqual({ agent_id: core.cloud.agents[0].id })
       const chats = await page.evaluate(() => window.api.chat.list())
-      expect(chats.map((chat) => chat.id)).toEqual([chatId])
+      expect(chats).toHaveLength(2)
+      expect(chats.map((chat) => chat.id)).toContain(chatId)
     })
 
     await test.step('a refusal is a sentence and closes nothing', async () => {
       await openInbox(page)
       const message = inboxCard(page, 'Bob Baker', 'Lunch on Thursday?')
       core.flags.openRefusal = 'session_not_usable'
-      await message.getByTestId('message-open-with-agent').click()
-      await message.getByTestId('message-open-go').click()
+      await message.getByTestId('message-delegate').click()
+      await page.getByRole('dialog', { name: 'Delegate to an agent', exact: true }).getByRole('button', { name: new RegExp(`^${AGENT}`) }).click()
       await expect(message.getByTestId('message-action-error')).toHaveText('That chat can’t take it; pick a new chat.')
       expect(stuck.handledAt).toBeNull()
       await expect(message).toBeVisible()
@@ -606,12 +646,87 @@ test('W4 Open with agent and Make a task work for a cloud agent: core’s files,
     await test.step('Make a task: core is asked, the card says it waits for confirmation on Cinna', async () => {
       await openInbox(page)
       const message = inboxCard(page, 'Bob Baker', 'Rotate the staging keys')
-      await message.getByTestId('message-make-task').click()
-      await expect(message.getByTestId('message-task-picker')).toBeVisible()
-      await message.getByTestId('message-task-go').click()
+      await message.getByTestId('message-more').click()
+      await page.getByTestId('message-menu-make-task').click()
+      await page.getByRole('dialog', { name: 'Make a task for an agent', exact: true }).getByRole('button', { name: new RegExp(`^${AGENT}`) }).click()
       await expect(message.getByTestId('message-settled')).toContainText(`A Backlog task for ${AGENT} on Cinna; it runs once you confirm it there.`)
       expect(core.taskRequests).toEqual([{ messageId: rotate.id, body: { agent_id: core.cloud.agents[0].id } }])
       expect(rotate.handledAt).not.toBeNull()
+    })
+  } finally {
+    await core.close()
+  }
+})
+
+test('W9 a message’s file chips: a text file previews in the app and downloads from there, a binary one saves on click, right-click Download saves either; a reply dialog keeps typed text on an outside press', async ({ cinna }) => {
+  test.setTimeout(180_000)
+  const core = await fakeUserMessagesCore({ messages: true, level: 2, cloudAgents: [AGENT] })
+  try {
+    const zip = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0xfe, 0x01])
+    const report = 'Q3 revenue: 120\n'
+    core.add({ from: BOB, title: 'Q3 files', summary: 'The Q3 numbers, and a bundle.', files: [{ name: 'report.txt', text: report }, { name: 'bundle.zip', data: zip }] })
+    await arrange(cinna, core)
+    const page = cinna.page
+    await expect(page.getByRole('button', { name: 'Inbox — 1 waiting', exact: true })).toBeVisible({ timeout: 30_000 })
+    await openInbox(page)
+    const message = inboxCard(page, 'Bob Baker', 'Q3 files')
+    const chips = message.getByTestId('message-file-chip')
+    // The text file previews, the binary one only saves.
+    await expect(chips).toHaveCount(2)
+    await expect(chips.nth(0)).toHaveAccessibleName('Preview report.txt')
+    await expect(chips.nth(1)).toHaveAccessibleName('Save bundle.zip')
+    const saves = await stubSaveDialog(cinna)
+    await shot(page, 'step2-12-file-chips.png')
+
+    await test.step('click on a text file previews it in the app; Download in the preview saves it', async () => {
+      await chips.nth(0).click()
+      await expect(page.getByText(report.trim(), { exact: false }).first()).toBeVisible({ timeout: 30_000 })
+      expect((await saves.calls()).asked).toEqual([])
+      await page.getByTestId('preview-message-file-download').click()
+      await expect.poll(() => bytesAt(join(saves.folder, 'report.txt'))?.toString('utf8') ?? null).toBe(report)
+      expect((await saves.calls()).asked).toEqual(['report.txt'])
+      await page.getByRole('button', { name: 'Close preview', exact: true }).click()
+      await expect(page.getByTestId('preview-message-file-download')).toHaveCount(0)
+    })
+
+    await test.step('click on a binary file saves it without a preview', async () => {
+      await chips.nth(1).click()
+      await expect.poll(() => bytesAt(join(saves.folder, 'bundle.zip'))?.equals(zip) ?? null).toBe(true)
+      expect((await saves.calls()).asked).toEqual(['report.txt', 'bundle.zip'])
+      await expect(page.getByTestId('preview-message-file-download')).toHaveCount(0)
+    })
+
+    await test.step('right-click Download saves a previewable file without opening the preview', async () => {
+      rmSync(join(saves.folder, 'report.txt'))
+      await chips.nth(0).click({ button: 'right' })
+      await page.getByTestId('message-file-download').click()
+      await expect.poll(() => bytesAt(join(saves.folder, 'report.txt'))?.toString('utf8') ?? null).toBe(report)
+      expect((await saves.calls()).asked).toEqual(['report.txt', 'bundle.zip', 'report.txt'])
+      await expect(page.getByTestId('preview-message-file-download')).toHaveCount(0)
+      await expect(page.getByTestId('message-file-download')).toHaveCount(0)
+    })
+
+    await test.step('a reply dialog keeps typed text on an outside press and Escape; Cancel closes it, nothing is sent', async () => {
+      await message.getByTestId('message-more').click()
+      await page.getByTestId('message-menu-reply').click()
+      const dialog = page.getByTestId('message-reply-dialog')
+      await dialog.getByTestId('message-reply-text').fill('Thanks, reading now.')
+      await page.mouse.click(5, 5)
+      await expect(dialog).toBeVisible()
+      await expect(dialog.getByTestId('message-reply-text')).toHaveValue('Thanks, reading now.')
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeVisible()
+      await expect(dialog.getByTestId('message-reply-text')).toHaveValue('Thanks, reading now.')
+      await dialog.getByTestId('message-reply-cancel').click()
+      await expect(dialog).toHaveCount(0)
+      expect(core.posts).toHaveLength(0)
+      await expect(message).toBeVisible()
+      // Empty, Escape closes it.
+      await message.getByTestId('message-more').click()
+      await page.getByTestId('message-menu-reply').click()
+      await expect(dialog).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toHaveCount(0)
     })
   } finally {
     await core.close()
@@ -673,8 +788,8 @@ test('W8 a core that advertises messages: 1 gets no draft request, no card and n
     await expect(page.getByTestId('inbox-messages-toggle')).toHaveText('Messages')
     // No folder agent, and no cloud agent offered at step 1.
     const message = inboxCard(page, 'Bob Baker', 'Q3 review notes')
-    await message.getByTestId('message-open-with-agent').click()
-    await expect(message.getByText('None of your agents on this computer can take a message.')).toBeVisible()
+    await message.getByTestId('message-delegate').click()
+    await expect(page.getByRole('dialog', { name: 'Delegate to an agent', exact: true }).getByText('None of your agents can take a message.')).toBeVisible()
     expect(await page.evaluate(() => window.api.messages.agents())).toEqual([])
 
     expect(core.requests.filter((request) => request.includes('/messages/drafts'))).toEqual([])

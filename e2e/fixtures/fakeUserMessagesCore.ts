@@ -43,6 +43,16 @@ export const DANA_LEE: FakePerson = { id: '0b1d0000-0000-4000-8000-000000000003'
 export const DANA_LOPEZ: FakePerson = { id: '0b1d0000-0000-4000-8000-000000000004', name: 'Dana Lopez', email: 'dana.lopez@acme.test' }
 export const PEOPLE: FakePerson[] = [ME, BOB, DANA_LEE, DANA_LOPEZ]
 
+/** A realistic content type for a file name, so a binary file is not offered a text preview. */
+export function mimeFor(name: string): string {
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  const types: Record<string, string> = {
+    txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json',
+    zip: 'application/zip', bin: 'application/octet-stream', pdf: 'application/pdf', png: 'image/png'
+  }
+  return types[ext] ?? 'application/octet-stream'
+}
+
 export interface FakeFile { id: string; name: string; mimeType: string; data: Buffer }
 
 /** The token `linkSandboxAccount` writes into the profile (`jobRemoteService.ts`). */
@@ -245,7 +255,7 @@ export async function fakeUserMessagesCore(options: FakeCoreOptions) {
     title: string
     summary: string
     body?: string
-    files?: Array<{ name: string; text: string }>
+    files?: Array<{ name: string; text?: string; data?: Buffer }>
     replyTo?: string | null
     threadId?: string
     archived?: boolean
@@ -263,7 +273,7 @@ export async function fakeUserMessagesCore(options: FakeCoreOptions) {
       title: input.title,
       summary: input.summary,
       body: input.body ?? '',
-      files: (input.files ?? []).map((file) => ({ id: randomUUID(), name: file.name, mimeType: 'text/plain', data: Buffer.from(file.text) })),
+      files: (input.files ?? []).map((file) => ({ id: randomUUID(), name: file.name, mimeType: mimeFor(file.name), data: file.data ?? Buffer.from(file.text ?? '') })),
       createdAt: stamp,
       updatedAt: stamp,
       readAt: null,
@@ -322,7 +332,7 @@ export async function fakeUserMessagesCore(options: FakeCoreOptions) {
       callTitle: input.title,
       summary: input.summary ?? `Please look at ${input.title}.`,
       body: input.body ?? '',
-      files: (input.files ?? []).map((file) => ({ id: randomUUID(), name: file.name, mimeType: 'text/plain', data: file.data ?? Buffer.from(file.text ?? '') })),
+      files: (input.files ?? []).map((file) => ({ id: randomUUID(), name: file.name, mimeType: mimeFor(file.name), data: file.data ?? Buffer.from(file.text ?? '') })),
       edited: false,
       messageId: null,
       agentMessageId: input.agentMessageId ?? null,

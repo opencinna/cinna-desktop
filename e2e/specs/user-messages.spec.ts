@@ -11,7 +11,7 @@ import { BOB, DANA_LEE, DANA_LOPEZ, fakeUserMessagesCore, type FakeUserMessagesC
  * User messages against a fake cinna-core, with the scripted ACP agent:
  * V3 (an agent's `messages_send` waits on a card; Cancel and Edit), V10 (the
  * client's refusals before any card), V9 (a core without `messages` shows
- * nothing), V5 (Open with agent), V6 (Make a task), V7 (Reply; a reply links
+ * nothing), V5 (Delegate: always a new chat), V6 (Make a task), V7 (Reply; a reply links
  * back to the chat the message was sent from), and the history view.
  *
  * ## What is real and what is not
@@ -33,7 +33,7 @@ import { BOB, DANA_LEE, DANA_LOPEZ, fakeUserMessagesCore, type FakeUserMessagesC
  * Core's own rules (rate-limit windows, file refusals, access to a third
  * user's message: `user-messages-integration.spec.ts`), the live socket (the
  * fake has none; arrival is a `messages.refresh()` delta), the OS
- * notification, Mute and Unmute, saving a file chip through the save dialog.
+ * notification, Mute and Unmute, saving a file chip through the save dialog (step 2 spec).
  */
 
 const AGENT = 'Quarterly Reporter'
@@ -169,8 +169,24 @@ test('V3 a send waits on a card: nothing posted before Send, Cancel posts nothin
       await shot(page, '1-approval-card-transcript.png')
     })
 
+    await test.step('a file row previews the file from the agent folder; the card still waits and nothing is posted', async () => {
+      const card = approvalCard(page, SEND_CALL.title)
+      const rows = card.getByTestId('message-draft-file-open')
+      await expect(rows.nth(0)).toHaveAccessibleName('Preview files/plan.md')
+      await expect(rows.nth(1)).toHaveAccessibleName('Preview files/notes.txt')
+      await rows.nth(0).click()
+      await expect(page.getByText('Ship on Friday.', { exact: true })).toBeVisible({ timeout: 30_000 })
+      await page.getByRole('button', { name: 'Close preview', exact: true }).click()
+      await expect(page.getByText('Ship on Friday.', { exact: true })).toHaveCount(0)
+      await expect(card.getByTestId('message-file-error')).toHaveCount(0)
+      await expect(card.getByTestId('message-send')).toBeEnabled()
+      expect(core.posts).toEqual([])
+    })
+
     await test.step('Cancel posts nothing, and the agent is told it was declined', async () => {
-      await approvalCard(page, SEND_CALL.title).getByTestId('message-cancel').click()
+      await approvalCard(page, SEND_CALL.title).getByTestId('message-more-actions').click()
+      // The menu is portaled: found from the page.
+      await page.getByTestId('message-cancel').click()
       await expect.poll(() => fake.tools.length, { timeout: 30_000 }).toBe(1)
       // The tool list the agent saw offers the tool.
       expect(fake.tools[0].params.offered).toContain('messages_send')
@@ -191,7 +207,9 @@ test('V3 a send waits on a card: nothing posted before Send, Cancel posts nothin
       await expect(card.getByTestId('message-send')).toBeDisabled()
       expect(core.posts).toEqual([])
 
-      await card.getByTestId('message-edit').click()
+      await card.getByTestId('message-more-actions').click()
+      // The menu is portaled: found from the page.
+      await page.getByTestId('message-edit').click()
       await card.getByTestId('message-edit-title').fill('The Q3 plan, revised')
       await card.getByTestId('message-edit-summary').fill('Revised: please review by Thursday.')
       await card.getByRole('button', { name: 'Remove files/notes.txt', exact: true }).click()
@@ -309,7 +327,8 @@ test('V10 a file under app-data/storage/ is accepted, in any letter case, and th
     await expect(card.getByTestId('message-file')).toHaveCount(2)
     await expect(card.getByTestId('message-storage-note')).toHaveText('Messages are stored on your Cinna server and readable by it.')
     expect(core.posts).toEqual([])
-    await card.getByRole('button', { name: "Don't send" }).click()
+    await card.getByRole('button', { name: 'More actions' }).click()
+    await page.getByRole('menuitem', { name: "Don't send" }).click()
   } finally {
     await fake.close()
     await core.close()
@@ -374,7 +393,7 @@ test('V9 positive control: a core that advertises messages offers the tool, its 
 const REPORT_TEXT = 'Q3 revenue: 120\n'
 const DATA_TEXT = 'month,revenue\nJul,40\n'
 
-test('V5 V6 V7 a received message: Open with agent attaches it unsent, Make a task waits for approval, Reply answers the sender', async ({ cinna }) => {
+test('V5 V6 V7 a received message: Delegate opens a new chat with it attached unsent, Make a task waits for approval, Reply answers the sender', async ({ cinna }) => {
   test.setTimeout(240_000)
   const fake = await scriptAcpEngine()
   const core = await fakeUserMessagesCore({ messages: true })
@@ -389,11 +408,14 @@ test('V5 V6 V7 a received message: Open with agent attaches it unsent, Make a ta
     await expect(page.getByTestId('inbox-user-message')).toHaveCount(3)
     await shot(page, '3-inbox-message-cards.png')
 
-    await test.step('V5 Open with agent opens a chat with message.md and the files, the composer prefilled, nothing sent', async () => {
+    await test.step('V5 Delegate opens a chat with message.md and the files, the composer prefilled, nothing sent', async () => {
       const card = inboxCard(page, 'Bob Baker', 'Q3 review notes')
-      await card.getByTestId('message-open-with-agent').click()
-      await expect(card.getByTestId('message-open-picker')).toBeVisible()
-      await card.getByTestId('message-open-go').click()
+      await card.getByTestId('message-delegate').click()
+      const picker = page.getByRole('dialog', { name: 'Delegate to an agent', exact: true })
+      await expect(picker).toBeVisible()
+      // One click on the agent's card delegates; the message always goes to a new chat.
+      await picker.getByRole('button', { name: new RegExp(`^${AGENT}`) }).click()
+      await expect(picker).toHaveCount(0)
       await expect(page.getByRole('combobox', { name: /Type a message/ })).toBeVisible({ timeout: 30_000 })
       const composer = page.getByRole('combobox', { name: /Type a message/ })
       await expect(composer).toHaveValue('Read the message from Bob Baker in message.md and tell me how you’d take it from here.')
@@ -426,9 +448,11 @@ test('V5 V6 V7 a received message: Open with agent attaches it unsent, Make a ta
     await test.step('V6 Make a task puts a Backlog task for the agent, and it does not run until the outside-content card is approved', async () => {
       await openInbox(page)
       const card = inboxCard(page, 'Bob Baker', 'Rotate the staging keys')
-      await card.getByTestId('message-make-task').click()
-      await expect(card.getByTestId('message-task-picker')).toBeVisible()
-      await card.getByTestId('message-task-go').click()
+      await card.getByTestId('message-more').click()
+      await page.getByTestId('message-menu-make-task').click()
+      const picker = page.getByRole('dialog', { name: 'Make a task for an agent', exact: true })
+      await expect(picker).toBeVisible()
+      await picker.getByRole('button', { name: new RegExp(`^${AGENT}`) }).click()
       await expect(card.getByTestId('message-settled')).toContainText(`A Backlog task for ${AGENT}; it runs once you approve it.`)
       expect(core.patches.filter((patch) => patch.id === rotate.id).map((patch) => patch.body)).toContainEqual({ handled: true })
       const task = (await page.evaluate(() => window.api.tasks.list())).find((row: { title: string }) => row.title === 'Rotate the staging keys') as { id: string; status: string; statusLabel?: string }
@@ -461,9 +485,14 @@ test('V5 V6 V7 a received message: Open with agent attaches it unsent, Make a ta
     await test.step('V7 Reply from the card posts reply_to to the sender, and the original is handled', async () => {
       await openInbox(page)
       const card = inboxCard(page, 'Bob Baker', 'Lunch on Thursday?')
-      await card.getByTestId('message-reply').click()
-      await card.getByTestId('message-reply-text').fill('Thursday works. Noon?')
-      await card.getByTestId('message-reply-send').click()
+      await card.getByTestId('message-more').click()
+      await page.getByTestId('message-menu-reply').click()
+      const dialog = page.getByTestId('message-reply-dialog')
+      await expect(dialog).toHaveAttribute('aria-label', 'Reply to Bob Baker')
+      await dialog.getByTestId('message-reply-text').fill('Thursday works. Noon?')
+      await expect(dialog.getByTestId('message-reply-count')).toHaveText('21/20,000')
+      await dialog.getByTestId('message-reply-send').click()
+      await expect(dialog).toHaveCount(0)
       await expect(card.getByTestId('message-settled')).toHaveText('Reply sent to Bob Baker.')
       expect(core.posts).toHaveLength(1)
       expect(core.posts[0].status).toBe(201)
