@@ -29,7 +29,8 @@ The neighbour comparison catches a tab that looks unlike the tab beside it. It d
 4. Every URL, host and server shown: a link or plain text? Every record synced from a remote: can the user reach its page there? Every account named: is it `Name <email> host`, with the host clickable and no brackets?
 5. Every editable list: compare how an item is edited, deleted and added with the sibling list in the neighbouring tab (MCP providers and AI Credentials are the reference). Collapsible card, inline edit, trash icon with the confirm inside the card, dashed Add closing the list.
 6. Read one row's actions. A labelled verb repeated on every row is a finding: it wants a `SettingsIconButton` with a `title` and a row-specific `aria-label`.
-7. List every control the diff adds and say what the user sees change when they use it. One with no visible effect (a reorder whose order is never shown to matter) is reported as a suggestion to remove it, not as a finding.
+7. **Open the record from every list that holds it, and compare the opened views.** A working list may show it already open as a card, for the fewest clicks; a compact list (history, search, a related-items list) shows one-line rows that open it. Row density may differ. The opened view may not: same card component (or the shared one in a modal or panel), same field order, same file pills, actions in the same place and form (the split button, not text links). Where it was created or sent counts as a place too: a message sent from a chat opens as the chat's send card. A row that expands into its own layout is a rule 13 finding naming both components, with the shared one it should reuse.
+8. List every control the diff adds and say what the user sees change when they use it. One with no visible effect (a reorder whose order is never shown to matter) is reported as a suggestion to remove it, not as a finding.
 
 ## A settings tab is judged against its siblings, not on its own
 
