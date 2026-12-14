@@ -126,10 +126,15 @@ export function useUserMessageEvents(): void {
   useEffect(
     () =>
       window.api.messages.onChanged(() => {
-        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
-        void queryClient.invalidateQueries({ queryKey: [...MESSAGES_KEY, 'history'] })
+        // Cancel first: an invalidate during a query's first fetch (no data yet, as
+        // right after a profile switch) joins that fetch, so the answer read before
+        // this change would be kept as fresh.
+        const fresh = (queryKey: readonly unknown[]): void =>
+          void queryClient.cancelQueries({ queryKey }).then(() => queryClient.invalidateQueries({ queryKey }))
+        fresh(INBOX_QUERY_KEY)
+        fresh([...MESSAGES_KEY, 'history'])
         // Step 2: a draft card reads its draft again (the pending list moved with it).
-        void queryClient.invalidateQueries({ queryKey: [...MESSAGES_KEY, 'draft'] })
+        fresh([...MESSAGES_KEY, 'draft'])
       }),
     [queryClient]
   )
