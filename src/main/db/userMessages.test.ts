@@ -44,4 +44,32 @@ describe('chats.opened_message_id', () => {
     expect(chatRepo.setOpenedMessageId('p1', chat.id, 'm-1')).toBe(true)
     expect(chatRepo.getOwned('p1', chat.id)?.openedMessageId).toBe('m-1')
   })
+
+  it('lists the chats opened on a message for those owners, newest first, leaving out trashed and hidden ones', () => {
+    const made = (owner: string, title: string, createdAt: number, messageId = 'm-1'): string => {
+      const chat = chatRepo.create(owner, { title })
+      chatRepo.setOpenedMessageId(owner, chat.id, messageId)
+      holder.current!.raw.prepare('UPDATE chats SET created_at = ? WHERE id = ?').run(createdAt, chat.id)
+      return chat.id
+    }
+    const older = made('p1', 'Older', 100)
+    const newer = made('p1', 'Newer', 200)
+    const trashed = made('p1', 'Trashed', 300)
+    chatRepo.softDelete('p1', trashed)
+    const hidden = made('p1', 'Hidden', 400)
+    holder.current!.raw.prepare('UPDATE chats SET hidden_from_list = 1 WHERE id = ?').run(hidden)
+    made('p1', 'Another message', 500, 'm-2')
+    const elsewhere = made('p2', 'Other profile', 600)
+    chatRepo.create('p1', { title: 'Plain' })
+
+    expect(chatRepo.listOpenedFromMessage('p1', 'm-1').map((chat) => chat.id)).toEqual([newer, older])
+    expect(chatRepo.listOpenedFromMessage(['p1', 'p2'], 'm-1').map((chat) => chat.id)).toEqual([elsewhere, newer, older])
+    chatRepo.restore('p1', trashed)
+    expect(chatRepo.listOpenedFromMessage('p1', 'm-1').map((chat) => chat.title)).toEqual(['Trashed', 'Newer', 'Older'])
+    expect(chatRepo.listOpenedFromMessage('p1', 'unknown')).toEqual([])
+    // The same second: the one made last comes first.
+    const first = made('p1', 'Same second, first', 900, 'm-3')
+    const second = made('p1', 'Same second, second', 900, 'm-3')
+    expect(chatRepo.listOpenedFromMessage('p1', 'm-3').map((chat) => chat.id)).toEqual([second, first])
+  })
 })

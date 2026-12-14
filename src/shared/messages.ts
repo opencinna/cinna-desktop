@@ -145,10 +145,19 @@ export function utf8Length(text: string): number {
   return new TextEncoder().encode(text).length
 }
 
-/** "Ann Lee (ann@x.com)", or the email alone when there is no name. */
+/**
+ * An account as text (`ux_rules.md` §13): "Ann Lee <ann@x.com>", or the email
+ * alone when there is no name or the name is the email. A name can be changed
+ * on the server, so it is never shown without the email.
+ */
+export function accountLabel(name: string | null | undefined, email: string): string {
+  const shown = name?.trim()
+  return shown && shown !== email ? `${shown} <${email}>` : email
+}
+
+/** A recipient as text: {@link accountLabel}. */
 export function recipientLabel(person: Pick<MessageRecipient, 'email' | 'fullName'>): string {
-  const name = person.fullName?.trim()
-  return name ? `${name} (${person.email})` : person.email
+  return accountLabel(person.fullName, person.email)
 }
 
 /** The schema result persisted on the tool row, or null for anything else. */
@@ -273,6 +282,21 @@ export interface OpenWithAgentResult {
   prefill: string
 }
 
+/**
+ * A chat a received message was delegated to (`chats.opened_message_id`, set
+ * by Open with agent), as `messages:delegations` lists them: the profile's
+ * listed chats only (not trashed), newest first.
+ */
+export interface MessageDelegationChat {
+  chatId: string
+  title: string
+  agentId: string | null
+  /** The agent's name, or null when the chat has none or its agent is gone. */
+  agentName: string | null
+  /** ISO 8601. */
+  createdAt: string
+}
+
 /** A file chip's in-app preview (`messages:read-file-preview`); main decides text or image from the name and type. */
 export interface MessageFilePreviewInput {
   messageId: string
@@ -301,6 +325,23 @@ export interface MessageReplyInput {
   clientRef: string
 }
 
+/**
+ * Re-send a sent message (the Messages history): the original as core holds
+ * it, with these edits over it, as a new message. Files can only be removed.
+ * A reply keeps its `reply_to` and recipient; `recipientId` is ignored there.
+ */
+export interface MessageResendInput {
+  messageId: string
+  /** One per Re-send (edit session), reused on every retry of it. */
+  clientRef: string
+  recipientId?: string
+  title?: string
+  summary?: string
+  body?: string
+  /** Core's ids of the original's files to leave out. */
+  removedFileIds?: string[]
+}
+
 /** The longest reply text (characters) that goes as the summary alone; longer text becomes the body. */
 export const REPLY_SUMMARY_LIMIT = 500
 /** How much of a longer reply is kept as its summary, before the ellipsis. */
@@ -311,6 +352,11 @@ export const REPLY_TEXT_MAX = 20_000
 /** "Deleted user" for an account that is gone. */
 export function personName(person: UserMessagePerson | null): string {
   return person ? person.name || person.email : 'Deleted user'
+}
+
+/** A message's person as text, for plain-text places (a dialog title, a toast, a notification): {@link accountLabel}, or "Deleted user". */
+export function personLabel(person: UserMessagePerson | null): string {
+  return person ? accountLabel(person.name, person.email) : 'Deleted user'
 }
 
 /** Waiting in the Inbox: received, not handled, not archived. */
@@ -414,7 +460,7 @@ export type MessageDraftOutcome =
 
 /** "Sent to Ann Lee: <title>" and its siblings: a settled draft in one line; null while pending. */
 export function draftStatusLine(draft: Pick<MessageDraft, 'status' | 'recipient' | 'title'>): string | null {
-  if (draft.status === 'sent') return `Sent to ${draft.recipient ? draft.recipient.fullName || draft.recipient.email : 'someone'}: ${draft.title}`
+  if (draft.status === 'sent') return `Sent to ${draft.recipient ? recipientLabel(draft.recipient) : 'someone'}: ${draft.title}`
   if (draft.status === 'declined') return `Not sent: ${draft.title}`
   if (draft.status === 'expired') return `Expired unsent: ${draft.title}`
   return null

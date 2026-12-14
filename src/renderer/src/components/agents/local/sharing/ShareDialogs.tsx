@@ -93,9 +93,12 @@ export function DialogShell({
   overlayAttrs,
   dismissible = true,
   testId,
+  titleAside,
   children
 }: {
   title: string
+  /** Beside the title, on its line (a state pill). */
+  titleAside?: ReactNode
   pending: boolean
   onDismiss: () => void
   initialFocusRef: React.RefObject<HTMLElement | null>
@@ -164,6 +167,11 @@ export function DialogShell({
           <div className="flex items-center gap-2 text-base font-semibold text-[var(--color-danger)]">
             <AlertTriangle size={18} aria-hidden="true" />
             {title}
+          </div>
+        ) : titleAside ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="min-w-0 break-words text-base font-semibold text-[var(--color-text)]">{title}</div>
+            {titleAside}
           </div>
         ) : (
           <div className="text-base font-semibold text-[var(--color-text)]">{title}</div>

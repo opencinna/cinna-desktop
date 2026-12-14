@@ -463,6 +463,20 @@ export const chatRepo = {
     return result.changes > 0
   },
 
+  /**
+   * The chats of `owners` opened on this user message (Open with agent sets
+   * `opened_message_id`), as `list` lists them: not trashed, not hidden; newest first
+   * (`created_at` is in seconds, so two made in the same second keep their insertion order).
+   */
+  listOpenedFromMessage(owners: ChatOwners, messageId: string): ChatRow[] {
+    return getDb()
+      .select()
+      .from(chats)
+      .where(and(listedChats(owners), eq(chats.openedMessageId, messageId)))
+      .orderBy(desc(chats.createdAt), sql`rowid DESC`)
+      .all()
+  },
+
   /** The person switched the chat to building mode (DD1). Answers whether it changed; leaves `updatedAt`. */
   setBuildingMode(userId: string, chatId: string): boolean {
     const result = getDb()

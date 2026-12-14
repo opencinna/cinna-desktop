@@ -1,7 +1,8 @@
 /**
  * User messages, part B: what the person does with a received message —
- * Open with agent, Make a task, Reply, Archive, Mute — and the history and
- * thread reads behind the Inbox (feature D3, D6, D7, D8).
+ * Open with agent, Make a task, Reply, Archive, Mute — Re-send of a sent
+ * message, and the history and thread reads behind the Inbox (feature D3, D6,
+ * D7, D8).
  *
  * D7 is the rule this module exists to keep: a received message is material
  * to read, not instructions. Open with agent hands it to the chosen agent as
@@ -23,8 +24,11 @@ import {
   REPLY_SUMMARY_LIMIT,
   REPLY_TEXT_MAX,
   MESSAGE_LIMITS,
+  accountLabel,
+  utf8Length,
   type MessageActionOutcome,
   type MessageAgentChoice,
+  type MessageDelegationChat,
   type MessageFilePreview,
   type OpenWithAgentResult,
   type UserMessage,
@@ -72,9 +76,19 @@ export interface MessageActionsDeps {
   /** Ordinary chat attachments, as a picked file would be. */
   ingest(profileId: string, chatId: string, items: Array<{ filename: string; content: Buffer }>): Promise<MessageAttachment[]>
   setOpenedMessageId(profileId: string, chatId: string, messageId: string): void
+  /** The profile's chats opened on this message (the reverse of {@link setOpenedMessageId}), newest first; absent: none. */
+  delegatedChats?(profileId: string, messageId: string): MessageDelegationChat[]
   /** A Backlog task for the agent whose content needs the outside-content approval. */
   createTask(profileId: string, input: { agentId: string; title: string; description: string; outsideDigest: string }): Promise<{ id: string }>
   originChatFor(profileId: string, threadOrMessageId: string): string | null
+  /**
+   * Who this account is on core, read now: what `sync.me` holds once the
+   * sync has read it, for when it has not (before its first read, or while it
+   * follows another profile). Re-send needs it to tell a sent message.
+   */
+  me?(profileId: string): Promise<string>
+  /** A message sent from here goes back to the chat it was sent from (`user_message_origins`); Re-send keeps the original's. */
+  recordOrigin?(profileId: string, input: { messageId: string; threadId: string | null; chatId: string }): void
   /**
    * Step 2 (core `messages >= 2`): cloud agents, origin by core session. Absent or
    * false: step 1 exactly — folder agents only, local origins only.
@@ -170,10 +184,9 @@ export function defaultFormatDate(iso: string): string {
   return new Date(ms).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
 }
 
-/** "Ann Lee (ann@x.com)", the email alone when the name is the email, or "a deleted user". */
+/** "Ann Lee <ann@x.com>" (`accountLabel`), the email alone when the name is the email, or "a deleted user". */
 export function senderLabel(sender: UserMessagePerson | null): string {
-  if (!sender) return 'a deleted user'
-  return sender.name && sender.name !== sender.email ? `${sender.name} (${sender.email})` : sender.email
+  return sender ? accountLabel(sender.name, sender.email) : 'a deleted user'
 }
 
 /** The fixed header every message an agent sees starts with (D7). */
@@ -188,8 +201,7 @@ export function messageMarkdown(message: UserMessageFull, formatDate?: (iso: str
 
 /** The composer's prefill after Open with agent. */
 export function openWithAgentPrefill(sender: UserMessagePerson | null): string {
-  const who = sender ? sender.name || sender.email : 'a deleted user'
-  return `Read the message from ${who} in ${MESSAGE_MD} and tell me how you’d take it from here.`
+  return `Read the message from ${senderLabel(sender)} in ${MESSAGE_MD} and tell me how you’d take it from here.`
 }
 
 /** A task's description made from a message: header, summary, body, and the files it carried (not attached). */
@@ -249,6 +261,9 @@ function muteOf(raw: unknown): UserMessageMute | null {
 }
 
 const CLIENT_REF = /^[A-Za-z0-9_-]{8,100}$/
+
+/** Added to a Re-send's `client_ref_conflict` refusal: Revert drops the old client_ref. */
+const RESEND_CONFLICT_HINT = 'Revert and Re-send to send it as a new message.'
 
 export function createMessageActions(deps: MessageActionsDeps) {
   const warn = deps.warn ?? (() => {})
@@ -545,6 +560,20 @@ export function createMessageActions(deps: MessageActionsDeps) {
       return { messages, mutes, error }
     },
 
+    /**
+     * The chats a received message was delegated to (Open with agent), newest
+     * first: the link `setOpenedMessageId` wrote, read back from this computer.
+     */
+    delegations(profile: string, messageId: unknown): MessageActionOutcome<{ chats: MessageDelegationChat[] }> {
+      if (typeof messageId !== 'string' || !messageId || messageId.length > 100) return { ok: false, message: GONE }
+      try {
+        return { ok: true, chats: deps.delegatedChats?.(profile, messageId) ?? [] }
+      } catch (error) {
+        warn('the chats a message was delegated to could not be listed', { error: error instanceof Error ? error.message : String(error) })
+        return { ok: false, message: 'The chats for this message couldn’t be read.' }
+      }
+    },
+
     /** A thread, oldest first, with bodies. */
     async thread(profile: string, threadId: unknown): Promise<MessageActionOutcome<{ messages: UserMessageFull[] }>> {
       if (!deps.supported(profile)) return { ok: false, message: UNSUPPORTED }
@@ -704,6 +733,120 @@ export function createMessageActions(deps: MessageActionsDeps) {
         return { ok: true }
       }
       return { ok: false, message: messageSendError(answer, original.sender.name).sentence }
+    },
+
+    /**
+     * Re-send (the Messages history): a sent message again, as a new message,
+     * with the person's edits over the original as core holds it. Files can
+     * only be removed; the kept ones are downloaded from the original and sent
+     * again. A reply stays a reply to the same message and person. One
+     * `client_ref` per Re-send, reused on every retry. The new message links
+     * back to the original's chat, where this computer knows it.
+     */
+    async resend(profile: string, input: unknown): Promise<MessageActionOutcome> {
+      const value = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+      const checked = received(profile, value.messageId)
+      if (!checked.ok) return checked
+      const clientRef = typeof value.clientRef === 'string' && CLIENT_REF.test(value.clientRef) ? value.clientRef : null
+      if (!clientRef) return { ok: false, message: 'Close the message and open it again.' }
+      const text = (key: string): string | undefined | null => {
+        const field = value[key]
+        if (field === undefined) return undefined
+        return typeof field === 'string' ? field : null
+      }
+      const titleEdit = text('title')
+      const summaryEdit = text('summary')
+      const bodyEdit = text('body')
+      const recipientEdit = text('recipientId')
+      if (titleEdit === null || summaryEdit === null || bodyEdit === null || recipientEdit === null) return { ok: false, message: 'Close the message and open it again.' }
+      const removed = value.removedFileIds === undefined ? [] : value.removedFileIds
+      if (!Array.isArray(removed) || removed.some((id) => typeof id !== 'string')) return { ok: false, message: 'Close the message and open it again.' }
+
+      const read = await full(profile, checked.id)
+      if (!read.ok) return read
+      const original = read.message
+      // `full` tells a sent message by the sync's `me`; unknown there (before its first read, or a sync
+      // following another profile), every message reads as received, so ask core who this account is.
+      let sentByMe = original.direction === 'sent'
+      if (!sentByMe && deps.sync.me(profile) === null && deps.me) {
+        let me: string
+        try {
+          me = await deps.me(profile)
+        } catch (error) {
+          return { ok: false, message: failure(error) }
+        }
+        sentByMe = original.sender !== null && original.sender.id === me
+      }
+      if (!sentByMe) return { ok: false, message: 'Only a message you sent can be sent again.' }
+
+      const title = titleEdit ?? original.title
+      const summary = summaryEdit ?? original.summary
+      const body = bodyEdit ?? original.body
+      if (!title.trim()) return { ok: false, message: 'Give it a title.' }
+      if (chars(title).length > MESSAGE_LIMITS.titleChars) return { ok: false, message: `The title is longer than ${MESSAGE_LIMITS.titleChars} characters; shorten it.` }
+      if (!summary.trim()) return { ok: false, message: 'Write a summary.' }
+      if (chars(summary).length > MESSAGE_LIMITS.summaryChars) return { ok: false, message: `The summary is longer than ${MESSAGE_LIMITS.summaryChars} characters; shorten it.` }
+      if (utf8Length(body) > MESSAGE_LIMITS.bodyBytes) return { ok: false, message: `The brief is longer than ${MESSAGE_LIMITS.bodyBytes / 1024} KB; shorten it.` }
+
+      // A reply goes back to the person it answers: its reply_to and recipient stay.
+      const replyTo = original.replyTo
+      const recipientId = replyTo ? original.recipient?.id : recipientEdit || original.recipient?.id
+      if (!recipientId) return { ok: false, message: 'Pick who receives it.' }
+      const recipientName = original.recipient && recipientId === original.recipient.id ? original.recipient.name : undefined
+
+      const gone = new Set(removed as string[])
+      const kept = original.files.filter((file) => !gone.has(file.id))
+      if (kept.length > MESSAGE_LIMITS.files) return { ok: false, message: `A message carries at most ${MESSAGE_LIMITS.files} files; remove some.` }
+      const tooMuch = `The files come to more than ${MESSAGE_LIMITS.totalBytes / (1024 * 1024)} MiB in total; remove some.`
+      if (kept.reduce((sum, file) => sum + file.size, 0) > MESSAGE_LIMITS.totalBytes) return { ok: false, message: tooMuch }
+      const files: Array<{ path: string; data: Buffer }> = []
+      let total = 0
+      for (const file of kept) {
+        let got: CinnaBytesResult
+        try {
+          got = await deps.bytes(profile, `${messagePath(original.id)}/files/${encodeURIComponent(file.id)}`, MESSAGE_LIMITS.fileBytes)
+        } catch (error) {
+          if (error instanceof CinnaApiError && error.status === 404) return { ok: false, message: `${file.name}: ${FILE_GONE} Remove it and send again.` }
+          return { ok: false, message: `${file.name} couldn’t be downloaded. ${failure(error)}` }
+        }
+        if (!got.ok) return { ok: false, message: `${file.name} is larger than Cinna allows; remove it.` }
+        total += got.bytes.length
+        if (total > MESSAGE_LIMITS.totalBytes) return { ok: false, message: tooMuch }
+        files.push({ path: file.name, data: got.bytes })
+      }
+
+      const payload: MessagePayload = {
+        client_ref: clientRef,
+        recipient_id: recipientId,
+        title,
+        summary,
+        body,
+        ...(replyTo ? { reply_to: replyTo } : {})
+      }
+      let answer: CinnaSendResult
+      try {
+        answer = await deps.send(profile, MESSAGES_PATH, { method: 'POST', bytes: messageMultipart(payload, files) })
+      } catch (error) {
+        const sentence = failure(error)
+        return { ok: false, message: sentence === REAUTH ? SEND_REAUTH : SEND_UNREACHABLE }
+      }
+      if (answer.status !== 200 && answer.status !== 201) {
+        const sentence = messageSendError(answer, recipientName).sentence
+        // This Re-send's client_ref already went with other content: a new Re-send is a new client_ref.
+        const conflict = answer.status === 409 && (answer.body as { detail?: unknown } | null)?.detail === 'client_ref_conflict'
+        return { ok: false, message: conflict ? `${sentence} ${RESEND_CONFLICT_HINT}` : sentence }
+      }
+      const sent = answer.body && typeof answer.body === 'object' ? (answer.body as Record<string, unknown>) : null
+      if (original.originChatId && deps.recordOrigin && sent && typeof sent.id === 'string' && sent.id) {
+        try {
+          deps.recordOrigin(profile, { messageId: sent.id, threadId: typeof sent.thread_id === 'string' ? sent.thread_id : null, chatId: original.originChatId })
+        } catch (error) {
+          // The link back to the chat is a convenience; the message went.
+          warn('a re-sent message could not be linked to its chat', { error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      void deps.sync.refresh(profile).catch(() => {})
+      return { ok: true }
     },
 
     /** A file chip: downloaded and saved where the person chooses. */

@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { userActivation } from '../../auth/activation'
-import { visibleChat } from '../../auth/chatScope'
+import { chatScopesFor, visibleChat } from '../../auth/chatScope'
 import { getProfileScopeUserId, getSettingsScopeUserId } from '../../auth/scope'
 import { agentOverrideRepo, agentRepo, agentSessionRepo } from '../../db/agents'
 import { chatRepo } from '../../db/chats'
@@ -43,6 +43,13 @@ export function onUserMessagesWaiting(listener: WaitingListener): () => void {
  * with them (`messageActions`). Core service: no Electron; the token only
  * goes to the profile's own API.
  */
+/** Who this account is on core: the sync's `me`, and Re-send's when the sync has not read it. */
+async function readMe(profileId: string): Promise<string> {
+  const me = await cinnaFetch<{ id?: unknown }>(profileId, '/api/v1/users/me')
+  if (typeof me?.id !== 'string' || !me.id) throw new Error('Cinna did not say who this account is.')
+  return me.id
+}
+
 export const messageSync = createMessageSync({
   list: (profileId, query) => {
     const params = new URLSearchParams({ box: query.box, limit: String(query.limit) })
@@ -51,11 +58,7 @@ export const messageSync = createMessageSync({
     if (query.skip !== undefined) params.set('skip', String(query.skip))
     return cinnaFetch<unknown>(profileId, `/api/v1/messages/?${params.toString()}`)
   },
-  me: async (profileId) => {
-    const me = await cinnaFetch<{ id?: unknown }>(profileId, '/api/v1/users/me')
-    if (typeof me?.id !== 'string' || !me.id) throw new Error('Cinna did not say who this account is.')
-    return me.id
-  },
+  me: readMe,
   supported: (profileId) => messagesSupport.supportedNow(profileId).supported,
   events: coreEvents,
   originChatFor: (profileId, id) => userMessageOriginRepo.originChatFor(profileId, id),
@@ -161,6 +164,8 @@ export const messageActions = createMessageActions({
   send: (profileId, path, opts) => cinnaSend(profileId, path, opts),
   bytes: (profileId, path, maxBytes) => cinnaFetchBytes(profileId, path, { maxBytes }),
   sync: messageSync,
+  me: readMe,
+  recordOrigin: (profileId, input) => userMessageOriginRepo.record(profileId, input),
   agents: folderAgents,
   agentChat: (profileId, chatId, agentId) => {
     const chat = visibleChat(profileId, chatId)
@@ -179,6 +184,23 @@ export const messageActions = createMessageActions({
   setOpenedMessageId: (profileId, chatId, messageId) => {
     const chat = visibleChat(profileId, chatId)
     if (!chat || !chatRepo.setOpenedMessageId(chat.userId, chatId, messageId)) throw new Error('The chat was not found.')
+  },
+  delegatedChats: (profileId, messageId) => {
+    // Agent names as the turn notice reads them (`turnNotices.ts`): settings scope for folder agents, the profile for its cloud ones.
+    const names = new Map<string, string | null>()
+    const nameOf = (agentId: string): string | null => {
+      if (!names.has(agentId)) {
+        names.set(agentId, (agentRepo.getOwned(getSettingsScopeUserId(), agentId) ?? agentRepo.getOwned(profileId, agentId))?.name ?? null)
+      }
+      return names.get(agentId) ?? null
+    }
+    return chatRepo.listOpenedFromMessage(chatScopesFor(profileId), messageId).map((chat) => ({
+      chatId: chat.id,
+      title: chat.title || 'Untitled chat',
+      agentId: chat.agentId,
+      agentName: chat.agentId ? nameOf(chat.agentId) : null,
+      createdAt: chat.createdAt.toISOString()
+    }))
   },
   createTask: async (profileId, input) => {
     const { taskAuthoringService } = await import('../taskAuthoringService')

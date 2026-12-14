@@ -348,10 +348,12 @@ import {
   type MessageDraftOutcome,
   type MessageDraftSendEdits,
   type MessageAgentChoice,
+  type MessageDelegationChat,
   type MessageFilePreview,
   type MessageFilePreviewInput,
   type MessageDraftFilePreviewInput,
   type MessageReplyInput,
+  type MessageResendInput,
   type MessagesChangedPayload,
   type OpenWithAgentInput,
   type OpenWithAgentResult,
@@ -3053,8 +3055,12 @@ const api = {
     thread: (threadId: string): Promise<MessageActionOutcome<{ messages: UserMessageFull[] }>> => ipcRenderer.invoke('messages:thread', threadId),
     /** The message and its files attached to a chat with the agent; the renderer prefills the composer. Never sends. */
     openWithAgent: (input: OpenWithAgentInput): Promise<MessageActionOutcome<OpenWithAgentResult>> => ipcRenderer.invoke('messages:open-with-agent', input),
+    /** The chats a received message was delegated to (Open with agent), newest first. */
+    delegations: (messageId: string): Promise<MessageActionOutcome<{ chats: MessageDelegationChat[] }>> => ipcRenderer.invoke('messages:delegations', messageId),
     makeTask: (input: { messageId: string; agentId: string }): Promise<MessageActionOutcome<{ taskId: string | null }>> => ipcRenderer.invoke('messages:make-task', input),
     reply: (input: MessageReplyInput): Promise<MessageActionOutcome> => ipcRenderer.invoke('messages:reply', input),
+    /** Re-send a sent message (the Messages history) with edits; refusals as data. */
+    resend: (input: MessageResendInput): Promise<MessageActionOutcome> => ipcRenderer.invoke('messages:resend', input),
     saveFile: (input: { messageId: string; fileId: string; name: string }): Promise<MessageActionOutcome<{ saved: boolean }>> => ipcRenderer.invoke('messages:save-file', input),
     /** A file chip's in-app preview: text (capped) or an image `data:` URL; refusals as data. */
     readFilePreview: (input: MessageFilePreviewInput): Promise<MessageActionOutcome<MessageFilePreview>> => ipcRenderer.invoke('messages:read-file-preview', input),

@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown, CircleSlash, Download, FileText, Loader2, Pencil, Search, Send, Undo2, X } from 'lucide-react'
+import { ChevronDown, CircleSlash, Download, FileText, Loader2, MessageSquare, Pencil, Search, Send, Undo2, X } from 'lucide-react'
 import { StableLabel } from '../chat/ComposerNoticePanel'
+import { PersonName } from './PersonName'
+import { DialogFooter } from '../agents/local/sharing/ShareDialogs'
 import { ambientMeshStyle } from '../ui/ambientMesh'
-import { MENU_ITEM_DISABLED, SEPARATOR, SPLIT_PRIMARY_CHEVRON, SPLIT_PRIMARY_MAIN, SPLIT_PRIMARY_SHELL } from '../ui/buttonClasses'
+import { HEADER_BUTTON, MENU_ITEM_DISABLED, SEPARATOR, SPLIT_CHEVRON, SPLIT_MAIN, SPLIT_PRIMARY_CHEVRON, SPLIT_PRIMARY_MAIN, SPLIT_PRIMARY_SHELL, SPLIT_SHELL } from '../ui/buttonClasses'
+import { DIALOG_POPOVER_ATTR } from '../settings/SettingsLayout'
 import { CONTEXT_MENU_ITEM, ContextMenu } from '../ui/ContextMenu'
 import { MENU_ITEM, MENU_SURFACE } from '../ui/menuClasses'
 import { usePopover } from '../ui/usePopover'
+import { useMenuEscape } from '../ui/useMenuEscape'
 import { unwrapIpcError } from '../../utils/ipcError'
 import { previewKindFor } from '../../../../shared/filePreview'
 import { MESSAGE_LIMITS, recipientLabel, utf8Length, type MessageRecipient } from '../../../../shared/messages'
@@ -103,7 +107,7 @@ function RecipientPicker({ requestId, candidates, selected, onPick }: {
           <button key={person.id} type="button" role="option" aria-selected={selected?.id === person.id}
             data-testid="message-recipient-option" onClick={() => onPick(person)}
             className={`flex w-full items-center px-2 py-0.5 text-left text-[12px] hover:bg-[var(--color-bg-hover)] ${selected?.id === person.id ? 'text-[var(--color-accent)]' : 'text-[var(--color-text)]'}`}>
-            <span className="truncate">{recipientLabel(person)}</span>
+            <PersonName person={person} className="truncate" />
           </button>
         ))}
         {people.length === 0 && <div className={`px-2 py-0.5 ${LINE}`}>{note ?? 'Type at least two letters of a name or email.'}</div>}
@@ -159,6 +163,21 @@ export interface MessageComposeEdits {
 }
 
 /**
+ * A message already sent (the Messages history): read-only, with **Open
+ * origin chat** where the chat it was sent from is known and **Re-send**,
+ * which is Edit then Send. Re-send's edit offers only Send and Revert; Revert
+ * goes back to the sent view.
+ */
+export interface MessageComposeSent {
+  /** Back to the chat it was sent from; null when this computer does not know it. */
+  onOpenOrigin: (() => void) | null
+  /** False: Re-send is not offered (the message could not be read whole). Default true. */
+  canResend?: boolean
+  /** When it was sent ("1h ago"): after the recipient on the To line, in a `bare` card's sent view. */
+  when?: string
+}
+
+/**
  * The look and the editing of a message waiting for its owner: who it goes
  * to, the title and summary, the brief for their agent in full, the files —
  * and one split button at the agent header's size: Send, with Edit, Revert
@@ -168,7 +187,7 @@ export interface MessageComposeEdits {
  * offers Download either way. The holder answers (`onAnswer`); a refusal is
  * said under the buttons and the card stays (UX rule 6).
  */
-export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewFile, onDownloadFile, compact, fill, rootProps }: {
+export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewFile, onDownloadFile, compact, fill, sent, onEditingChange, bare, layout, rootProps }: {
   view: MessageComposeView
   /** Send (with the edits) or Don't send. Resolves to the sentence to show under the buttons, or null. Never rejects on purpose. */
   onAnswer: (action: 'send' | 'cancel', edits: MessageComposeEdits | undefined) => Promise<string | null>
@@ -185,10 +204,27 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewF
   compact?: boolean
   /** The card fills its container instead of stopping at a reading width (inside a row that sets the width). */
   fill?: boolean
+  /** A message already sent (the Messages history): see {@link MessageComposeSent}. Absent: a message waiting to be sent. */
+  sent?: MessageComposeSent
+  /** Edit (Re-send in `sent` mode) was entered or left. */
+  onEditingChange?: (editing: boolean) => void
+  /**
+   * The card is a dialog's whole content (the Messages history): no shell (border,
+   * mesh, padding), no icon and heading line, and read-only no title line (the
+   * dialog's heading shows them). The buttons and the error lines become a
+   * `DialogFooter`, handed with the content to {@link layout}.
+   */
+  bare?: boolean
+  /** Bare only: where the content and the footer go (the content in the dialog's scroll area, the footer under it). */
+  layout?: (content: ReactNode, footer: ReactNode) => ReactNode
   /** The root's test id and data attributes. */
   rootProps: { 'data-testid': string } & Record<`data-${string}`, string>
 }): React.JSX.Element {
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditingState] = useState(false)
+  const setEditing = (next: boolean): void => {
+    setEditingState(next)
+    onEditingChange?.(next)
+  }
   const [picked, setPicked] = useState<MessageRecipient | null>(null)
   // What the user typed, or null for a field they have not touched: an untouched field follows the
   // card's view, so when the holder swaps in a newer version of the draft the edits stay and the rest updates.
@@ -206,6 +242,8 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewF
   const [opening, setOpening] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
   const actions = usePopover<HTMLButtonElement>('below-right')
+  // Escape with the menu open closes the menu, not a dialog the card is in.
+  useMenuEscape(actions.open, () => actions.setOpen(false), actions.triggerRef)
   const [menu, setMenu] = useState<{ file: MessageComposeFile; x: number; y: number; anchor: HTMLElement } | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
   const fileActions = onPreviewFile !== undefined && onDownloadFile !== undefined
@@ -239,6 +277,7 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewF
     setText(null)
     setBody(null)
     setRemoved(new Set())
+    setError(null)
     setFileError(null)
     setPicked(null)
     setChanging(false)
@@ -282,21 +321,21 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewF
   }
 
   const showBody = !compact
+  const canResend = sent !== undefined && sent.canResend !== false
+  const resend = (): void => {
+    actions.setOpen(false)
+    setEditing(true)
+  }
 
-  return (
-    <div role="group" aria-label={`Message to send: ${view.title}`} {...rootProps}
-      data-tone="ask" style={ambientMeshStyle(id)}
-      className={`ambient-block ${fill ? '' : 'max-w-lg '}rounded-lg border border-[var(--color-accent)]/40 px-3.5 py-3`}>
-      <div className="flex items-center gap-2">
-        <Send size={14} aria-hidden="true" className="shrink-0 text-[var(--color-accent)]" />
-        <div className={`min-w-0 flex-1 truncate ${LINE}`}>{view.heading}</div>
-      </div>
-
-      <div className="mt-2 flex items-baseline gap-1.5 text-[12px]">
+  const groupLabel = sent && !editing ? `Message you sent: ${view.title}` : `Message to send: ${view.title}`
+  const content = (
+    <>
+      <div className={`${bare ? '' : 'mt-2 '}flex items-baseline gap-1.5 text-[12px]`}>
         <span className={LINE}>To</span>
         <span data-testid="message-recipient" className={`min-w-0 truncate ${recipient ? 'font-medium text-[var(--color-text)]' : MUTED}`}>
-          {recipient ? recipientLabel(recipient) : view.to}
+          {recipient ? <PersonName person={recipient} /> : view.to}
         </span>
+        {bare && sent?.when && !editing && <span data-testid="message-sent-when" className={`shrink-0 ${LINE}`}>· {sent.when}</span>}
         {editing && !view.recipientUnsettled && view.recipient && !view.replyTo && !changing && (
           <button type="button" data-testid="message-recipient-change" onClick={() => setChanging(true)}
             className="shrink-0 text-[11px] font-medium text-[var(--color-accent)] transition-colors hover:text-[var(--color-accent-hover)]">
@@ -322,8 +361,8 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewF
         </>
       ) : (
         <>
-          <div data-testid="message-title" className="mt-2 break-words text-[13px] font-medium text-[var(--color-text)]">{view.title}</div>
-          <p data-testid="message-summary" className="mt-0.5 whitespace-pre-wrap break-words text-[12px] text-[var(--color-text-secondary)]">{view.summary}</p>
+          {!bare && <div data-testid="message-title" className="mt-2 break-words text-[13px] font-medium text-[var(--color-text)]">{view.title}</div>}
+          <p data-testid="message-summary" className={`${bare ? 'mt-2' : 'mt-0.5'} whitespace-pre-wrap break-words text-[12px] text-[var(--color-text-secondary)]`}>{view.summary}</p>
           {showBody && view.body && (
             <>
               <div className={`mt-2 ${LINE}`}>Brief for their agent</div>
@@ -385,7 +424,38 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewF
       )}
 
       <p data-testid="message-storage-note" className={`mt-2 text-[10px] ${MUTED}`}>Messages are stored on your Cinna server and readable by it.</p>
-      <div className="mt-1.5 flex justify-end">
+    </>
+  )
+  // Bare: the buttons alone, for the dialog footer's row; else in the card's own right-aligned row.
+  const row = (buttons: ReactNode): ReactNode => (bare ? buttons : <div className="mt-1.5 flex justify-end">{buttons}</div>)
+  const buttons = sent && !editing ? (
+        // Sent: Open origin chat with Re-send behind the chevron, or whichever of the two there is, alone —
+        // secondary, like the received card's; the same height as Send's primary split, so Re-send moves nothing.
+        (sent.onOpenOrigin || canResend) ? row(
+            sent.onOpenOrigin && canResend ? (
+              <div className={SPLIT_SHELL}>
+                <button type="button" data-testid="messages-history-origin" className={SPLIT_MAIN} onClick={sent.onOpenOrigin}>
+                  <MessageSquare size={13} aria-hidden="true" />
+                  Open origin chat
+                </button>
+                <button ref={actions.triggerRef} type="button" data-testid="messages-history-more" aria-haspopup="menu" aria-expanded={actions.open}
+                  aria-label="More actions" title="More actions" onClick={() => actions.setOpen(!actions.open)} className={SPLIT_CHEVRON}>
+                  <ChevronDown size={12} />
+                </button>
+              </div>
+            ) : sent.onOpenOrigin ? (
+              <button type="button" data-testid="messages-history-origin" className={HEADER_BUTTON} onClick={sent.onOpenOrigin}>
+                <MessageSquare size={13} aria-hidden="true" />
+                Open origin chat
+              </button>
+            ) : (
+              <button type="button" data-testid="messages-history-resend" className={HEADER_BUTTON} onClick={resend}>
+                <Send size={13} aria-hidden="true" />
+                Re-send
+              </button>
+            )
+        ) : null
+      ) : row(
         <div className={SPLIT_PRIMARY_SHELL}>
           <button type="button" data-testid="message-send" className={SPLIT_PRIMARY_MAIN} aria-disabled={!canSend || undefined} aria-busy={pending === 'send' || view.busy || undefined}
             title={recipient ? `Send to ${recipientLabel(recipient)}` : 'Pick who receives it first'} onClick={() => void answer('send')}>
@@ -397,10 +467,32 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewF
             {pending === 'cancel' ? <Loader2 size={12} className="animate-spin" /> : <ChevronDown size={12} />}
           </button>
         </div>
-      </div>
-      {/* The chevron's menu: the steps other than Send. A busy card takes none (the items stay, refusing the click). */}
+      )
+  const actionsMenu = (
+    <>
+      {/* The chevron's menu: the steps other than Send. A busy card takes none (the items stay, refusing the click). Marked as a dialog's popover, so a press on it never closes a dialog the card is in. */}
       {actions.open && actions.style && createPortal(
-        <div ref={actions.popoverRef} role="menu" aria-label="Message actions" style={actions.style} className={MENU_SURFACE}>
+        <div ref={actions.popoverRef} role="menu" aria-label="Message actions" style={actions.style} className={MENU_SURFACE} {...{ [DIALOG_POPOVER_ATTR]: '' }}>
+          {sent ? (
+            // Sent: Re-send from the sent view; Revert alone while re-sending (Revert is back to the sent view).
+            editing ? (
+              <button type="button" role="menuitem" data-testid="message-revert" aria-disabled={busy || undefined}
+                className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`} onClick={() => {
+                  if (busy) return
+                  actions.setOpen(false)
+                  revert()
+                }}>
+                <Undo2 size={12} />
+                Revert
+              </button>
+            ) : (
+              <button type="button" role="menuitem" data-testid="messages-history-resend" className={MENU_ITEM} onClick={resend}>
+                <Send size={12} />
+                Re-send
+              </button>
+            )
+          ) : (
+          <>
           <button type="button" role="menuitem" data-testid="message-edit" aria-pressed={editing} aria-disabled={busy || editing || undefined}
             className={`${MENU_ITEM} ${MENU_ITEM_DISABLED}`} onClick={() => {
               if (busy || editing) return
@@ -431,12 +523,15 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewF
             <CircleSlash size={12} />
             Don't send
           </button>
+          </>
+          )}
         </div>,
         document.body
       )}
-      {shownError && <p role="alert" data-testid="message-error" className="mt-1.5 text-[11px] text-[var(--color-danger)]">{shownError}</p>}
-      {/* Last in the card: a failed download never pushes the buttons down. */}
-      {fileError && <p role="alert" data-testid="message-file-error" className="mt-1.5 break-words text-[11px] text-[var(--color-danger)]">{fileError}</p>}
+    </>
+  )
+  const fileMenu = (
+    <>
       {menu && (
         <ContextMenu x={menu.x} y={menu.y} anchor={menu.anchor} label={`${menu.file.label} actions`} onClose={closeMenu}>
           <button type="button" role="menuitem" data-testid="message-file-download" className={CONTEXT_MENU_ITEM} onClick={() => {
@@ -449,6 +544,42 @@ export function MessageComposeCard({ view, onAnswer, onPickRecipient, onPreviewF
           </button>
         </ContextMenu>
       )}
+    </>
+  )
+
+  if (bare) {
+    // The dialog's footer: the buttons, the refusal under them, then a failed file step's line.
+    const footer = (buttons || shownError || fileError) && (
+      <div className="shrink-0 space-y-2">
+        <DialogFooter error={shownError} errorTestId="message-error">{buttons}</DialogFooter>
+        {fileError && <p role="alert" data-testid="message-file-error" className="break-words text-[13px] leading-5 text-[var(--color-danger)]">{fileError}</p>}
+      </div>
+    )
+    const root = <div role="group" aria-label={groupLabel} {...rootProps}>{content}</div>
+    return (
+      <>
+        {layout ? layout(root, footer) : <>{root}{footer}</>}
+        {actionsMenu}
+        {fileMenu}
+      </>
+    )
+  }
+
+  return (
+    <div role="group" aria-label={groupLabel} {...rootProps}
+      data-tone="ask" style={ambientMeshStyle(id)}
+      className={`ambient-block ${fill ? '' : 'max-w-lg '}rounded-lg border border-[var(--color-accent)]/40 px-3.5 py-3`}>
+      <div className="flex items-center gap-2">
+        <Send size={14} aria-hidden="true" className="shrink-0 text-[var(--color-accent)]" />
+        <div className={`min-w-0 flex-1 truncate ${LINE}`}>{view.heading}</div>
+      </div>
+      {content}
+      {buttons}
+      {actionsMenu}
+      {shownError && <p role="alert" data-testid="message-error" className="mt-1.5 text-[11px] text-[var(--color-danger)]">{shownError}</p>}
+      {/* Last in the card: a failed download never pushes the buttons down. */}
+      {fileError && <p role="alert" data-testid="message-file-error" className="mt-1.5 break-words text-[11px] text-[var(--color-danger)]">{fileError}</p>}
+      {fileMenu}
     </div>
   )
 }

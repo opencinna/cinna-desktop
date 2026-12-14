@@ -154,7 +154,7 @@ test('W1 a cloud chat’s draft is a card; nothing is sent before Send; Send pos
       const draftCard = card(page, PLAN_DRAFT.title)
       await expect(draftCard).toBeVisible({ timeout: 30_000 })
       await expect(draftCard).toContainText(`${AGENT} wants to send a message`)
-      await expect(draftCard.getByTestId('message-recipient')).toHaveText('Bob Baker (bob@acme.test)')
+      await expect(draftCard.getByTestId('message-recipient')).toHaveText('Bob Baker bob@acme.test')
       await expect(draftCard.getByTestId('message-title')).toHaveText(PLAN_DRAFT.title)
       await expect(draftCard.getByTestId('message-summary')).toHaveText(PLAN_DRAFT.summary)
       await expect(draftCard.getByTestId('message-body')).toHaveText(PLAN_DRAFT.body)
@@ -170,7 +170,7 @@ test('W1 a cloud chat’s draft is a card; nothing is sent before Send; Send pos
 
     await test.step('Send: one POST with a client_ref, and the message is on core', async () => {
       await card(page, PLAN_DRAFT.title).getByTestId('message-send').click()
-      await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to Bob Baker: ${PLAN_DRAFT.title}`)
+      await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to Bob Baker <bob@acme.test>: ${PLAN_DRAFT.title}`)
       await expect(page.getByTestId('message-draft-card')).toHaveCount(0)
       expect(core.draftSends).toHaveLength(1)
       expect(core.draftSends[0].status).toBe(201)
@@ -220,15 +220,15 @@ test('W1 an ambiguous recipient needs a pick that is PATCHed; Edit’s changes a
       await expect(draftCard).toBeVisible({ timeout: 30_000 })
       await expect(draftCard.getByTestId('message-recipient')).toHaveText('Dana')
       await expect(draftCard.getByTestId('message-recipient-note')).toHaveText('More than one person matches “Dana”; pick one.')
-      await expect(draftCard.getByTestId('message-recipient-option')).toHaveText([`${DANA_LEE.name} (${DANA_LEE.email})`, `${DANA_LOPEZ.name} (${DANA_LOPEZ.email})`])
+      await expect(draftCard.getByTestId('message-recipient-option')).toHaveText([`${DANA_LEE.name} ${DANA_LEE.email}`, `${DANA_LOPEZ.name} ${DANA_LOPEZ.email}`])
       await expect(draftCard.getByTestId('message-send')).toBeDisabled()
       expect(core.draftSends).toEqual([])
       await shot(page, 'step2-3-draft-card-ambiguous.png')
     })
 
     await test.step('the pick is saved on core at once', async () => {
-      await draftCard.getByRole('option', { name: `${DANA_LOPEZ.name} (${DANA_LOPEZ.email})` }).click()
-      await expect(draftCard.getByTestId('message-recipient')).toHaveText(`${DANA_LOPEZ.name} (${DANA_LOPEZ.email})`)
+      await draftCard.getByRole('option', { name: `${DANA_LOPEZ.name} ${DANA_LOPEZ.email}` }).click()
+      await expect(draftCard.getByTestId('message-recipient')).toHaveText(`${DANA_LOPEZ.name} ${DANA_LOPEZ.email}`)
       await expect.poll(() => core.draftPatches.length).toBe(1)
       expect(core.draftPatches[0]).toEqual({ draftId: draft.id, body: { recipient_id: DANA_LOPEZ.id } })
       expect(draft.recipient?.id).toBe(DANA_LOPEZ.id)
@@ -246,7 +246,7 @@ test('W1 an ambiguous recipient needs a pick that is PATCHed; Edit’s changes a
       await expect(draftCard.getByTestId('message-file')).toHaveCount(1)
       expect(core.draftSends).toEqual([])
       await draftCard.getByTestId('message-send').click()
-      await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to ${DANA_LOPEZ.name}: The Q3 plan, revised`)
+      await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to ${DANA_LOPEZ.name} <${DANA_LOPEZ.email}>: The Q3 plan, revised`)
       expect(core.draftSends).toHaveLength(1)
       const payload = core.draftSends[0].payload
       expect(payload).toMatchObject({ title: 'The Q3 plan, revised', summary: 'Revised: please review by Thursday.' })
@@ -313,7 +313,7 @@ test('W1 a 409 draft_changed keeps the card with core’s version and a sentence
     expect(core.draftSends.map((send) => send.status)).toEqual([409])
     expect([...core.messages.values()]).toEqual([])
     await changed.getByTestId('message-send').click()
-    await expect(page.getByTestId('message-draft-status')).toHaveText('Sent to Bob Baker: The Q3 plan (changed on the web)')
+    await expect(page.getByTestId('message-draft-status')).toHaveText('Sent to Bob Baker <bob@acme.test>: The Q3 plan (changed on the web)')
     expect(core.draftSends.map((send) => send.status)).toEqual([409, 201])
     expect(core.draftSends[1].payload.client_ref).toBe(core.draftSends[0].payload.client_ref)
     expect([...core.messages.values()]).toHaveLength(1)
@@ -438,7 +438,7 @@ test('W1 a draft’s files open from the chat card before any answer: a text fil
     await open.nth(1).click()
     await expect(draftCard.getByTestId('message-file-error')).toHaveCount(0)
     await draftCard.getByTestId('message-send').click()
-    await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to Bob Baker: ${PLAN_DRAFT.title}`)
+    await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to Bob Baker <bob@acme.test>: ${PLAN_DRAFT.title}`)
   } finally {
     await core.close()
   }
@@ -552,7 +552,7 @@ test('W2 a scheduled run’s draft is a To approve row in the Inbox, counted in 
     await test.step('approve one from the Inbox: it is sent, the row keeps its settled line, the badge drops', async () => {
       const row = page.getByTestId('inbox-draft-row').filter({ hasText: 'Weekly numbers' })
       await row.getByTestId('message-send').click()
-      await expect(row.getByTestId('message-draft-status')).toHaveText('Sent to Bob Baker: Weekly numbers')
+      await expect(row.getByTestId('message-draft-status')).toHaveText('Sent to Bob Baker <bob@acme.test>: Weekly numbers')
       expect(core.draftSends.map((send) => send.draftId)).toEqual([first.id])
       expect([...core.messages.values()].map((message) => message.title)).toEqual(['Weekly numbers'])
       await expect(page.getByRole('button', { name: 'Inbox — 1 waiting', exact: true })).toBeVisible()
@@ -741,7 +741,7 @@ test('W5 a reply to a message sent from a cloud session links back to the chat b
     const page = cinna.page
     const { sessionId } = await chatWithAgent(cinna, core, { text: 'I prepared the plan for Bob.', drafts: [PLAN_DRAFT] })
     await card(page, PLAN_DRAFT.title).getByTestId('message-send').click()
-    await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to Bob Baker: ${PLAN_DRAFT.title}`)
+    await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to Bob Baker <bob@acme.test>: ${PLAN_DRAFT.title}`)
     const sent = [...core.messages.values()][0]
     expect(sent.originSessionId).toBe(sessionId)
 
@@ -759,7 +759,7 @@ test('W5 a reply to a message sent from a cloud session links back to the chat b
     await linked.getByTestId('message-origin-chat').click()
     await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toHaveCount(0)
     await expect(page.getByRole('paragraph').filter({ hasText: PROMPT })).toBeVisible({ timeout: 30_000 })
-    await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to Bob Baker: ${PLAN_DRAFT.title}`)
+    await expect(page.getByTestId('message-draft-status')).toHaveText(`Sent to Bob Baker <bob@acme.test>: ${PLAN_DRAFT.title}`)
   } finally {
     await core.close()
   }

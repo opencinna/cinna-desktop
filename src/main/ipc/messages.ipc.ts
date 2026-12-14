@@ -5,6 +5,7 @@ import { messageActions, messageDrafts, messageSync } from '../services/messages
 import type {
   MessageActionOutcome,
   MessageAgentChoice,
+  MessageDelegationChat,
   MessageFilePreview,
   OpenWithAgentResult,
   UserMessageFull,
@@ -104,6 +105,12 @@ export function registerMessageHandlers(): void {
     return messageActions.openWithAgent(getProfileScopeUserId(), input)
   })
 
+  /** The chats a received message was delegated to, newest first (read from this computer). */
+  ipcHandle('messages:delegations', (_event, messageId: unknown): MessageActionOutcome<{ chats: MessageDelegationChat[] }> => {
+    userActivation.requireActivated()
+    return messageActions.delegations(getProfileScopeUserId(), messageId)
+  })
+
   /** A Backlog task for the agent; it waits on the outside-content approval before it runs. */
   ipcHandle('messages:make-task', (_event, input: unknown): Promise<MessageActionOutcome<{ taskId: string | null }>> => {
     userActivation.requireActivated()
@@ -113,6 +120,11 @@ export function registerMessageHandlers(): void {
   ipcHandle('messages:reply', (_event, input: unknown): Promise<MessageActionOutcome> => {
     userActivation.requireActivated()
     return messageActions.reply(getProfileScopeUserId(), input)
+  })
+
+  ipcHandle('messages:resend', (_event, input: unknown): Promise<MessageActionOutcome> => {
+    userActivation.requireActivated()
+    return messageActions.resend(getProfileScopeUserId(), input)
   })
 
   ipcHandle('messages:save-file', (_event, input: unknown): Promise<MessageActionOutcome<{ saved: boolean }>> => {

@@ -3,13 +3,14 @@ import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { Archive, BellOff, Bot, ChevronDown, Download, FileText, ListTodo, Loader2, Reply } from 'lucide-react'
 import { StableLabel } from '../chat/ComposerNoticePanel'
+import { PersonName } from '../messages/PersonName'
 import { AgentPickerModal, type AgentPickerItem } from '../agents/AgentPickerModal'
 import { CANCEL, DIALOG_LABEL, DialogFooter, DialogShell, FIELD_BASE, PRIMARY } from '../agents/local/sharing/ShareDialogs'
 import { CONTEXT_MENU_ITEM, ContextMenu } from '../ui/ContextMenu'
 import { usePopover } from '../ui/usePopover'
 import { MENU_ITEM, MENU_SURFACE } from '../ui/menuClasses'
 import { CHEVRON_ONLY, HEADER_BUTTON, HEADER_PRIMARY, MENU_ITEM_DISABLED, SEPARATOR, SPLIT_CHEVRON, SPLIT_MAIN, SPLIT_SHELL } from '../ui/buttonClasses'
-import { useMessageAgents } from '../../hooks/useMessages'
+import { MESSAGE_DELEGATIONS_KEY, useMessageAgents } from '../../hooks/useMessages'
 import { INBOX_QUERY_KEY } from '../../hooks/useInbox'
 import { showUndoToast } from '../../stores/toast.store'
 import { animateRowLeave, restoreRow } from '../ui/animateRowLeave'
@@ -25,6 +26,7 @@ import { previewKindFor } from '../../../../shared/filePreview'
 import type { InboxSnapshot } from '../../../../shared/inbox'
 import {
   REPLY_TEXT_MAX,
+  personLabel,
   personName,
   type MessageAgentChoice,
   type OpenWithAgentResult,
@@ -181,7 +183,7 @@ export function ReplyOrigin({ message }: { message: Pick<UserMessage, 'replyTo' 
 }
 
 /** Put the opened message's attachments and prefill into the chat's composer, then open the chat. Never sends. */
-function landInChat(result: OpenWithAgentResult): void {
+export function landInChat(result: OpenWithAgentResult): void {
   const key = composerDraftKey(useAuthStore.getState().currentUser?.id, `chat:${result.chatId}`)
   useComposerDraftStore.getState().update(key, (draft) => ({
     text: draft.text.trim() === '' ? result.prefill : `${draft.text.replace(/\s+$/, '')}\n\n${result.prefill}`,
@@ -196,7 +198,7 @@ function landInChat(result: OpenWithAgentResult): void {
 }
 
 /** The composer's agent picker over the message's agents: folder ones, then those on Cinna. */
-function MessageAgentPicker({ title, onPick, onClose }: {
+export function MessageAgentPicker({ title, onPick, onClose }: {
   title: string
   onPick: (agent: MessageAgentChoice) => void
   onClose: () => void
@@ -293,6 +295,74 @@ function ReplyDialog({ messageId, to, onSent, onClose }: { messageId: string; to
   )
 }
 
+/**
+ * A received message's card, as the Inbox draws it and the Messages history
+ * opens it (`ux_rules.md` §13, one object, one opened view): the shell, the
+ * title (one line, whole in its tooltip) over "sender · time", the way back
+ * to the chat a reply was sent from, the summary, `content` (the history's
+ * brief), the files, and a footer of fixed height whose items sit on the
+ * right. `children` follow the footer: confirms, notes and the error slot,
+ * so nothing above the footer moves (§1), and portaled menus and dialogs.
+ */
+export function UserMessageCardBody({ message, now, cardRef, testId, replyOrigin = true, bare = false, content, footer, onFileError, children }: {
+  message: Pick<UserMessage, 'id' | 'title' | 'sender' | 'createdAt' | 'replyTo' | 'originChatId' | 'summary' | 'files'>
+  now: Date
+  cardRef?: React.Ref<HTMLElement>
+  testId: string
+  /** False where the footer holds Open origin chat itself (the history's modal): the same step once. */
+  replyOrigin?: boolean
+  /**
+   * The dialog is the card (the history's modal): no border or padding of its
+   * own, the title in the dialog's heading, the actions in the dialog's footer.
+   */
+  bare?: boolean
+  /** Between the summary and the files. */
+  content?: React.ReactNode
+  /** The actions' row; absent in a {@link bare} card, whose dialog holds them. */
+  footer?: React.ReactNode
+  /** Where a file chip's error goes (the card's one error slot, among `children`). */
+  onFileError?: (message: string | null) => void
+  children?: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <article
+      ref={cardRef}
+      data-testid={testId}
+      data-message-id={message.id}
+      aria-label={`Message from ${personName(message.sender)}: ${message.title}`}
+      className={bare ? '' : 'rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/40 px-3 py-2.5'}
+    >
+      <div className="min-w-0 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          {!bare && <div className="text-[13px] font-medium text-[var(--color-text)] truncate" title={message.title}>{message.title}</div>}
+          <div data-testid="message-sender-line" className={`${LINE} truncate`}>
+            <PersonName person={message.sender} /> · {formatRelativeFromDate(new Date(message.createdAt), now)}
+          </div>
+        </div>
+      </div>
+      {replyOrigin && <ReplyOrigin message={message} />}
+      {message.summary && (
+        <div className="mt-1.5 whitespace-pre-wrap break-words text-[12px] text-[var(--color-text)]">{message.summary}</div>
+      )}
+      {content}
+
+      <MessageFileChips messageId={message.id} files={message.files} onError={onFileError} />
+
+      {/*
+        One footer for every state, the actions alone on it, on the right: a
+        sentence (settled, or the history's state) takes or shares the slot,
+        right-anchored and growing leftwards, so the card keeps its height.
+      */}
+      {footer !== undefined && (
+        <div data-testid="message-footer" className="mt-2 flex min-h-[28px] items-stretch justify-end gap-2">
+          {footer}
+        </div>
+      )}
+      {children}
+    </article>
+  )
+}
+
 type Dialog = null | 'delegate' | 'task' | 'reply'
 
 export function InboxUserMessageCard({ message, now, onActed, onRemoved }: {
@@ -315,6 +385,8 @@ export function InboxUserMessageCard({ message, now, onActed, onRemoved }: {
   const [settled, setSettled] = useState<{ text: string; taskId?: string } | null>(null)
   const cardRef = useRef<HTMLElement>(null)
   const sender = personName(message.sender)
+  // In sentences and dialog titles the person is named with the email: a name alone can be changed on the server.
+  const senderLabel = personLabel(message.sender)
   const senderGone = message.sender === null
 
   // Opening the card marks it read, once.
@@ -362,6 +434,8 @@ export function InboxUserMessageCard({ message, now, onActed, onRemoved }: {
     () => window.api.messages.openWithAgent({ messageId: message.id, agentId: agent.id }),
     (result: OpenWithAgentResult) => {
       setSettled({ text: `Delegated to ${agent.name}.` })
+      // The Messages history lists this chat under the message's Delegated to.
+      void queryClient.invalidateQueries({ queryKey: MESSAGE_DELEGATIONS_KEY })
       landInChat(result)
     })
 
@@ -448,59 +522,39 @@ export function InboxUserMessageCard({ message, now, onActed, onRemoved }: {
   )
 
   return (
-    <article
-      ref={cardRef}
-      data-testid="inbox-user-message"
-      data-message-id={message.id}
-      aria-label={`Message from ${sender}: ${message.title}`}
-      className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/40 px-3 py-2.5"
-    >
-      <div className="min-w-0 flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-[13px] font-medium text-[var(--color-text)] truncate" title={message.title}>{message.title}</div>
-          <div className={`${LINE} truncate`}>{[sender, formatRelativeFromDate(new Date(message.createdAt), now)].join(' · ')}</div>
-        </div>
-      </div>
-      <ReplyOrigin message={message} />
-      {message.summary && (
-        <div className="mt-1.5 whitespace-pre-wrap break-words text-[12px] text-[var(--color-text)]">{message.summary}</div>
-      )}
-
-      <MessageFileChips messageId={message.id} files={message.files} onError={setError} />
-
-      {/*
-        One footer for idle and settled, the actions alone on it: the settled
-        sentence takes the split button's slot, right-anchored and growing
-        leftwards, so the card keeps its height.
-      */}
-      <div data-testid="message-footer" className="mt-2 flex min-h-[28px] items-stretch justify-end gap-2">
-          {settled ? (
-            <>
-            <div data-testid="message-settled" className="flex min-w-0 items-center justify-end gap-x-2 text-right text-[11px] text-[var(--color-text-secondary)]">
-              <span className="min-w-0 truncate" title={settled.text}>{settled.text}</span>
-              {settled.taskId && (
-                <button type="button" className={`${TEXT_ACTION} shrink-0`} onClick={() => openTask(settled.taskId!)}>Open the task</button>
-              )}
-            </div>
-            {menuShown && chevron(CHEVRON_ONLY)}
-            </>
-          ) : (
-            <div className={SPLIT_SHELL}>
-              <button
-                type="button"
-                data-testid="message-delegate"
-                aria-disabled={busy !== null || undefined}
-                aria-busy={busy === 'delegate' || undefined}
-                onClick={() => { if (!busy) pick(() => setDialog('delegate')) }}
-                className={SPLIT_MAIN}
-              >
-                <Bot size={13} />
-                <StableLabel label="Delegate" pending={busy === 'delegate'} pendingLabel="Delegating…" />
-              </button>
-              {chevron(SPLIT_CHEVRON)}
-            </div>
+    <UserMessageCardBody
+      message={message}
+      now={now}
+      cardRef={cardRef}
+      testId="inbox-user-message"
+      onFileError={setError}
+      footer={settled ? (
+        <>
+        <div data-testid="message-settled" className="flex min-w-0 items-center justify-end gap-x-2 text-right text-[11px] text-[var(--color-text-secondary)]">
+          <span className="min-w-0 truncate" title={settled.text}>{settled.text}</span>
+          {settled.taskId && (
+            <button type="button" className={`${TEXT_ACTION} shrink-0`} onClick={() => openTask(settled.taskId!)}>Open the task</button>
           )}
-      </div>
+        </div>
+        {menuShown && chevron(CHEVRON_ONLY)}
+        </>
+      ) : (
+        <div className={SPLIT_SHELL}>
+          <button
+            type="button"
+            data-testid="message-delegate"
+            aria-disabled={busy !== null || undefined}
+            aria-busy={busy === 'delegate' || undefined}
+            onClick={() => { if (!busy) pick(() => setDialog('delegate')) }}
+            className={SPLIT_MAIN}
+          >
+            <Bot size={13} />
+            <StableLabel label="Delegate" pending={busy === 'delegate'} pendingLabel="Delegating…" />
+          </button>
+          {chevron(SPLIT_CHEVRON)}
+        </div>
+      )}
+    >
       {/* The split button's menu (its chevron half, or the chevron alone once settled). */}
       {menu.open && menu.style && createPortal(
         <div ref={menu.popoverRef} role="menu" aria-label="Message actions" style={menu.style} className={MENU_SURFACE}>
@@ -543,7 +597,7 @@ export function InboxUserMessageCard({ message, now, onActed, onRemoved }: {
       {muteConfirm && message.sender && (
         <div data-testid="message-mute-confirm" className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] text-[var(--color-text-secondary)]">
-            Mute {sender}? Their messages will arrive archived, without a notification. They aren’t told.
+            Mute {senderLabel}? Their messages will arrive archived, without a notification. They aren’t told.
           </span>
           <div className="flex items-center gap-1.5">
             <button type="button" data-testid="message-mute-cancel" className={HEADER_BUTTON} aria-disabled={busy !== null || undefined} onClick={() => { if (busy === null) setMuteConfirm(false) }}>Cancel</button>
@@ -551,7 +605,7 @@ export function InboxUserMessageCard({ message, now, onActed, onRemoved }: {
               () => window.api.messages.mute(message.sender!.id, true),
               () => {
                 setMuteConfirm(false)
-                setNote(`Muted ${sender}. Their next messages arrive archived.`)
+                setNote(`Muted ${senderLabel}. Their next messages arrive archived.`)
               })}>
               <StableLabel label="Mute" pending={busy === 'mute'} pendingLabel="Muting…" />
             </button>
@@ -566,16 +620,16 @@ export function InboxUserMessageCard({ message, now, onActed, onRemoved }: {
       {dialog === 'reply' && message.sender && (
         <ReplyDialog
           messageId={message.id}
-          to={sender}
+          to={senderLabel}
           onClose={closeDialog}
           onSent={() => {
             setDialog(null)
             onActed(message)
-            setSettled({ text: `Reply sent to ${sender}.` })
+            setSettled({ text: `Reply sent to ${senderLabel}.` })
             void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY })
           }}
         />
       )}
-    </article>
+    </UserMessageCardBody>
   )
 }

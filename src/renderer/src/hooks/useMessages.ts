@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { create } from 'zustand'
 import { useAuthStore } from '../stores/auth.store'
 import { INBOX_QUERY_KEY } from './useInbox'
-import type { MessageAgentChoice, MessageApprovalSummary, MessageDraftOutcome, MessagesSupport, UserMessageFull, UserMessagesHistory } from '../../../shared/messages'
+import type { MessageActionOutcome, MessageAgentChoice, MessageApprovalSummary, MessageDelegationChat, MessageDraftOutcome, MessagesSupport, UserMessageFull, UserMessagesHistory } from '../../../shared/messages'
 
 /** Every user-messages query; a `messages:approvals-changed` event reads the approvals again. */
 export const MESSAGES_KEY = ['messages'] as const
@@ -186,6 +186,19 @@ export function useMessageThread(threadId: string | null) {
     queryKey: [...MESSAGES_KEY, 'thread', profileId, threadId],
     queryFn: () => window.api.messages.thread(threadId as string),
     enabled: threadId !== null && profileId !== null
+  })
+}
+
+/** Every profile's and message's {@link useMessageDelegations} key; a successful Delegate invalidates it. */
+export const MESSAGE_DELEGATIONS_KEY = [...MESSAGES_KEY, 'delegations'] as const
+
+/** The chats a received message was delegated to (Open with agent), newest first. */
+export function useMessageDelegations(messageId: string | null) {
+  const profileId = useAuthStore((s) => s.currentUser?.id ?? null)
+  return useQuery<MessageActionOutcome<{ chats: MessageDelegationChat[] }>>({
+    queryKey: [...MESSAGE_DELEGATIONS_KEY, profileId, messageId],
+    queryFn: () => window.api.messages.delegations(messageId as string),
+    enabled: messageId !== null && profileId !== null
   })
 }
 

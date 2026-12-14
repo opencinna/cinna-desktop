@@ -85,7 +85,7 @@ describe('a draft waiting in the Inbox', () => {
     listMock.mockResolvedValue(snapshot([]))
     await act(async () => fireEvent.click(within(row).getByTestId('message-send')))
     await act(async () => { await client.invalidateQueries({ queryKey: INBOX_QUERY_KEY }) })
-    expect((await screen.findByTestId('message-draft-status')).textContent).toBe('Sent to Ann Lee: Weekly numbers')
+    expect((await screen.findByTestId('message-draft-status')).textContent).toBe('Sent to Ann Lee <ann@x.com>: Weekly numbers')
     expect(screen.getByTestId('inbox-draft-row')).toBeTruthy()
     expect(client.getQueryData(messageDraftKey('d1'))).toMatchObject({ ok: true, draft: { status: 'sent' } })
   })

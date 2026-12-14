@@ -41,7 +41,7 @@ import {
   type NotificationOpenChat
 } from '../../../shared/desktopNotifications'
 import type { ChatRunResultStatus } from '../../../shared/chatRunResult'
-import { personName, type UserMessage } from '../../../shared/messages'
+import { personLabel, type UserMessage } from '../../../shared/messages'
 
 const logger = createLogger('notifications')
 
@@ -154,7 +154,7 @@ async function openInbox(): Promise<void> {
 
 /** A message's notification: who sent it, and its title. Never the summary, body or files. */
 export function userMessageNotificationContent(message: Pick<UserMessage, 'sender' | 'title'>): { title: string; body: string } {
-  return { title: personName(message.sender), body: message.title.trim() || 'Sent you a message' }
+  return { title: personLabel(message.sender), body: message.title.trim() || 'Sent you a message' }
 }
 
 /**

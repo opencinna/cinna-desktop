@@ -1,123 +1,35 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
-import { MESSAGES_KEY, useMessageHistory, useMessageThread } from '../../hooks/useMessages'
-import { useChatStore } from '../../stores/chat.store'
-import { navigate, useUIStore } from '../../stores/ui.store'
-import { formatRelativeFromDate } from '../../utils/cinnaTime'
+import { AlertTriangle, Loader2 } from 'lucide-react'
+import { MESSAGES_KEY, useMessageHistory } from '../../hooks/useMessages'
 import { unwrapIpcError } from '../../utils/ipcError'
-import { MessageFileChips } from './InboxUserMessageCard'
-import { personName, type UserMessage, type UserMessageMute } from '../../../../shared/messages'
+import { InboxMessageModal } from './InboxMessageModal'
+import { MESSAGE_ROW_BUTTON, MESSAGE_STATE_CHIP, MessageRowLine, historyState } from './MessageRowLine'
+import { type UserMessage, type UserMessageMute } from '../../../../shared/messages'
 
 /**
  * The Inbox's **Messages** history (user messages, part B): messages received
  * and handled or archived, and messages sent (`box=sent` read as it opens),
- * newest first. A row expands in place into its thread, oldest first, with an
- * **Unarchive** for an archived one and the way back to the chat it was sent
- * from where this computer knows it. **Muted people** close the list.
+ * newest first. A row opens the message in a modal (`InboxMessageModal`): a
+ * sent one as its send card, with **Open origin chat** and **Re-send**; a
+ * received one as its Inbox card, with Open origin chat and **Unarchive**.
+ * **Muted people** close the list. The opened message is held here, not by
+ * its row, so it stays open when its row leaves the list (Unarchive, or a
+ * sent message falling out of the box while a Re-send is being edited).
  *
  * No read receipts: a sent message never says whether it was read.
  */
 
 const LINE = 'text-[11px] text-[var(--color-text-muted)]'
 const TEXT_ACTION = 'text-[11px] font-medium text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] transition-colors disabled:opacity-60'
-const CHIP = 'shrink-0 rounded px-1.5 py-px text-[10px] font-medium border border-[var(--color-border)] text-[var(--color-text-secondary)]'
+export { historyState }
 
-/** The state a history row shows: sent, archived or handled. Never "read". */
-export function historyState(message: Pick<UserMessage, 'direction' | 'archived' | 'handledAt'>): 'Sent' | 'Archived' | 'Handled' {
-  if (message.archived) return 'Archived'
-  return message.direction === 'sent' ? 'Sent' : 'Handled'
-}
-
-function OpenOriginChat({ chatId }: { chatId: string }): React.JSX.Element {
-  const setActiveChatId = useChatStore((s) => s.setActiveChatId)
-  const setActiveView = useUIStore((s) => s.setActiveView)
-  return (
-    <button type="button" data-testid="messages-history-origin" className={TEXT_ACTION} onClick={() => navigate(() => {
-      setActiveChatId(chatId)
-      setActiveView('chat')
-    })}>
-      Open the chat it was sent from
-    </button>
-  )
-}
-
-function Thread({ message }: { message: UserMessage }): React.JSX.Element {
-  const queryClient = useQueryClient()
-  const thread = useMessageThread(message.threadId)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const unarchive = async (): Promise<void> => {
-    setBusy(true)
-    setError(null)
-    try {
-      const result = await window.api.messages.archive(message.id, false)
-      if (!result.ok) setError(result.message)
-      else void queryClient.invalidateQueries({ queryKey: [...MESSAGES_KEY, 'history'] })
-    } catch (err) {
-      setError(unwrapIpcError(err, 'It couldn’t be unarchived.'))
-    } finally {
-      setBusy(false)
-    }
-  }
-  const data = thread.data
-  return (
-    <div data-testid="messages-history-thread" className="mt-1 border-l border-[var(--color-border)] pl-3">
-      {thread.isPending ? (
-        <div className={`flex items-center gap-1.5 py-1 ${LINE}`}><Loader2 size={12} className="animate-spin" />Loading…</div>
-      ) : !data || !data.ok ? (
-        <p role="alert" className="py-1 text-[11px] text-[var(--color-danger)]">
-          {data && !data.ok ? data.message : unwrapIpcError(thread.error, 'The conversation couldn’t be read.')}
-        </p>
-      ) : (
-        <ol className="space-y-2 py-1">
-          {data.messages.map((item) => (
-            <li key={item.id}>
-              <div className={LINE}>
-                {item.direction === 'sent' ? `You to ${personName(item.recipient)}` : `${personName(item.sender)} to you`}
-                {' · '}{formatRelativeFromDate(new Date(item.createdAt), new Date())}
-              </div>
-              <div className="text-[12px] font-medium text-[var(--color-text)]">{item.title}</div>
-              {/* A web reply's body is empty: its summary is the text. */}
-              {item.summary && <div className="whitespace-pre-wrap break-words text-[12px] text-[var(--color-text)]">{item.summary}</div>}
-              <MessageFileChips messageId={item.id} files={item.files} />
-            </li>
-          ))}
-        </ol>
-      )}
-      <div className="flex flex-wrap items-center gap-x-3 pb-1">
-        {message.archived && message.direction === 'received' && (
-          <button type="button" data-testid="messages-history-unarchive" className={TEXT_ACTION} disabled={busy} onClick={() => void unarchive()}>
-            {busy ? 'Unarchiving…' : 'Unarchive'}
-          </button>
-        )}
-        {message.originChatId && <OpenOriginChat chatId={message.originChatId} />}
-      </div>
-      {error && <p role="alert" className="pb-1 text-[11px] text-[var(--color-danger)]">{error}</p>}
-    </div>
-  )
-}
-
-function HistoryRow({ message, now }: { message: UserMessage; now: Date }): React.JSX.Element {
-  const [open, setOpen] = useState(false)
-  const person = message.direction === 'sent' ? personName(message.recipient) : personName(message.sender)
-  const Direction = message.direction === 'sent' ? ArrowUpRight : ArrowDownLeft
+function HistoryRow({ message, now, onOpen }: { message: UserMessage; now: Date; onOpen: (message: UserMessage) => void }): React.JSX.Element {
   return (
     <li data-testid="messages-history-row" data-message-id={message.id}>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-[var(--color-bg-hover)]"
-      >
-        {open ? <ChevronDown size={12} className="shrink-0 text-[var(--color-text-muted)]" /> : <ChevronRight size={12} className="shrink-0 text-[var(--color-text-muted)]" />}
-        <Direction size={12} aria-label={message.direction === 'sent' ? 'Sent' : 'Received'} className="shrink-0 text-[var(--color-text-muted)]" />
-        <span className="w-28 shrink-0 truncate text-[12px] text-[var(--color-text-secondary)]">{person}</span>
-        <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--color-text)]">{message.title}</span>
-        <span className={`${LINE} shrink-0`}>{formatRelativeFromDate(new Date(message.createdAt), now)}</span>
-        <span className={CHIP}>{historyState(message)}</span>
+      <button type="button" aria-haspopup="dialog" onClick={() => onOpen(message)} className={MESSAGE_ROW_BUTTON}>
+        <MessageRowLine message={message} now={now} trailing={<span className={MESSAGE_STATE_CHIP}>{historyState(message)}</span>} />
       </button>
-      {open && <Thread message={message} />}
     </li>
   )
 }
@@ -166,6 +78,18 @@ function MutedPeople({ mutes }: { mutes: UserMessageMute[] }): React.JSX.Element
 
 export function InboxMessagesHistory({ now }: { now: Date }): React.JSX.Element {
   const history = useMessageHistory(true)
+  const messages = history.data?.messages
+  // The opened message: kept as the history last had it, so the modal outlives its row.
+  const [opened, setOpened] = useState<UserMessage | null>(null)
+  const fresh = opened ? messages?.find((message) => message.id === opened.id) : undefined
+  useEffect(() => {
+    if (fresh && fresh !== opened) setOpened(fresh)
+  }, [fresh, opened])
+  const current = fresh ?? opened
+  // A message of the opened one's thread opens as the history has it, where it has it (archived, origin).
+  const open = (message: UserMessage): void => setOpened(messages?.find((row) => row.id === message.id) ?? message)
+  const modal = current && <InboxMessageModal message={current} now={now} onOpen={open} onClose={() => setOpened(null)} />
+
   if (history.isPending) {
     return (
       <div data-testid="messages-history" className="flex items-center justify-center py-12 text-xs text-[var(--color-text-muted)]">
@@ -176,19 +100,22 @@ export function InboxMessagesHistory({ now }: { now: Date }): React.JSX.Element 
   }
   if (!history.data) {
     return (
-      <div data-testid="messages-history" role="alert" className="py-8 text-center text-xs text-[var(--color-text-muted)]">
-        {unwrapIpcError(history.error, 'Messages couldn’t be read.')}
-      </div>
+      <>
+        <div data-testid="messages-history" role="alert" className="py-8 text-center text-xs text-[var(--color-text-muted)]">
+          {unwrapIpcError(history.error, 'Messages couldn’t be read.')}
+        </div>
+        {modal}
+      </>
     )
   }
-  const { messages, mutes, error } = history.data
+  const { mutes, error } = history.data
   return (
     <div data-testid="messages-history" className="space-y-2">
-      {messages.length === 0 ? (
+      {history.data.messages.length === 0 ? (
         <p className="py-6 text-center text-xs text-[var(--color-text-muted)]">No handled, archived or sent messages yet.</p>
       ) : (
         <ul className="space-y-0.5">
-          {messages.map((message) => <HistoryRow key={message.id} message={message} now={now} />)}
+          {history.data.messages.map((message) => <HistoryRow key={message.id} message={message} now={now} onOpen={open} />)}
         </ul>
       )}
       {error && (
@@ -198,6 +125,7 @@ export function InboxMessagesHistory({ now }: { now: Date }): React.JSX.Element 
         </div>
       )}
       {mutes.length > 0 && <MutedPeople mutes={mutes} />}
+      {modal}
     </div>
   )
 }

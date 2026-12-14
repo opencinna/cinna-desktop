@@ -142,8 +142,8 @@ describe('messages_send: the approval (D2)', () => {
     const ctx = setup()
     const { result } = call(ctx.provider, message)
     await opened(ctx)
-    expect(await ctx.approvals.answer('p1', 'msg_tc1', 'send')).toEqual({ ok: true, status: 'sent', message: 'Sent to Ann Lee (ann@x.com).' })
-    expect(await result).toEqual({ isError: false, content: { status: 'sent', message: 'Sent to Ann Lee (ann@x.com).' } })
+    expect(await ctx.approvals.answer('p1', 'msg_tc1', 'send')).toEqual({ ok: true, status: 'sent', message: 'Sent to Ann Lee <ann@x.com>.' })
+    expect(await result).toEqual({ isError: false, content: { status: 'sent', message: 'Sent to Ann Lee <ann@x.com>.' } })
     expect(ctx.posts).toEqual([{
       payload: { client_ref: 'ref-1', recipient_id: 'u-ann', title: 'Q3 handover', summary: 'Please take over the Q3 report.', body: '## Goal\nFinish Q3.' },
       files: [{ name: 'reports/q3.md', data: '# Q3' }, { name: 'notes.txt', data: 'notes' }]

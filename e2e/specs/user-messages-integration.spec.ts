@@ -265,7 +265,7 @@ test.describe('user messages, two users on a real local core', () => {
         await cinna.page.getByTestId('message-menu-reply').click()
         await cinna.page.getByTestId('message-reply-text').fill(`Got it, ${tag}.`)
         await cinna.page.getByTestId('message-reply-send').click()
-        await expect(card.getByTestId('message-settled')).toHaveText(`Reply sent to ${b.name}.`, { timeout: 30_000 })
+        await expect(card.getByTestId('message-settled')).toHaveText(`Reply sent to ${b.name === b.email ? b.email : `${b.name} <${b.email}>`}.`, { timeout: 30_000 })
 
         const inboxOfB = (await listBox(base, tokenB, 'inbox')).data
         const reply = inboxOfB.find((message) => message.reply_to === original.id)
@@ -283,7 +283,7 @@ test.describe('user messages, two users on a real local core', () => {
         await cinna.page.getByRole('button', { name: 'Chats', exact: true }).click()
         const card = cinna.page.getByRole('group', { name: `Message to send: ${call.title}`, exact: true })
         await expect(card).toBeVisible({ timeout: 30_000 })
-        await expect(card.getByTestId('message-recipient')).toHaveText(`${b.name === b.email ? b.email : `${b.name} (${b.email})`}`)
+        await expect(card.getByTestId('message-recipient')).toHaveText(`${b.name === b.email ? b.email : `${b.name} ${b.email}`}`)
         // Nothing has reached core before Send.
         expect((await listBox(base, tokenB, 'inbox')).data.some((message) => message.title === call.title)).toBe(false)
         expect(fake.tools).toHaveLength(0)
@@ -614,7 +614,7 @@ test.describe('user messages, two users on a real local core', () => {
       await expect(card.getByTestId('message-mute-confirm')).toContainText('Their messages will arrive archived, without a notification. They aren’t told.')
       mutedHere = true
       await card.getByTestId('message-mute-go').click()
-      await expect(card.getByTestId('message-note')).toHaveText(`Muted ${a.name}. Their next messages arrive archived.`, { timeout: 30_000 })
+      await expect(card.getByTestId('message-note')).toHaveText(`Muted ${a.name === a.email ? a.email : `${a.name} <${a.email}>`}. Their next messages arrive archived.`, { timeout: 30_000 })
       expect(await mutedByB()).toBe(true)
       const before = await waitingOnCore()
       await expect(badge(before)).toBeVisible({ timeout: 30_000 })

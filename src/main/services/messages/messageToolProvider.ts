@@ -31,6 +31,7 @@ import type { RunScope } from '../runExecutionService'
 import { CinnaApiError } from '../../errors'
 import {
   MESSAGE_APPROVAL_PREFIX,
+  accountLabel,
   MESSAGE_LIMITS,
   MESSAGES_PROVIDER_NAME,
   MESSAGES_SEND_TOOL,
@@ -243,7 +244,7 @@ export class MessageToolProvider implements ToolProvider {
       const read = await this.deps.messageSender(profile, replyTo).catch((error: unknown) => ({ ok: false as const, message: error instanceof Error ? error.message : String(error) }))
       if (read.ok && !read.sender) throw new Refusal('The person who sent the opened message no longer has an account here. Nothing was sent.')
       if (read.ok && read.sender) {
-        if (!namesPerson(to, read.sender)) throw new Refusal(`${MESSAGE_SENTENCES.replyMismatch} That message came from ${read.sender.name} (${read.sender.email}); omit reply_to to message someone else. Nothing was sent.`)
+        if (!namesPerson(to, read.sender)) throw new Refusal(`${MESSAGE_SENTENCES.replyMismatch} That message came from ${accountLabel(read.sender.name, read.sender.email)}; omit reply_to to message someone else. Nothing was sent.`)
         resolution = { recipient: { id: read.sender.id, email: read.sender.email, fullName: read.sender.name || null }, candidates: [], note: null }
       } else {
         resolution = { recipient: null, candidates: [], note: `Couldn’t read who sent the opened message: ${read.ok ? 'no answer' : read.message}` }

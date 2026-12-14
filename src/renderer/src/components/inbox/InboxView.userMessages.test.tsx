@@ -22,13 +22,16 @@ const api = {
     { id: 'folder:writer', name: 'Writer', chats: [] }
   ]),
   openWithAgent: vi.fn(async (_input: unknown) => ({
-    ok: true as const, chatId: 'chat-old', prefill: 'Read the message from Ann Lee in message.md and tell me how you’d take it from here.',
+    ok: true as const, chatId: 'chat-old', prefill: 'Read the message from Ann Lee <ann@x.com> in message.md and tell me how you’d take it from here.',
     attachments: [{ id: 'att-1', filename: 'message.md', size: 10, mimeType: 'text/markdown', source: 'local' as const }]
   })),
   makeTask: vi.fn(async (_input: unknown) => ({ ok: true as const, taskId: 'task-1' })),
   reply: vi.fn(async (_input: { clientRef: string }): Promise<{ ok: true } | { ok: false; message: string }> => ({ ok: true })),
+  resend: vi.fn(async (_input: Record<string, unknown>): Promise<{ ok: true } | { ok: false; message: string }> => ({ ok: true })),
   saveFile: vi.fn(async (_input: unknown) => ({ ok: true as const, saved: true })),
   readFilePreview: vi.fn(async (_input: unknown) => ({ ok: true as const, kind: 'text' as const, text: '# Plan', truncated: false })),
+  delegations: vi.fn(async (_messageId: string): Promise<{ ok: true; chats: Array<{ chatId: string; title: string; agentId: string | null; agentName: string | null; createdAt: string }> } | { ok: false; message: string }> =>
+    ({ ok: true as const, chats: [] })),
   history: vi.fn(async () => ({
     messages: [
       { ...message('h1'), title: 'Old handover', handledAt: '2026-12-10T10:00:00Z', readAt: '2026-12-10T10:00:00Z' },
@@ -38,7 +41,8 @@ const api = {
     mutes: [{ user: { id: 'eve', name: 'Eve Stone', email: 'eve@x.com' }, createdAt: '' }],
     error: null
   })),
-  thread: vi.fn(async () => ({ ok: true as const, messages: [{ ...message('h3'), title: 'Archived note', body: '' }] })),
+  thread: vi.fn(async (_threadId: string): Promise<{ ok: true; messages: Array<UserMessage & { body: string }> } | { ok: false; message: string }> =>
+    ({ ok: true as const, messages: [{ ...message('h3'), title: 'Archived note', body: '' }] })),
   refresh: vi.fn(async () => {}),
   support: vi.fn(async () => ({ supported: true })),
   onChanged: () => () => {},
@@ -114,7 +118,10 @@ describe('a waiting message in the Inbox', () => {
     render(createElement(InboxView), { wrapper })
     const el = await card()
     expect(within(el).getByText('Deployment handover')).toBeTruthy()
-    expect(within(el).getByText(/^Ann Lee · /)).toBeTruthy()
+    // The sender with the email (a name alone can be changed on the server), the full form in the tooltip.
+    const senderLine = within(el).getByTestId('message-sender-line')
+    expect(senderLine.textContent).toMatch(/^Ann Lee ann@x\.com · /)
+    expect(within(senderLine).getByTitle('Ann Lee <ann@x.com>')).toBeTruthy()
     expect(within(el).getByText('Take over the deployment; staging is green.')).toBeTruthy()
     expect(within(el).getByTestId('message-file-chip').textContent).toContain('plan.md')
     expect(screen.getByText('1 waiting')).toBeTruthy()
@@ -148,7 +155,7 @@ describe('a waiting message in the Inbox', () => {
     await waitFor(() => expect(useChatStore.getState().activeChatId).toBe('chat-old'))
     expect(useUIStore.getState().activeView).toBe('chat')
     const draft = useComposerDraftStore.getState().drafts[composerDraftKey('p1', 'chat:chat-old')]
-    expect(draft.text).toBe('Read the message from Ann Lee in message.md and tell me how you’d take it from here.')
+    expect(draft.text).toBe('Read the message from Ann Lee <ann@x.com> in message.md and tell me how you’d take it from here.')
     expect(draft.files.attachments.map((a) => a.filename)).toEqual(['message.md'])
     expect(draft.sending).toBe(false)
     expect((await within(el).findByTestId('message-settled')).textContent).toContain('Delegated to Builder.')
@@ -205,7 +212,7 @@ describe('a waiting message in the Inbox', () => {
       { id: 'row-c', name: 'Cloud Desk', kind: 'cloud', chats: [] } as never
     ])
     api.openWithAgent.mockResolvedValueOnce({
-      ok: true as const, chatId: 'chat-cloud', prefill: 'Read the message from Ann Lee in message.md and tell me how you’d take it from here.',
+      ok: true as const, chatId: 'chat-cloud', prefill: 'Read the message from Ann Lee <ann@x.com> in message.md and tell me how you’d take it from here.',
       attachments: [{ id: 'cf-md', filename: 'message.md', size: 10, mimeType: 'text/markdown', source: 'cinna' as never }]
     })
     listMock.mockResolvedValue(snapshot([message('m1')]))
@@ -245,7 +252,7 @@ describe('a waiting message in the Inbox', () => {
     const el = await card()
     fireEvent.click(within(await openMenu(el)).getByTestId('message-menu-reply'))
     const dialog = await screen.findByTestId('message-reply-dialog')
-    expect(dialog.getAttribute('aria-label')).toBe('Reply to Ann Lee')
+    expect(dialog.getAttribute('aria-label')).toBe('Reply to Ann Lee <ann@x.com>')
     const text = within(dialog).getByTestId('message-reply-text')
     await waitFor(() => expect(document.activeElement).toBe(text))
     expect(within(dialog).getByTestId('message-reply-count').textContent).toBe('0/20,000')
@@ -260,7 +267,7 @@ describe('a waiting message in the Inbox', () => {
     const [first, second] = api.reply.mock.calls.map(([input]) => input as { messageId: string; text: string; clientRef: string })
     expect(first).toMatchObject({ messageId: 'm1', text: 'On it.' })
     expect(second.clientRef).toBe(first.clientRef)
-    expect((await within(el).findByTestId('message-settled')).textContent).toContain('Reply sent to Ann Lee.')
+    expect((await within(el).findByTestId('message-settled')).textContent).toContain('Reply sent to Ann Lee <ann@x.com>.')
     expect(screen.queryByTestId('message-reply-dialog')).toBeNull()
   })
 
@@ -362,7 +369,7 @@ describe('a waiting message in the Inbox', () => {
     expect(api.mute).not.toHaveBeenCalled()
     fireEvent.click(within(el).getByTestId('message-mute-go'))
     await waitFor(() => expect(api.mute).toHaveBeenCalledWith('ann', true))
-    expect((await within(el).findByTestId('message-note')).textContent).toContain('Muted Ann Lee.')
+    expect((await within(el).findByTestId('message-note')).textContent).toContain('Muted Ann Lee <ann@x.com>.')
   })
 
   it('names a deleted sender, keeps the chevron with Reply disabled and no Mute; a reply links to the chat it answers', async () => {
@@ -372,7 +379,7 @@ describe('a waiting message in the Inbox', () => {
     ]))
     render(createElement(InboxView), { wrapper })
     const [gone, re] = await screen.findAllByTestId('inbox-user-message')
-    expect(within(gone).getByText(/^Deleted user · /)).toBeTruthy()
+    expect(within(gone).getByTestId('message-sender-line').textContent).toMatch(/^Deleted user · /)
     const menu = await openMenu(gone)
     const reply = within(menu).getByTestId('message-menu-reply')
     expect(reply.getAttribute('aria-disabled')).toBe('true')
@@ -427,8 +434,49 @@ describe('the Messages history', () => {
     expect(screen.queryByTestId('inbox-messages-toggle')).toBeNull()
   })
 
-  it('lists handled, archived and sent messages with their state, expands a thread, unarchives, and unmutes', async () => {
+  const SENT = { ...message('h2'), title: 'Status update', direction: 'sent' as const, sender: null, recipient: { id: 'bob', name: 'Bob Ray', email: 'bob@x.com' }, readAt: null, originChatId: 'chat-sent' }
+  const sentFull = (over: Partial<UserMessage> = {}) => ({ ...SENT, body: 'Deploy notes for your agent.', ...over })
+
+  function historyWith(messages: UserMessage[]): void {
+    api.history.mockResolvedValue({ messages, mutes: [], error: null } as never)
+  }
+
+  async function openRow(title: RegExp): Promise<HTMLElement> {
     listMock.mockResolvedValue(snapshot([]))
+    render(createElement(InboxView), { wrapper })
+    fireEvent.click(await screen.findByTestId('inbox-messages-toggle'))
+    const rows = await screen.findAllByTestId('messages-history-row')
+    const row = rows.find((el) => title.test(el.textContent ?? ''))!
+    const button = within(row).getByRole('button')
+    expect(button.getAttribute('aria-haspopup')).toBe('dialog')
+    fireEvent.click(button)
+    const modal = await screen.findByTestId('messages-history-modal')
+    await waitFor(() => expect(within(modal).queryByTestId('messages-history-loading')).toBeNull())
+    return modal
+  }
+
+  async function chevronMenu(modal: HTMLElement): Promise<HTMLElement> {
+    fireEvent.click(within(modal).getByTestId('messages-history-more'))
+    return screen.findByRole('menu', { name: 'Message actions' })
+  }
+
+  async function startResend(modal: HTMLElement): Promise<void> {
+    const menu = await chevronMenu(modal)
+    // Every row was sent: Re-send, never a plain Send, Edit or Don't send.
+    expect(within(menu).queryByTestId('message-edit')).toBeNull()
+    expect(within(menu).queryByTestId('message-cancel')).toBeNull()
+    fireEvent.click(within(menu).getByTestId('messages-history-resend'))
+    await within(modal).findByTestId('message-edit-title')
+  }
+
+  it('lists handled, archived and sent messages with their state; a row opens its message, which unarchives; and unmutes', async () => {
+    listMock.mockResolvedValue(snapshot([]))
+    // Unarchived, the message waits in the Inbox again: the history's next read no longer has it.
+    const defaultHistory = api.history.getMockImplementation()!
+    api.history.mockImplementation(async () => {
+      const read = await defaultHistory()
+      return api.archive.mock.calls.length ? { ...read, messages: read.messages.filter((m) => m.id !== 'h3') } : read
+    })
     render(createElement(InboxView), { wrapper })
     const toggle = await screen.findByTestId('inbox-messages-toggle')
     fireEvent.click(toggle)
@@ -438,15 +486,287 @@ describe('the Messages history', () => {
     // No read receipts.
     expect(screen.queryByText(/read/i)).toBeNull()
     expect(within(rows[1]).getByText('Bob Ray')).toBeTruthy()
+    // Every row names the person with the email, the full form in the tooltip.
+    expect(within(rows[1]).getByText('bob@x.com')).toBeTruthy()
+    expect(within(rows[1]).getByTitle('Bob Ray <bob@x.com>')).toBeTruthy()
     fireEvent.click(within(rows[2]).getByRole('button', { name: /Archived note/ }))
+    const modal = await screen.findByTestId('messages-history-modal')
     await waitFor(() => expect(api.thread).toHaveBeenCalledWith('t-h3'))
-    fireEvent.click(await within(rows[2]).findByTestId('messages-history-unarchive'))
+    // The dialog is the card: its heading is the title with the state pill; the Inbox card's "sender · time" under it.
+    const received = await within(modal).findByTestId('messages-history-received-card')
+    expect(modal.getAttribute('aria-label')).toBe('Archived note')
+    expect(within(received).getByTestId('message-sender-line').textContent).toMatch(/^Ann Lee ann@x\.com · /)
+    expect(within(received).queryByTestId('message-footer')).toBeNull()
+    expect(within(modal).getByTestId('messages-history-state').textContent).toBe('Archived')
+    // No origin chat: Unarchive alone, a plain button.
+    expect(within(modal).queryByTestId('messages-history-more')).toBeNull()
+    // None of the Inbox card's steps belong here.
+    expect(within(modal).queryByTestId('message-delegate')).toBeNull()
+    fireEvent.click(await within(modal).findByTestId('messages-history-unarchive'))
     await waitFor(() => expect(api.archive).toHaveBeenCalledWith('h3', false))
+    // It waits in the Inbox now: the modal closes and says where it went; the row leaves the history.
+    await waitFor(() => expect(screen.queryByTestId('messages-history-modal')).toBeNull())
+    expect(useToastStore.getState().toast?.message).toBe('Back in your Inbox.')
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Archived note/ })).toBeNull())
+    expect(api.markRead).not.toHaveBeenCalled()
+    api.history.mockImplementation(defaultHistory)
     const muted = screen.getByTestId('messages-muted')
     fireEvent.click(within(muted).getByRole('button', { name: 'Unmute Eve Stone' }))
     await waitFor(() => expect(api.mute).toHaveBeenCalledWith('eve', false))
     fireEvent.click(toggle)
     expect(screen.queryByTestId('messages-history')).toBeNull()
+  })
+
+  it('a received, archived message with an origin chat: Open origin chat, and Unarchive behind the chevron; the body shows', async () => {
+    historyWith([message('h4', { title: 'Re: Plan', archived: true, originChatId: 'chat-re', replyTo: 'orig' })])
+    api.thread.mockResolvedValueOnce({ ok: true, messages: [{ ...message('h4', { title: 'Re: Plan', archived: true, originChatId: 'chat-re' }), body: 'The full brief.' }] })
+    const modal = await openRow(/Re: Plan/)
+    expect(within(modal).getByTestId('message-body').textContent).toBe('The full brief.')
+    expect(within(modal).getAllByTestId('message-file-chip')).toHaveLength(1)
+    // The footer's Open origin chat is the reply's way back: no second link for it.
+    expect(within(modal).queryByTestId('message-origin-chat')).toBeNull()
+    // Escape with the menu open closes the menu, not the modal.
+    let menu = await chevronMenu(modal)
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu', { name: 'Message actions' })).toBeNull())
+    expect(screen.getByTestId('messages-history-modal')).toBeTruthy()
+    // A refusal stays in the card's error slot, under its buttons, and closes nothing.
+    api.archive.mockResolvedValueOnce({ ok: false, message: 'Couldn’t reach Cinna.' } as never)
+    menu = await chevronMenu(modal)
+    fireEvent.click(within(menu).getByTestId('messages-history-unarchive'))
+    await waitFor(() => expect(api.archive).toHaveBeenCalledWith('h4', false))
+    expect((await within(modal).findByTestId('message-action-error')).textContent).toBe('Couldn’t reach Cinna.')
+    expect(screen.getByTestId('messages-history-modal')).toBeTruthy()
+    fireEvent.click(within(modal).getByTestId('messages-history-origin'))
+    await waitFor(() => expect(useChatStore.getState().activeChatId).toBe('chat-re'))
+    expect(useUIStore.getState().activeView).toBe('chat')
+  })
+
+  it('a sent message opens as its send card; Open origin chat closes it and goes to the chat; other messages of its thread follow', async () => {
+    historyWith([SENT])
+    api.thread.mockResolvedValueOnce({ ok: true, messages: [sentFull(), { ...message('h9'), title: 'Re: Status update', summary: 'Thanks.', body: '' }] })
+    const modal = await openRow(/Status update/)
+    // The dialog is the card: its title is the heading, with the Sent pill; the time is on the To line; no inner title line.
+    expect(modal.getAttribute('aria-label')).toBe('Status update')
+    expect(within(modal).getByTestId('messages-history-state').textContent).toBe('Sent')
+    expect(within(modal).queryByText('Sent message')).toBeNull()
+    const sentCard = within(modal).getByTestId('messages-history-sent-card')
+    expect(within(sentCard).queryByText(/You sent this/)).toBeNull()
+    expect(within(sentCard).queryByTestId('message-title')).toBeNull()
+    expect(within(sentCard).getByTestId('message-sent-when').textContent).toMatch(/^· /)
+    // The buttons are the dialog's footer, outside the scrolling card.
+    expect(within(sentCard).queryByTestId('messages-history-origin')).toBeNull()
+    expect(within(sentCard).getByTestId('message-body').textContent).toBe('Deploy notes for your agent.')
+    expect(within(sentCard).getByTestId('message-storage-note')).toBeTruthy()
+    expect(within(sentCard).queryByTestId('message-send')).toBeNull()
+    const thread = within(modal).getByTestId('messages-history-thread')
+    expect(within(thread).getByText('Conversation')).toBeTruthy()
+    // The history's own one-line rows; the open message is not one of them.
+    const items = within(thread).getAllByTestId('messages-history-thread-item')
+    expect(items.map((item) => item.getAttribute('data-message-id'))).toEqual(['h9'])
+    expect(within(items[0]).getByLabelText('Received')).toBeTruthy()
+    expect(within(items[0]).getByText('Ann Lee')).toBeTruthy()
+    expect(within(thread).getByText('Re: Status update')).toBeTruthy()
+    fireEvent.click(within(modal).getByTestId('messages-history-origin'))
+    await waitFor(() => expect(screen.queryByTestId('messages-history-modal')).toBeNull())
+    expect(useChatStore.getState().activeChatId).toBe('chat-sent')
+    expect(useUIStore.getState().activeView).toBe('chat')
+  })
+
+  it('Re-send edits the message and sends it with the edits; a refusal stays on the card, the retry reuses its client_ref; then it closes with a toast', async () => {
+    historyWith([SENT])
+    api.thread.mockResolvedValue({ ok: true, messages: [sentFull()] })
+    api.resend.mockResolvedValueOnce({ ok: false, message: 'Cinna had a problem (HTTP 503); send again in a moment.' })
+    const modal = await openRow(/Status update/)
+    await startResend(modal)
+    fireEvent.change(within(modal).getByTestId('message-edit-title'), { target: { value: 'Status update, again' } })
+    fireEvent.change(within(modal).getByTestId('message-edit-body'), { target: { value: 'New notes.' } })
+    fireEvent.click(within(modal).getByTestId('message-file-remove'))
+    // Editing: neither Escape nor a press outside closes it.
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    fireEvent.mouseDown(document.body)
+    expect(screen.getByTestId('messages-history-modal')).toBeTruthy()
+    fireEvent.click(within(modal).getByTestId('message-send'))
+    expect((await within(modal).findByTestId('message-error')).textContent).toContain('HTTP 503')
+    expect(screen.getByTestId('messages-history-modal')).toBeTruthy()
+    fireEvent.click(within(modal).getByTestId('message-send'))
+    await waitFor(() => expect(screen.queryByTestId('messages-history-modal')).toBeNull())
+    expect(api.resend).toHaveBeenCalledTimes(2)
+    const [first, second] = api.resend.mock.calls.map(([input]) => input)
+    expect(first).toEqual({ messageId: 'h2', clientRef: expect.any(String), title: 'Status update, again', body: 'New notes.', removedFileIds: ['f1'] })
+    expect(second.clientRef).toBe(first.clientRef)
+    expect(useToastStore.getState().toast?.message).toBe('Sent to Bob Ray <bob@x.com> again.')
+    await waitFor(() => expect(api.history.mock.calls.length).toBeGreaterThan(1))
+  })
+
+  it('Revert leaves Re-send, discarding the edits, back to the sent view; the next Re-send has a new client_ref', async () => {
+    historyWith([SENT])
+    api.thread.mockResolvedValue({ ok: true, messages: [sentFull()] })
+    const modal = await openRow(/Status update/)
+    await startResend(modal)
+    fireEvent.change(within(modal).getByTestId('message-edit-title'), { target: { value: 'Changed' } })
+    fireEvent.click(within(modal).getByTestId('message-more-actions'))
+    const menu = await screen.findByRole('menu', { name: 'Message actions' })
+    expect(within(menu).queryByTestId('message-edit')).toBeNull()
+    expect(within(menu).queryByTestId('message-cancel')).toBeNull()
+    fireEvent.click(within(menu).getByTestId('message-revert'))
+    await waitFor(() => expect(within(modal).queryByTestId('message-edit-title')).toBeNull())
+    expect(within(modal).queryByTestId('message-edit-title')).toBeNull()
+    expect(within(modal).getByTestId('messages-history-state').textContent).toBe('Sent')
+    expect(within(modal).getByTestId('messages-history-origin')).toBeTruthy()
+    await startResend(modal)
+    expect((within(modal).getByTestId('message-edit-title') as HTMLInputElement).value).toBe('Status update')
+    fireEvent.click(within(modal).getByTestId('message-send'))
+    await waitFor(() => expect(api.resend).toHaveBeenCalledWith({ messageId: 'h2', clientRef: expect.any(String) }))
+  })
+
+  it('a message of the Conversation opens in place of the current one, as the history has it; the rows wait while Re-send is open', async () => {
+    const reply = message('h9', { title: 'Re: Status update', summary: 'Thanks.', threadId: SENT.threadId })
+    historyWith([SENT, { ...reply, archived: true, originChatId: 'chat-reply' }])
+    api.thread.mockResolvedValue({ ok: true, messages: [sentFull(), { ...reply, body: 'Reply brief.' }] })
+    const modal = await openRow(/^.*Status update.*Sent/)
+    fireEvent.click(within(within(modal).getByTestId('messages-history-thread')).getByRole('button', { name: /Re: Status update/ }))
+    // The same modal, now the reply as its Inbox card, with the history's state (archived, its origin chat).
+    const received = await within(modal).findByTestId('messages-history-received-card')
+    expect(received.getAttribute('data-message-id')).toBe('h9')
+    expect(modal.getAttribute('aria-label')).toBe('Re: Status update')
+    expect(within(received).getByTestId('message-body').textContent).toBe('Reply brief.')
+    expect(within(modal).getByTestId('messages-history-state').textContent).toBe('Archived')
+    expect(within(modal).getByTestId('messages-history-origin')).toBeTruthy()
+    expect(within(modal).queryByTestId('messages-history-sent-card')).toBeNull()
+    const back = within(within(modal).getByTestId('messages-history-thread')).getByRole('button', { name: /Status update/ })
+    fireEvent.click(back)
+    await within(modal).findByTestId('messages-history-sent-card')
+    await startResend(modal)
+    expect(within(modal).getByTestId('messages-history-state').textContent).toBe('Re-sending')
+    const row = within(within(modal).getByTestId('messages-history-thread')).getByRole('button', { name: /Re: Status update/ }) as HTMLButtonElement
+    expect(row.disabled).toBe(true)
+  })
+
+  it('a Re-send being edited outlives its row leaving the history', async () => {
+    historyWith([SENT])
+    api.thread.mockResolvedValue({ ok: true, messages: [sentFull()] })
+    const modal = await openRow(/Status update/)
+    await startResend(modal)
+    fireEvent.change(within(modal).getByTestId('message-edit-title'), { target: { value: 'Kept edit' } })
+    historyWith([])
+    await act(async () => { await client.invalidateQueries() })
+    await waitFor(() => expect(screen.queryAllByTestId('messages-history-row')).toHaveLength(0))
+    expect(screen.getByTestId('messages-history-modal')).toBeTruthy()
+    expect((within(modal).getByTestId('message-edit-title') as HTMLInputElement).value).toBe('Kept edit')
+  })
+
+  it('Revert clears a Re-send refusal; Escape with the chevron menu open closes only the menu', async () => {
+    historyWith([SENT])
+    api.thread.mockResolvedValue({ ok: true, messages: [sentFull()] })
+    api.resend.mockResolvedValueOnce({ ok: false, message: 'Too many messages this hour; try again later.' })
+    const modal = await openRow(/Status update/)
+    // Read-only: Escape on the open menu leaves the modal open.
+    let menu = await chevronMenu(modal)
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu', { name: 'Message actions' })).toBeNull())
+    expect(screen.getByTestId('messages-history-modal')).toBeTruthy()
+    await startResend(modal)
+    fireEvent.click(within(modal).getByTestId('message-send'))
+    expect((await within(modal).findByTestId('message-error')).textContent).toContain('Too many messages')
+    fireEvent.click(within(modal).getByTestId('message-more-actions'))
+    menu = await screen.findByRole('menu', { name: 'Message actions' })
+    fireEvent.click(within(menu).getByTestId('message-revert'))
+    await waitFor(() => expect(within(modal).queryByTestId('message-edit-title')).toBeNull())
+    expect(within(modal).queryByTestId('message-error')).toBeNull()
+  })
+
+  it('without an origin chat, Re-send is the one button; a deleted recipient is picked again before Send', async () => {
+    const gone = { ...SENT, originChatId: null, recipient: null }
+    historyWith([gone])
+    api.thread.mockResolvedValue({ ok: true, messages: [{ ...gone, body: 'b' }] })
+    const modal = await openRow(/Status update/)
+    expect(modal.getAttribute('aria-label')).toBe('Status update')
+    expect(within(modal).getByTestId('message-recipient').textContent).toBe('Deleted user')
+    expect(within(modal).queryByTestId('messages-history-more')).toBeNull()
+    expect(within(modal).queryByTestId('messages-history-origin')).toBeNull()
+    fireEvent.click(within(modal).getByTestId('messages-history-resend'))
+    await within(modal).findByTestId('message-edit-title')
+    expect(within(modal).getByTestId('message-recipient-note').textContent).toBe('That account no longer exists; pick who receives it.')
+    expect(within(modal).getByTestId('message-recipient-search')).toBeTruthy()
+    expect(within(modal).getByTestId('message-send').getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(within(modal).getByTestId('message-send'))
+    expect(api.resend).not.toHaveBeenCalled()
+  })
+
+  it('a reply offers no Change of recipient in Re-send', async () => {
+    const reply = { ...SENT, replyTo: 'orig', title: 'Re: Q3' }
+    historyWith([reply])
+    api.thread.mockResolvedValue({ ok: true, messages: [{ ...reply, body: '' }] })
+    const modal = await openRow(/Re: Q3/)
+    await startResend(modal)
+    expect(within(modal).queryByTestId('message-recipient-change')).toBeNull()
+  })
+
+  const HANDLED = message('h5', { title: 'Old handover', handledAt: '2026-12-10T10:00:00Z', readAt: '2026-12-10T10:00:00Z' })
+
+  it('a handled received message offers Delegate: the picked agent opens it in a new chat and the modal closes', async () => {
+    historyWith([HANDLED])
+    api.thread.mockResolvedValueOnce({ ok: true, messages: [{ ...HANDLED, body: 'The brief.' }] })
+    const modal = await openRow(/Old handover/)
+    // None delegated yet: no section, no "none" sentence.
+    await waitFor(() => expect(api.delegations).toHaveBeenCalledWith('h5'))
+    expect(within(modal).queryByTestId('messages-history-delegations')).toBeNull()
+    expect(within(modal).queryByText('Delegated to')).toBeNull()
+    fireEvent.click(within(modal).getByTestId('messages-history-delegate'))
+    const picker = await screen.findByRole('dialog', { name: 'Delegate to an agent' })
+    fireEvent.click(await within(picker).findByRole('button', { name: /^Builder/ }))
+    // Always a new chat: no chat id.
+    await waitFor(() => expect(api.openWithAgent).toHaveBeenCalledWith({ messageId: 'h5', agentId: 'folder:builder' }))
+    await waitFor(() => expect(screen.queryByTestId('messages-history-modal')).toBeNull())
+    await waitFor(() => expect(useChatStore.getState().activeChatId).toBe('chat-old'))
+    expect(useUIStore.getState().activeView).toBe('chat')
+  })
+
+  it('lists the chats a received message was delegated to, newest first, under Delegated to; a row opens its chat', async () => {
+    historyWith([HANDLED])
+    api.thread.mockResolvedValueOnce({ ok: true, messages: [{ ...HANDLED, body: 'The brief.' }] })
+    api.delegations.mockResolvedValueOnce({ ok: true, chats: [
+      { chatId: 'chat-b', title: 'Second take', agentId: 'folder:writer', agentName: 'Writer', createdAt: '2026-12-11T09:00:00Z' },
+      { chatId: 'chat-a', title: 'First take', agentId: 'folder:builder', agentName: null, createdAt: '2026-12-10T09:00:00Z' }
+    ] })
+    const modal = await openRow(/Old handover/)
+    const section = await within(modal).findByTestId('messages-history-delegations')
+    expect(within(section).getByRole('heading').textContent).toBe('Delegated to')
+    const rows = within(section).getAllByTestId('messages-history-delegation')
+    expect(rows.map((row) => row.getAttribute('data-chat-id'))).toEqual(['chat-b', 'chat-a'])
+    expect(within(rows[0]).getByText('Writer')).toBeTruthy()
+    expect(within(rows[0]).getByText('Second take')).toBeTruthy()
+    // An agent that is gone keeps its row under a generic name.
+    expect(within(rows[1]).getByText('Agent')).toBeTruthy()
+    // Above the conversation, in the same scroll area as the message.
+    const card = within(modal).getByTestId('messages-history-received-card')
+    expect(card.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(within(rows[1]).getByRole('button'))
+    await waitFor(() => expect(screen.queryByTestId('messages-history-modal')).toBeNull())
+    await waitFor(() => expect(useChatStore.getState().activeChatId).toBe('chat-a'))
+    expect(useUIStore.getState().activeView).toBe('chat')
+  })
+
+  it('an archived received message offers no Delegate', async () => {
+    const archived = message('h6', { title: 'Shelved note', archived: true, handledAt: '2026-12-10T10:00:00Z' })
+    historyWith([archived])
+    api.thread.mockResolvedValueOnce({ ok: true, messages: [{ ...archived, body: '' }] })
+    const modal = await openRow(/Shelved note/)
+    expect(within(modal).getByTestId('messages-history-unarchive')).toBeTruthy()
+    expect(within(modal).queryByTestId('messages-history-delegate')).toBeNull()
+  })
+
+  it('says when the conversation could not be read, shows what the row has, and offers no Re-send', async () => {
+    historyWith([SENT])
+    api.thread.mockResolvedValue({ ok: false, message: 'Couldn’t reach Cinna.' })
+    const modal = await openRow(/Status update/)
+    // In the dialog footer's error line, under its buttons.
+    expect(within(modal).getByTestId('message-error').textContent).toBe('Couldn’t reach Cinna.')
+    expect(modal.getAttribute('aria-label')).toBe('Status update')
+    expect(within(modal).queryByTestId('messages-history-more')).toBeNull()
+    expect(within(modal).queryByTestId('messages-history-resend')).toBeNull()
+    expect(within(modal).getByTestId('messages-history-origin')).toBeTruthy()
   })
 })
 

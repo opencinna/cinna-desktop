@@ -259,7 +259,7 @@ describe('desktop notifications', () => {
     it('shows the sender and the title only, once, and a click opens the Inbox', async () => {
       arrive('profile-1', message('m1'))
       arrive('profile-1', message('m1'))
-      expect(h.shown.map((n) => n.options)).toEqual([{ title: 'Ann Lee', body: 'Deployment handover' }])
+      expect(h.shown.map((n) => n.options)).toEqual([{ title: 'Ann Lee <ann@x.com>', body: 'Deployment handover' }])
       h.shown[0].click()
       await vi.waitFor(() => expect(h.sent).toEqual([[NOTIFICATION_OPEN_CHAT_CHANNEL, { view: 'inbox' }]]))
       expect(notificationService.takePendingOpenChat()).toEqual({ view: 'inbox' })
@@ -286,7 +286,7 @@ describe('desktop notifications', () => {
       arrive('profile-1', message('e'))
       expect(h.shown).toEqual([])
       expect(h.logged).toContainEqual(['desktop notification suppressed under the test harness',
-        expect.objectContaining({ messageId: 'e', title: 'Ann Lee', body: 'Deployment handover' })])
+        expect.objectContaining({ messageId: 'e', title: 'Ann Lee <ann@x.com>', body: 'Deployment handover' })])
       expect(JSON.stringify(h.logged)).not.toContain('Secret summary')
     })
   })

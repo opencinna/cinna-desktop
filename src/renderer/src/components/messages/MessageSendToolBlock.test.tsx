@@ -43,7 +43,7 @@ function mount(props: Partial<React.ComponentProps<typeof MessageSendToolBlock>>
 
 beforeEach(() => {
   approvals.mockReset().mockResolvedValue([summary])
-  answerApproval.mockReset().mockResolvedValue({ ok: true, status: 'sent', message: 'Sent to Ann Lee (ann@x.com).' })
+  answerApproval.mockReset().mockResolvedValue({ ok: true, status: 'sent', message: 'Sent to Ann Lee <ann@x.com>.' })
   searchUsers.mockReset().mockResolvedValue({ ok: true, people: [anna] })
   openAgentFile.mockReset().mockResolvedValue(undefined)
   authorize.mockReset().mockResolvedValue({ success: true, approved: true })
@@ -69,7 +69,7 @@ describe('an agent’s messages_send in the transcript', () => {
   it('waits on a card showing who, what, the brief in full and the files; Send answers it as is', async () => {
     mount()
     expect(await screen.findByTestId('message-approval-card')).toBeTruthy()
-    expect(screen.getByTestId('message-recipient').textContent).toBe('Ann Lee (ann@x.com)')
+    expect(screen.getByTestId('message-recipient').textContent).toBe('Ann Lee ann@x.com')
     expect(screen.getByTestId('message-body').textContent).toBe('## Goal\nFinish Q3.')
     expect(screen.getAllByTestId('message-file').map((row) => row.textContent)).toEqual(['reports/q3.md2 KB', 'notes.txt5 B', 'out/bundle.zip9 B'])
     await act(async () => fireEvent.click(screen.getByTestId('message-send')))
@@ -118,7 +118,7 @@ describe('an agent’s messages_send in the transcript', () => {
     await act(async () => fireEvent.click(screen.getByTestId('message-send')))
     expect(answerApproval).not.toHaveBeenCalled()
     fireEvent.click(screen.getAllByTestId('message-recipient-option')[1])
-    expect(screen.getByTestId('message-recipient').textContent).toBe('Anna Berg (anna@x.com)')
+    expect(screen.getByTestId('message-recipient').textContent).toBe('Anna Berg anna@x.com')
     await act(async () => fireEvent.click(screen.getByTestId('message-send')))
     expect(answerApproval).toHaveBeenCalledWith({ requestId: 'msg_tc1', action: 'send', edits: { recipient: anna } })
   })
@@ -133,8 +133,8 @@ describe('an agent’s messages_send in the transcript', () => {
   })
 
   it('shows one line once settled: sent, cancelled or failed', () => {
-    const { rerender, container } = mount({ status: 'done', result: JSON.stringify({ status: 'sent', message: 'Sent to Ann Lee (ann@x.com).' }) })
-    expect(container.querySelector('[data-message-tool="sent"]')?.textContent).toBe('Sent to Ann Lee (ann@x.com).')
+    const { rerender, container } = mount({ status: 'done', result: JSON.stringify({ status: 'sent', message: 'Sent to Ann Lee <ann@x.com>.' }) })
+    expect(container.querySelector('[data-message-tool="sent"]')?.textContent).toBe('Sent to Ann Lee <ann@x.com>.')
     const client = new QueryClient()
     rerender(<QueryClientProvider client={client}><MessageSendToolBlock chatId="chat-1" toolCallId="tc1" input={{}} status="done" result={{ status: 'declined', message: 'x' }} /></QueryClientProvider>)
     expect(container.querySelector('[data-message-tool="declined"]')?.textContent).toBe('Not sent — you cancelled')
